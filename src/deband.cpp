@@ -1,0 +1,643 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <VapourSynth4.h>
+#include <VSHelper4.h>
+
+#include "vsfeel.h"
+#include "spirv_binaries.h"
+
+using namespace std::string_literals;
+
+// ---------------------------------------------------------------------------
+// Filter state
+// ---------------------------------------------------------------------------
+//
+// Deband ports libplacebo's pl_shader_deband exactly as vs-placebo applies it:
+// one dispatch per processed plane, one thread per sample, every constant a
+// push constant except the round count and whether grain runs, which are
+// specialization constants (the reference bakes both into its generated GLSL,
+// and a compile-time trip count is what lets the loop stay unrolled).
+//
+// A plane's rounding count and grain switch are per-plane, so the kernel set is
+// deduplicated over (iterations, grain on) rather than built per plane. This is
+// what the measured reference does, and what notes/DEBAND.md records.
+
+// One sample per thread, 32x8 = the 256-invocation floor Vulkan 1.4 guarantees.
+constexpr int kBlkX = 32;
+constexpr int kBlkY = 8;
+
+// The reference refuses more rounds than this and so does vszipcl/vszipcu.
+constexpr int kMaxIterations = 32;
+
+struct DebandPlane {
+    int w {}, h {};
+    int src_stride {}, dst_stride {};
+    uint32_t grid_x {}, grid_y {};
+    int iterations {};
+    bool grain_on {};
+    float threshold {}, radius {}, grain {};
+    VkPipeline pipeline {};
+};
+
+struct DebandData {
+    VSNode * node {};
+    const VSVideoInfo * vi {};
+    VSVideoInfo out_vi {}; // same format and geometry: Deband is spatial
+    int bits {}, elem_bytes {};
+    bool half {}; // stFloat + 16 bits: a 2-byte element whose sample is a float
+
+    std::shared_ptr<GPUDevice> gpu;
+    VkDescriptorSetLayout set_layout {};
+    VkPipelineLayout pipeline_layout {};
+    std::array<DebandPlane, 3> planes {};
+    std::array<bool, 3> process {};
+    std::array<int, 3> rank {}; // this plane's index among the processed ones
+    int num_planes {};
+    // Per-frame input copies, on by default where reading a core plane measured
+    // slower than reading a private one (see vsfeel_stage_default).
+    bool stage {};
+    VSGPUExecPool * pool {};
+    std::vector<VkPipeline> pipelines;
+
+    ~DebandData() {
+        if (!gpu) {
+            return;
+        }
+        // The pool drains every submission it made before it returns, so the
+        // pipelines, layouts and buffers below are safe to destroy afterwards.
+        if (pool) {
+            gpu->api->freeGPUExecPool(pool);
+            pool = nullptr;
+        }
+        vsfeel_destroy_pipelines(*gpu, pipelines);
+        if (pipeline_layout) {
+            gpu->vk->vkDestroyPipelineLayout(gpu->device, pipeline_layout,
+                                             nullptr);
+        }
+        if (set_layout) {
+            gpu->vk->vkDestroyDescriptorSetLayout(gpu->device, set_layout,
+                                                  nullptr);
+        }
+    }
+};
+
+// 32 bytes, all 4-byte fields: the shader's push block, field for field.
+struct DebandPush {
+    int32_t width;
+    int32_t height;
+    int32_t src_stride;
+    int32_t dst_stride;
+    uint32_t zseed;
+    float threshold;
+    float radius;
+    float grain;
+    // The u16 path's rounded UNORM reciprocal, passed so no compiler turns the
+    // multiply back into a division or folds it into its reciprocal.
+    float unorm_rcp;
+};
+static_assert(sizeof(DebandPush) == 36u,
+              "the Deband push block must stay 36 bytes");
+
+// ---------------------------------------------------------------------------
+// Pipeline creation
+// ---------------------------------------------------------------------------
+
+struct DebandSpec {
+    int32_t iterations;
+    int32_t grain_on;
+};
+
+static constexpr std::array<VkSpecializationMapEntry, 2> spec_entries { {
+    { 0, 0, sizeof(int32_t) },
+    { 1, 4, sizeof(int32_t) },
+} };
+
+static std::variant<VkPipeline, std::string>
+create_pipeline(const GPUDevice & gpu, VkPipelineLayout layout,
+                const uint32_t * code, size_t code_size,
+                const DebandSpec & spec) {
+
+    const GpuWorkgroup workgroup { .x = kBlkX, .y = kBlkY, .shared_bytes = 0 };
+    return gpu_create_pipeline(gpu, code, code_size, layout,
+                               spec_entries.data(), &spec,
+                               static_cast<uint32_t>(spec_entries.size()),
+                               sizeof(spec), "deband", 0, workgroup);
+}
+
+// ---------------------------------------------------------------------------
+// Frame processing
+// ---------------------------------------------------------------------------
+
+static const VSFrame * deband_gpu_frame(DebandData * d, int n,
+                                        VSFrameContext * frameCtx,
+                                        VSCore * core, const VSAPI * vsapi) {
+
+    const int numPlanes = d->vi->format.numPlanes;
+    const VSFrame * src =
+        vsfeel_get_frame(vsapi, n, d->node, frameCtx, "Deband",
+                         "the source frame could not be fetched", d->gpu.get());
+    if (!src) {
+        return nullptr;
+    }
+
+    // An unprocessed plane is a copy of the source plane, which the core does
+    // (keeping that plane's own producer pair) instead of this filter paying a
+    // full-plane dispatch for it; newVideoFrame2 is what lets it. A frame with
+    // every plane processed has no source plane to copy from.
+    bool all_process = true;
+    for (int p = 0; p < numPlanes; ++p) {
+        all_process &= d->process[p];
+    }
+    const int pl[] = { 0, 1, 2 };
+    const VSFrame * fr[] = { d->process[0] ? nullptr : src,
+                             d->process[1] ? nullptr : src,
+                             d->process[2] ? nullptr : src };
+    VSFrame * dst =
+        all_process
+            ? d->gpu->api->newGPUVideoFrame(&d->vi->format, d->vi->width,
+                                            d->vi->height, src, core)
+            : vsapi->newVideoFrame2(&d->vi->format, d->vi->width, d->vi->height,
+                                    fr, pl, src, core);
+    if (!dst) {
+        vsfeel_trace_error("Deband", n, "failed to allocate the output frame",
+                           d->gpu.get());
+        vsapi->setFilterError("Deband: failed to allocate the output frame",
+                              frameCtx);
+        vsapi->freeFrame(src);
+        return nullptr;
+    }
+
+    vsfeel_trace_frame_begin();
+    vsfeel_trace_mark("acquire");
+
+    char errbuf[512] {};
+    VSGPUExecContext * ctx =
+        d->gpu->api->gpuExecAcquire(d->pool, errbuf, sizeof(errbuf));
+    auto fail = [&](const std::string & message) -> const VSFrame * {
+        if (ctx) {
+            d->gpu->api->gpuExecAbandon(ctx);
+            ctx = nullptr;
+        }
+        vsfeel_trace_error("Deband", n, message, d->gpu.get());
+        vsapi->setFilterError(("Deband: " + message).c_str(), frameCtx);
+        vsapi->freeFrame(dst);
+        vsapi->freeFrame(src);
+        return nullptr;
+    };
+    if (!ctx) {
+        return fail("could not acquire a recording context: "s + errbuf);
+    }
+
+    vsfeel_trace_mark("record");
+    VkCommandBuffer cmd = d->gpu->api->gpuExecCommandBuffer(ctx);
+
+    std::array<VSVulkanPlaneInfo, 3> sp {};
+    std::array<VSVulkanPlaneInfo, 3> dp {};
+    for (int p = 0; p < numPlanes; ++p) {
+        if (!d->process[p]) {
+            continue;
+        }
+        if (d->gpu->api->getGPUPlane(src, p, &sp[p])) {
+            return fail("source plane " + std::to_string(p) +
+                        " is not GPU resident");
+        }
+        if (d->gpu->api->getGPUPlane(dst, p, &dp[p])) {
+            return fail("output plane " + std::to_string(p) +
+                        " is not GPU resident");
+        }
+    }
+
+    // One copy per processed plane, then one barrier for all of them.
+    std::array<GpuBuffer, 3> staged {};
+    std::array<VkBuffer, 3> src_buffer {};
+    for (int p = 0; p < numPlanes; ++p) {
+        src_buffer[p] = sp[p].buffer;
+    }
+    if (d->stage) {
+        for (int p = 0; p < numPlanes; ++p) {
+            if (!d->process[p]) {
+                continue;
+            }
+            if (auto e =
+                    gpu_stage_plane(*d->gpu, core, ctx, cmd, sp[p], staged[p]);
+                !e.empty()) {
+                return fail("staging for plane " + std::to_string(p) + ": " +
+                            e);
+            }
+            src_buffer[p] = staged[p].buffer;
+        }
+        gpu_stage_barrier(*d->gpu, cmd);
+    }
+
+    // The plane dispatches read and write disjoint buffers, so no barrier is
+    // needed between them.
+    for (int p = 0; p < numPlanes; ++p) {
+        if (!d->process[p]) {
+            continue;
+        }
+        const DebandPlane & cfg = d->planes[p];
+        const VkBuffer buffers[2] { src_buffer[p], dp[p].buffer };
+        gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 2);
+
+        // The reference seeds its PRNG with libplacebo's dispatch index, which
+        // advances once per plane dispatch: (frame * planes + rank) & 0xFF.
+        const uint64_t index = static_cast<uint64_t>(static_cast<uint32_t>(n)) *
+                                   static_cast<uint64_t>(d->num_planes) +
+                               static_cast<uint64_t>(d->rank[p]);
+        const DebandPush push {
+            .width = cfg.w,
+            .height = cfg.h,
+            .src_stride = cfg.src_stride,
+            .dst_stride = cfg.dst_stride,
+            .zseed = static_cast<uint32_t>(index & 0xFFu),
+            .threshold = cfg.threshold,
+            .radius = cfg.radius,
+            .grain = cfg.grain,
+            .unorm_rcp = 1.0f / 65535.0f,
+        };
+        gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &push,
+                           sizeof(push));
+        d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                      cfg.pipeline);
+        d->gpu->vk->vkCmdDispatch(cmd, cfg.grid_x, cfg.grid_y, 1);
+    }
+
+    d->gpu->api->gpuExecReadsFrame(ctx, src);
+    for (int p = 0; p < numPlanes; ++p) {
+        if (d->process[p]) {
+            d->gpu->api->gpuExecWritesPlane(ctx, dst, p);
+        }
+    }
+
+    vsfeel_trace_mark("submit");
+    uint64_t signaled = 0;
+    const int submit_error =
+        d->gpu->api->gpuExecSubmit(ctx, &signaled, errbuf, sizeof(errbuf));
+    ctx = nullptr; // consumed either way
+    if (submit_error) {
+        return fail("submit failed: "s + errbuf);
+    }
+
+    vsapi->freeFrame(src);
+    return dst;
+}
+
+static const VSFrame * VS_CC DebandGetFrame(int n, int activationReason,
+                                            void * instanceData,
+                                            [[maybe_unused]] void ** frameData,
+                                            VSFrameContext * frameCtx,
+                                            VSCore * core,
+                                            const VSAPI * vsapi) {
+
+    DebandData * d = static_cast<DebandData *>(instanceData);
+
+    if (activationReason == arInitial) {
+        vsapi->requestFrameFilter(n, d->node, frameCtx);
+        return nullptr;
+    }
+    if (activationReason != arAllFramesReady) {
+        return nullptr;
+    }
+
+    return deband_gpu_frame(d, n, frameCtx, core, vsapi);
+}
+
+// ---------------------------------------------------------------------------
+// Creation
+// ---------------------------------------------------------------------------
+
+static void VS_CC DebandFree(void * instanceData,
+                             [[maybe_unused]] VSCore * core,
+                             [[maybe_unused]] const VSAPI * vsapi) {
+
+    DebandData * d = static_cast<DebandData *>(instanceData);
+
+    vsapi->freeNode(d->node);
+
+    delete d;
+}
+
+static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
+                               [[maybe_unused]] void * userData, VSCore * core,
+                               const VSAPI * vsapi) {
+
+    auto d { std::make_unique<DebandData>() };
+
+    d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
+    d->vi = vsapi->getVideoInfo(d->node);
+
+    int error;
+
+    auto set_error = [&](const std::string & error_message) {
+        vsfeel_trace_error("Deband", -1, error_message, d->gpu.get());
+        vsapi->mapSetError(out, ("Deband: " + error_message).c_str());
+        vsapi->freeNode(d->node);
+    };
+
+    if (!vsh::isConstantVideoFormat(d->vi) || d->vi->width <= 0 ||
+        d->vi->height <= 0) {
+        return set_error(
+            "input must have a constant format and positive dimensions.");
+    }
+
+    const auto & fmt = d->vi->format;
+    const int bits = fmt.bitsPerSample;
+    const bool depth_ok =
+        (fmt.sampleType == stFloat && (bits == 16 || bits == 32)) ||
+        (fmt.sampleType == stInteger && bits == 16);
+    if (!depth_ok || (fmt.colorFamily != cfGray && fmt.colorFamily != cfYUV &&
+                      fmt.colorFamily != cfRGB)) {
+        return set_error(
+            "input bitdepth must be u16 (16-bit integer), f16 or f32 (16/32-bit float), Gray/YUV/RGB.");
+    }
+
+    d->bits = bits;
+    d->elem_bytes = bits / 8;
+    d->half = fmt.sampleType == stFloat && bits == 16;
+    d->out_vi = *d->vi;
+
+    // Per-plane parameters, the vszipcu surface: an absent entry repeats the
+    // previous one and the first defaults to the reference's value.
+    std::array<int, 3> iterations {};
+    std::array<float, 3> threshold {};
+    std::array<float, 3> radius {};
+    std::array<float, 3> grain {};
+    for (int i = 0; i < 3; ++i) {
+        iterations[i] =
+            vsh::int64ToIntS(vsapi->mapGetInt(in, "iterations", i, &error));
+        if (error) {
+            iterations[i] = i > 0 ? iterations[i - 1] : 1;
+        }
+        threshold[i] =
+            static_cast<float>(vsapi->mapGetFloat(in, "threshold", i, &error));
+        if (error) {
+            threshold[i] = i > 0 ? threshold[i - 1] : 3.0f;
+        }
+        radius[i] =
+            static_cast<float>(vsapi->mapGetFloat(in, "radius", i, &error));
+        if (error) {
+            radius[i] = i > 0 ? radius[i - 1] : 16.0f;
+        }
+        grain[i] =
+            static_cast<float>(vsapi->mapGetFloat(in, "grain", i, &error));
+        if (error) {
+            grain[i] = i > 0 ? grain[i - 1] : 4.0f;
+        }
+
+        if (iterations[i] < 0 || iterations[i] > kMaxIterations) {
+            return set_error("\"iterations\" must be 0.." +
+                             std::to_string(kMaxIterations) + ".");
+        }
+        // A non-finite radius would make the kernel's float-to-int offsets
+        // undefined, so every scalar is checked before it reaches the shader.
+        const std::array<std::pair<const char *, float>, 3> scalars { {
+            { "threshold", threshold[i] },
+            { "radius", radius[i] },
+            { "grain", grain[i] },
+        } };
+        for (const auto & [name, value] : scalars) {
+            if (!std::isfinite(value) || value < 0.0f) {
+                return set_error(std::string("\"") + name +
+                                 "\" must be finite and non-negative.");
+            }
+        }
+    }
+
+    std::array<bool, 3> sel { false, false, false };
+    {
+        const auto parsed = vsfeel_parse_planes(in, vsapi, fmt.numPlanes);
+        if (std::holds_alternative<std::string>(parsed)) {
+            return set_error(std::get<std::string>(parsed));
+        }
+        const uint32_t mask = std::get<uint32_t>(parsed);
+        for (int p = 0; p < fmt.numPlanes; ++p) {
+            sel[p] = (mask & (uint32_t { 1 } << p)) != 0;
+        }
+    }
+
+    // device_id and num_streams are registered but never read: the core owns the
+    // one device and sizes in-flight depth itself (exec pool ring).
+
+    d->num_planes = 0;
+    for (int p = 0; p < fmt.numPlanes; ++p) {
+        if (!sel[p]) {
+            continue;
+        }
+        d->process[p] = true;
+        d->rank[p] = d->num_planes;
+        ++d->num_planes;
+
+        DebandPlane & cfg = d->planes[p];
+        cfg.iterations = iterations[p];
+        cfg.grain_on = grain[p] > 0.0f;
+        // The reference divides both by 1000 on the host, in f32.
+        cfg.threshold = threshold[p] / 1000.0f;
+        cfg.radius = radius[p];
+        cfg.grain = grain[p] / 1000.0f;
+    }
+
+    {
+        const auto result = get_gpu_device(core, vsapi);
+        if (std::holds_alternative<std::string>(result)) {
+            return set_error(std::get<std::string>(result));
+        }
+        d->gpu = std::get<std::shared_ptr<GPUDevice>>(result);
+    }
+    d->stage =
+        env_flag_or("VSFEEL_DEBAND_STAGE", vsfeel_stage_default(*d->gpu));
+
+    // Geometry and the core's row pitch. The output has the input's format and
+    // dimensions, so one probe serves both sides; the kernel addresses a plane
+    // through signed 32-bit element offsets, which the last element must fit.
+    const int subW = fmt.subSamplingW;
+    const int subH = fmt.subSamplingH;
+    int strides[3] {};
+    if (auto e = vsfeel_probe_strides(vsapi, core, fmt, d->vi->width,
+                                      d->elem_bytes, strides);
+        !e.empty()) {
+        return set_error(e);
+    }
+    for (int p = 0; p < fmt.numPlanes; ++p) {
+        if (!d->process[p]) {
+            continue;
+        }
+        DebandPlane & cfg = d->planes[p];
+        cfg.w = p == 0 ? d->vi->width : d->vi->width >> subW;
+        cfg.h = p == 0 ? d->vi->height : d->vi->height >> subH;
+        const int stride = p == 0 ? strides[0] : strides[1];
+        // The output frame has this plane's format and dimensions, so it carries
+        // the same pitch; the probe reads the CPU allocator's.
+        cfg.src_stride = stride;
+        cfg.dst_stride = stride;
+        if (auto e = vsfeel_plane_range_error(
+                static_cast<VkDeviceSize>(stride), cfg.h, d->elem_bytes,
+                *d->gpu, ("plane " + std::to_string(p)).c_str());
+            !e.empty()) {
+            return set_error(e);
+        }
+        const int64_t last =
+            static_cast<int64_t>(cfg.h - 1) * stride + cfg.w - 1;
+        if (last > INT32_MAX) {
+            return set_error(
+                "plane " + std::to_string(p) +
+                " is too large for the kernel's 32-bit addressing");
+        }
+        const int64_t gx = (static_cast<int64_t>(cfg.w) + kBlkX - 1) / kBlkX;
+        const int64_t gy = (static_cast<int64_t>(cfg.h) + kBlkY - 1) / kBlkY;
+        if (gx > d->gpu->limits.maxComputeWorkGroupCount[0] ||
+            gy > d->gpu->limits.maxComputeWorkGroupCount[1]) {
+            return set_error(
+                "plane " + std::to_string(p) + " needs a " +
+                std::to_string(gx) + "x" + std::to_string(gy) +
+                " workgroup grid, more than this device can dispatch (" +
+                std::to_string(d->gpu->limits.maxComputeWorkGroupCount[0]) +
+                "x" +
+                std::to_string(d->gpu->limits.maxComputeWorkGroupCount[1]) +
+                ")");
+        }
+        cfg.grid_x = static_cast<uint32_t>(gx);
+        cfg.grid_y = static_cast<uint32_t>(gy);
+    }
+
+    // Two storage buffers per dispatch: this plane in, this plane out.
+    {
+        const auto result = gpu_push_set_layout(*d->gpu, 2);
+        if (std::holds_alternative<std::string>(result)) {
+            return set_error(std::get<std::string>(result));
+        }
+        d->set_layout = std::get<VkDescriptorSetLayout>(result);
+    }
+    {
+        const auto result =
+            gpu_pipeline_layout(*d->gpu, d->set_layout, sizeof(DebandPush));
+        if (std::holds_alternative<std::string>(result)) {
+            return set_error(std::get<std::string>(result));
+        }
+        d->pipeline_layout = std::get<VkPipelineLayout>(result);
+    }
+
+    // One module per element type; plain assignments rather than a ternary,
+    // because tools/shader_limits.py resolves a module from the symbols assigned
+    // to the variable the creation helper is passed.
+    const uint32_t * code = nullptr;
+    size_t code_size = 0;
+    if (d->half) {
+        code = deband_f16_spv;
+        code_size = deband_f16_spv_size;
+    } else if (d->bits == 16) {
+        code = deband_u16_spv;
+        code_size = deband_u16_spv_size;
+    } else {
+        code = deband_f32_spv;
+        code_size = deband_f32_spv_size;
+    }
+
+    for (int p = 0; p < fmt.numPlanes; ++p) {
+        if (!d->process[p]) {
+            continue;
+        }
+        DebandPlane & cfg = d->planes[p];
+        // A plane whose round count and grain switch match an already built
+        // kernel shares it: those two are the only per-plane compile-time
+        // values, so three planes cost at most three pipelines.
+        for (int q = 0; q < p; ++q) {
+            if (!d->process[q]) {
+                continue;
+            }
+            if (d->planes[q].iterations == cfg.iterations &&
+                d->planes[q].grain_on == cfg.grain_on) {
+                cfg.pipeline = d->planes[q].pipeline;
+                break;
+            }
+        }
+        if (cfg.pipeline) {
+            continue;
+        }
+        const DebandSpec spec { .iterations = cfg.iterations,
+                                .grain_on = cfg.grain_on ? 1 : 0 };
+        const auto result =
+            create_pipeline(*d->gpu, d->pipeline_layout, code, code_size, spec);
+        if (std::holds_alternative<std::string>(result)) {
+            return set_error(std::get<std::string>(result));
+        }
+        cfg.pipeline = std::get<VkPipeline>(result);
+        d->pipelines.push_back(cfg.pipeline);
+    }
+
+    if (vsfeel_device_info_enabled()) {
+        // The kernel choice is invisible in the pixels (a wrong one still
+        // copies), so the banner is where a test pins it.
+        fprintf(stderr, "[deband] depth=%s planes=%d kernels=%zu\n",
+                d->half ? "f16" : (d->bits == 16 ? "u16" : "f32"),
+                d->num_planes, d->pipelines.size());
+        for (int p = 0; p < fmt.numPlanes; ++p) {
+            if (!d->process[p]) {
+                continue;
+            }
+            const DebandPlane & cfg = d->planes[p];
+            fprintf(stderr,
+                    "[deband]   plane %d rank %d %dx%d iterations=%d grain=%d"
+                    " threshold=%.6g radius=%.6g grain_value=%.6g\n",
+                    p, d->rank[p], cfg.w, cfg.h, cfg.iterations,
+                    cfg.grain_on ? 1 : 0, cfg.threshold, cfg.radius, cfg.grain);
+        }
+    }
+
+    {
+        char err[512] {};
+        d->pool =
+            d->gpu->api->createGPUExecPool(core, vqCompute, err, sizeof(err));
+        if (d->pool == nullptr) {
+            return set_error("createGPUExecPool failed: "s + err);
+        }
+    }
+
+    DebandData * data = d.release();
+
+    // A spatial filter, so the strict-spatial request pattern is the honest
+    // declaration. ffGPUOutput: the frames live in VRAM and carry their own
+    // producer pairs, so the core never downloads them for a consumer that does
+    // not need host pixels.
+    VSFilterDependency deps[1] = { { data->node, rpStrictSpatial } };
+    VSNode * result = vsapi->createVideoFilterEx2(
+        "Deband", &data->out_vi, DebandGetFrame, DebandFree, fmParallel,
+        ffGPUOutput, deps, 1, data, core);
+    if (result == nullptr) {
+        // The core returns nullptr without running the free callback when the
+        // node constructor throws, so release the instance through it here.
+        vsfeel_trace_error("Deband", -1, "filter creation failed",
+                           data->gpu.get());
+        DebandFree(data, core, vsapi);
+        vsapi->mapSetError(out, "Deband: filter creation failed");
+        return;
+    }
+    vsapi->mapConsumeNode(out, "clip", result, maAppend);
+}
+
+// ---------------------------------------------------------------------------
+// Registration
+// ---------------------------------------------------------------------------
+
+void vsfeel_register_deband(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
+    vspapi->registerFunction("Deband",
+                             "clip:vnode:gpu;"
+                             "planes:int[]:opt;"
+                             "iterations:int[]:opt;"
+                             "threshold:float[]:opt;"
+                             "radius:float[]:opt;"
+                             "grain:float[]:opt;"
+                             "device_id:int:opt;"
+                             "num_streams:int:opt;",
+                             "clip:vnode:gpu;", DebandCreate, nullptr, plugin);
+}

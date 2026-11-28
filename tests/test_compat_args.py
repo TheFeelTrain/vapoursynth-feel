@@ -25,6 +25,7 @@ KWARGS = {
     "NNEDI3": {"field": 1},
     "WNNM": {"sigma": [3.0], "radius": 0},
     "Box": {"width": 320, "height": 180},
+    "Deband": {"iterations": 1},
 }
 
 # WNNM/BM3D aggregate with atomics; their last bits can differ between runs.

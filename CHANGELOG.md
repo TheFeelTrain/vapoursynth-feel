@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Deband, matching placebo's deband with per-plane `iterations`, `threshold`, `radius` and `grain`
 - `vsfeel.feel_dehalo`, a fully GPU-resident version of `vsdehalo.fine_dehalo`
 - Box accepts upscales as well as downscales
 

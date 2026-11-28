@@ -1,0 +1,215 @@
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+
+/*
+ * Deband — libplacebo's pl_shader_deband as vs-placebo applies it, one thread
+ * per output sample.
+ *
+ * Buffers 0/1 are the core's GPU frame planes (vnode:gpu in/out), one dispatch
+ * per processed plane. Everything a plane needs that is not a specialization
+ * constant arrives as a push constant, so one module serves every plane.
+ *
+ * The kernel is a formula-for-formula port, because the reference's output is
+ * decided by f32 rounding order:
+ *   - the four taps are summed in the reference's order and scaled by 0.25;
+ *   - `diff > bound` selects, never a mix() that could be contracted;
+ *   - the grain step is one explicit fma (see below);
+ *   - the RNG is libplacebo's pcg3d, seeded with the reference's dispatch
+ *     index ((frame * planes + rank) & 0xFF), so the grain moves per frame.
+ * notes/DEBAND.md records what was measured against the reference, including
+ * the one thing that cannot be reproduced: the reference samples through a
+ * rasterizer, whose interpolated position jitters below the exact texel
+ * coordinate and moves a tap to a neighbouring texel on ~1e-4 of samples.
+ *
+ * IO variants: -DIO_U16 / -DIO_F16 / -DIO_F32. A 2-byte float sample widens
+ * exactly on load and every accumulator is f32, so only the stores round; both
+ * 16-bit stores reproduce the conversion a render target performs, which is not
+ * what a shader conversion would do (see store_unorm / f16_rtz below).
+ */
+
+#if !defined(IO_U16) && !defined(IO_F32) && !defined(IO_F16)
+#define IO_U16 1
+#endif
+
+#if defined(IO_U16)
+#define IO_SRC uint16_t
+#define IO_DST uint16_t
+#elif defined(IO_F16)
+#define IO_SRC float16_t
+#define IO_DST uint16_t
+#else
+#define IO_SRC float
+#define IO_DST float
+#endif
+
+// Rounds to perform and whether the grain step runs, both per plane and both
+// decided at creation: a compile-time trip count is what the reference bakes
+// into its generated GLSL too.
+layout(constant_id = 0) const int ITERATIONS = 1;
+layout(constant_id = 1) const int GRAIN_ON = 1;
+
+layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_SRC src[]; };
+layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_DST dst[]; };
+
+layout(push_constant) uniform PushConstants {
+    int width;
+    int height;
+    int src_stride;
+    int dst_stride;
+    uint zseed;
+    float threshold;
+    float radius;
+    float grain;
+    // 1/65535, rounded once on the host. A uniform rather than a literal so the
+    // compiler keeps it a multiply (see load_sample).
+    float unorm_rcp;
+} pc;
+
+// 256 invocations, the Vulkan 1.4 floor: one sample per thread, with a row of a
+// block landing in one sector of the plane.
+layout(local_size_x = 32, local_size_y = 8, local_size_z = 1) in;
+
+// libplacebo's sh_prng: pcg3d, then the top bits scaled to [0, 1).
+uvec3 pcg3d(uvec3 v) {
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return v;
+}
+
+// A float constant, not a double expression: `vec3 * double` would compile to
+// an fp64 multiply this plugin must not require.
+const float INV_U32 = 1.0 / 4294967296.0;
+
+vec3 sh_rand(inout uvec3 s) {
+    s = pcg3d(s);
+    return vec3(s) * INV_U32;
+}
+
+float load_sample(int idx) {
+#if defined(IO_F32)
+    return src[idx];
+#elif defined(IO_F16)
+    return float(src[idx]); // half -> float is exact
+#else
+    // The reference samples a UNORM16 texture, whose conversion is the correctly
+    // rounded c/65535. The product with the rounded reciprocal is that quotient
+    // for 65024 of the 65536 codes and 1 ulp low for the rest, which moves a
+    // store boundary on ~1e-4 of samples; a hardware division instead measured
+    // 1 ulp off on ~0.1% of the pixels. The exact quotient needs the residual of
+    // the product, and the compiler reassociates every float spelling of it away
+    // (see unorm_tie_up), so notes/DEBAND.md records this residual instead.
+    return float(int(src[idx])) * pc.unorm_rcp;
+#endif
+}
+
+// f32 -> f16 bits, round toward zero. The reference writes an R16F render
+// target, whose conversion truncates: a nearest-even store disagreed with it on
+// ~50% of the grain pixels by one half step.
+uint f16_rtz(float v) {
+    uint u = floatBitsToUint(v);
+    uint s = (u >> 16) & 0x8000u;
+    uint mag = u & 0x7FFFFFFFu;
+    if (mag >= 0x47800000u) { // past half's range: inf, or its NaN patterns
+        return s | (mag > 0x7F800000u ? 0x7E00u : 0x7C00u);
+    }
+    if (mag < 0x38800000u) { // below 2^-14: a half denormal or zero
+        uint e = mag >> 23;
+        if (e < 103u) {
+            return s;
+        }
+        uint m = (mag & 0x7FFFFFu) | 0x800000u;
+        return s | (m >> (126u - e));
+    }
+    return s | (((mag >> 23) - 112u) << 10) | ((mag & 0x7FFFFFu) >> 13);
+}
+
+// Whether the exact product x*65535 lies above its f32 rounding p, in the tie
+// case p == k+0.5. The reference's render-target conversion resolves a tie by
+// the sign of the product's rounding residual, and every float spelling of that
+// residual is reassociated away by the shader compiler (measured in the ISA: the
+// tie test degenerated to "always round down"), so the two significands are
+// compared as integers instead. Both are normal and their exponents differ by
+// 15 or 16 in a tie.
+uint unorm_tie_up(float x, float p) {
+    uint xu = floatBitsToUint(x);
+    uint pu = floatBitsToUint(p);
+    uint m = (xu & 0x7FFFFFu) | 0x800000u;
+    uint mp = (pu & 0x7FFFFFu) | 0x800000u;
+    uint sh = min(uint(max(int(pu >> 23) - int(xu >> 23), 0)), 31u);
+    uint lh, ll, rh, rl;
+    umulExtended(m, 65535u, lh, ll);
+    rh = mp >> (32u - max(sh, 1u));
+    rl = mp << sh;
+    return (lh > rh || (lh == rh && ll > rl)) ? 1u : 0u;
+}
+
+void store_sample(int idx, float v) {
+#if defined(IO_F32)
+    dst[idx] = v;
+#elif defined(IO_F16)
+    dst[idx] = uint16_t(f16_rtz(v));
+#else
+    // The reference's UNORM16 render target scales by 65535 in exact arithmetic
+    // and rounds to nearest; the exact residual decides the ties, which is where
+    // "round half up" alone disagrees on ~1e-3 of samples.
+    float x = clamp(v, 0.0, 1.0);
+    float p = x * 65535.0;
+    float f = floor(p);
+    float frac = p - f;
+    uint up = frac > 0.5 ? 1u : (frac == 0.5 ? unorm_tie_up(x, p) : 0u);
+    dst[idx] = uint16_t(uint(f) + up);
+#endif
+}
+
+// Nearest sample at (px + ox, py + oy) with clamp-to-edge: the reference binds a
+// NEAREST sampler and offsets its own position. The expression is the reference
+// effect, not a simplification: `px + 0.5 + ox` is what turns into a texel index.
+float fetch(int px, int py, float ox, float oy) {
+    int cx = clamp(int(floor(float(px) + 0.5 + ox)), 0, pc.width - 1);
+    int cy = clamp(int(floor(float(py) + 0.5 + oy)), 0, pc.height - 1);
+    return load_sample(cy * pc.src_stride + cx);
+}
+
+void main() {
+    const int gx = int(gl_GlobalInvocationID.x);
+    const int gy = int(gl_GlobalInvocationID.y);
+    if (gx >= pc.width || gy >= pc.height) {
+        return;
+    }
+
+    uvec3 state = uvec3(uint(gx), uint(gy), pc.zseed);
+    float res = load_sample(gy * pc.src_stride + gx);
+
+    for (int i = 1; i <= ITERATIONS; ++i) {
+        vec3 r = sh_rand(state);
+        float dist = r.x * (float(i) * pc.radius);
+        float theta = r.y * 6.283185; // the reference's printed 2*pi literal
+        float dx = dist * cos(theta);
+        float dy = dist * sin(theta);
+        float avg = 0.0;
+        avg += fetch(gx, gy, dx, dy);
+        avg += fetch(gx, gy, -dx, dy);
+        avg += fetch(gx, gy, -dx, -dy);
+        avg += fetch(gx, gy, dx, -dy);
+        avg *= 0.25;
+        float diff = abs(res - avg);
+        float bound = pc.threshold / float(i);
+        res = diff > bound ? res : avg;
+    }
+
+    if (GRAIN_ON != 0) {
+        vec3 r = sh_rand(state);
+        // The neutral-grain value is 0, so the modulation is min(|res|, grain);
+        // one fma, which is what the reference compiles to.
+        float strength = min(abs(res), pc.grain);
+        res = fma(strength, r.x - 0.5, res);
+    }
+
+    store_sample(gy * pc.dst_stride + gx, res);
+}

@@ -573,6 +573,8 @@ PLUGINS = {
     "vszipcl": Plugin("vszipcl"),
     "vszipcu": Plugin("vszipcu"),
     "vszip": Plugin("vszip"),
+    # Deband's oracle: libplacebo's own pl_shader_deband through vs-placebo.
+    "placebo": Plugin("placebo"),
     "eedi3vk2": Plugin("eedi3vk2"),
     "nnedi3vk": Plugin("nnedi3vk"),
     "bm3dvk": Plugin("bm3dvk"),
@@ -765,6 +767,22 @@ def _gauss_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[st
         "vsfeel": f"core.vsfeel.GaussBlur({clip}, {args})",
         "vszipcl": f"core.vszipcl.GaussBlur({clip}, {args})",
         "vszipcu": f"core.vszipcu.GaussBlur({clip}, {args})",
+    }
+
+
+def _deband_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
+    # All four plugins share the vszipcu parameter surface (per-plane arrays are
+    # accepted by vszipcl/vszipcu/vsfeel; one value covers every plane here, and
+    # placebo has no per-plane form at all), so the same arguments go to each.
+    args = (
+        f"iterations={ns.deband_iterations}, threshold={ns.deband_threshold}, "
+        f"radius={ns.deband_radius}, grain={ns.deband_grain}"
+    )
+    return {
+        "vsfeel": f"core.vsfeel.Deband({clip}, {args})",
+        "vszipcl": f"core.vszipcl.Deband({clip}, {args})",
+        "vszipcu": f"core.vszipcu.Deband({clip}, {args})",
+        "placebo": f"core.placebo.Deband({clip}, {args})",
     }
 
 
@@ -1114,6 +1132,19 @@ FILTERS: dict[str, FilterSpec] = {
         build=_gauss_build,
         # vsfeel's GaussBlur is vnode:gpu under the R80 GPU API; the
         # references take the downloaded frames.
+        gpu_plugins=frozenset({"vsfeel"}),
+    ),
+    "deband": FilterSpec(
+        title="Deband",
+        args=[
+            Arg("iterations", "deband_iterations", int, 2),
+            Arg("threshold", "deband_threshold", float, 3.0),
+            Arg("radius", "deband_radius", float, 16.0),
+            Arg("grain", "deband_grain", float, 4.0),
+        ],
+        build=_deband_build,
+        # vsfeel's Deband runs on the R80 GPU API (vnode:gpu in/out); vszipcl,
+        # vszipcu and placebo take the downloaded frames.
         gpu_plugins=frozenset({"vsfeel"}),
     ),
     "box": FilterSpec(
