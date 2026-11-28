@@ -1127,7 +1127,7 @@ FILTERS: dict[str, FilterSpec] = {
     "gaussblur": FilterSpec(
         title="GaussBlur",
         args=[
-            Arg("sigma", "gauss_sigma", float, 16.0),
+            Arg("sigma", "gauss_sigma", float, 56.0),
         ],
         build=_gauss_build,
         # vsfeel's GaussBlur is vnode:gpu under the R80 GPU API; the
@@ -1137,7 +1137,7 @@ FILTERS: dict[str, FilterSpec] = {
     "deband": FilterSpec(
         title="Deband",
         args=[
-            Arg("iterations", "deband_iterations", int, 2),
+            Arg("iterations", "deband_iterations", int, 9),
             Arg("threshold", "deband_threshold", float, 3.0),
             Arg("radius", "deband_radius", float, 16.0),
             Arg("grain", "deband_grain", float, 4.0),
