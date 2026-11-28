@@ -323,13 +323,14 @@ runs it. Plugins are described separately in `PLUGINS`.
   for throughput, not for output inspection.
 - `--vs-cache-mb` pins `core.max_cache_size` (default 49152) and
   `--gpu-limit-mb` pins `core.max_vram_cache_size` (default: the core's own).
-  Every generated script prints
-  `[bench] vram budget=... limit=... host_cache=...`, which the harness forwards
-  on success; quote that line with any ratio, because the regime moves a filter
-  by tens of percent on a small card. The run header also names each arm's input
-  residency: an arm outside `FilterSpec.gpu_plugins` pays a per-frame download,
-  so a ratio that only holds in the default mode belongs to a transfer, and a
-  cross-machine pair needs the same mode on both sides. Check the reference
+  `--verbose` makes the harness forward each generated script's
+  `[bench] vram budget=... limit=... host_cache=...` line; quote it with any
+  ratio, because the regime moves a filter by tens of percent on a small card,
+  but it is off by default since its figures drift by tens of MiB from arm to
+  arm (the budget is the driver's live estimate). The run header also names each
+  arm's input residency: an arm outside `FilterSpec.gpu_plugins` pays a per-frame
+  download, so a ratio that only holds in the default mode belongs to a transfer,
+  and a cross-machine pair needs the same mode on both sides. Check the reference
   arm's numerics class too: `nnedi3vk` defaults to NVIDIA's fp16
   cooperative-vector path there, and `vszipcu` is a CUDA build.
 - **Every arm runs for the same wall time** (`--seconds`, default 5): the

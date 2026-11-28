@@ -1507,18 +1507,31 @@ def _report_tail(raw: bytearray, lines: int = 15) -> None:
 
 _BENCH_LINES_SHOWN: set[str] = set()
 
+# The regime line's figures drift by tens of MiB from one arm to the next (the
+# budget is the driver's live estimate), so a plain run would print a near
+# duplicate per script. --verbose asks for it.
+_BENCH_VRAM_PREFIX = "[bench] vram "
+_BENCH_VERBOSE = False
+
 
 def _report_bench_lines(raw: bytearray) -> None:
-    """Print the generated script's `[bench] ` lines once per distinct message.
+    """Forward the generated script's `[bench] ` lines, once per distinct message.
 
-    They report the core's VRAM budget/limit and the host cache actually in
-    force, which is what makes a run reproducible on a card small enough for
-    those numbers to matter. vspipe's stderr is otherwise swallowed on success.
+    `vram budget=... limit=... host_cache=...` records the regime a run actually
+    measured in, which is what makes a ratio reproducible on a card small enough
+    for those numbers to matter; it is printed only under `--verbose`, because it
+    would otherwise repeat per arm with a slightly different live budget. Any
+    other `[bench] ` line reports a knob that did not apply (--gpu-limit-mb on a
+    core without `max_vram_cache_size`), so it is always forwarded. vspipe's
+    stderr is otherwise swallowed on success.
     """
     for line in raw.decode(errors="replace").splitlines():
-        if line.startswith("[bench] ") and line not in _BENCH_LINES_SHOWN:
-            _BENCH_LINES_SHOWN.add(line)
-            print(f"  {line}", flush=True)
+        if not line.startswith("[bench] ") or line in _BENCH_LINES_SHOWN:
+            continue
+        if line.startswith(_BENCH_VRAM_PREFIX) and not _BENCH_VERBOSE:
+            continue
+        _BENCH_LINES_SHOWN.add(line)
+        print(f"  {line}", flush=True)
 
 
 def _start_vspipe(cmd: list[str]) -> subprocess.Popen:
@@ -2115,21 +2128,23 @@ def bench_filter(fname: str, ns: argparse.Namespace) -> bool:
         f"clip: {plan.clip_desc}{plan.format_desc}"
     )
     print(f"args: {args_desc(spec, ns)}")
-    # Naming each arm's input path guards against the harness itself being the
-    # measurement: an arm not in gpu_plugins is handed GPUDownload(clip_gpu), so
-    # it pays a per-frame D2H the in-place arms do not.
-    in_place = sorted(p for p in plan.plugins if p in spec.gpu_plugins)
-    downloaded = sorted(p for p in plan.plugins if p not in spec.gpu_plugins)
-    print(
-        "input: "
-        + (f"in-place {', '.join(in_place)}" if in_place else "in-place none")
-        + " | GPUDownload "
-        + (", ".join(downloaded) if downloaded else "none")
-    )
-    print(
-        f"{_cache_desc(spec, ns, plan.synth, plan.cache_frames)}{_mode_desc(ns)} | "
-        f"repeat: {ns.repeat} | timeout: {ns.timeout:g}s\n"
-    )
+    if _BENCH_VERBOSE:
+        # Naming each arm's input path guards against the harness itself being
+        # the measurement: an arm not in gpu_plugins is handed GPUDownload(clip_gpu),
+        # so it pays a per-frame D2H the in-place arms do not.
+        in_place = sorted(p for p in plan.plugins if p in spec.gpu_plugins)
+        downloaded = sorted(p for p in plan.plugins if p not in spec.gpu_plugins)
+        print(
+            "input: "
+            + (f"in-place {', '.join(in_place)}" if in_place else "in-place none")
+            + " | GPUDownload "
+            + (", ".join(downloaded) if downloaded else "none")
+        )
+        print(
+            f"{_cache_desc(spec, ns, plan.synth, plan.cache_frames)}{_mode_desc(ns)} | "
+            f"repeat: {ns.repeat} | timeout: {ns.timeout:g}s"
+        )
+    print()
 
     runs: dict[str, list[Timing]] = {p: [] for p in plan.plugins}
     for r in range(ns.repeat):
@@ -2756,6 +2771,14 @@ def parse_args() -> argparse.Namespace:
         "build and is newer than every source",
     )
     parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="print the generated scripts' regime line "
+        "(`[bench] vram budget=... limit=... host_cache=...`); quote it with "
+        "any ratio, since the regime moves a filter by tens of percent on a "
+        "small card (default: only warnings are forwarded)",
+    )
+    parser.add_argument(
         "--vsfeel-so",
         type=Path,
         default=None,
@@ -2785,7 +2808,9 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    global _BENCH_VERBOSE
     ns = parse_args()
+    _BENCH_VERBOSE = bool(ns.verbose)
     # The default clip is the dev box's file; on any other machine fall back
     # to a synthetic BlankClip instead of failing on a missing path. An
     # explicit --clip still has to exist.
