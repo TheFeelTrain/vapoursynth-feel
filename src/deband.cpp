@@ -412,15 +412,6 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
                                  "\" must be finite and non-negative.");
             }
         }
-        // The kernel multiplies radius by the round count; keep that product a
-        // finite float so an offset can never become inf (and then NaN).
-        constexpr float kMaxRadius = std::numeric_limits<float>::max() /
-                                     static_cast<float>(kMaxIterations);
-        if (radius[i] > kMaxRadius) {
-            return set_error(
-                "\"radius\" is too large: the round count times the radius "
-                "has to stay finite.");
-        }
     }
 
     std::array<bool, 3> sel { false, false, false };
@@ -494,6 +485,19 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
                 *d->gpu, ("plane " + std::to_string(p)).c_str());
             !e.empty()) {
             return set_error(e);
+        }
+        // The kernel's tap coordinate is px + 0.5 + off with |off| <= radius *
+        // rounds, converted straight to int (no per-tap float clamp). A tap is
+        // only ever useful within the frame, so bound the reach to keep that
+        // sum inside int range; the int clamp supplies the edge clamp.
+        const double reach = static_cast<double>(cfg.radius) * kMaxIterations;
+        const double reach_limit =
+            2147483520.0 - std::max(cfg.w, cfg.h) - 256.0;
+        if (reach > reach_limit) {
+            return set_error(
+                "plane " + std::to_string(p) +
+                ": \"radius\" is too large for the kernel's 32-bit "
+                "addressing.");
         }
         const int64_t last =
             static_cast<int64_t>(cfg.h - 1) * stride + cfg.w - 1;

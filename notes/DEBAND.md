@@ -49,9 +49,9 @@ pay the harness's download, which is the mode the harness reports:
 
 | plugin | fps |
 |---|---:|
-| **vsfeel** | **21114** |
-| vszipcl | 2034 |
-| placebo | 1299 |
+| **vsfeel** | **22387** |
+| vszipcl | 2055 |
+| placebo | 1286 |
 
 vszipcu has no arm on this box (CUDA, NVIDIA-only); it is registered in
 `benchmark.py` and runs where a CUDA device exists. With `--download` (the output
@@ -96,10 +96,11 @@ figure above is the one that grades the kernel.
   the exact product's residual; f16 truncates (`f16_rtz`). Both are the RADV
   behaviour measured here; the u16 target at least converts differently on another
   vendor (see Historical), so the u16 pixels are vendor-local by construction.
-- `fetch` clamps the float coordinate to a defined range before converting it to
-  an index, so a finite radius whose offsets overflow 32 bits cannot make the
-  conversion undefined; the host rejects `radius > FLT_MAX/32` so the round-count
-  product stays finite. The clamp costs 2.2% (A/B, 2 rounds, grain on).
+- `fetch` truncates the tap coordinate straight to int and clamps the index to
+  the plane; truncation equals floor after that clamp (a negative index becomes
+  0 either way), so no floor is emitted. The host bounds `radius` so the
+  round-count reach plus the plane's larger dimension stays inside int range,
+  which is what makes the conversion defined without a per-tap float clamp.
 
 ### Tests
 
@@ -107,7 +108,8 @@ figure above is the one that grades the kernel.
 (Gray/YUV420/RGB at u16, f16 and f32), per parameter range (including `grain=0`,
 the separate exact-load specialization, whose row pins both the integer fix-up
 and the even tie rule), on cropped frames whose pitch exceeds the visible width,
-on a huge finite radius (the coordinate clamp), and on a processed plane subset,
+on a large finite radius (the host bound and the sampler's edge clamp), and on a
+processed plane subset,
 where the reference is told the same mask so its dispatch index still lines up. Self-consistency covers identity at zero
 rounds/grain and at zero radius with rounds, the verbatim copy of unselected
 planes, the array-repeat rule for short per-plane arrays, per-plane parameter
@@ -127,19 +129,25 @@ survive.
 
 The kernel is a scattered-gather pass: per sample, one load plus four taps per
 round, over a frame that fits the 96 MiB Infinity Cache. At 2 rounds the 1080p
-benchmark is at 21.1k fps, i.e. ~47 µs/frame, so the gathers, not the host, are
-the cost — there is no tuning in the kernel yet (see Open work). The grain-off
-path pays for the exact load: 17.3k fps against 24.7k for the reciprocal's path
-(2 rounds, 5 s medians), while low-round grain-on is unaffected. The coordinate
-clamp costs 2-4%. Exact loads on the low-round grain-on path measured 15.6k (256
-KiB table) and 14.2k fps (always-on integer fix-up) against 21.5k/20.2k, so they
-are not used there.
+benchmark is at ~22.4k fps, i.e. ~45 µs/frame, so the gathers, not the host, are
+the cost. The grain-off path pays for the exact load: 17.3k fps against 24.7k
+for the reciprocal's path (2 rounds, 5 s medians), while low-round grain-on is
+unaffected. Exact loads on the low-round grain-on path measured 15.6k (256 KiB
+table) and 14.2k fps (always-on integer fix-up) against 21.5k/20.2k, so they are
+not used there.
 
-The round count is the one cliff: 2 rounds measure 21114 fps, 8 rounds 2336 and
+Dropping the per-tap float clamp and floor (the host now bounds the reach)
+measured 21,094 against 19,924 fps at 2 rounds (A/B, 5 s, six medians, +5.9%)
+and flat at 4 rounds (8,909 against 8,925). The block shape was swept at 4
+rounds: 32x8 is best or equal (64x4 -4.5%, 16x8 neutral); a required wave32 lost
+8%. The kernel is instruction-bound at 2 rounds and closer to cache-bound at 4,
+which is why the 4-round time ignores the instruction cut.
+
+The round count is the one cliff: 2 rounds measure 22387 fps, 8 rounds 2338 and
 32 rounds 321, ~3.3x more per round. The 8+-round exact load costs 12% at 32
-rounds (321 against 363 for the reciprocal's version). The loop bound is a specialization constant, so the
-presumed mechanism is that ACO stops unrolling at the high end; it has not been
-checked in the ISA.
+rounds (321 against 363 for the reciprocal's version). The loop bound is a
+specialization constant, so the presumed mechanism is that ACO stops unrolling
+at the high end; it has not been checked in the ISA.
 
 ## Historical
 
@@ -162,6 +170,12 @@ checked in the ISA.
   8+-round specializations pay for it; the grain-off path measures 17.3k against
   24.7k for its reciprocal predecessor; the 8- and 32-round rows dropped from
   0.70%/0.91% to 0.013%/0.026%.
+- **2026-11-28 — the per-tap coordinate clamp and floor were dropped.** The host
+  now bounds radius so the tap coordinate fits int; truncation equals floor after
+  the int clamp, and the occupancy was already high. 2 rounds 19,924 → 21,094
+  fps (+5.9%, A/B), 4 rounds flat (8,925 → 8,909). The 64x4 and 16x8 block
+  shapes and a required wave32 were also measured and lost or tied (see Open
+  work); no perf change was kept from them.
 - **2026-11-28 — a true UNORM16 midpoint rounds to even.** With exact loads, the
   two-round grain-off row produced 171 one-code differences, every one
   reference = vsfeel+1 at an odd floor and none at an even floor: the hardware
@@ -189,12 +203,17 @@ checked in the ISA.
 
 - **Flatten the round-count cliff.** `-D` variants for the common counts (1-4)
   would keep ACO unrolling without paying 32 compiled pipelines per module.
-- **No staging or tiling has been tried.** The stores are coalesced, so output
-  staging is not indicated; `VSFEEL_DEBAND_STAGE` (input staging, on by default
-  for NVIDIA) is the only measured knob so far, and no sweep has been run.
-- **Workgroup shape** is a single 32x8, chosen for the invocation floor and never
-  swept; a shape that matches the gather pattern could matter more here than for
-  the arithmetic-heavy filters.
+- **Staging is a narrow win.** Input staging measured +19% at 4 rounds on jpbd
+  1080p (+11% on the 360p fixture), but -17% at 2 rounds, -4% at 3, and negative
+  at 5-8: at 4 rounds the tap footprint (about 43 KiB per block at radius 16)
+  sits just past the 32 KiB L1, which is where a private copy pays for itself.
+  The mechanism is inferred from the footprint, not proven, so it stays an opt-in
+  (`VSFEEL_DEBAND_STAGE=1`), not the default. Tiling has no reuse to exploit (the
+  four taps are random), so it is not indicated.
+- **Workgroup shape** is 32x8, the invocation floor. A 4-round sweep found 64x4
+  4.5% slower and 16x8 neutral; wave32 was 8% slower. A shape that matches the
+  gather footprint (the 4-round tile exceeds 32 KiB of L1) could still matter,
+  but the sweep says not through block aspect or wave size.
 
 ### Do not retry
 
@@ -208,7 +227,9 @@ checked in the ISA.
 ## Debug env vars
 
 - `VSFEEL_DEBAND_STAGE=1|0` — force the per-frame input staging copy on or off
-  (default: on for NVIDIA, off elsewhere, like every filter).
+  (default: the vendor rule, on for NVIDIA and off elsewhere). On the 7900 XTX it
+  is worth +19% at 4 rounds and loses at every other count measured, so set it
+  only for a 4-round workload.
 - `VSFEEL_DEBUG=1` — prints the creation banner: per plane its rank, geometry,
   rounds, grain switch and scaled threshold/radius/grain, plus the kernel count.
 - `VSFEEL_DEBUG=2`, `VSFEEL_TRACE=1|2` — the shared error trace and trail

@@ -190,18 +190,12 @@ void store_sample(int idx, float v) {
 // Nearest sample at (px + ox, py + oy) with clamp-to-edge: the reference binds a
 // NEAREST sampler and offsets its own position. The expression is the reference
 // effect, not a simplification: `px + 0.5 + ox` is what turns into a texel index.
-// The float is clamped to a range whose int conversion is defined before it is
-// converted: a finite radius can still put the offset far outside 32 bits, and
-// the reference's sampler would clamp that coordinate to the edge anyway. The
-// upper bound is the largest f32 below 2^31, so the conversion cannot overflow
-// even for a plane wider than f32 can count.
+// Truncation equals floor after the clamp (a negative index clamps to 0 either
+// way), so no floor is needed; the host bounds the radius so the sum is always
+// inside int range, and the one int clamp is the sampler's edge clamp.
 float fetch(int px, int py, float ox, float oy) {
-    const float xmax = min(float(pc.width - 1), 2147483520.0);
-    const float ymax = min(float(pc.height - 1), 2147483520.0);
-    int cx = clamp(int(clamp(floor(float(px) + 0.5 + ox), -1.0, xmax)),
-                   0, pc.width - 1);
-    int cy = clamp(int(clamp(floor(float(py) + 0.5 + oy), -1.0, ymax)),
-                   0, pc.height - 1);
+    int cx = clamp(int(float(px) + 0.5 + ox), 0, pc.width - 1);
+    int cy = clamp(int(float(py) + 0.5 + oy), 0, pc.height - 1);
     return load_sample(cy * pc.src_stride + cx);
 }
 

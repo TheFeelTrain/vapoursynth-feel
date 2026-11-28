@@ -244,15 +244,15 @@ def test_agrees_with_placebo_cropped(request, kind, fixture, label):
     )
 
 
-def test_huge_radius_matches_placebo(clip_gray16):
-    """A radius far past the 32-bit index range must clamp to the edges.
+def test_large_radius_matches_placebo(clip_gray16):
+    """The largest admitted radius must still match the sampler.
 
-    The kernel clamps the float coordinate to a defined range before converting
-    it to an index, so a finite offset that would overflow int still samples the
-    edge the reference's clamped texture coordinate does.
+    The host admits any radius whose round-count reach fits the kernel's 32-bit
+    coordinate; at 1e6 nearly every draw is past the frame, so both sides must
+    agree on the clamped edge samples (the few near-centre draws are tap flips).
     """
-    kwargs = {"iterations": 2, "threshold": 10.0, "radius": 1e30, "grain": 0.0}
-    _compare(clip_gray16, kwargs, 6e-6)
+    kwargs = {"iterations": 2, "threshold": 10.0, "radius": 1e6, "grain": 0.0}
+    _compare(clip_gray16, kwargs, 1e-4)
 
 
 def test_processed_plane_subset_matches_placebo(clip_yuv420p16):
@@ -508,6 +508,7 @@ def test_rejects_8bit_and_10bit(clip_gray8):
         ({"grain": -1.0}, "grain"),
         ({"threshold": float("inf")}, "threshold"),
         ({"radius": float("nan")}, "radius"),
+        ({"radius": 1e8}, "radius"),
         ({"radius": 1e38}, "radius"),
         ({"planes": [0, 3]}, "plane index out of range"),
         ({"planes": [0, 0]}, "plane specified twice"),
