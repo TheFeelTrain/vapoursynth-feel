@@ -61,8 +61,8 @@ layout(push_constant) uniform PushConstants {
     float threshold;
     float radius;
     float grain;
-    // 1/65535, rounded once on the host. A uniform rather than a literal so the
-    // compiler keeps it a multiply (see load_sample).
+    // The rounded 1/65535, uniform so no compiler turns the multiply into a
+    // division (see load_sample).
     float unorm_rcp;
 } pc;
 
@@ -99,15 +99,26 @@ float load_sample(int idx) {
     return float(src[idx]); // half -> float is exact
 #else
     // The reference samples a UNORM16 texture, whose conversion is the correctly
-    // rounded c/65535. The product with the rounded reciprocal is that quotient
-    // for 65024 of the 65536 codes and 1 ulp low for the rest, which moves a
-    // store boundary on ~1e-4 of grain-masked samples and ~0.5% with grain off
-    // (an average of integer codes lands on an exact code far more often); a
-    // hardware division instead measured 1 ulp off on ~0.1% of the pixels. The
-    // exact quotient needs the residual of the product, and the compiler
-    // reassociates every float spelling of it away (see unorm_tie_up), so
-    // notes/DEBAND.md records this residual instead.
-    return float(int(src[idx])) * pc.unorm_rcp;
+    // rounded c/65535. The reciprocal is that quotient for 65024 of the 65536
+    // codes and 1 ulp low for the rest. With grain off nothing masks that, so
+    // the grain-off pipeline pays for the exact fix-up: the two sets are decided
+    // by the code's bit pattern (for a leading bit n >= 8 the low n-6 mantissa
+    // bits are 2^(n-8)), and integer compare is exact where a float residual is
+    // not. With grain on the grain hides the error and the fix-up measured over
+    // 30% slower, so grain-on pipelines use it only where the error compounds
+    // into the result over many rounds. Both switches are specialization
+    // constants, so an unused branch is compiled out.
+    const uint c = uint(src[idx]);
+    float p = float(c) * pc.unorm_rcp;
+    if (GRAIN_ON == 0 || ITERATIONS >= 8) {
+        const int n = findMSB(c);
+        const uint nu = uint(max(n, 8));
+        const uint mant = c - (1u << nu);
+        const uint low =
+            (mant & ((1u << (nu - 6u)) - 1u)) == (1u << (nu - 8u)) ? 1u : 0u;
+        p = uintBitsToFloat(floatBitsToUint(p) + (n >= 8 ? low : 0u));
+    }
+    return p;
 #endif
 }
 
@@ -133,12 +144,13 @@ uint f16_rtz(float v) {
 }
 
 // Whether the exact product x*65535 lies above its f32 rounding p, in the tie
-// case p == k+0.5. The reference's render-target conversion resolves a tie by
-// the sign of the product's rounding residual, and every float spelling of that
-// residual is reassociated away by the shader compiler (measured in the ISA: the
-// tie test degenerated to "always round down"), so the two significands are
-// compared as integers instead. Both are normal and their exponents differ by
-// 15 or 16 in a tie.
+// case p == k+0.5: 1 when above, 0 when below, 2 when exactly equal (a true
+// midpoint). The reference's render-target conversion rounds a non-tie by the
+// exact product's residual, and every float spelling of that residual is
+// reassociated away by the shader compiler (measured in the ISA: the tie test
+// degenerated to "always round down"), so the two significands are compared as
+// integers instead. Both are normal and their exponents differ by 15 or 16 in a
+// tie.
 uint unorm_tie_up(float x, float p) {
     uint xu = floatBitsToUint(x);
     uint pu = floatBitsToUint(p);
@@ -149,7 +161,10 @@ uint unorm_tie_up(float x, float p) {
     umulExtended(m, 65535u, lh, ll);
     rh = mp >> (32u - max(sh, 1u));
     rl = mp << sh;
-    return (lh > rh || (lh == rh && ll > rl)) ? 1u : 0u;
+    if (lh > rh || (lh == rh && ll > rl)) {
+        return 1u;
+    }
+    return (lh == rh && ll == rl) ? 2u : 0u;
 }
 
 void store_sample(int idx, float v) {
@@ -159,23 +174,34 @@ void store_sample(int idx, float v) {
     dst[idx] = uint16_t(f16_rtz(v));
 #else
     // The reference's UNORM16 render target scales by 65535 in exact arithmetic
-    // and rounds to nearest; the exact residual decides the ties, which is where
-    // "round half up" alone disagrees on ~1e-3 of samples.
+    // and rounds to nearest, with a true midpoint going to even (measured: every
+    // grain-off tie had an odd floor and the reference stored the even value).
     float x = clamp(v, 0.0, 1.0);
     float p = x * 65535.0;
     float f = floor(p);
     float frac = p - f;
-    uint up = frac > 0.5 ? 1u : (frac == 0.5 ? unorm_tie_up(x, p) : 0u);
-    dst[idx] = uint16_t(uint(f) + up);
+    uint k = uint(f);
+    uint tie = frac > 0.5 ? 1u : (frac == 0.5 ? unorm_tie_up(x, p) : 0u);
+    uint up = tie == 2u ? (k & 1u) : tie;
+    dst[idx] = uint16_t(k + up);
 #endif
 }
 
 // Nearest sample at (px + ox, py + oy) with clamp-to-edge: the reference binds a
 // NEAREST sampler and offsets its own position. The expression is the reference
 // effect, not a simplification: `px + 0.5 + ox` is what turns into a texel index.
+// The float is clamped to a range whose int conversion is defined before it is
+// converted: a finite radius can still put the offset far outside 32 bits, and
+// the reference's sampler would clamp that coordinate to the edge anyway. The
+// upper bound is the largest f32 below 2^31, so the conversion cannot overflow
+// even for a plane wider than f32 can count.
 float fetch(int px, int py, float ox, float oy) {
-    int cx = clamp(int(floor(float(px) + 0.5 + ox)), 0, pc.width - 1);
-    int cy = clamp(int(floor(float(py) + 0.5 + oy)), 0, pc.height - 1);
+    const float xmax = min(float(pc.width - 1), 2147483520.0);
+    const float ymax = min(float(pc.height - 1), 2147483520.0);
+    int cx = clamp(int(clamp(floor(float(px) + 0.5 + ox), -1.0, xmax)),
+                   0, pc.width - 1);
+    int cy = clamp(int(clamp(floor(float(py) + 0.5 + oy), -1.0, ymax)),
+                   0, pc.height - 1);
     return load_sample(cy * pc.src_stride + cx);
 }
 

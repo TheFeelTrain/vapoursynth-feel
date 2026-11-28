@@ -102,8 +102,8 @@ struct DebandPush {
     float threshold;
     float radius;
     float grain;
-    // The u16 path's rounded UNORM reciprocal, passed so no compiler turns the
-    // multiply back into a division or folds it into its reciprocal.
+    // The rounded 1/65535 the u16 load multiplies by (the grain-off and 8+ round
+    // pipelines then fix its 512 one-ulp-low codes).
     float unorm_rcp;
 };
 static_assert(sizeof(DebandPush) == 36u,
@@ -411,6 +411,15 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
                 return set_error(std::string("\"") + name +
                                  "\" must be finite and non-negative.");
             }
+        }
+        // The kernel multiplies radius by the round count; keep that product a
+        // finite float so an offset can never become inf (and then NaN).
+        constexpr float kMaxRadius = std::numeric_limits<float>::max() /
+                                     static_cast<float>(kMaxIterations);
+        if (radius[i] > kMaxRadius) {
+            return set_error(
+                "\"radius\" is too large: the round count times the radius "
+                "has to stay finite.");
         }
     }
 

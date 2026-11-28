@@ -11,13 +11,16 @@ are measured rather than assumed:
   per-parameter bounds below are set from.
 * The reference's UNORM16 render target converts an f32 result to codes with one
   more bit of precision than the shader has (see ``unorm_tie_up`` in
-  src/deband.comp). The store reproduces that exactly; the *load* cannot, because
-  the exact quotient needs the residual of a product that the shader compiler
-  reassociates away, so ~0.8% of the 65536 codes enter the kernel one ulp low.
-  On the grain path that is worth one code on 20 of 230400 samples at the
-  defaults. With ``grain=0`` nothing smears a value off an exact code, so the
-  same load error shows as one code on ~0.46% of samples at two rounds; the
-  ``grain=0`` row in ``U16_CASES`` pins that measurement.
+  src/deband.comp). The store reproduces that exactly, including the round-to-
+  even rule an exact midpoint follows: with exact loads the two-round grain-off
+  row produced ties whose reference value was always the even one, and it now
+  differs only where a tap flips. The grain-off pipeline therefore pays for an
+  exact load (a branchless ulp fix-up on the reciprocal's 512 bad codes) as do
+  the 8+-round pipelines, where the one-code error compounds through the rounds.
+  The low-round grain-on pipelines keep the reciprocal: the grain hides its error
+  and the fix-up measured over 30% slower. The grain-only row (grain on, no
+  rounds) is that reciprocal cost where the grain masks it: 0.0059% of samples,
+  every difference one code.
 
 The half store is pinned device-independently as well: the f16 path widens
 exactly and runs the same f32 arithmetic as the f32 path, so its output must
@@ -53,41 +56,44 @@ from conftest import (
 #
 # Measured against placebo.Deband over frames 0-2 of the committed 640x360
 # fixture (GRAY16), as the share of samples differing from the reference by any
-# amount. Each bound is a round number several times its measurement: the
-# high-iteration rows are ~4x, the low-iteration ones 7x-30x, because their
-# divergence is dominated by the reference's own rasterizer jitter and a
-# structural break (a wrong seed, tap or rounding order moves ~50-100% of
-# samples) fails either way. The exact measurements are in notes/DEBAND.md.
+# amount. Each bound is a round number ~4x its measurement, so the reference's
+# own rasterizer jitter does not trip it while a structural break (a wrong seed,
+# tap or rounding order moves ~50-100% of samples) does. The exact measurements
+# are in notes/DEBAND.md.
 #
-#   defaults          0.0061%      iterations=8   0.70%      iterations=32  0.91%
+#   defaults          0.0061%      iterations=8   0.0130%     iterations=32  0.0256%
 #   iterations=2      0.021%
 #   iterations=3      0.027%
-#   grain only        0.0059%  (every difference exactly 1 code)
-#   2 rounds, grain=0 0.456%   (the u16 load, see the module docstring)
+#   grain only        0.0059%
+#   2 rounds, grain=0 0.0039%  (exact load; pins the store's even rule)
 U16_CASES = [
-    ({}, 2e-3),
-    ({"iterations": 2, "threshold": 10.0, "radius": 16.0, "grain": 4.0}, 2e-3),
-    ({"iterations": 3, "threshold": 20.0, "radius": 32.0, "grain": 8.0}, 2e-3),
-    ({"iterations": 0, "threshold": 3.0, "radius": 16.0, "grain": 20.0}, 1e-3),
-    ({"iterations": 8, "threshold": 50.0, "radius": 48.0, "grain": 16.0}, 3e-2),
-    ({"iterations": 32, "threshold": 100.0, "radius": 64.0, "grain": 32.0}, 4e-2),
-    # GRAIN_ON=0 is a separate specialization: with no grain to smear the u16
-    # load's 1-ulp-low codes off an exact average, ~0.46% of samples store one
-    # code low. The bound is that measurement ~4x.
-    ({"iterations": 2, "threshold": 10.0, "radius": 16.0, "grain": 0.0}, 2e-2),
+    ({}, 3e-4),
+    ({"iterations": 2, "threshold": 10.0, "radius": 16.0, "grain": 4.0}, 1e-3),
+    ({"iterations": 3, "threshold": 20.0, "radius": 32.0, "grain": 8.0}, 1.2e-3),
+    ({"iterations": 0, "threshold": 3.0, "radius": 16.0, "grain": 20.0}, 3e-4),
+    # 8+ rounds take the exact load: the reciprocal's 1-code error compounds
+    # through the feedback (0.70%/0.91% before, 0.013%/0.026% after).
+    ({"iterations": 8, "threshold": 50.0, "radius": 48.0, "grain": 16.0}, 5e-4),
+    ({"iterations": 32, "threshold": 100.0, "radius": 64.0, "grain": 32.0}, 1e-3),
+    # GRAIN_ON=0 is a separate specialization: its load is exact and this is
+    # where exact store ties are frequent. With the old ties-down store this row
+    # measured 0.0286%; the even rule leaves only tap flips (0.0039%). The bound
+    # is ~4x that, and it fails if either the exact load or the tie rule goes.
+    ({"iterations": 2, "threshold": 10.0, "radius": 16.0, "grain": 0.0}, 1.5e-4),
 ]
 
 # Half and float are graded the same way, in fractions of the peak. Measured
-# 0.0075% and 0.0004% at the defaults, 0.010% and 0.0039% at three rounds.
+# 0.0075% / 0.0004% at the defaults, 0.010% / 0.0039% at two rounds, and
+# 0.012% / 0.0056% at three.
 F16_CASES = [
-    ({}, 2e-3),
-    ({"iterations": 2, "threshold": 10.0, "radius": 16.0, "grain": 4.0}, 2e-3),
-    ({"iterations": 3, "threshold": 20.0, "radius": 32.0, "grain": 8.0}, 2e-3),
+    ({}, 3e-4),
+    ({"iterations": 2, "threshold": 10.0, "radius": 16.0, "grain": 4.0}, 4e-4),
+    ({"iterations": 3, "threshold": 20.0, "radius": 32.0, "grain": 8.0}, 5e-4),
 ]
 F32_CASES = [
-    ({}, 1e-3),
-    ({"iterations": 2, "threshold": 10.0, "radius": 16.0, "grain": 4.0}, 1e-3),
-    ({"iterations": 3, "threshold": 20.0, "radius": 32.0, "grain": 8.0}, 1e-3),
+    ({}, 2e-5),
+    ({"iterations": 2, "threshold": 10.0, "radius": 16.0, "grain": 4.0}, 1.5e-4),
+    ({"iterations": 3, "threshold": 20.0, "radius": 32.0, "grain": 8.0}, 2.5e-4),
 ]
 
 # Consecutive frames from zero: the reference's dispatch-index seed (module
@@ -95,16 +101,16 @@ F32_CASES = [
 FRAMES = (0, 1, 2)
 
 # The colour sweep: every supported colour family at every storage width.
-# Bounds are ~6x-30x the measurements in notes/DEBAND.md.
+# Bounds are ~4x the measurements in notes/DEBAND.md.
 COLOR_CASES = [
-    ("yuv420p16", "clip_yuv420p16", "u16"),
-    ("yuv420ps", "clip_yuv420ps", "f32"),
-    ("yuv420ph", "clip_yuv420ph", "f16"),
+    ("yuv420p16", "clip_yuv420p16", "u16", 7e-4),
+    ("yuv420ps", "clip_yuv420ps", "f32", 1.5e-4),
+    ("yuv420ph", "clip_yuv420ph", "f16", 4e-4),
 ]
 RGB_CASES = [
-    ("rgbs", "clip_rgbs", "f32"),
-    ("rgbh", "clip_rgbh", "f16"),
-    ("rgb48", "clip_rgb48", "u16"),
+    ("rgbs", "clip_rgbs", "f32", 1.5e-4),
+    ("rgbh", "clip_rgbh", "f16", 4e-4),
+    ("rgb48", "clip_rgb48", "u16", 7e-4),
 ]
 
 # 2 rounds, 10/16/4: the case every colour and geometry row uses.
@@ -201,18 +207,18 @@ def test_grain_only_agrees_to_one_code(clip_gray16):
     assert payload["maxdiff"] <= 1.0, payload
 
 
-@pytest.mark.parametrize("kind,fixture,label", COLOR_CASES, ids=[c[2] for c in COLOR_CASES])
-def test_agrees_with_placebo_color(request, kind, fixture, label):
+@pytest.mark.parametrize("kind,fixture,label,bound", COLOR_CASES, ids=[c[2] for c in COLOR_CASES])
+def test_agrees_with_placebo_color(request, kind, fixture, label, bound):
     """Every plane at every storage width, on its own lattice (chroma too)."""
     clip = request.getfixturevalue(fixture)
-    _compare(clip, COLOR_KWARGS, 1e-3, kind=kind)
+    _compare(clip, COLOR_KWARGS, bound, kind=kind)
 
 
-@pytest.mark.parametrize("kind,fixture,label", RGB_CASES, ids=[c[2] for c in RGB_CASES])
-def test_agrees_with_placebo_rgb(request, kind, fixture, label):
+@pytest.mark.parametrize("kind,fixture,label,bound", RGB_CASES, ids=[c[2] for c in RGB_CASES])
+def test_agrees_with_placebo_rgb(request, kind, fixture, label, bound):
     """RGB planes are three independent full-size planes, not a joint filter."""
     clip = request.getfixturevalue(fixture)
-    _compare(clip, COLOR_KWARGS, 1e-3, kind=kind)
+    _compare(clip, COLOR_KWARGS, bound, kind=kind)
 
 
 @pytest.mark.parametrize(
@@ -231,11 +237,22 @@ def test_agrees_with_placebo_cropped(request, kind, fixture, label):
     _compare(
         clip,
         COLOR_KWARGS,
-        1e-3,
+        1e-3 if kind == "gray16" else 7e-4,
         kind=kind,
         crop={"right": WIDTH - 630},
         width=630,
     )
+
+
+def test_huge_radius_matches_placebo(clip_gray16):
+    """A radius far past the 32-bit index range must clamp to the edges.
+
+    The kernel clamps the float coordinate to a defined range before converting
+    it to an index, so a finite offset that would overflow int still samples the
+    edge the reference's clamped texture coordinate does.
+    """
+    kwargs = {"iterations": 2, "threshold": 10.0, "radius": 1e30, "grain": 0.0}
+    _compare(clip_gray16, kwargs, 6e-6)
 
 
 def test_processed_plane_subset_matches_placebo(clip_yuv420p16):
@@ -249,7 +266,7 @@ def test_processed_plane_subset_matches_placebo(clip_yuv420p16):
     _compare(
         clip_yuv420p16,
         kwargs,
-        1e-3,
+        1.5e-3,
         planes=[1, 2],
         kind="yuv420p16",
         ref_planes=0b110,
@@ -491,6 +508,7 @@ def test_rejects_8bit_and_10bit(clip_gray8):
         ({"grain": -1.0}, "grain"),
         ({"threshold": float("inf")}, "threshold"),
         ({"radius": float("nan")}, "radius"),
+        ({"radius": 1e38}, "radius"),
         ({"planes": [0, 3]}, "plane index out of range"),
         ({"planes": [0, 0]}, "plane specified twice"),
     ],

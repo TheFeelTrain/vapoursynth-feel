@@ -67,6 +67,7 @@ FILTERS = [
     "Deband_f16",
     "Deband_f32",
     "Deband_stage",
+    "Deband_nograin",
     "Deband_subset",
     "WNNM",
     "WNNM_u16",
@@ -238,6 +239,9 @@ _SCRIPT = textwrap.dedent(f"""\
         # default, so force the staging path the layer would otherwise miss.
         os.environ["VSFEEL_DEBAND_STAGE"] = "1"
         node = core.vsfeel.Deband(g16, iterations=2)
+    elif name == "Deband_nograin":
+        # The exact-load fix-up lives in the grain-off (and 8+ round) kernels.
+        node = core.vsfeel.Deband(g16, iterations=2, grain=0)
     elif name == "Deband_subset":
         # A processed subset writes fresh GPU planes while the rest ride along
         # from the source frame (newVideoFrame2 plane sharing).
