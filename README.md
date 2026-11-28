@@ -78,6 +78,21 @@ core.vsfeel.Box(clip clip[,
 
 Any scale ratio is supported, in either direction. Omitting one dimension leaves that axis unchanged.
 
+### Deband
+
+Deband smooths away [color banding](https://en.wikipedia.org/wiki/Colour_banding), the visible steps that appear in smooth gradients like skies when there are not enough colors to blend them seamlessly. It softens those steps while keeping real detail, then adds a touch of grain so what is left blends in.
+
+```python
+core.vsfeel.Deband(clip clip[,
+    int[]   iterations=1,           # rounds per plane, 0..32; 0 = grain only
+    float[] threshold=3.0,          # largest difference the average may move a sample, in 1/1000 of the range
+    float[] radius=16.0,            # maximum tap distance for round 1, in pixels; round n uses n*radius
+    float[] grain=4.0,              # grain strength in 1/1000 of the range; 0 = no grain
+    int[]   planes])                # planes to process; default: all
+```
+
+Each setting can be set once for all planes, or separately for each plane. `planes` picks which planes to fix and leaves the rest alone.
+
 ### DFTTest
 
 DFTTest is a 3D block-wise frequency-domain denoiser. Each 16x16 spatial block is stacked with temporally neighboring frames, transformed to the frequency domain, filtered, and transformed back with overlap-add. It reduces noise while preserving detail, with configurable spatial and temporal windowing and a choice of frequency-domain filter variants.

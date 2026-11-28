@@ -63,6 +63,11 @@ FILTERS = [
     "Box",
     "Box_f16",
     "Box_f32",
+    "Deband",
+    "Deband_f16",
+    "Deband_f32",
+    "Deband_stage",
+    "Deband_subset",
     "WNNM",
     "WNNM_u16",
     "WNNM_f16",
@@ -221,6 +226,23 @@ _SCRIPT = textwrap.dedent(f"""\
         node = core.vsfeel.Box(gh, width=630, height=354)
     elif name == "Box_f32":
         node = core.vsfeel.Box(gs, width=630, height=354)
+    elif name == "Deband":
+        node = core.vsfeel.Deband(g16, iterations=2)
+    elif name == "Deband_f16":
+        # The half module: float16_t loads widened to f32, RTZ 16-bit stores.
+        node = core.vsfeel.Deband(gh, iterations=2)
+    elif name == "Deband_f32":
+        node = core.vsfeel.Deband(gs, iterations=2)
+    elif name == "Deband_stage":
+        # The per-frame input copy and its barrier are off on this vendor by
+        # default, so force the staging path the layer would otherwise miss.
+        os.environ["VSFEEL_DEBAND_STAGE"] = "1"
+        node = core.vsfeel.Deband(g16, iterations=2)
+    elif name == "Deband_subset":
+        # A processed subset writes fresh GPU planes while the rest ride along
+        # from the source frame (newVideoFrame2 plane sharing).
+        yuv = core.resize.Bicubic(src, format=vs.YUV420P16)
+        node = core.vsfeel.Deband(yuv, iterations=2, planes=[1, 2])
     elif name == "WNNM":
         node = core.vsfeel.WNNM(gs, sigma=3.0, radius=0)
     elif name == "WNNM_u16":
@@ -296,6 +318,7 @@ def test_validation_layer_smoke(filter_name):
         ("NNEDI3", {"field": 1}),
         ("WNNM", {}),
         ("Box", {"width": 32, "height": 16}),
+        ("Deband", {}),
     ],
 )
 def test_variable_format_clips_are_rejected(filter_name, kwargs):

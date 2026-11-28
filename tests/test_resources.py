@@ -52,6 +52,7 @@ FILTERS = [
     "NNEDI3",
     "WNNM",
     "Box",
+    "Deband",
 ]
 
 CYCLES = 200
@@ -81,10 +82,10 @@ CORE = vs.core
 CORE.max_cache_size = 64
 
 NAMES = ["Bilateral", "GaussBlur", "DFTTest", "NLMeans", "BM3D",
-         "EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Box"]
+         "EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Box", "Deband"]
 
 # u16-input predictors; the rest take gs
-_WIDE = ("EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM")
+_WIDE = ("EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Deband")
 _DTYPE = {n: (np.uint16 if n in _WIDE else np.float32) for n in NAMES}
 
 _KWARGS = {
@@ -100,6 +101,7 @@ _KWARGS = {
     "NNEDI3": {"field": 1},
     "WNNM": {"sigma": 3.0, "radius": 0},
     "Box": {"width": 32, "height": 32},
+    "Deband": {"iterations": 2},
 }
 
 
@@ -455,7 +457,7 @@ def test_create_destroy_cycles_keep_memory_bounded(filter_name):
 def test_mixed_filter_concurrency_matches_solo():
     """Every filter's output under mixed concurrent load must equal its solo run.
 
-    All eleven instances share one device; each is driven from its own thread.
+    All twelve instances share one device; each is driven from its own thread.
     Cross-instance interference — a queue/stream mix-up, a shared cache slot
     handed out twice, a global flag flipped per resource — shows up as a
     pixel difference against the solo oracle, which nothing else in the suite

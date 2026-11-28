@@ -14,8 +14,9 @@
  *   - the four taps are summed in the reference's order and scaled by 0.25;
  *   - `diff > bound` selects, never a mix() that could be contracted;
  *   - the grain step is one explicit fma (see below);
- *   - the RNG is libplacebo's pcg3d, seeded with the reference's dispatch
- *     index ((frame * planes + rank) & 0xFF), so the grain moves per frame.
+ *   - the RNG is libplacebo's pcg3d, seeded with the reference's in-order
+ *     dispatch index ((frame * planes + rank) & 0xFF), so the grain moves
+ *     per frame.
  * notes/DEBAND.md records what was measured against the reference, including
  * the one thing that cannot be reproduced: the reference samples through a
  * rasterizer, whose interpolated position jitters below the exact texel
@@ -100,10 +101,12 @@ float load_sample(int idx) {
     // The reference samples a UNORM16 texture, whose conversion is the correctly
     // rounded c/65535. The product with the rounded reciprocal is that quotient
     // for 65024 of the 65536 codes and 1 ulp low for the rest, which moves a
-    // store boundary on ~1e-4 of samples; a hardware division instead measured
-    // 1 ulp off on ~0.1% of the pixels. The exact quotient needs the residual of
-    // the product, and the compiler reassociates every float spelling of it away
-    // (see unorm_tie_up), so notes/DEBAND.md records this residual instead.
+    // store boundary on ~1e-4 of grain-masked samples and ~0.5% with grain off
+    // (an average of integer codes lands on an exact code far more often); a
+    // hardware division instead measured 1 ulp off on ~0.1% of the pixels. The
+    // exact quotient needs the residual of the product, and the compiler
+    // reassociates every float spelling of it away (see unorm_tie_up), so
+    // notes/DEBAND.md records this residual instead.
     return float(int(src[idx])) * pc.unorm_rcp;
 #endif
 }

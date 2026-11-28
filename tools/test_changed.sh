@@ -115,6 +115,8 @@ for path in "${paths[@]}"; do
                     add_test tests/test_bilateral.py ;;
                 box*)
                     add_test tests/test_box.py ;;
+                deband*)
+                    add_test tests/test_deband.py ;;
                 dfttest*)
                     add_test tests/test_dfttest.py ;;
                 eedi3*)

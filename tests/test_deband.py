@@ -14,14 +14,21 @@ are measured rather than assumed:
   src/deband.comp). The store reproduces that exactly; the *load* cannot, because
   the exact quotient needs the residual of a product that the shader compiler
   reassociates away, so ~0.8% of the 65536 codes enter the kernel one ulp low.
-  That is worth one code on the grain-only path (measured 20 of 230400 samples)
-  and is bounded by the same per-parameter rows.
+  On the grain path that is worth one code on 20 of 230400 samples at the
+  defaults. With ``grain=0`` nothing smears a value off an exact code, so the
+  same load error shows as one code on ~0.46% of samples at two rounds; the
+  ``grain=0`` row in ``U16_CASES`` pins that measurement.
+
+The half store is pinned device-independently as well: the f16 path widens
+exactly and runs the same f32 arithmetic as the f32 path, so its output must
+equal the f32 path's output rounded toward zero once
+(``test_f16_is_the_f32_result_rounded_toward_zero``).
 
 The reference also seeds its PRNG from libplacebo's dispatch index, which counts
 *planes dispatched*, not frames: frame ``n`` gets ``(n * planes + rank) & 0xFF``
-only when the frames are pulled in order from zero. Every comparison below
-therefore requests consecutive frames starting at frame 0, which is also what
-vspipe does.
+only when the frames are pulled in order from zero. Every reference comparison
+below therefore requests consecutive frames starting at frame 0, which is also
+what vspipe does.
 
 Run from the repository root:  tools/test.sh tests/test_deband.py -q
 """
@@ -32,27 +39,31 @@ import vapoursynth as vs
 
 from conftest import (
     CLIP_FRAMES,
-    F16_STEP,
+    WIDTH,
     assert_preserves_frame_props,
     cpu_node,
     eval_parallel,
     plane as _plane,
     reference_compare,
     reference_spec,
+    widen_half,
 )
 
 # (kwargs, bound on the fraction of samples that differ)
 #
-# Measured against placebo.Deband over frames 0-3 of the committed 640x360
+# Measured against placebo.Deband over frames 0-2 of the committed 640x360
 # fixture (GRAY16), as the share of samples differing from the reference by any
-# amount; the bound is roughly 4x the measurement, so a structural break (a wrong
-# seed, tap or rounding order moves ~50-100% of samples) fails while the
-# reference's own rasterizer divergence does not.
+# amount. Each bound is a round number several times its measurement: the
+# high-iteration rows are ~4x, the low-iteration ones 7x-30x, because their
+# divergence is dominated by the reference's own rasterizer jitter and a
+# structural break (a wrong seed, tap or rounding order moves ~50-100% of
+# samples) fails either way. The exact measurements are in notes/DEBAND.md.
 #
-#   defaults          0.0063%      iterations=8   0.70%      iterations=32  0.91%
-#   iterations=2      0.0209%
-#   iterations=3      0.0277%
-#   grain only        0.0056%  (every difference exactly 1 code)
+#   defaults          0.0061%      iterations=8   0.70%      iterations=32  0.91%
+#   iterations=2      0.021%
+#   iterations=3      0.027%
+#   grain only        0.0059%  (every difference exactly 1 code)
+#   2 rounds, grain=0 0.456%   (the u16 load, see the module docstring)
 U16_CASES = [
     ({}, 2e-3),
     ({"iterations": 2, "threshold": 10.0, "radius": 16.0, "grain": 4.0}, 2e-3),
@@ -60,10 +71,14 @@ U16_CASES = [
     ({"iterations": 0, "threshold": 3.0, "radius": 16.0, "grain": 20.0}, 1e-3),
     ({"iterations": 8, "threshold": 50.0, "radius": 48.0, "grain": 16.0}, 3e-2),
     ({"iterations": 32, "threshold": 100.0, "radius": 64.0, "grain": 32.0}, 4e-2),
+    # GRAIN_ON=0 is a separate specialization: with no grain to smear the u16
+    # load's 1-ulp-low codes off an exact average, ~0.46% of samples store one
+    # code low. The bound is that measurement ~4x.
+    ({"iterations": 2, "threshold": 10.0, "radius": 16.0, "grain": 0.0}, 2e-2),
 ]
 
 # Half and float are graded the same way, in fractions of the peak. Measured
-# 0.0077% and 0.0005% at the defaults, 0.010% and 0.0059% at three rounds.
+# 0.0075% and 0.0004% at the defaults, 0.010% and 0.0039% at three rounds.
 F16_CASES = [
     ({}, 2e-3),
     ({"iterations": 2, "threshold": 10.0, "radius": 16.0, "grain": 4.0}, 2e-3),
@@ -78,6 +93,22 @@ F32_CASES = [
 # Consecutive frames from zero: the reference's dispatch-index seed (module
 # docstring) only lines up with the frame number when nothing is skipped.
 FRAMES = (0, 1, 2)
+
+# The colour sweep: every supported colour family at every storage width.
+# Bounds are ~6x-30x the measurements in notes/DEBAND.md.
+COLOR_CASES = [
+    ("yuv420p16", "clip_yuv420p16", "u16"),
+    ("yuv420ps", "clip_yuv420ps", "f32"),
+    ("yuv420ph", "clip_yuv420ph", "f16"),
+]
+RGB_CASES = [
+    ("rgbs", "clip_rgbs", "f32"),
+    ("rgbh", "clip_rgbh", "f16"),
+    ("rgb48", "clip_rgb48", "u16"),
+]
+
+# 2 rounds, 10/16/4: the case every colour and geometry row uses.
+COLOR_KWARGS = {"iterations": 2, "threshold": 10.0, "radius": 16.0, "grain": 4.0}
 
 
 def _run(clip, **kwargs):
@@ -99,18 +130,30 @@ def _ref_planes(clip):
     return (1 << clip.format.num_planes) - 1
 
 
-def _compare(clip, kwargs, bound, planes=None, kind="gray16"):
-    """Fraction of samples differing from placebo.Deband, against ``bound``."""
+def _compare(
+    clip, kwargs, bound, planes=None, kind="gray16", ref_planes=None, crop=None, width=None
+):
+    """Fraction of samples differing from placebo.Deband, against ``bound``.
+
+    ``ref_planes`` overrides the mask the reference is given, for a case that
+    processes a different plane set from vsfeel's (the reference's dispatch seed
+    counts processed planes, so the two sides must agree on the count to make
+    the grain line up). ``crop`` is applied to both sides by the comparison
+    script; ``width`` asserts the crop really happened.
+    """
     spec = reference_spec(
         "placebo",
         "Deband",
         kind,
         frames=FRAMES,
         kwargs=dict(kwargs),
-        ref_kwargs={"planes": _ref_planes(clip)},
+        ref_kwargs={"planes": _ref_planes(clip) if ref_planes is None else ref_planes},
         planes=planes,
+        crop=crop,
     )
     payload = reference_compare(spec)
+    if width is not None:
+        assert payload["width"] == width, payload
     assert payload["ndiff_frac"] <= bound, f"{kwargs}: {payload}"
 
 
@@ -158,24 +201,59 @@ def test_grain_only_agrees_to_one_code(clip_gray16):
     assert payload["maxdiff"] <= 1.0, payload
 
 
-@pytest.mark.parametrize("kind,fixture", [("yuv420p16", "clip_yuv420p16")])
-def test_agrees_with_placebo_color(request, kind, fixture):
-    """Every plane is compared on its own lattice, subsampled chroma included."""
+@pytest.mark.parametrize("kind,fixture,label", COLOR_CASES, ids=[c[2] for c in COLOR_CASES])
+def test_agrees_with_placebo_color(request, kind, fixture, label):
+    """Every plane at every storage width, on its own lattice (chroma too)."""
     clip = request.getfixturevalue(fixture)
-    kwargs = {"iterations": 2, "threshold": 10.0, "radius": 16.0, "grain": 4.0}
-    _compare(clip, kwargs, 2e-3, kind=kind)
+    _compare(clip, COLOR_KWARGS, 1e-3, kind=kind)
 
 
-def test_agrees_with_placebo_rgb(clip_rgbs):
+@pytest.mark.parametrize("kind,fixture,label", RGB_CASES, ids=[c[2] for c in RGB_CASES])
+def test_agrees_with_placebo_rgb(request, kind, fixture, label):
     """RGB planes are three independent full-size planes, not a joint filter."""
-    kwargs = {"iterations": 2, "threshold": 10.0, "radius": 16.0, "grain": 4.0}
-    _compare(clip_rgbs, kwargs, 2e-3, kind="rgbs")
+    clip = request.getfixturevalue(fixture)
+    _compare(clip, COLOR_KWARGS, 1e-3, kind=kind)
 
 
-def test_chroma_planes_only_match_placebo(clip_yuv420p16):
-    """A subset of planes is processed on its own rank and the rest copied."""
-    kwargs = {"iterations": 2, "threshold": 10.0, "radius": 16.0, "grain": 4.0}
-    _compare(clip_yuv420p16, kwargs, 2e-3, planes=[1, 2], kind="yuv420p16")
+@pytest.mark.parametrize(
+    "kind,fixture,label",
+    [("gray16", "clip_gray16", "u16"), ("yuv420p16", "clip_yuv420p16", "yuv-u16")],
+    ids=["u16", "yuv-u16"],
+)
+def test_agrees_with_placebo_cropped(request, kind, fixture, label):
+    """A crop leaves the pitch wider than the visible width.
+
+    The kernel addresses each plane through the probed stride, so a 630-pixel
+    frame whose rows are 1280 bytes must read the same pixels the reference
+    does; a width*height assumption would read the padding.
+    """
+    clip = request.getfixturevalue(fixture)
+    _compare(
+        clip,
+        COLOR_KWARGS,
+        1e-3,
+        kind=kind,
+        crop={"right": WIDTH - 630},
+        width=630,
+    )
+
+
+def test_processed_plane_subset_matches_placebo(clip_yuv420p16):
+    """A subset of planes is processed on its own rank and the rest copied.
+
+    The reference gets the same mask, so it dispatches two planes per frame:
+    its seed counter then matches vsfeel's ``n * 2 + rank`` and the grain lines
+    up. Plane 0 rides along from the source frame.
+    """
+    kwargs = dict(COLOR_KWARGS, planes=[1, 2])
+    _compare(
+        clip_yuv420p16,
+        kwargs,
+        1e-3,
+        planes=[1, 2],
+        kind="yuv420p16",
+        ref_planes=0b110,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -195,6 +273,26 @@ def test_zero_rounds_and_grain_is_a_copy(request, fixture, dtype):
     """iterations=0, grain=0 has nothing to blend: the plane must be untouched."""
     clip = request.getfixturevalue(fixture)
     out = _run(clip, iterations=0, threshold=0.0, radius=0.0, grain=0.0)
+    for n in (0, 11):
+        assert np.array_equal(_px(out, 0, n, dtype), _px(clip, 0, n, dtype)), f"{fixture} frame {n}"
+
+
+@pytest.mark.parametrize(
+    "fixture,dtype",
+    [
+        ("clip_gray16", np.uint16),
+        ("clip_grayh", np.float16),
+        ("clip_grays", np.float32),
+    ],
+)
+def test_zero_radius_with_rounds_is_a_copy(request, fixture, dtype):
+    """radius=0 puts every tap on the centre, so rounds with grain off copy.
+
+    A distinct path from iterations=0: the loop runs and the four fetches all
+    land on the centre sample, so the select must keep it.
+    """
+    clip = request.getfixturevalue(fixture)
+    out = _run(clip, iterations=5, threshold=10.0, radius=0.0, grain=0.0)
     for n in (0, 11):
         assert np.array_equal(_px(out, 0, n, dtype), _px(clip, 0, n, dtype)), f"{fixture} frame {n}"
 
@@ -220,6 +318,31 @@ def test_unprocessed_planes_are_copied_verbatim(clip_yuv420p16):
     for p in (0, 2):
         for n in (0, 7):
             assert np.array_equal(_px(out, p, n), _px(clip_yuv420p16, p, n)), f"plane {p} frame {n}"
+
+
+def test_short_parameter_arrays_repeat_the_previous_plane(clip_yuv420p16):
+    """A missing per-plane entry repeats the previous one, as vszipcu documents.
+
+    One element must therefore equal the fully spelled-out three-element array,
+    on every plane and with grain on (so the seed also has to line up).
+    """
+    short = _run(
+        clip_yuv420p16,
+        iterations=[2],
+        threshold=[10.0],
+        radius=[16.0],
+        grain=[4.0],
+    )
+    full = _run(
+        clip_yuv420p16,
+        iterations=[2, 2, 2],
+        threshold=[10.0, 10.0, 10.0],
+        radius=[16.0, 16.0, 16.0],
+        grain=[4.0, 4.0, 4.0],
+    )
+    for n in (0, 7):
+        for p in range(3):
+            assert np.array_equal(_px(short, p, n), _px(full, p, n)), f"plane {p} frame {n}"
 
 
 def test_grain_moves_with_the_frame(clip_gray16):
@@ -305,6 +428,47 @@ def test_preserves_frame_props(clip_gray16):
 
 
 # ---------------------------------------------------------------------------
+# The half store, device-independently
+# ---------------------------------------------------------------------------
+
+
+def _rtz_half(values):
+    """Round f32 samples to half toward zero, the way the R16F target does.
+
+    numpy's conversion rounds to nearest, so one nextafter toward zero fixes
+    every sample it rounded away from zero. Independent of the shader's
+    bit-level f16_rtz, which is what makes it a useful second opinion.
+    """
+    x = np.asarray(values, dtype=np.float32)
+    h = x.astype(np.float16)
+    rounded_away = np.abs(h.astype(np.float32)) > np.abs(x)
+    return np.where(rounded_away, np.nextafter(h, np.float16(0)), h)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"iterations": 3, "threshold": 100.0, "radius": 64.0, "grain": 32.0},
+    ],
+    ids=["defaults", "extreme"],
+)
+def test_f16_is_the_f32_result_rounded_toward_zero(clip_grayh, kwargs):
+    """Half is a storage width here: same kernel, same f32 arithmetic.
+
+    Widening the half fixture is exact, so the f32 path computes the very value
+    the f16 path stores; the f16 output must therefore be that value rounded
+    once, toward zero. This catches a store that rounds to nearest or clamps.
+    """
+    half = _run(clip_grayh, **kwargs)
+    wide = _run(widen_half(clip_grayh), **kwargs)
+    for n in (0, 1, 11):
+        got = _px(half, 0, n, np.float16)
+        want = _rtz_half(_px(wide, 0, n, np.float32))
+        assert np.array_equal(got, want), f"{kwargs}: frame {n}"
+
+
+# ---------------------------------------------------------------------------
 # Validation
 # ---------------------------------------------------------------------------
 
@@ -334,17 +498,3 @@ def test_rejects_8bit_and_10bit(clip_gray8):
 def test_rejects_bad_arguments(clip_gray16, kwargs, match):
     with pytest.raises(vs.Error, match=match):
         vs.core.vsfeel.Deband(clip_gray16, **kwargs)
-
-
-def test_accepts_a_finite_grain_of_zero(clip_gray16):
-    """grain=0 is the reference's "no grain" switch, not an error."""
-    out = _run(clip_gray16, iterations=1, grain=0.0)
-    assert np.isfinite(_px(out, 0).astype(np.float64)).all()
-
-
-def test_f16_scalar_bounds(clip_grayh):
-    """The stored value stays inside the half range on real content."""
-    out = _run(clip_grayh, iterations=3, threshold=100.0, radius=64.0, grain=32.0)
-    got = _px(out, 0, 0, np.float16).astype(np.float64)
-    assert np.isfinite(got).all()
-    assert np.abs(got).max() <= F16_STEP + 1.0

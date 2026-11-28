@@ -5,7 +5,7 @@ libplacebo's `pl_shader_deband` as `vs-placebo` applies it, verified against
 `src/deband.{cpp,comp}`, `tools/benchmark.py` and `tests/test_deband.py`. Target
 GPU: RX 7900 XTX (RDNA3, gfx1100), RADV.
 
-`core.vsfeel.Deband(clip, planes, iterations, threshold, radius, grain)` takes
+`core.vsfeel.Deband(clip, iterations, threshold, radius, grain, planes)` takes
 `vnode:gpu` and returns `ffGPUOutput`. The parameter surface is vszipcu's:
 `planes` is a list, the four scalars are per-plane arrays where a missing entry
 repeats the previous one, and `iterations`/`threshold`/`radius`/`grain` default
@@ -24,14 +24,18 @@ content):
 | 8 rounds, radius 48 | 0.70% | — | — |
 | 32 rounds, radius 64 | 0.91% | — | — |
 | grain only (0 rounds) | 0.0059%, every difference 1 code | — | — |
+| 2 rounds, grain off | 0.456% | — | — |
 | YUV420P16 / RGBS, 2 rounds | 0.0165% / 0.0035% | — | — |
 
-Two mechanisms, both the reference's, are behind every difference. A tap sampled
+Two mechanisms, both the reference's, are behind most differences. A tap sampled
 by the reference goes through its rasterizer, whose interpolated position jitters
 slightly below the exact texel coordinate, so a tap lands on a neighbouring texel
 on a fraction of rounds that grows with `iterations`. And the reference's UNORM16
 render target converts with one more bit of precision than the shader has: the
 store reproduces that exactly (`unorm_tie_up`), the load cannot (see below).
+The u16 load adds a third, measured source: the grain-off row is the load's
+1-ulp-low codes showing up as one-code misses, because an average of integer
+codes lands on an exact code far more often than a grain-perturbed value does.
 
 Scoreboard, `benchmark.py --filter deband` (jpbd 1080p, u16, 2 rounds, 4-5 s
 windows, medians of 3). The vsfeel arm is device-fed in place, the reference arms
@@ -69,26 +73,37 @@ figure above is the one that grades the kernel.
   deduplicated over (rounds, grain) so three planes cost at most three.
 - The u16 load is `float(c) * (1/65535)` with the reciprocal as a **uniform**: at
   65024 of the 65536 codes that is the correctly rounded quotient the reference's
-  UNORM sampling produces, and it is 1 ulp low for the rest. A hardware division
+  UNORM sampling produces, and it is 1 ulp low for the rest. That costs one code
+  on 20 of 230400 samples with grain on, and on 0.456% of samples with grain off
+  (the grain no longer smears the value off an exact code). A hardware division
   is worse (1 ulp off on ~0.1% of samples), and the exact quotient needs the
   residual of the product, which the compiler will not keep (see Historical).
 - The 16-bit stores reproduce the render-target conversions, not a shader
   conversion: u16 rounds to nearest with the tie resolved by the sign of the
-  product's residual, f16 truncates (`f16_rtz`).
+  product's residual, f16 truncates (`f16_rtz`). Both are the RADV behaviour
+  measured here; the u16 target at least converts differently on another vendor
+  (see Historical), so the u16 pixels are vendor-local by construction.
 
 ### Tests
 
-`tests/test_deband.py` grades the placebo comparison per depth, per parameter
-range and per colour family, plus identity at zero rounds/grain, the verbatim
-copy of unselected planes, per-plane parameter independence, determinism,
-parallel-load agreement and the staged-input path. Two rules the file documents
-and every comparison follows: frames must be requested **consecutively from
-frame 0** (the reference's PRNG seed is a dispatch counter, so frame `n` only
-gets `n * planes + rank` when nothing is skipped), and bounds are per parameter
-set, because the reference's own tap divergence grows with `iterations`. The
-defaults are pinned by the empty-kwargs rows there rather than by a
-`tests/test_defaults.py` row: that table's shared `frames=(0, 11)` is exactly the
-request pattern the dispatch-index seed cannot survive.
+`tests/test_deband.py` grades the placebo comparison per depth and colour family
+(Gray/YUV420/RGB at u16, f16 and f32), per parameter range (including `grain=0`,
+the separate GRAIN_ON kernel), on cropped frames whose pitch exceeds the visible
+width, and on a processed plane subset, where the reference is told the same mask
+so its dispatch index still lines up. Self-consistency covers identity at zero
+rounds/grain and at zero radius with rounds, the verbatim copy of unselected
+planes, the array-repeat rule for short per-plane arrays, per-plane parameter
+independence, determinism, parallel-load agreement and the staged-input path. The
+f16 store is also pinned device-independently: the half path widens exactly and
+runs the f32 arithmetic, so its output must equal the f32 path's rounded toward
+zero once. Two rules the file documents and every comparison follows: frames must
+be requested **consecutively from frame 0** (the reference's PRNG seed is a
+dispatch counter, so frame `n` only gets `n * planes + rank` when nothing is
+skipped), and bounds are per parameter set, because the reference's own tap
+divergence grows with `iterations`. The defaults are pinned by the empty-kwargs
+rows there rather than by a `tests/test_defaults.py` row: that table's shared
+`frames=(0, 11)` is exactly the request pattern the dispatch-index seed cannot
+survive.
 
 ## Performance
 
@@ -157,3 +172,5 @@ checked in the ISA.
   (default: on for NVIDIA, off elsewhere, like every filter).
 - `VSFEEL_DEBUG=1` — prints the creation banner: per plane its rank, geometry,
   rounds, grain switch and scaled threshold/radius/grain, plus the kernel count.
+- `VSFEEL_DEBUG=2`, `VSFEEL_TRACE=1|2` — the shared error trace and trail
+  (`acquire`/`record`/`submit` marks are recorded in the frame path).

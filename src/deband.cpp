@@ -37,7 +37,7 @@ using namespace std::string_literals;
 constexpr int kBlkX = 32;
 constexpr int kBlkY = 8;
 
-// The reference refuses more rounds than this and so does vszipcl/vszipcu.
+// vszipcl and vszipcu refuse more rounds than this; vsfeel follows them.
 constexpr int kMaxIterations = 32;
 
 struct DebandPlane {
@@ -92,7 +92,7 @@ struct DebandData {
     }
 };
 
-// 32 bytes, all 4-byte fields: the shader's push block, field for field.
+// 36 bytes, all 4-byte fields: the shader's push block, field for field.
 struct DebandPush {
     int32_t width;
     int32_t height;
@@ -151,10 +151,10 @@ static const VSFrame * deband_gpu_frame(DebandData * d, int n,
         return nullptr;
     }
 
-    // An unprocessed plane is a copy of the source plane, which the core does
-    // (keeping that plane's own producer pair) instead of this filter paying a
-    // full-plane dispatch for it; newVideoFrame2 is what lets it. A frame with
-    // every plane processed has no source plane to copy from.
+    // An unprocessed plane is shared from the source frame, which the core
+    // does (keeping that plane's own producer pair) instead of this filter
+    // paying a full-plane dispatch for it; newVideoFrame2 is what lets it. A
+    // frame with every plane processed has no source plane to share from.
     bool all_process = true;
     for (int p = 0; p < numPlanes; ++p) {
         all_process &= d->process[p];
@@ -632,11 +632,11 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
 void vsfeel_register_deband(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
     vspapi->registerFunction("Deband",
                              "clip:vnode:gpu;"
-                             "planes:int[]:opt;"
                              "iterations:int[]:opt;"
                              "threshold:float[]:opt;"
                              "radius:float[]:opt;"
                              "grain:float[]:opt;"
+                             "planes:int[]:opt;"
                              "device_id:int:opt;"
                              "num_streams:int:opt;",
                              "clip:vnode:gpu;", DebandCreate, nullptr, plugin);
