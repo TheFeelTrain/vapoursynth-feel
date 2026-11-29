@@ -586,6 +586,8 @@ PLUGINS = {
         "resize2",
         loader="def _box_kernel(x):\n    return 1.0 if -0.5 <= x < 0.5 else 0.0",
     ),
+    # Repair's oracle: zsmooth's CPU Repair.
+    "zsmooth": Plugin("zsmooth"),
 }
 
 
@@ -1068,6 +1070,17 @@ def _nnedi3_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
     }
 
 
+def _repair_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
+    # Both arms clamp the same clip to itself, so the run grades the kernel
+    # rather than the content. Only the ported modes have a vsfeel arm.
+    if ns.repair_mode not in (1, 2, 3, 4, 11, 12, 13, 14):
+        sys.exit(f"--repair-args mode={ns.repair_mode}: vsfeel only ports modes 1-4 and 11-14")
+    return {
+        "vsfeel": f"core.vsfeel.Repair({clip}, {clip}, mode={ns.repair_mode})",
+        "zsmooth": f"core.zsmooth.Repair({clip}, {clip}, [{ns.repair_mode}])",
+    }
+
+
 FILTERS: dict[str, FilterSpec] = {
     "bm3d": FilterSpec(
         title="BM3D",
@@ -1363,6 +1376,16 @@ FILTERS: dict[str, FilterSpec] = {
         build=_nnedi3_build,
         # vsfeel's NNEDI3 is vnode:gpu under the R80 GPU API; the references
         # take the downloaded frames.
+        gpu_plugins=frozenset({"vsfeel"}),
+    ),
+    "repair": FilterSpec(
+        title="Repair",
+        args=[
+            Arg("mode", "repair_mode", int, 3, "repair mode (1-4, 11-14)"),
+        ],
+        build=_repair_build,
+        # vsfeel's Repair is vnode:gpu under the R80 GPU API; zsmooth is a
+        # CPU filter and takes the downloaded frames.
         gpu_plugins=frozenset({"vsfeel"}),
     ),
 }
