@@ -580,6 +580,8 @@ PLUGINS = {
     "bm3dvk": Plugin("bm3dvk"),
     "bm3dvk2": Plugin("bm3dvk2"),
     "knlmvk": Plugin("knlmvk"),
+    # WNNM's Vulkan oracle: nssfactory's nss_vk (manually built, no PyPI package).
+    "nss_vk": Plugin("nss_vk"),
     # Box's oracle: resize2's custom-kernel entry with the same box kernel
     # tests/test_box.py drives through vskernels.Box.
     "resize2": Plugin(
@@ -836,10 +838,10 @@ def _wnnm_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str
         f"bm_range={ns.wnnm_bm_range}, "
     )
     tail = f"ps_num={ns.wnnm_ps_num}, ps_range={ns.wnnm_ps_range}"
-    # vsfeel's radius is per plane like its sigma; the reference's is one value
-    # for all planes, so only a uniform list has a vszip arm to compare against.
-    # The literal None leaves radius off every call: both plugins default an
-    # absent radius to 0 (spatial only), so the arms stay comparable.
+    # vsfeel's radius is per plane like its sigma; the references take one value
+    # for all planes, so only a uniform list has a vszip/nss_vk arm to compare
+    # against. The literal None leaves radius off every call: all three plugins
+    # default an absent radius to 0 (spatial only), so the arms stay comparable.
     if ns.wnnm_radius is None:
         radii: list[int] = []
         uniform = True
@@ -852,10 +854,12 @@ def _wnnm_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str
             sys.exit("--wnnm-args radius=[]: expected one value or [y,u,v]")
         uniform = len(set(radii)) == 1
     requested = getattr(ns, "plugins", None) or []
-    if not uniform and ("vszip" in requested or (not requested and not _ab_active(ns))):
+    if not uniform and (
+        any(p in requested for p in ("vszip", "nss_vk")) or (not requested and not _ab_active(ns))
+    ):
         sys.exit(
-            f"--wnnm-args radius=[{ns.wnnm_radius}]: vszip takes one radius for "
-            "all planes, so a per-plane radius has a vsfeel arm only; run it as "
+            f"--wnnm-args radius=[{ns.wnnm_radius}]: vszip and nss_vk take one radius "
+            "for all planes, so a per-plane radius has a vsfeel arm only; run it as "
             "'--filter wnnm vsfeel' (or pass a uniform list)"
         )
     radius = f"radius=[{ns.wnnm_radius}], " if ns.wnnm_radius is not None else ""
@@ -865,6 +869,7 @@ def _wnnm_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str
     if uniform:
         same = f"radius={radii[0]}, " if radii else ""
         calls["vszip"] = f"core.vszip.WNNM({clip}, {common}{same}{tail})"
+        calls["nss_vk"] = f"core.nss_vk.WNNM({clip}, {common}{same}{tail})"
     return calls
 
 
@@ -1251,7 +1256,7 @@ FILTERS: dict[str, FilterSpec] = {
         # float-only in the reference (sigma is in the 0..1 domain).
         input="depth(clip, 32)",
         synth_format="vs.YUV420PS",
-        gpu_plugins=frozenset({"vsfeel"}),
+        gpu_plugins=frozenset({"vsfeel", "nss_vk"}),
     ),
     "eedi3": FilterSpec(
         title="EEDI3",
