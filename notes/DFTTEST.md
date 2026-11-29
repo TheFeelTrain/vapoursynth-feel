@@ -6,8 +6,9 @@ Target GPU: RX 7900 XTX (RDNA3, gfx1100), Mesa 26.2 RADV.
 - `clip:vnode:gpu` in, `ffGPUOutput` out: the core owns every transfer and the
   filter records one submission per output frame into one exec pool (no
   filter-owned host upload/download machinery, timelines, fences or descriptor
-  sets). The temporal source planes are read in place, or from per-frame private
-  device-local copies on NVIDIA (`gpu_stage_plane`, see Historical).
+  sets). The temporal source planes are read in place, or from a persistent
+  frame-keyed ring of device-local copies on NVIDIA (one copy per slice, not per
+  frame; see Historical).
 - u16 / f16 / f32 IO. The half path stages native `float16_t` in the padded
   plane and widens for the f32 work; half is a storage width, not a precision
   (Implementation).
@@ -69,6 +70,16 @@ IO depth, jpbd 1080p, 3000 frames, medians of 3, one session
   Allocation is measurably free (aliasing the ring onto the padded window
   changes the frame time by <1%). Depth is the core's exec ring (2..8
   contexts), not `num_streams`.
+- The staged source is a **persistent ring**, `min(tw+1, numFrames)` device-local
+  slots per processed plane keyed by frame number: the window overlaps the
+  previous frame's by `tw-1` slices, so a hit binds the slot and only a miss
+  records one `vkCmdCopyBuffer2`. A slot is a plain byte copy of the core plane,
+  so the frame's own pitch still addresses it; a producer whose `bufferSize`
+  differs from the probed slot takes a per-frame copy instead. Correctness is
+  the WNNM ring's: a leading `gpu_queue_barrier`, a record-through-submit mutex
+  (record order is submission order), and tags published only after a good
+  submit. Off with `VSFEEL_DFT_STAGECACHE=0`, and dropped (back to per-frame
+  copies) when the stride probe fails or the ring does not fit `vram/8`.
 - Push descriptors with seven bindings: `wt` (scalar view), `padded`, `spatial`,
   `dst`, the tw source planes as one descriptor array (binding 4, pad only), and
   two vector views of `wt` (5 = vec2 for the window_freq pairs, 6 = vec4 for the
@@ -233,11 +244,29 @@ force-pad / fail-pad probes.
   (2013.6 vs 1984.9 fps; core planes read in place on this GPU), chained
   instances +4%, the residual being the pad dispatch and the ring barriers the
   chain still pays.
+- **The staged copies were not a wall, which is why the ring is single digits.**
+  A 4.15 MB device-local copy is ~12 µs on an RTX 5060 and overlaps the kernels:
+  at tbsize 7 the frame is 5.2 ms with six of seven copies removed, at tbsize 3
+  it is 2 ms with two of three. The +17-30% estimate came from WNNM, where each
+  copy was a full f32 plane and the copies were a measured wall; here they never
+  were, so the measured +8.9% / +3.5% is the honest size of it.
 - **Fused codegen residue is deliberately left**: remaining IM2COL/window ALU
   and pointer-walk strength reduction; col2im already runs ~2x the references.
 
 ## Historical
 
+- **2026-11-29 — the temporal window becomes a persistent ring (+8.9% at
+  tbsize=7, RTX 5060).** Every frame copied all `tw` slices into fresh
+  device-local buffers, and consecutive windows share `tw-1` of them. A
+  frame-keyed ring of `tw+1` slots per plane now copies only the slice that
+  entered the window: u16 175.7 -> 191.3 fps (tbsize 7), 491.6 -> 508.9 (tbsize
+  3), f32 361.4 -> 384.8 (tbsize 3), same session, ABBA n=10, 5 s window. The
+  copies overlapped the kernels, so the win is single digits: the 68 µs they
+  saved at tbsize 7 is nearly all of it, and the record mutex costs the frame
+  nothing there (the trade is tighter at tbsize 3). On the RX 7900 XTX staging
+  is off by default, so the shipped path is unchanged (-0.22%, u16 1080p), and
+  the ring forced on measures +1.46% at tbsize 7 / +0.06% at 3. Its `tw+1`
+  slots cover only two frames in flight, not the exec pool's 8 (Open work).
 - **2026-11-16 — the temporal source planes are staged per frame (+133%,
   1080p16).** The pad pass reads `tw` source planes in place and was the whole
   filter's cost on an RTX 5060: a second identical pad dispatch measured 32 us
@@ -429,6 +458,14 @@ The pre-R80 design and every round that shaped it, kept for the mechanisms:
 
 ## Open work
 
+- **The source ring is sized for two frames in flight.** It holds `tw+1` slots,
+  the union of two consecutive windows, while the exec pool runs up to 8
+  contexts: at depth 8 the union is `tw+7` and the tags evict, so a frame
+  re-copies slices it had. Measuring `tw+clamp(threads,2,8)-1` on the RX 7900
+  XTX with staging forced was only +0.50% at tbsize 7 (697.4 → 700.9 fps), i.e.
+  the copies are not the wall there; on NVIDIA, where they are, the same
+  reshaping is what `notes/WNNM.md` measured at +4.5%. Needs an NVIDIA measure
+  before it ships, plus a `vram/8` cap that still only shrinks.
 - **Radius 2/3 retention** (46–67% of the tbsize-3 fps against vszipcl's
   34–75%). The cube is now spill-free at 191 VGPRs, which is still 7 waves
   against 10 at tbsize 3: the remaining gap is occupancy, and closing it needs
@@ -490,9 +527,10 @@ The pre-R80 design and every round that shaped it, kept for the mechanisms:
   report timestamp bits.
 - `VSFEEL_DFTTEST_TIMING=1` — per-frame host stage averages
   (`acquire`/`record`/`submit`).
-- `VSFEEL_DFT_STAGE=1|0` — stage the temporal source planes per frame, or read
-  them in place (default: NVIDIA; `VSFEEL_STAGE` sets the default for every
-  filter).
+- `VSFEEL_DFT_STAGE=1|0` — stage the temporal source planes, or read them in
+  place (default: NVIDIA; `VSFEEL_STAGE` sets the default for every filter).
+- `VSFEEL_DFT_STAGECACHE=1|0` — take (`1`) or refuse (`0`) the persistent
+  staged-source ring; `0` is the per-frame copies the ring replaced.
 - `VSFEEL_DFTTEST_TRACE=1` — one line per submitted frame, plus the ring/stripe
   plan of every processed plane at creation.
 - `VSFEEL_DFTTEST_L2_TARGET=<bytes>` — override the stripe ring's byte budget

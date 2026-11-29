@@ -632,6 +632,18 @@ struct DftData {
     // Read the temporal source planes from private device-local copies (see
     // gpu_stage_plane); off with VSFEEL_DFT_STAGE=0.
     bool stage { true };
+    // Persistent staged-source ring: the temporal window overlaps the previous
+    // frame's by tw-1 slices, so one device-local slot per slice (and one spare)
+    // keyed by frame number replaces tw copies per frame with one. Correctness
+    // rests on the leading whole-queue barrier plus the tags only being
+    // published after a successful submit, as in WNNM's source ring.
+    std::mutex stage_lock;
+    std::array<std::vector<GpuBuffer>, 3> src_ring {}; // [plane][slot]
+    std::array<std::vector<int>, 3>
+        src_tag {}; // [plane][slot] -> frame, or INT_MIN
+    std::array<VkDeviceSize, 3> src_slot_bytes {};
+    int src_slots {};
+    bool src_ring_on {};
     std::atomic<uint64_t> ht_acquire_ns {}, ht_record_ns {}, ht_submit_ns {},
         ht_total_ns {}, ht_n {};
 
@@ -672,6 +684,11 @@ struct DftData {
             gpu->vk->vkDestroyDescriptorSetLayout(dev, set_layout, nullptr);
         }
         gpu_destroy_buffer(*gpu, wt);
+        for (auto & plane_ring : src_ring) {
+            for (auto & slot : plane_ring) {
+                gpu_destroy_buffer(*gpu, slot);
+            }
+        }
         if (probe.query) {
             gpu->vk->vkDestroyQueryPool(dev, probe.query, nullptr);
         }
@@ -891,6 +908,22 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
 
     vsfeel_trace_mark("record");
     VkCommandBuffer cmd = d->gpu->api->gpuExecCommandBuffer(ctx);
+    // The staged-source ring is written by earlier submissions and read here, so
+    // this frame's copies and dispatches start behind everything already queued.
+    // Holding the lock from here to the submit is what makes record order the
+    // submission order the ring needs; without it a later frame can enqueue its
+    // copy before the frame whose slot it overwrites.
+    std::unique_lock<std::mutex> stage_guard(d->stage_lock, std::defer_lock);
+    if (d->src_ring_on) {
+        stage_guard.lock();
+        gpu_queue_barrier(*d->gpu, cmd);
+    }
+    // Slots this frame filled, published to the tags only after a good submit.
+    struct RingCopy {
+        int plane, slot, frame;
+    };
+    std::array<RingCopy, 24> ring_copies {};
+    int ring_copy_count = 0;
     const VkPhysicalDeviceLimits & lim = d->gpu->limits;
     const bool gputrace = d->gpu_trace && n == d->gpu_trace_frame &&
                           d->probe.armed.exchange(1) == 0;
@@ -965,6 +998,73 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
         pc_base.pad_slice = cfg.pw * cfg.ph;
         bool any_staged = false;
         for (int t = 0; t < tw; ++t) {
+            const int frame =
+                std::clamp(n - d->radius + t, 0, d->vi->numFrames - 1);
+            const int src_stride = static_cast<int>(
+                vsapi->getStride(src[t], plane) / d->elem_bytes);
+            if (!dft_offsets_fit(cfg, src_stride)) {
+                return fail("plane " + std::to_string(plane) +
+                            " source pitch " + std::to_string(src_stride) +
+                            " overflows the kernel's 32-bit addressing");
+            }
+            pc_base.src_stride[t] = src_stride;
+
+            if (d->src_ring_on) {
+                const int slot = frame % d->src_slots;
+                bool queued = false;
+                for (int u = 0; u < ring_copy_count; ++u) {
+                    if (ring_copies[u].plane == plane &&
+                        ring_copies[u].frame == frame) {
+                        queued = true; // a clamped duplicate already copied it
+                        break;
+                    }
+                }
+                if (d->src_tag[plane][slot] == frame || queued) {
+                    src_buffers[t] = d->src_ring[plane][slot].buffer;
+                    continue;
+                }
+                VSVulkanPlaneInfo sp {};
+                if (d->gpu->api->getGPUPlane(src[t], plane, &sp)) {
+                    return fail("source plane " + std::to_string(plane) +
+                                " is not GPU resident");
+                }
+                if (static_cast<VkDeviceSize>(sp.bufferSize) ==
+                        d->src_slot_bytes[plane] &&
+                    ring_copy_count < static_cast<int>(ring_copies.size())) {
+                    VkBufferCopy2 region {};
+                    region.sType = VK_STRUCTURE_TYPE_BUFFER_COPY_2;
+                    region.size = d->src_slot_bytes[plane];
+                    VkCopyBufferInfo2 info {};
+                    info.sType = VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2;
+                    info.srcBuffer = sp.buffer;
+                    info.dstBuffer = d->src_ring[plane][slot].buffer;
+                    info.regionCount = 1;
+                    info.pRegions = &region;
+                    d->gpu->vk->vkCmdCopyBuffer2(cmd, &info);
+                    ring_copies[ring_copy_count++] = { plane, slot, frame };
+                    src_buffers[t] = d->src_ring[plane][slot].buffer;
+                    any_staged = true;
+                    continue;
+                }
+                // A producer whose plane does not match the probed layout still
+                // has to work: fall back to a private copy for this slice.
+                VSVulkanPlaneInfo sp2 = sp;
+                if (auto e = vsfeel_plane_range_error(sp2, *d->gpu,
+                                                      "the source plane");
+                    !e.empty()) {
+                    return fail(e);
+                }
+                GpuBuffer staged_slice {};
+                if (auto e = gpu_stage_plane(*d->gpu, core, ctx, cmd, sp2,
+                                             staged_slice);
+                    !e.empty()) {
+                    return fail("staged source: " + e);
+                }
+                src_buffers[t] = staged_slice.buffer;
+                any_staged = true;
+                continue;
+            }
+
             VSVulkanPlaneInfo sp {};
             if (d->gpu->api->getGPUPlane(src[t], plane, &sp)) {
                 return fail("source plane " + std::to_string(plane) +
@@ -987,14 +1087,6 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
                 src_buffers[t] = staged[t].buffer;
                 any_staged = true;
             }
-            const int src_stride = static_cast<int>(
-                vsapi->getStride(src[t], plane) / d->elem_bytes);
-            if (!dft_offsets_fit(cfg, src_stride)) {
-                return fail("plane " + std::to_string(plane) +
-                            " source pitch " + std::to_string(src_stride) +
-                            " overflows the kernel's 32-bit addressing");
-            }
-            pc_base.src_stride[t] = src_stride;
         }
         if (any_staged) {
             gpu_stage_barrier(*d->gpu, cmd);
@@ -1153,6 +1245,12 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
     ctx = nullptr; // consumed either way
     if (submit_error) {
         return fail("submit failed: "s + errbuf);
+    }
+    // Publish the slots only now: a failed submit must not claim bytes nobody
+    // wrote, and from here the queue owns their contents.
+    for (int i = 0; i < ring_copy_count; ++i) {
+        const RingCopy & c = ring_copies[i];
+        d->src_tag[c.plane][c.slot] = c.frame;
     }
     auto t3 = d->host_timing ? std::chrono::steady_clock::now()
                              : std::chrono::steady_clock::time_point {};
@@ -1631,6 +1729,72 @@ static void VS_CC DftCreate(const VSMap * in, VSMap * out,
             cfg.padded_bytes >= (1ll << 31) || nblk * 256 >= (1ll << 31)) {
             return set_error(
                 "frame too large (a plane region exceeds the 2^31 addressing limit).");
+        }
+    }
+
+    // Persistent staged-source ring. Every frame copies all `tw` temporal
+    // slices, and consecutive frames share `tw - 1` of them, so one slot per
+    // slice plus a spare, keyed by frame number, replaces the copies with one
+    // per frame. Off where per-frame staging is off, and dropped (the per-frame
+    // path is the fallback) when the probe fails or it does not fit the budget.
+    if (d->stage && d->radius > 0 &&
+        env_flag_or("VSFEEL_DFT_STAGECACHE", true)) {
+        int plane_stride[3] {};
+        const auto probed =
+            vsfeel_probe_strides(vsapi, core, d->vi->format, d->vi->width,
+                                 d->elem_bytes, plane_stride);
+        const int slots = std::min(d->tw + 1, d->vi->numFrames);
+        VkDeviceSize total = 0;
+        bool fits = probed.empty() && slots > 1;
+        for (int plane = 0; plane < num_planes && fits; ++plane) {
+            if (!d->process[plane]) {
+                continue;
+            }
+            const auto & cfg = d->planes[plane];
+            const VkDeviceSize bytes =
+                static_cast<VkDeviceSize>(plane_stride[plane]) * cfg.height *
+                d->elem_bytes;
+            if (bytes == 0 || bytes > d->gpu->limits.maxStorageBufferRange) {
+                fits = false;
+                break;
+            }
+            d->src_slot_bytes[plane] = bytes;
+            total += bytes * slots;
+        }
+        const VkDeviceSize vram = vsfeel_vram_limit(*d->gpu, core);
+        if (fits && (vram == 0 || total <= vram / 8)) {
+            for (int plane = 0; plane < num_planes && fits; ++plane) {
+                if (!d->process[plane]) {
+                    continue;
+                }
+                d->src_ring[plane].resize(slots);
+                for (auto & slot : d->src_ring[plane]) {
+                    if (auto e = gpu_make_buffer(
+                            *d->gpu, core, d->src_slot_bytes[plane], slot,
+                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0,
+                            VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+                        !e.empty()) {
+                        fits = false;
+                        break;
+                    }
+                }
+                d->src_tag[plane].assign(slots, INT_MIN);
+            }
+            d->src_slots = fits ? slots : 0;
+            d->src_ring_on = fits;
+            if (!fits) {
+                for (auto & plane_ring : d->src_ring) {
+                    for (auto & slot : plane_ring) {
+                        gpu_destroy_buffer(*d->gpu, slot);
+                    }
+                    plane_ring.clear();
+                }
+            } else if (dfttest_trace()) {
+                fprintf(stderr,
+                        "[dfttest-plan] staged-source ring: %d slots, %.1f MiB "
+                        "resident\n",
+                        slots, static_cast<double>(total) / (1024 * 1024));
+            }
         }
     }
 

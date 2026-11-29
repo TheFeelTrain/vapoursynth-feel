@@ -1084,11 +1084,21 @@ def test_rejects_non_finite_or_negative_sigma_arrays(clip_grays, kwargs):
 
 
 def test_dfttest_staged_input_matches_the_in_place_path(clip_gray16, monkeypatch):
-    """The staged temporal window is a byte copy; output must not move."""
+    """The staged temporal window is a byte copy; output must not move.
+
+    Three arms: in place, the frame-keyed ring (the default when staging is on),
+    and the per-frame copies the ring replaced. All three must agree exactly.
+    """
     monkeypatch.setenv("VSFEEL_DFT_STAGE", "0")
     in_place = _run(clip_gray16)
     monkeypatch.setenv("VSFEEL_DFT_STAGE", "1")
-    staged = _run(clip_gray16)
+    monkeypatch.setenv("VSFEEL_DFT_STAGECACHE", "0")
+    per_frame = _run(clip_gray16)
+    monkeypatch.setenv("VSFEEL_DFT_STAGECACHE", "1")
+    ring = _run(clip_gray16)
     monkeypatch.delenv("VSFEEL_DFT_STAGE", raising=False)
+    monkeypatch.delenv("VSFEEL_DFT_STAGECACHE", raising=False)
     for n in (0, 7, 23):
-        assert np.array_equal(_plane(in_place.get_frame(n), 0), _plane(staged.get_frame(n), 0)), n
+        a = _plane(in_place.get_frame(n), 0)
+        assert np.array_equal(a, _plane(per_frame.get_frame(n), 0)), ("per-frame", n)
+        assert np.array_equal(a, _plane(ring.get_frame(n), 0)), ("ring", n)

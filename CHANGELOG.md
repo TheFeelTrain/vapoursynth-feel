@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `feel_aa` keeps a Box supersampler upscale on the device instead of uploading it
 - GaussBlur is up to 25% faster on NVIDIA GPUs, measured on an RTX 5060
 - Bilateral is up to 39% faster on NVIDIA GPUs, measured on an RTX 5060
+- DFTTest is up to 9% faster on NVIDIA GPUs, measured on an RTX 5060
 
 ## [v1.4.0] - 2026-11-23
 

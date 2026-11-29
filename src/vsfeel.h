@@ -1328,6 +1328,26 @@ inline void gpu_push_constants(const GPUDevice & g, VkCommandBuffer cmd,
     g.vk->vkCmdPushConstants2(cmd, &info);
 }
 
+// A whole-queue barrier: everything already submitted on the compute queue
+// finishes its writes before this command buffer's copies or dispatches start.
+// That is the cross-submission handoff a persistent cache ring needs (the slot's
+// ready flag is "submitted", not a timeline value; see src/bm3d.cpp).
+inline void gpu_queue_barrier(const GPUDevice & g, VkCommandBuffer cmd) {
+    VkMemoryBarrier2 mb {};
+    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+    mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    mb.srcAccessMask =
+        VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT;
+    mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    mb.dstAccessMask =
+        VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT;
+    VkDependencyInfo dep {};
+    dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dep.memoryBarrierCount = 1;
+    dep.pMemoryBarriers = &mb;
+    g.vk->vkCmdPipelineBarrier2(cmd, &dep);
+}
+
 // Compute-to-compute barrier with both scopes. Every pass that follows one that
 // wrote something it reads needs this; only genuinely disjoint passes may skip
 // it (record them as one dispatch instead).
