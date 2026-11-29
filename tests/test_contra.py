@@ -1,13 +1,10 @@
-"""Unit tests for ``vsfeel.feel_contrasharpening`` and ``feel_sharp``.
+"""Tests for ``vsfeel.feel_contrasharpening`` and ``feel_sharp``.
 
-The oracle is ``vsrgtools.contrasharpening`` / ``fine_sharp`` themselves. The
-default (``sharp=None``) chain is exact away from a two-pixel ring: the repair
-kernel matches zsmooth exactly, and what is left there is ``std.Median``
-replicating at the edge where zsmooth's median mirrors. With a pre-sharpened
-clip the comparison is bounded instead, because the reference's two-pass box
-blur and this one-pass 3x3 mean round a window differently and the clamp's
-``|limit| < |diff|`` switch turns a one-code difference into a visible one at a
-handful of tied pixels. The bounds below are the measured ones with headroom.
+Checked against ``vsrgtools`` itself. The default path (no sharp clip) matches
+exactly except for a 2-pixel edge ring, where the core median repeats the edge
+and zsmooth mirrors it. With a pre-sharpened clip the match is close but not
+exact, because the two box blurs round differently. The limits below are the
+measured gaps plus room to spare.
 
 Run from the repository root:  tools/test.sh tests/test_contra.py -q
 """
@@ -24,9 +21,9 @@ from vsfeel.contra import feel_contrasharpening, feel_sharp
 from vsrgtools import contrasharpening as ref_contrasharpening
 from vsrgtools import fine_sharp as ref_fine_sharp
 
-# The ring ``std.Median`` reaches with its replicate border.
+# Edge ring where the core median repeats the edge.
 RING = 2
-# wide enough for an 8x8 pre-sharpened chain's border ring
+# Edge ring for the pre-sharpened path, which reads a wider border.
 SHARP_RING = 4
 
 DEFAULT_CASES = [
@@ -59,26 +56,26 @@ FINE_SHARP_CASES = [
 
 @pytest.fixture
 def denoised(clip_gray16):
-    """A filtered clip close enough to the source that contra has work to do."""
+    """Blurred clip that still needs sharpening."""
     return vs.core.std.BoxBlur(clip_gray16, hradius=1, hpasses=2, vradius=1, vpasses=2)
 
 
 def _dtype(fmt):
-    """The numpy dtype of one sample (conftest's helper stops at 16-bit ints)."""
+    """Numpy type for one sample."""
     if fmt.sample_type == vs.FLOAT:
         return np.float16 if fmt.bits_per_sample == 16 else np.float32
     return np.uint16
 
 
 def _read(node, n=0, p=0):
-    """One visible plane as float64, downloading a resident frame explicitly."""
+    """One plane as float64. Downloads from the GPU first if needed."""
     if node.gpu_resident:
         node = vs.core.std.GPUDownload(clip=node)
     return plane(node.get_frame(n), p, dtype=_dtype(node.format)).astype(np.float64)
 
 
 def _diff(a, b, n=0, inset=0, p=0):
-    """Absolute difference normalised to the format's full range."""
+    """Difference as a fraction of the full range."""
     peak = float(get_peak_value(a, range_in=Range.FULL))
     d = np.abs(_read(a, n, p) - _read(b, n, p)) / peak
     if inset:
@@ -87,7 +84,7 @@ def _diff(a, b, n=0, inset=0, p=0):
 
 
 def test_feel_contrasharpening_is_resident(clip_gray16, denoised):
-    """Both paths stay on the device, reference sharpener included."""
+    """Both paths stay on the GPU, including with fine_sharp."""
     for kwargs in ({}, {"sharp": ref_fine_sharp}):
         out, insertions = _transfers(
             lambda kwargs=kwargs: feel_contrasharpening(denoised, clip_gray16, **kwargs)
@@ -98,7 +95,7 @@ def test_feel_contrasharpening_is_resident(clip_gray16, denoised):
 
 @pytest.mark.parametrize("name,kwargs", DEFAULT_CASES, ids=[c[0] for c in DEFAULT_CASES])
 def test_feel_contrasharpening_matches_reference(clip_gray16, denoised, name, kwargs):
-    """Each repair mode agrees with the reference away from the median's ring."""
+    """Each repair mode matches the reference outside the edge ring."""
     ref = ref_contrasharpening(denoised, clip_gray16, **kwargs)
     out = feel_contrasharpening(denoised, clip_gray16, **kwargs)
 
@@ -110,7 +107,7 @@ def test_feel_contrasharpening_matches_reference(clip_gray16, denoised, name, kw
 
 @pytest.mark.parametrize("name,kwargs", DEFAULT_CASES[:3], ids=[c[0] for c in DEFAULT_CASES[:3]])
 def test_feel_contrasharpening_matches_reference_float(clip_grays, name, kwargs):
-    """The float chain is one ulp from the reference inside the ring."""
+    """Float output is within rounding noise of the reference."""
     den = vs.core.std.BoxBlur(clip_grays, hradius=1, hpasses=2, vradius=1, vpasses=2)
 
     ref = ref_contrasharpening(den, clip_grays, **kwargs)
@@ -121,7 +118,7 @@ def test_feel_contrasharpening_matches_reference_float(clip_grays, name, kwargs)
 
 
 def test_feel_contrasharpening_matches_reference_half(clip_grayh):
-    """Half is a first-class depth: its own kernel, still the reference's image."""
+    """Half float matches the reference too."""
     den = vs.core.std.BoxBlur(clip_grayh, hradius=1, hpasses=2, vradius=1, vpasses=2)
 
     ref = ref_contrasharpening(den, clip_grayh)
@@ -134,10 +131,10 @@ def test_feel_contrasharpening_matches_reference_half(clip_grayh):
 
 @pytest.mark.parametrize("name,kwargs", SHARP_CASES, ids=[c[0] for c in SHARP_CASES])
 def test_feel_contrasharpening_with_fine_sharp(clip_gray16, denoised, name, kwargs):
-    """``sharp=fine_sharp`` is recognised and replaced by the resident chain.
+    """Passing ``sharp=fine_sharp`` uses the GPU copy.
 
-    The reference function is passed as the argument, which is the idiom this
-    exists for: it must neither run on the host nor come back uploaded.
+    The reference function is passed in directly, which is how callers use it.
+    It must stay on the GPU.
     """
     ref = ref_contrasharpening(denoised, clip_gray16, **kwargs)
     out = feel_contrasharpening(denoised, clip_gray16, **kwargs)
@@ -145,16 +142,15 @@ def test_feel_contrasharpening_with_fine_sharp(clip_gray16, denoised, name, kwar
     d = _diff(ref, out, inset=SHARP_RING)
 
     assert out.gpu_resident, name
-    # A tie in the clamp's |limit| < |diff| switch turns the one-code box-blur
-    # rounding difference into a visible one; it is a handful of pixels, so the
-    # percentile is what pins the chain while the maximum stays a sanity bound.
+    # One code of blur rounding can flip the clamp at tied pixels. Only a few
+    # pixels do this, so check most pixels tightly and cap the worst case loosely.
     assert np.percentile(d, 99.9) <= 1e-4, name
     assert d.max() <= 3e-2, name
     assert _diff(ref, out).mean() <= 2e-4, name
 
 
 def test_feel_contrasharpening_half_with_fine_sharp(clip_grayh):
-    """Half keeps the pre-sharpened path's handful of tied clamp decisions."""
+    """Half float with fine_sharp stays close, apart from a few tied pixels."""
     den = vs.core.std.BoxBlur(clip_grayh, hradius=1, hpasses=2, vradius=1, vpasses=2)
 
     ref = ref_contrasharpening(den, clip_grayh, sharp=ref_fine_sharp)
@@ -165,7 +161,7 @@ def test_feel_contrasharpening_half_with_fine_sharp(clip_grayh):
 
 
 def test_feel_contrasharpening_sharp_clip(clip_gray16, denoised):
-    """A pre-sharpened clip is used as given, with no callable involved."""
+    """A ready-made sharpened clip is used as is."""
     pre = feel_sharp(denoised)
 
     by_clip = feel_contrasharpening(denoised, clip_gray16, sharp=pre)
@@ -176,7 +172,7 @@ def test_feel_contrasharpening_sharp_clip(clip_gray16, denoised):
 
 
 def test_feel_contrasharpening_planes(clip_yuv420p16):
-    """Luma-only leaves chroma alone, and the other planes are the reference's."""
+    """Luma-only mode leaves chroma alone and matches the reference."""
     ref = ref_contrasharpening(clip_yuv420p16, clip_yuv420p16)
     out = feel_contrasharpening(clip_yuv420p16, clip_yuv420p16)
 
@@ -197,7 +193,7 @@ def test_feel_contrasharpening_planes(clip_yuv420p16):
 
 @pytest.mark.parametrize("name,kwargs", FINE_SHARP_CASES, ids=[c[0] for c in FINE_SHARP_CASES])
 def test_feel_sharp_matches_reference(denoised, name, kwargs):
-    """Every parameter of the reference sharpener moves the same way."""
+    """Each fine_sharp setting changes the output like the reference."""
     ref = ref_fine_sharp(denoised, **kwargs)
     out = feel_sharp(denoised, **kwargs)
 
@@ -207,7 +203,7 @@ def test_feel_sharp_matches_reference(denoised, name, kwargs):
 
 
 def test_feel_contrasharpening_flat_input(clip_gray16):
-    """A flat clip has nothing to sharpen, and must not produce NaN doing it."""
+    """A flat clip stays flat and produces no NaN values."""
     flat = vs.core.std.BlankClip(
         width=clip_gray16.width, height=clip_gray16.height, format=vs.GRAY16, color=1000
     )
@@ -219,7 +215,7 @@ def test_feel_contrasharpening_flat_input(clip_gray16):
 
 
 def test_feel_contrasharpening_validation(clip_gray16, denoised):
-    """Shapes with no resident path refuse at creation, not per frame."""
+    """Unsupported inputs fail at creation, not per frame."""
     with pytest.raises(Exception, match="radius=1"):
         feel_contrasharpening(denoised, clip_gray16, radius=2)
 
@@ -232,12 +228,12 @@ def test_feel_contrasharpening_validation(clip_gray16, denoised):
 
 
 def test_feel_contrasharpening_frame_props(clip_gray16):
-    """The output republishes the source's frame properties."""
+    """Frame properties carry through to the output."""
     assert_preserves_frame_props(lambda clip: feel_contrasharpening(clip, clip), clip_gray16)
 
 
 def test_feel_contrasharpening_parallel_load(clip_gray16, denoised):
-    """Concurrent frames through the exec pool agree with the serial run."""
+    """Frames processed together match frames processed one by one."""
     serial = _read(feel_contrasharpening(denoised, clip_gray16))
     frames = eval_parallel(
         lambda clip, **kw: feel_contrasharpening(clip, clip_gray16, **kw), denoised

@@ -1,10 +1,8 @@
-"""Unit tests for ``core.vsfeel.Repair``, the device-side ``zsmooth.Repair``.
+"""Tests for ``core.vsfeel.Repair`` against ``zsmooth.Repair``.
 
-The oracle is zsmooth's own plugin. Every mode this kernel implements is one of
-its square order statistics, so the comparison is exact over the whole frame,
-border ring included: the kernel mirrors at the edge the way zsmooth does,
-where ``std.Convolution`` (and the ``std.Minimum``/``std.Maximum`` shortcut)
-would replicate.
+Every mode here is checked against zsmooth over the full frame, edges included.
+The kernel mirrors edges like zsmooth does. Plain core filters would repeat the
+edge pixel instead, so they would not match there.
 
 Run from the repository root:  tools/test.sh tests/test_repair.py -q
 """
@@ -15,19 +13,19 @@ import vapoursynth as vs
 
 from conftest import eval_parallel, plane, transfers as _transfers
 
-# The modes with a kernel: zsmooth's square order statistics.
+# Modes with a GPU kernel.
 RANK_MODES = [1, 2, 3, 4, 11, 12, 13, 14]
 
 
 def _dtype(fmt):
-    """The numpy dtype of one sample (conftest's helper stops at 16-bit ints)."""
+    """Numpy type for one sample."""
     if fmt.sample_type == vs.FLOAT:
         return np.float16 if fmt.bits_per_sample == 16 else np.float32
     return np.uint16
 
 
 def _read(node, n=0, p=0):
-    """One visible plane as float64, downloading a resident frame explicitly."""
+    """One plane as float64. Downloads from the GPU first if needed."""
     if node.gpu_resident:
         node = vs.core.std.GPUDownload(clip=node)
     return plane(node.get_frame(n), p, dtype=_dtype(node.format)).astype(np.float64)
@@ -40,7 +38,7 @@ def _run(clip, mode=3, planes=None):
 
 @pytest.mark.parametrize("mode", RANK_MODES)
 def test_repair_matches_zsmooth(clip_gray16, mode):
-    """Every ported mode is bit-exact against zsmooth, edges included."""
+    """Each mode matches zsmooth exactly, edges included."""
     ref = vs.core.zsmooth.Repair(clip_gray16, clip_gray16, [mode])
     out = _run(clip_gray16, mode)
 
@@ -51,7 +49,7 @@ def test_repair_matches_zsmooth(clip_gray16, mode):
 
 @pytest.mark.parametrize("clip_name", ["clip_grays", "clip_grayh"])
 def test_repair_matches_zsmooth_depths(request, clip_name):
-    """f32 and f16 sample storage select their own kernels, same selection."""
+    """f32 and f16 use their own kernels and pick the same values."""
     clip = request.getfixturevalue(clip_name)
 
     for mode in RANK_MODES:
@@ -61,7 +59,7 @@ def test_repair_matches_zsmooth_depths(request, clip_name):
 
 
 def test_repair_is_resident(clip_gray16):
-    """No host frame anywhere in the graph: the kernel is the only stage."""
+    """Nothing runs on the CPU. Only the Repair step runs."""
     out, insertions = _transfers(lambda: _run(clip_gray16))
 
     assert out.gpu_resident
@@ -69,7 +67,7 @@ def test_repair_is_resident(clip_gray16):
 
 
 def test_repair_per_plane_modes(clip_yuv420p16):
-    """A per-plane mode list picks a kernel per plane, as the reference does."""
+    """A list of modes picks one mode per plane, like the reference."""
     modes = [3, 12, 12]
 
     ref = vs.core.zsmooth.Repair(clip_yuv420p16, clip_yuv420p16, modes)
@@ -80,7 +78,7 @@ def test_repair_per_plane_modes(clip_yuv420p16):
 
 
 def test_repair_planes_passthrough(clip_yuv420p16):
-    """An unselected plane is the source's, bit for bit."""
+    """Skipped planes are left alone, bit for bit."""
     out = vs.core.std.GPUDownload(clip=_run(clip_yuv420p16, 3, [0]))
 
     for p in (1, 2):
@@ -91,7 +89,7 @@ def test_repair_planes_passthrough(clip_yuv420p16):
 
 
 def test_repair_validation(clip_gray16):
-    """Modes without a kernel and mismatched clips are creation errors."""
+    """Bad modes and mismatched clips fail at creation."""
     up = vs.core.std.GPUUpload(clip=clip_gray16)
     with pytest.raises(Exception, match="no GPU kernel"):
         vs.core.vsfeel.Repair(up, up, mode=[5])
@@ -106,7 +104,7 @@ def test_repair_validation(clip_gray16):
 
 
 def test_repair_parallel_load(clip_gray16):
-    """Concurrent frames through the exec pool agree with the serial run."""
+    """Frames processed together match frames processed one by one."""
     serial = _read(_run(clip_gray16, 4), 0)
     frames = eval_parallel(lambda clip, **kw: _run(clip, **kw), clip_gray16, mode=4)
 

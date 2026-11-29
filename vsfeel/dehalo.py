@@ -6,8 +6,9 @@ Usage:
 
     dehaloed = feel_dehalo(src)
 
-Same parameters as ``fine_dehalo``. The input is uploaded once and every stage after it
-stays in VRAM; ``pre_ss`` supersamples with ``core.vsfeel.NNEDI3`` and point-downscales.
+Same arguments as ``fine_dehalo``. The input is uploaded once and everything
+after that stays on the GPU. ``pre_ss`` supersamples with
+``core.vsfeel.NNEDI3`` then downscales with Point.
 """
 
 from __future__ import annotations
@@ -69,14 +70,14 @@ _GAUSS_SIGMA = 1.4
 
 
 def _token_values(clip: vs.VideoNode) -> tuple[float, float]:
-    """Full-range peak, and peak plus one for integer clips."""
+    """Peak value, and peak plus one for int clips."""
     peak = float(get_peak_value(clip, range_in=Range.FULL))
 
     return (peak, peak if clip.format.sample_type is vs.FLOAT else peak + 1.0)
 
 
 def _gauss(clip: vs.VideoNode, sigma: Sequence[float], planes: Planes) -> vs.VideoNode:
-    """``gauss_blur`` on the device; unprocessed planes get sigma 0."""
+    """``gauss_blur`` on the GPU. Skipped planes get sigma 0."""
     selected = normalize_planes(clip, planes)
     per_plane = [float(sigma[p]) if p in selected else 0.0 for p in range(clip.format.num_planes)]
 
@@ -92,7 +93,7 @@ def _morpho(
     *,
     expand: bool,
 ) -> vs.VideoNode:
-    """Morpho-style expand (or inpand) from 3x3 maximum (minimum) steps."""
+    """Expand (or shrink) in 3x3 max (or min) steps, like Morpho."""
     op = core.std.Maximum if expand else core.std.Minimum
 
     for wi, hi in zip_longest(range(w, -1, -1), range(h, -1, -1), fillvalue=0):
@@ -111,14 +112,14 @@ def _morpho(
 
 
 def _box_blur(clip: vs.VideoNode, passes: int, planes: Planes) -> vs.VideoNode:
-    """``box_blur(radius=1)`` through the GPU BoxBlur."""
+    """``box_blur`` with radius 1, on the GPU."""
     return core.std.BoxBlur(
         clip, planes=planes, hradius=1, hpasses=passes, vradius=1, vpasses=passes
     )
 
 
 def _gradient(dilated: str, eroded: str, *, is_float: bool) -> str:
-    """``Morpho.gradient(radius=1)`` as max minus min; float sides clamp first."""
+    """``Morpho.gradient`` with radius 1: max minus min, clamped first for float."""
     if is_float:
         return f"{dilated} 0 max 1 min {eroded} 0 max 1 min -"
 
@@ -132,11 +133,11 @@ def _halo_mask(
     highsens: Sequence[float],
     planes: Planes,
 ) -> vs.VideoNode:
-    """How much gradient the blur removed, per plane."""
+    """How much of the edge the blur removed, per plane."""
     peak, range_size = _token_values(work)
     is_float = work.format.sample_type is vs.FLOAT
 
-    # std.Expr names its clips x/y/z, then a, b, ...: the fourth clip is "a".
+    # std.Expr names clips x, y, z, then a, b, and so on. The fourth clip is a.
     work_gradient = _gradient("x", "y", is_float=is_float)
     dehalo_gradient = _gradient("z", "a", is_float=is_float)
 
@@ -163,7 +164,7 @@ def _halo_mask(
 
 
 def _repair_minmax(clip: vs.VideoNode, ref: vs.VideoNode, planes: Planes) -> vs.VideoNode:
-    """``repair.Mode.MINMAX_SQUARE1`` as a clamp to the reference's 3x3 range."""
+    """Clamp to the 3x3 range of the reference, like ``repair`` MINMAX_SQUARE1."""
     return _expr(
         [clip, core.std.Minimum(ref, planes=planes), core.std.Maximum(ref, planes=planes)],
         "x y max z min",
@@ -178,7 +179,7 @@ def _threshold(
     peak: float,
     planes: Planes,
 ) -> vs.VideoNode:
-    """Linear ramp of the edge mask between per-plane thresholds."""
+    """Fade the edge mask between low and high thresholds, per plane."""
     return _expr(
         [edges],
         [f"x {lo[p]} - {hi[p]} {lo[p]} - / {peak} * 0 max {peak} min" for p in range(len(lo))],
@@ -187,12 +188,12 @@ def _threshold(
 
 
 def _convolution_mode(mode: str) -> str:
-    """The ``std.Convolution`` mode for an edge matrix."""
+    """Pick the ``std.Convolution`` layout for an edge matrix."""
     return mode[:1] if mode[:1] in ("s", "h", "v") else "s"
 
 
 def _matrix_edge_mask(detector: MatrixEdgeDetect, clip: vs.VideoNode) -> vs.VideoNode:
-    """A matrix edge detector as ``std.Convolution`` nodes plus its merge."""
+    """Run a matrix edge detector with ``std.Convolution`` and merge the results."""
     matrices = list(detector._get_matrices())
     divisors = list(detector._get_divisors())
     modes = list(detector._get_mode_types())
@@ -227,7 +228,7 @@ def _matrix_edge_mask(detector: MatrixEdgeDetect, clip: vs.VideoNode) -> vs.Vide
 
 
 def _edge_mask(edgemask: MaskLike, clip: vs.VideoNode) -> vs.VideoNode:
-    """The edge mask on the device; detectors with their own kernel run on the host."""
+    """Edge mask on the GPU. Detectors without a GPU form run on the CPU."""
     if isinstance(edgemask, vs.VideoNode):
         return ensure_resident(edgemask)
 
@@ -243,7 +244,7 @@ def _edge_mask(edgemask: MaskLike, clip: vs.VideoNode) -> vs.VideoNode:
 
 
 class Masks(Mapping[str, vs.VideoNode]):
-    """The masks of a ``feel_dehalo`` call, mirroring ``FineDehalo.Masks``."""
+    """The masks from a ``feel_dehalo`` call. Same names as ``FineDehalo.Masks``."""
 
     def __init__(
         self,
@@ -313,7 +314,7 @@ def _build_masks(
     edgeproc: Any,
     planes: Planes,
 ) -> Masks:
-    """``FineDehalo.Masks`` as the same node graph."""
+    """Build the same masks as ``FineDehalo.Masks``."""
     selected = normalize_planes(clip, planes)
     work = get_y(clip) if selected == [0] else clip
     num = work.format.num_planes
@@ -328,12 +329,12 @@ def _build_masks(
     excludes = normalize_seq(exclude, num)
     edgeprocs = normalize_seq(edgeproc, num)
 
-    # Sharpest edges, grown to cover the halos.
+    # Strong edges, grown to cover the halos.
     edges = _edge_mask(edgemask, work)
     strong = _threshold(edges, thmif, thmaf, peak, selected)
     large = _morpho(strong, rx, ry, XxpandMode.RECTANGLE, selected, expand=True)
 
-    # Close edges merged into exclusion zones, then smoothed.
+    # Nearby edges merged into areas to skip, then smoothed.
     light = _threshold(edges, thlimif, thlimaf, peak, selected)
     shrink = _morpho(light, rx, ry, XxpandMode.ELLIPSE, selected, expand=True)
     shrink = core.std.BinarizeMask(shrink, threshold=scale_mask(0.25, 32, work), planes=selected)
@@ -358,7 +359,7 @@ def _build_masks(
 
 
 def _iters(*values: Any) -> list[tuple[list[Any], ...]]:
-    """Per-iteration, per-plane values, broadcast like the reference."""
+    """Values per iteration and per plane, filled out like the reference."""
     longest = max(len(v) if isinstance(v, tuple) else 1 for v in values)
 
     broadcast = [
@@ -370,7 +371,7 @@ def _iters(*values: Any) -> list[tuple[list[Any], ...]]:
 
 
 def _blur(clip: vs.VideoNode, blur: Sequence[Any], planes: Planes) -> vs.VideoNode:
-    """The iteration's blur: a Gaussian sigma, or a callable run as given."""
+    """Blur for one pass: a Gaussian sigma, or a custom function run as is."""
     head = blur[0]
 
     if callable(head):
@@ -397,7 +398,7 @@ def _dehalo_alpha(
     supersampler_ref: ScalerLike,
     func: FuncExcept,
 ) -> vs.VideoNode:
-    """``dehalo_alpha`` with every node on the device."""
+    """``dehalo_alpha`` with every step on the GPU."""
     supersampler = Scaler.ensure_obj(supersampler, func)
     supersampler_ref = Scaler.ensure_obj(supersampler_ref, func)
 
@@ -428,7 +429,7 @@ def _dehalo_alpha(
         if ss_i == 1:
             dehalo = _repair_minmax(work, dehalo, planes)
         else:
-            # Clamp through the supersampled envelope, then downscale.
+            # Clamp with the supersampled frame, then downscale.
             ss_w = mod_x(work.width * ss_i, 2**work.format.subsampling_w)
             ss_h = mod_x(work.height * ss_i, 2**work.format.subsampling_h)
 
@@ -455,16 +456,16 @@ def _dehalo_alpha(
 
 
 def _nnedi3(clip: vs.VideoNode, field: int) -> vs.VideoNode:
-    """NNEDI3 doubling with the wrapper's predictor settings."""
+    """Double the size with NNEDI3, using the wrapper's settings."""
     return core.vsfeel.NNEDI3(clip, field, dh=True, nsize=0, nns=4, qual=2, etype=0, pscrn=4)
 
 
 def _supersample(clip: vs.VideoNode, field: int, rfactor: int) -> vs.VideoNode:
-    """NNEDI3 supersampling by ``rfactor``; the caller point-downscales after.
+    """Supersample with NNEDI3 by ``rfactor``. The caller downscales after.
 
     Doubles the height first, then the width across a transpose. The first
-    doubling takes ``field`` and the rest take the opposite, as the reference's
-    sub-pixel shift accumulator settles.
+    doubling uses ``field`` and the rest use the other field, like the
+    reference.
     """
     steps = rfactor.bit_length() - 1
     fields = [field] + [1 - field] * (steps - 1)
@@ -494,7 +495,7 @@ def _return_clip(processed: vs.VideoNode, src: vs.VideoNode, planes: list[int]) 
 
 
 def _integer_format(fmt: vs.VideoFormat, bits: int) -> vs.VideoFormat:
-    """The same geometry and colour family at another integer depth."""
+    """Same size and color family at another int depth."""
     return core.query_video_format(
         fmt.color_family,
         vs.INTEGER,
@@ -505,7 +506,7 @@ def _integer_format(fmt: vs.VideoFormat, bits: int) -> vs.VideoFormat:
 
 
 def _narrow(clip: vs.VideoNode, fmt: vs.VideoFormat) -> vs.VideoNode:
-    """Back to an 8-bit input's depth; the widened chain's inverse."""
+    """Convert back to the depth of an 8-bit input. Undoes the widening."""
     if (
         clip.format.sample_type is fmt.sample_type
         and clip.format.bits_per_sample == fmt.bits_per_sample
@@ -518,7 +519,7 @@ def _narrow(clip: vs.VideoNode, fmt: vs.VideoFormat) -> vs.VideoNode:
 def _contrasharpen(
     flt: vs.VideoNode, src: vs.VideoNode, contra: float, planes: Planes
 ) -> vs.VideoNode:
-    """Host-only contra-sharpening; imported lazily."""
+    """Contra sharpening on the CPU. Imported only when needed."""
     from vsrgtools import contrasharpening_dehalo
 
     return contrasharpening_dehalo(flt, src, contra, planes=planes)
@@ -548,46 +549,46 @@ def feel_dehalo(
     func: FuncExcept | None = None,
     **kwargs: Any,
 ) -> vs.VideoNode:
-    """Halo removal with the ``fine_dehalo`` chain kept on the GPU.
+    """Halo removal with the ``fine_dehalo`` steps kept on the GPU.
 
-    ``ss`` can be set per iteration, while ``blur``, ``lowsens``, ``highsens``,
-    ``darkstr`` and ``brightstr`` can be set per plane and per iteration: a
-    single value applies everywhere, a tuple is per-iteration, and a list
-    inside the tuple is per-plane for that iteration. ``thmi``, ``thma``,
-    ``thlimi``, ``thlima``, ``exclude`` and ``edgeproc`` can be set per plane.
+    ``ss`` can be set per pass, while ``blur``, ``lowsens``, ``highsens``,
+    ``darkstr`` and ``brightstr`` can be set per plane and per pass: one value
+    applies everywhere, a tuple is per pass, and a list in the tuple is per
+    plane for that pass. ``thmi``, ``thma``, ``thlimi``, ``thlima``,
+    ``exclude`` and ``edgeproc`` can be set per plane.
 
-    The output is close to ``fine_dehalo``'s, not bit-exact.
+    Output is close to ``fine_dehalo``, but not bit exact.
 
     Args:
         clip: Source clip.
-        blur: Gaussian sigma, per-plane list, or per-iteration tuple of those. A
-            ``Prefilter.GAUSS`` partial runs as its sigma, any other callable runs
-            where it can and is uploaded once.
-        lowsens: Lower sensitivity threshold; dehalo is fully applied below it.
-            Setting both `lowsens` and `highsens` to `-1` disables the mask.
-        highsens: Upper sensitivity threshold; dehalo is skipped above it.
-            Setting both `lowsens` and `highsens` to `-1` disables the mask.
-        ss: Supersampling factor for the aliasing clamp; 1 takes the other path.
-        darkstr: Strength factor for suppressing dark halos.
-        brightstr: Strength factor for suppressing bright halos.
+        blur: Gaussian sigma, per-plane list, or per-pass tuple of those. A
+            ``Prefilter.GAUSS`` partial runs as its sigma. Any other function
+            runs where it can and is uploaded once.
+        lowsens: Lower sensitivity. Halos below it are fully removed. Set both
+            `lowsens` and `highsens` to `-1` to turn the mask off.
+        highsens: Upper sensitivity. Halos above it are left alone. Set both
+            `lowsens` and `highsens` to `-1` to turn the mask off.
+        ss: Supersampling factor for the edge clamp. 1 takes the other path.
+        darkstr: Strength for dark halos.
+        brightstr: Strength for bright halos.
         rx: Horizontal radius for halo removal.
         ry: Vertical radius. Defaults to ``rx``.
-        edgemask: Edge detection object, class, name or mask clip.
-        thmi: Minimum threshold for sharp edge selection.
-        thma: Maximum threshold for sharp edge selection.
-        thlimi: Minimum threshold for including previously ignored edges.
-        thlima: Maximum threshold for including less distinct edges.
-        exclude: Whether to exclude edges that are too close together.
-        edgeproc: If greater than 0, adds the edge mask into the processing.
-        contra: Contra-sharpening level; runs on the host (0 disables it).
-        pre_ss: Power-of-two supersampling factor applied before processing.
+        edgemask: Edge detector, class, name or mask clip.
+        thmi: Lower edge cutoff for sharp edges.
+        thma: Upper edge cutoff for sharp edges.
+        thlimi: Lower edge cutoff for faint edges.
+        thlima: Upper edge cutoff for faint edges.
+        exclude: Whether to skip edges that sit too close together.
+        edgeproc: Above 0, blends the edge mask back into the result.
+        contra: Extra sharpening level. Runs on the CPU (0 turns it off).
+        pre_ss: Supersampling factor before the chain. Must be a power of 2.
         planes: Planes to process.
-        attach_masks: Store the masks as frame properties on the output.
+        attach_masks: Save the masks as frame properties on the output.
         func: Function used for error messages.
         **kwargs: ``supersampler``/``supersampler_ref`` for the ``ss`` clamp.
 
     Returns:
-        Dehaloed clip, GPU resident.
+        Dehaloed clip, on the GPU.
     """
     func = func or feel_dehalo
 
@@ -607,7 +608,7 @@ def feel_dehalo(
     norm_planes = normalize_planes(clip, planes)
     out_format = clip.format
 
-    # The one upload. No 8-bit io variant exists, so 8-bit is widened on the device.
+    # The one upload. There is no 8-bit GPU path, so 8-bit is widened on the GPU.
     src = core.std.GPUUpload(clip=clip)
     if clip.format.sample_type is vs.INTEGER and clip.format.bits_per_sample < 16:
         src = _expr(
@@ -620,7 +621,7 @@ def feel_dehalo(
     work = get_y(src) if norm_planes == [0] else src
 
     if pre_ss > 1:
-        # Supersample, run the chain, point-downscale. Any selected chroma plane means tff.
+        # Supersample, run the chain, then downscale. Chroma planes pick the field.
         field = int(any(p in norm_planes for p in (1, 2)))
         processed = feel_dehalo(
             _supersample(work, field, pre_ss),
@@ -683,7 +684,7 @@ def feel_dehalo(
     )
 
     if contra:
-        # Host-only (zsmooth's median); one round trip each way.
+        # CPU only (zsmooth's median). Moves frames back and forth once.
         dehaloed = ensure_resident(
             _contrasharpen(
                 core.std.GPUDownload(clip=dehaloed), core.std.GPUDownload(clip=work), contra, planes

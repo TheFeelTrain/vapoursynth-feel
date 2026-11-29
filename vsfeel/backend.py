@@ -1,7 +1,7 @@
-"""Duck-typed backend selectors for the vsfeel VapourSynth plugin.
+"""Backend selectors for the vsfeel VapourSynth plugin.
 
-These plug into the unmodified ``backend=`` arguments of vs-jetpack functions;
-see the package docstring in ``__init__.py`` for usage examples.
+These plug into the ``backend=`` arguments of vs-jetpack functions. See the
+package docstring in ``__init__.py`` for usage examples.
 """
 
 from __future__ import annotations
@@ -17,20 +17,17 @@ if TYPE_CHECKING:
 
 __all__ = ["Backend", "FeelBackend"]
 
-# Serializes the context manager below: the vsrgtools singletons are
-# process-global, so two threads swapping them at once would cross-restore
-# (A restores CPU while B is still inside, B then restores the value it
-# captured and leaks vsfeel past the block). RLock keeps same-thread
-# nesting working.
+# Guards the context manager below. The vsrgtools singletons are global, so two
+# threads swapping them at once would restore the wrong values. RLock also
+# allows nesting in the same thread.
 _backend_lock = threading.RLock()
 
 
 def _drop_unsupported(func: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Return ``kwargs`` without the keys ``func`` does not declare.
+    """Drop keywords the filter does not accept.
 
-    vs-jetpack forwards its own parameters (recent releases send ``hp`` to
-    EEDI3) and VapourSynth rejects unknown keywords before dispatch, so the
-    plugin's signature is the only reliable filter.
+    vs-jetpack passes extra args of its own, and VapourSynth rejects unknown
+    names, so filter by the plugin's own signature.
     """
     signature = getattr(func, "__signature__", None)
     if signature is None:
@@ -39,19 +36,15 @@ def _drop_unsupported(func: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
 
 
 class _FeelBM3DPlugin:
-    """Stand-in for the ``core.vsfeel`` plugin surface.
+    """Pretend to be the ``core.vsfeel`` plugin for vs-jetpack.
 
-    Exposes the entry point under vs-jetpack's spelling, ``BM3Dv2``, while the
-    filter itself is ``core.vsfeel.BM3D`` (the plugin keeps ``BM3Dv2``
-    registered as a legacy alias). The signature is extended by the parameters
-    other BM3D plugins accept (``chroma``, ...). vsfeel takes ``chroma`` itself
-    now (the reference's joint 4:4:4 entry), so the wrapper forwards it and only
-    drops what the plugin does not declare.
+    Exposes the filter under vs-jetpack's name, ``BM3Dv2``, while the filter
+    itself is ``core.vsfeel.BM3D``. The wrapper accepts the extra args other
+    BM3D plugins take and drops what the build does not declare.
     """
 
     def __init__(self, func: Any = None) -> None:
-        # Injectable so the forwarding can be tested against a build whose
-        # BM3D does not declare `chroma` (see tests/test_python_backend.py).
+        # Lets tests pass a fake function, for builds without `chroma`.
         self._func = func
 
     def _target(self) -> Any:
@@ -60,43 +53,30 @@ class _FeelBM3DPlugin:
 
         import vapoursynth as vs
 
-        # Resolved against the core that is live *now*, never captured: see
-        # the `BM3Dv2` docstring.
+        # Looked up on the live core each time, never saved. See `BM3Dv2`.
         return vs.core.vsfeel.BM3D
 
     @property
     def BM3Dv2(self) -> Any:
-        """vs-jetpack's name for ``core.vsfeel.BM3D``, built against the live core.
+        """vs-jetpack's name for ``core.vsfeel.BM3D``, built on the live core.
 
-        The property keeps vs-jetpack's lookup (``backend.plugin.BM3Dv2``);
-        the plugin itself registers both ``BM3D`` and the legacy ``BM3Dv2``.
-
-        A fresh wrapper per access, because the ``Backend`` singleton outlives
-        the VapourSynth environment: vsview's reload destroys the environment
-        and creates a new core, and a ``Function`` captured from the old one
-        calls ``Core.ensure_valid()`` on the destroyed core ("Use of invalidated
-        Core"). ``vsdenoise`` reaches this through ``Backend.plugin`` on every
-        call, so looking the function up here is what keeps it reload-safe
-        (``vsdenoise``'s own ``Backend.plugin`` is a ``core.lazy`` proxy for the
-        same reason).
+        A fresh wrapper on each access, since the ``Backend`` object outlives
+        the VapourSynth setup. After a vsview reload the old core is gone, so
+        a saved function would fail. Looking it up here keeps it working.
         """
         func = self._target()
         native = func.__signature__
-        # The *native* signature, not the advertised one below, decides what is
-        # safe to forward: an older build that does not declare ``chroma``
-        # rejects it as an unsupported argument.
+        # Forward only what the actual build accepts. Older builds without
+        # `chroma` reject it.
         declares_chroma = "chroma" in native.parameters
         sig = native
         if not declares_chroma:
-            # Advertising it keeps the wrapper's surface identical to the other
-            # BM3D plugins.
+            # Still list it, so this looks like the other BM3D plugins.
             chroma = inspect.Parameter("chroma", inspect.Parameter.KEYWORD_ONLY, default=False)
             sig = native.replace(parameters=[*native.parameters.values(), chroma])
 
         def bm3d_v2(*args: Any, **kwargs: Any) -> vs.VideoNode:
-            # vsdenoise passes chroma twice (once in its own kwargs, once
-            # forced from the clip geometry), so pop it before the duplicate
-            # becomes a TypeError.
+            # vsdenoise passes chroma twice, so drop it here before it errors.
             chroma_value = kwargs.pop("chroma", False)
             forwarded = _drop_unsupported(func, kwargs)
             if declares_chroma:
@@ -108,33 +88,27 @@ class _FeelBM3DPlugin:
 
 
 class FeelBackend:
-    """Duck-typed backend accepted by vs-jetpack's ``backend=`` arguments.
+    """Backend for vs-jetpack's ``backend=`` arguments.
 
-    One instance serves every vs-jetpack wrapper: each wrapper only ever
-    invokes the entry point matching its own filter, so the same object can be
-    passed to ``vsrgtools.bilateral``, ``vsdenoise.bm3d``, ... alike.
-
-    The entry-point methods are deliberately PascalCase: vs-jetpack looks them
-    up by the filter's own name, and ``_dispatch`` forwards the same spelling
-    to ``core.vsfeel``.
+    One instance works for every wrapper, since each wrapper only calls its
+    own filter. Method names match the filter names, since vs-jetpack looks
+    them up that way and ``_dispatch`` passes them on.
     """
 
     value = "vsfeel"
-    """Plugin namespace. Read by wrappers that pick the plugin themselves,
-    e.g. ``vsrgtools.gauss_blur`` dispatches through ``getattr(core, backend.value)``."""
+    """Plugin name. Read by wrappers that pick the plugin themselves."""
 
     supports_mclip = True
-    """Whether the backend's EEDI3 supports mclip (read by vsaa.based_aa)."""
+    """Whether EEDI3 accepts an mclip. Read by vsaa.based_aa."""
 
     supports_h = True
-    """Whether the backend can interpolate columns (EEDI3H)."""
+    """Whether columns can be interpolated directly (EEDI3H)."""
 
     @property
     def should_h(self) -> bool:
-        """Whether to interpolate columns natively (mirrors ``EEDI3.Backend.should_h``).
+        """Whether to interpolate columns directly.
 
-        vsfeel ships ``EEDI3H``, so this is just ``supports_h`` — the
-        ``!= CPU`` half of the reference expression never applies here.
+        vsfeel has ``EEDI3H``, so this is just ``supports_h``.
         """
         return self.supports_h
 
@@ -146,11 +120,11 @@ class FeelBackend:
         mclip: vs.VideoNode | None = None,
         **kwargs: Any,
     ) -> tuple[vs.VideoNode, MutableMapping[str, vs.VideoNode | None]]:
-        """Transpose the clip plus aux clips (mirrors ``EEDI3.Backend.transpose``).
+        """Transpose the clip and its helper clips.
 
-        Fallback used when ``should_h`` is false; vsfeel always takes the
-        native ``EEDI3H`` path, so this only runs for subclasses that flip
-        ``supports_h`` off.
+        Fallback for when ``should_h`` is false. vsfeel normally uses
+        ``EEDI3H`` directly, so this only runs for subclasses with
+        ``supports_h`` turned off.
         """
         import vapoursynth as vs
 
@@ -163,11 +137,10 @@ class FeelBackend:
         return clip.std.Transpose(), kwargs | {"sclip": sclip, "mclip": mclip}
 
     def resolve(self) -> Self:
-        """Resolve this backend to itself.
+        """Return this backend itself.
 
-        vs-jetpack enums implement ``resolve()`` to map their AUTO member onto
-        the function's default; an explicitly chosen backend always resolves to
-        itself.
+        vs-jetpack enums map AUTO to the default this way. A picked backend
+        stays as is.
         """
         return self
 
@@ -193,12 +166,11 @@ class FeelBackend:
         mclip: vs.VideoNode | None = None,
         **kwargs: Any,
     ) -> vs.VideoNode:
-        """Run ``core.vsfeel.EEDI3`` (mirrors ``EEDI3.Backend.EEDI3``).
+        """Run ``core.vsfeel.EEDI3``.
 
-        vsfeel supports ``mclip`` natively, so both aux clips always pass
-        through. ``field`` is required positionally (matching the reference),
-        so unlike the other entry points this cannot be called with keywords
-        alone.
+        Both helper clips pass through since vsfeel supports ``mclip``.
+        ``field`` must be passed by position, like the reference, so keywords
+        alone are not enough.
         """
         if self.supports_mclip:
             aux = {"sclip": sclip, "mclip": mclip}
@@ -215,12 +187,11 @@ class FeelBackend:
         mclip: vs.VideoNode | None = None,
         **kwargs: Any,
     ) -> vs.VideoNode:
-        """Run ``core.vsfeel.EEDI3H`` (mirrors ``EEDI3.Backend.EEDI3H``).
+        """Run ``core.vsfeel.EEDI3H``.
 
-        Takes the native path when ``should_h`` holds, else the
-        transpose → EEDI3 → transpose fallback — same shape as the
-        reference, which only differs in that its CPU backend (no
-        ``EEDI3H``) always takes the fallback.
+        Uses ``EEDI3H`` when ``should_h`` holds, else falls back to transpose,
+        EEDI3, transpose. The reference CPU backend has no ``EEDI3H`` and
+        always falls back.
         """
         if self.should_h:
             if self.supports_mclip:
@@ -233,8 +204,10 @@ class FeelBackend:
 
     @property
     def plugin(self) -> _FeelBM3DPlugin:
-        """Plugin surface for wrappers that look the function up themselves,
-        i.e. ``vsdenoise.bm3d`` through ``backend.plugin.BM3Dv2``."""
+        """Plugin lookup for wrappers that find the function themselves.
+
+        Used by ``vsdenoise.bm3d`` through ``backend.plugin.BM3Dv2``.
+        """
         if self._plugin is None:
             self._plugin = _FeelBM3DPlugin()
         return self._plugin
@@ -246,7 +219,7 @@ class FeelBackend:
     def __call__(
         self, *, bilateral: bool = True, gauss_blur: bool = True
     ) -> Generator[Self, None, None]:
-        """Route the ``backend=`` singletons of vs-jetpack through vsfeel.
+        """Route the ``backend=`` defaults of vs-jetpack through vsfeel.
 
         Usage (no vs-jetpack changes needed)::
 
@@ -255,21 +228,17 @@ class FeelBackend:
 
         With no arguments this swaps the default backend of every supported
         wrapper singleton (currently ``vsrgtools.bilateral`` and
-        ``vsrgtools.gauss_blur`` — the only wrappers that keep a settable
-        global default) to this object for the duration of the block, then
-        restores the previous defaults. Every other wrapper (``nl_means``,
-        ``bm3d``, ``DFTTest``, ``EEDI3``) takes its backend per call, so
-        there is nothing to swap for them — pass ``backend=`` explicitly.
-        An explicit ``backend=`` keyword always wins over the swapped
-        default, and nesting composes (each level restores its own
-        previous values).
+        ``vsrgtools.gauss_blur``, the only wrappers with a settable global
+        default) for the length of the block, then restores the old defaults.
+        Every other wrapper (``nl_means``, ``bm3d``, ``DFTTest``, ``EEDI3``)
+        takes its backend per call, so pass ``backend=`` for those. An explicit
+        ``backend=`` keyword always wins, and nesting works (each level
+        restores its own values).
 
-        Implementation note: the singletons validate assignments through a
-        ``Backend(value)`` enum constructor that rejects foreign objects,
-        so this writes their ``_backend`` slots directly instead of going
-        through the property setters. The swap is serialized on a
-        module-level RLock, so threads entering the block nest instead of
-        interleaving snapshots.
+        The singletons check assignments through a ``Backend(value)`` check
+        that rejects outside objects, so this writes their ``_backend`` slots
+        directly instead of using the setters. A module-level lock keeps
+        threads entering the block from mixing up snapshots.
         """
         targets: list[Any] = []
         if bilateral:

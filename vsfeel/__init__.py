@@ -32,15 +32,14 @@ is the same idea for the supersampler, running ``core.vsfeel.NNEDI3``.
 
     dehaloed = vsfeel.feel_dehalo(clip, pre_ss=2)
 
-It is the same graph with every stage on the device, so only the input upload
-and the consumer's download cross the bus.
+It is the same graph with every stage on the GPU, so only the input upload
+and the output download move between CPU and GPU.
 
 So do ``vsrgtools.contrasharpening`` and ``vsrgtools.fine_sharp``:
 
     contra = vsfeel.feel_contrasharpening(denoised, src, sharp=fine_sharp)
 
-The reference sharpener passed as ``sharp`` is recognised and replaced by its
-resident equivalent, so the call above stays on the device as written.
+If ``sharp`` is ``fine_sharp``, it runs on the GPU too, so nothing moves back to the CPU.
 """
 
 from .backend import Backend, FeelBackend

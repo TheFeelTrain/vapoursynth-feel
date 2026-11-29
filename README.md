@@ -205,17 +205,17 @@ core.vsfeel.NNEDI3(clip clip, int field[,
 
 ### Repair
 
-Repair constrains a filtered clip to its reference's local range: each pixel is clamped between two order statistics of the 3x3 neighbourhood of `repair`. It is vszip/`zsmooth`'s `Repair`, ported for the square order-statistic modes, and mirrors at the frame edge exactly as the reference does.
+Repair cleans up stray pixels left by other filters. For each pixel it looks at the 3x3 box around the same pixel in the `repair` clip and clamps the filtered value so it stays inside that box. It is a [median filter](https://en.wikipedia.org/wiki/Median_filter)-style rank filter, ported from zsmooth's `Repair`, and it mirrors edges the same way the reference does.
 
 ```python
 core.vsfeel.Repair(clip clip,
-    clip    repair,                 # reference clip; same format, dimensions and frame count
-    int[]   mode=3,                 # per-plane mode: 1-4 (3x3 including the centre) and
-                                    #   11-14 (the eight neighbours, clamped with the centre)
+    clip    repair,                 # reference clip; same format, size, and frame count
+    int[]   mode=3,                 # per-plane mode: 1-4 use the full 3x3 box,
+                                    #   11-14 use the 8 pixels around the center
     int[]   planes))                # planes to process; default: all
 ```
 
-`mode` 1-4 clamp to the 1st..4th lowest/highest sample of the 3x3 neighbourhood; 11-14 do the same over the eight neighbours and widen the bound with the centre sample. `mode=0` leaves a plane untouched. The other zsmooth modes (5-9, 10, 15-24) are not ported.
+`mode` 1 through 4 clamp to ranked values in the 3x3 box, from the most extreme toward the middle. Modes 11 through 14 rank only the 8 pixels around the center and then also clamp to the center pixel itself. `mode=0` skips the plane. Other zsmooth modes are not supported.
 
 ### WNNM
 
@@ -273,7 +273,7 @@ with vsfeel.Backend():
     based = based_aa(clip, antialiaser=vsfeel.EEDI3())
 ```
 
-There are also variants of vs-jetpack functions with full GPU processing. Output is identical within rounding.
+There are also GPU versions of vs-jetpack functions. Output matches within rounding.
 
 ```python
 # based_aa with the upscale, mask, antialiasing, and downscale on the GPU
@@ -282,8 +282,7 @@ aa = vsfeel.feel_aa(clip, supersampler=vsfeel.NNEDI3())
 # fine_dehalo with the mask, blurs, and resizes on the GPU
 dehaloed = vsfeel.feel_dehalo(clip, pre_ss=2)
 
-# contrasharpening and fine_sharp; the reference sharpener is recognised and
-# replaced by its resident equivalent, so the call stays as it was written
+# contrasharpening and fine_sharp; passing fine_sharp keeps the call on the GPU
 contra = vsfeel.feel_contrasharpening(denoised, src, sharp=fine_sharp)
 sharpened = vsfeel.feel_sharp(clip)
 ```

@@ -1,4 +1,4 @@
-"""``feel_contrasharpening`` and ``feel_sharp``: vs-jetpack's contra sharpening on the GPU.
+"""GPU versions of vs-jetpack's contra sharpening.
 
 Usage:
 
@@ -6,19 +6,13 @@ Usage:
 
     out = feel_contrasharpening(denoised, src, sharp=fine_sharp)
 
-Same parameters as ``vsrgtools.contrasharpening``. Both clips are uploaded once
-and every stage after it stays in VRAM. ``sharp=fine_sharp`` recognises
-vs-jetpack's sharpener and runs the resident equivalent instead of calling it
-(which would come back on the host); pass ``vsfeel.feel_sharp``, a clip, or
-any callable that stays on the device to skip that check.
+Same arguments as ``vsrgtools.contrasharpening``. Both inputs are uploaded once
+and everything after that runs on the GPU. Passing ``sharp=fine_sharp`` uses the
+GPU copy instead, so the call can stay on the GPU as written.
 
-Every stage is a core filter with a compute path -- ``std.Convolution`` for the
-binomial blurs, ``std.Median`` for the 3x3 median, ``std.MakeDiff``,
-``std.Merge``/``MergeDiff`` and ``std.Expr`` -- except ``repair``, which clamps a
-pixel to an order statistic of its reference's 3x3 neighbourhood. ``core.std``
-has no rank selection (``std.Median`` only ever yields the middle one), so that
-one stage is ``core.vsfeel.Repair``: zsmooth's square order statistics ported to
-a compute kernel, mirroring at the frame edge like the reference.
+Repair is the one step with no GPU version in ``core.std``, so it uses
+``core.vsfeel.Repair``. The rest are plain core filters (blur, median, diff,
+merge, expr).
 """
 
 from __future__ import annotations
@@ -49,47 +43,44 @@ from .vsaa import ensure_resident
 
 
 def _check_format(clip: vs.VideoNode, func: Callable[..., Any]) -> None:
-    """The depths the Repair kernel takes, with a message naming the remedy."""
+    """Only these depths have a Repair kernel. Fail early with a clear message."""
     fmt = clip.format
     supported = (fmt.sample_type is vs.FLOAT and fmt.bits_per_sample in (16, 32)) or (
         fmt.sample_type is vs.INTEGER and fmt.bits_per_sample == 16
     )
 
     if not supported:
-        raise CustomValueError("the resident path runs on u16, f16 and f32 input", func, fmt)
+        raise CustomValueError("this only runs on u16, f16 and f32 clips", func, fmt)
 
 
 def _repair(clip: vs.VideoNode, ref: vs.VideoNode, mode: Any, planes: Planes) -> vs.VideoNode:
-    """``vsrgtools.repair``, through the compute kernel."""
+    """Clamp with the GPU Repair kernel."""
     modes = list(mode) if isinstance(mode, (list, tuple)) else [mode]
 
     return core.vsfeel.Repair(clip, ref, mode=modes, planes=planes)
 
 
 def _binom(clip: vs.VideoNode, planes: Planes) -> vs.VideoNode:
-    """``BlurMatrix.BINOMIAL(radius=1, mode=HV)`` through the GPU convolution."""
+    """The reference binomial blur, run on the GPU."""
     return core.std.Convolution(clip, [1, 2, 1], divisor=0, mode="hv", planes=planes)
 
 
 def _box_blur(clip: vs.VideoNode, planes: Planes) -> vs.VideoNode:
-    """``box_blur(radius=1)``: a 3x3 mean in one pass.
+    """Average the 3x3 box in one pass.
 
-    vszip's box blur rounds each of its two passes to the sample type and
-    ``std.BoxBlur`` rounds up, so neither is the exact mean; the 3x3
-    convolution divides the exact 9-tap sum once and lands within one code of
-    the reference (measured 22879 pixels, against 150736 for ``std.BoxBlur``),
-    which is the smallest deviation available without a kernel of its own.
+    The reference averages in two passes and rounds between them, so this
+    stays within one code of it, the closest a plain core filter gets.
     """
     return core.std.Convolution(clip, [1] * 9, divisor=9, mode="s", planes=planes)
 
 
 def _median(clip: vs.VideoNode, planes: Planes) -> vs.VideoNode:
-    """``median_blur(radius=1)``: zsmooth's 3x3 median, on the device."""
+    """3x3 median on the GPU."""
     return core.std.Median(clip, planes=planes)
 
 
 def _cstr(sstr: float, cstr: float | None) -> float:
-    """``fine_sharp``'s strength curve, the same cubic spline the reference fits."""
+    """Strength curve used by fine_sharp. Same values as the reference."""
     if cstr is not None:
         return float(cstr)
 
@@ -104,7 +95,7 @@ def _cstr(sstr: float, cstr: float | None) -> float:
 
 
 def _merge_weights(clip: vs.VideoNode, weight: Any, planes: Planes) -> list[float]:
-    """One weight per plane: ``weight`` where processed, 0 elsewhere."""
+    """Weight for processed planes, 0 elsewhere."""
     selected = normalize_planes(clip, planes)
 
     return [float(weight) if p in selected else 0.0 for p in range(clip.format.num_planes)]
@@ -122,13 +113,13 @@ def feel_sharp(
     hdmp: float = 0.01,
     planes: Planes = None,
 ) -> vs.VideoNode:
-    """``vsrgtools.fine_sharp`` with every stage on the device.
+    """Same as ``vsrgtools.fine_sharp`` but every step runs on the GPU.
 
     ``mode``, ``sstr``, ``cstr``, ``xstr``, ``lstr``, ``pstr``, ``ldmp``, ``hdmp``
-    and ``planes`` mean what they mean there. The output matches the reference to
-    within two codes on u16, a couple of half steps on f16 and a float ulp on
-    f32: vszip's two-pass box blur and this one-pass 3x3 mean round a window
-    differently, and nothing else differs.
+    and ``planes`` mean the same as in the reference. Output matches closely:
+    up to 2 codes off for 16-bit int, a few steps off for half float, and
+    rounding noise for 32-bit float. The gap comes from averaging the 3x3 box
+    in one pass instead of two.
     """
     _check_format(clip, feel_sharp)
 
@@ -157,8 +148,7 @@ def feel_sharp(
     sharp = clip
 
     if sstr:
-        # The nonlinear sharpen, transcribed term for term from the reference so
-        # the string differs only in the substituted tokens.
+        # Same nonlinear sharpen as the reference, with values filled in.
         sharpen = (
             f"x y = x x x y - {range_size} 256 / / dup dup dup abs {lstr} / {1.0 / pstr} pow "
             f"swap3 abs {hdmp} + / swap dup * dup {ldmp} + / * * {scale_delta(sstr, 8, clip)} * + ?"
@@ -179,12 +169,11 @@ def feel_sharp(
 
 
 def _resident_sharp(sharp: Any) -> Callable[[vs.VideoNode], vs.VideoNode] | None:
-    """The resident equivalent of vs-jetpack's ``fine_sharp``, or ``None``.
+    """GPU version of vs-jetpack's ``fine_sharp``, or None.
 
-    ``contrasharpening`` is normally called as ``sharp=fine_sharp``. Calling
-    that here would run the whole CPU chain and hand back a host frame, so the
-    reference function (and a partial of it) is swapped for the resident copy
-    with the caller's arguments.
+    ``contrasharpening`` is often called with ``sharp=fine_sharp``. Calling
+    that directly would run on the CPU, so swap in ``feel_sharp`` with the
+    same arguments.
     """
     try:
         from vsrgtools import fine_sharp as reference
@@ -212,28 +201,27 @@ def feel_contrasharpening(
     mode: int = 3,
     planes: Planes = 0,
 ) -> vs.VideoNode:
-    """``vsrgtools.contrasharpening`` with every stage on the device.
+    """Same as ``vsrgtools.contrasharpening`` but every step runs on the GPU.
 
-    Sharpen ``flt`` but add no more to a pixel than the filtering removed
-    locally. ``flt`` and ``src`` are uploaded once; the result stays resident.
+    Sharpens ``flt`` without adding more to a pixel than filtering took away
+    nearby. ``flt`` and ``src`` are uploaded once, and the result stays on
+    the GPU.
 
     Args:
         flt: Filtered clip.
-        src: Source clip; must match ``flt``'s format and dimensions.
-        radius: Sharpening radius. The resident path needs ``radius=1``: the
-            dampening median is zsmooth's, and ``core.std`` has a 3x3 device
-            median only.
-        sharp: Pre-sharpened clip, or a callable returning one.
-            ``vsrgtools.fine_sharp`` (and a partial of it) is routed to
-            ``feel_sharp`` so the call stays on the device; any other
-            callable runs as given and its result is uploaded once if it comes
-            back on the host.
-        mode: Repair mode limiting the difference. The square order statistics
-            (1-4 and 11-14) are the modes ``core.vsfeel.Repair`` implements.
+        src: Source clip. Must match ``flt`` in format and size.
+        radius: Sharpening radius. Only ``radius=1`` is supported on the GPU,
+            which needs a 3x3 median.
+        sharp: Pre-sharpened clip, or a function that returns one.
+            ``vsrgtools.fine_sharp`` (and a partial of it) runs as
+            ``feel_sharp`` so nothing leaves the GPU. Any other function runs
+            as given and its result is uploaded if it comes back from the CPU.
+        mode: Repair mode that limits the difference. Only the modes that
+            ``core.vsfeel.Repair`` supports (1 to 4 and 11 to 14).
         planes: Planes to process. Defaults to luma.
 
     Returns:
-        Contrasharpened clip, GPU resident.
+        Sharpened clip, on the GPU.
     """
     check_ref_clip(src, flt, feel_contrasharpening)
     _check_format(flt, feel_contrasharpening)
@@ -246,8 +234,7 @@ def feel_contrasharpening(
     if sharp is None:
         if radius != 1:
             raise CustomValueError(
-                "the resident path sharpens at radius=1 only: the dampening "
-                "median is zsmooth's and core.std has a 3x3 device median only",
+                "only radius=1 is supported on the GPU, which needs a 3x3 median",
                 feel_contrasharpening,
                 f"radius={radius}",
             )

@@ -1,11 +1,9 @@
-"""``std.Expr`` as the device-resident expression filter.
+"""``std.Expr`` that stays on the GPU.
 
-vs-jetpack's ``norm_expr`` goes through the akarin plugin, which is CPU only and
-downloads every operand, so a chain built on it round-trips the bus. ``std.Expr``
-has a compute path; it takes one expression per plane and copies the first clip
-for an empty one. Its expressions also have no variables (``X!``/``X@`` are an
-akarin extension), which is why the rank helper in ``contra`` builds closed-form
-min/max expressions instead of a sorting network.
+vs-jetpack's ``norm_expr`` needs the CPU-only akarin plugin, which downloads
+each input. ``std.Expr`` has a GPU path. It takes one expression per plane and
+copies the first clip for planes with an empty expression. Its expressions have
+no variables, so callers write out min/max chains directly.
 """
 
 from __future__ import annotations
@@ -26,7 +24,7 @@ def expr(
     planes: Planes = None,
     format: vs.VideoFormat | None = None,
 ) -> vs.VideoNode:
-    """One expression per processed plane; unprocessed planes copy clip 0."""
+    """Run one expression per plane. Planes outside ``planes`` copy clip 0."""
     first = clips[0]
     selected = normalize_planes(first, planes)
     num = first.format.num_planes

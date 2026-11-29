@@ -1,4 +1,4 @@
-"""vsaa integration: vsfeel-backed EEDI3 and NNEDI3 wrappers.
+"""vsaa support: EEDI3 and NNEDI3 wrappers backed by vsfeel.
 
 Usage:
 
@@ -7,7 +7,7 @@ Usage:
 
     aa = based_aa(clip, supersampler=vsfeel.NNEDI3(), antialiaser=vsfeel.EEDI3())
 
-``feel_aa`` is the same chain with every step on the device (see its docstring).
+``feel_aa`` is the same chain with every step on the GPU (see its docstring).
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ _AADirection = _VsaaEEDI3.AADirection
 
 
 def _fusable_format(clip: vs.VideoNode) -> bool:
-    """Whether EEDI3AA accepts this clip (same surface as EEDI3 itself)."""
+    """Whether EEDI3AA accepts this clip. Same clips as EEDI3 itself."""
     fmt = clip.format
     import vapoursynth as vs
 
@@ -74,12 +74,11 @@ def _fusable_format(clip: vs.VideoNode) -> bool:
 
 
 def _fusable_geometry(clip: vs.VideoNode, planes: Any = None) -> bool:
-    """Whether every plane EEDI3AA would process has even dimensions.
+    """Whether each processed plane has even size.
 
-    ``EEDI3AA`` runs the horizontal geometry internally, so unlike ``EEDI3`` it
-    truncates an odd plane width (and leaves the last column unwritten); odd
-    geometry therefore keeps the chain, which refuses the same clip. ``planes``
-    is the plugin's own selection, so ``None`` means every plane.
+    ``EEDI3AA`` handles the horizontal size itself and drops the last column
+    of odd widths, so odd sizes keep the normal chain, which rejects the same
+    clip. ``None`` means every plane.
     """
     fmt = clip.format
     if fmt is None:
@@ -101,31 +100,26 @@ def _fusable_geometry(clip: vs.VideoNode, planes: Any = None) -> bool:
 
 
 def _feel_backend(backend: Any) -> bool:
-    """Whether ``backend`` routes EEDI3 to the vsfeel plugin.
+    """Whether ``backend`` sends EEDI3 to vsfeel.
 
-    The fused ``EEDI3AA`` call is only the vsfeel backend's chain: a CPU or
-    reference backend must keep the base class's two-pass implementation.
-    vsfeel's own backend objects carry the ``vsfeel`` namespace as their
-    ``value``.
+    Only the vsfeel backend uses the fused ``EEDI3AA`` call. Other backends
+    keep the base two-pass version. vsfeel backends have ``value`` set to
+    ``vsfeel``.
     """
     return getattr(backend, "value", None) == _FeelBackend.value
 
 
 class _ResidentScaler(Catrom):
-    """``Catrom`` whose own ``scale`` runs on the device.
+    """``Catrom`` that scales on the GPU.
 
-    Only needed where a scaler *object* is driven directly: ``SuperSampler.scale``
-    closes with ``ComplexScaler.ensure_obj(self.scaler).scale(...)``, and vstools'
-    function proxy downloads a GPU clip before every function it wraps, so a
-    supersampled frame came back to the host for that final subpixel shift even
-    though the transposes and the NNEDI3 doublings before it were resident. The
-    shift is the same ``src_top``/``src_left`` the kernel already maps; anything
-    else (a non-unit SAR, linear light, ...) falls back to the base
-    implementation.
+    Only needed where a scaler object is used directly. vstools wraps scaler
+    calls in a way that moves GPU clips back to the CPU first, so the final
+    small shift came back to the CPU even when the steps before it stayed on
+    the GPU. This keeps that shift on the GPU. Anything beyond a plain shift
+    falls back to the normal version.
 
-    Scalers that ``feel_aa`` drives itself do not need this: they go through
-    ``scale_on_device``, which calls ``core.resize`` directly, where every
-    built-in kernel including this one is resident.
+    Scalers that ``feel_aa`` calls itself do not need this. They go through
+    ``scale_on_device``, which calls ``core.resize`` directly.
     """
 
     def scale(  # type: ignore[override]
@@ -146,26 +140,24 @@ class _ResidentScaler(Catrom):
 def scale_on_device(
     scaler: Any, clip: vs.VideoNode, width: int, height: int, shift: tuple[float, float] = (0, 0)
 ) -> vs.VideoNode:
-    """``scaler.scale``, on the device wherever the scaler allows it.
+    """``scaler.scale``, on the GPU where the scaler allows it.
 
-    vstools' function proxy downloads a GPU clip before every function it wraps,
-    so vskernels' own ``scale`` cannot be called on a resident clip even for
-    Point. The scaler still supplies the kernel name and its parameters, which
-    go straight to ``core.resize`` for the built-in kernels -- Catrom, Lanczos
-    and the rest are all resident through that entry point -- and to
-    ``core.vsfeel.Box`` for ``Box``, whose ``resize2.Custom`` is CPU-only.
+    vstools wraps scaler calls in a way that moves GPU clips back to the CPU
+    first, so vskernels' own ``scale`` cannot run on a GPU clip even for
+    Point. The scaler still supplies the kernel name and its settings, which
+    go straight to ``core.resize`` for the built-in kernels and to
+    ``core.vsfeel.Box`` for ``Box``, whose resize2 version is CPU only.
 
     A scaler with neither (a learned model such as ``ArtCNN``, or a custom
-    kernel whose plugin is CPU-only) falls back to its own ``scale`` and may
-    hand back a host frame. That is allowed rather than refused, because it is
-    the only way to use those scalers at all; the caller makes the result
-    resident once with ``ensure_resident``.
+    kernel that is CPU only) falls back to its own ``scale`` and may return a
+    CPU frame. That is allowed since it is the only way to use those scalers
+    at all. The caller uploads the result once with ``ensure_resident``.
     """
     if isinstance(scaler, Box):
         if shift != (0, 0):
             raise CustomValueError(
-                "Box on the device takes no subpixel shift; pass a core.resize "
-                "kernel (Catrom, Lanczos, Spline36) if you need one",
+                "Box on the GPU takes no subpixel shift. Use a core.resize "
+                "kernel (Catrom, Lanczos, Spline36) for shifts",
                 feel_aa,
                 f"shift={shift}",
             )
@@ -181,18 +173,16 @@ def scale_on_device(
         return fn(clip, width, height, **args)
 
     # A supersampler (NNEDI3) or a custom kernel: its own `scale` is the only
-    # way in, so take whatever it produces. A learned model comes back on the
-    # host; the caller uploads it once.
+    # way in, so take whatever it returns. A learned model comes back from
+    # the CPU. The caller uploads it once.
     return scaler.scale(clip, width, height)
 
 
 def ensure_resident(node: vs.VideoNode) -> vs.VideoNode:
-    """Upload a frame that came back on the host, once, for all of its readers.
+    """Upload a frame that came back from the CPU, once for all readers.
 
-    One host frame in the middle of the chain would otherwise be uploaded again
-    for every node that reads it: the supersampled frame is read by the
-    antialiaser's ``clip`` and ``sclip`` and again by the pscale blend, and the
-    core inserts a separate upload for each. Uploading here makes it one.
+    Without this, each reader would upload its own copy. The supersampled
+    frame is read in three places, so this saves two uploads.
     """
     if node.gpu_resident:
         return node
@@ -201,10 +191,10 @@ def ensure_resident(node: vs.VideoNode) -> vs.VideoNode:
 
 @dataclass
 class EEDI3(_VsaaEEDI3):
-    """``vsaa`` EEDI3 antialiaser that fuses based_aa's chain into one GPU call.
+    """``vsaa`` EEDI3 antialiaser backed by one GPU call.
 
-    Only ``antialias(direction=BOTH)`` in double-rate mode takes the fused
-    path; every other call behaves like the unmodified ``vsaa`` filter.
+    Only double-rate ``antialias(direction=BOTH)`` uses the fused path. All
+    other calls act like plain ``vsaa``.
     """
 
     alpha: float = 0.125
@@ -233,9 +223,9 @@ class EEDI3(_VsaaEEDI3):
             if sclip:
                 if isinstance(sclip, VSFunctionNoArgs):
                     sclip = sclip(clip)
-                # based_aa's double-rate sclip: one frame per OUTPUT frame.
-                # EEDI3AA consumes both sub-frames internally, so this is the
-                # same std.Interleave the base class builds.
+                # based_aa's double-rate sclip has one frame per output frame.
+                # EEDI3AA takes both halves itself, so interleave them like the
+                # base class does.
                 sclip = core.std.Interleave([sclip, sclip])
             if isinstance(mclip, VSFunctionNoArgs):
                 mclip = mclip(clip)
@@ -259,7 +249,7 @@ class EEDI3(_VsaaEEDI3):
 class NNEDI3(_VsaaNNEDI3):
     """``vsaa`` NNEDI3 supersampler backed by ``core.vsfeel.NNEDI3``.
 
-    Its output stays on the device, so it can be used in a GPU-resident chain.
+    Its output stays on the GPU, so it fits in a GPU chain.
     """
 
     scaler: ComplexScalerLike = _ResidentScaler
@@ -270,14 +260,11 @@ class NNEDI3(_VsaaNNEDI3):
 
 
 def _edge_mask(detector: Any, luma: vs.VideoNode) -> vs.VideoNode:
-    """The detector's edge mask, on the device where ``core.std`` has it.
+    """Edge mask, on the GPU where ``core.std`` has it.
 
-    vsmasktools routes every integer clip through the ``edgemasks`` plugin,
-    whose Prewitt/Sobel border handling matches no valid policy (up to 41228 off
-    on the 1-pixel ring, quantised to 8-bit steps). ``core.std`` implements the
-    same operator, matches the reference formula exactly at the border, and is
-    GPU-capable, so it is preferred; other detectors fall through to
-    vsmasktools, which may transfer.
+    ``core.std`` matches the reference at the border and runs on the GPU, so
+    use it when available. Other detectors fall back to vsmasktools, which may
+    move frames back to the CPU.
     """
     name = getattr(detector, "__name__", None) or type(detector).__name__
     std_fn = getattr(core.std, name, None)
@@ -313,21 +300,20 @@ def feel_aa(
 ) -> vs.VideoNode:
     """``vsaa.based_aa`` with the chain kept on the GPU.
 
-    The edge mask, antialiasing, downscale and postfilter all run on the device,
-    so only the input upload and the output download cross the bus.
+    The edge mask, antialiasing, downscale and postfilter all run on the GPU,
+    so only the input upload and the output download move between CPU and GPU.
 
-    Its defaults match ``based_aa``: ``ArtCNN`` supersamples, the downscale uses
-    ``Box`` at an exact integer ``rfactor`` and ``Catrom`` otherwise, and other
-    arguments are ``based_aa``'s. The antialiaser and postfilter default to
+    Defaults match ``based_aa``: ``ArtCNN`` supersamples, the downscale uses
+    ``Box`` for an exact integer ``rfactor`` and ``Catrom`` otherwise, and the
+    rest are ``based_aa``'s. The antialiaser and postfilter default to
     vsfeel's own.
 
-    A scaler is used on the device when it has a ``core.resize`` equivalent
-    (``Point``, ``Bilinear``, ``Bicubic``/``Catrom``/``Mitchell``/``Hermite``,
-    ``Lanczos``, ``Spline16/36/64``) or is ``Box``, which scales either way on
-    the device. One that does not, such as the default ``ArtCNN``, runs wherever
-    it can and its result is uploaded once, so everything after it stays
-    resident. The input must be 16-bit integer or 16/32-bit float, with even
-    dimensions.
+    A scaler runs on the GPU when it has a ``core.resize`` version (``Point``,
+    ``Bilinear``, ``Bicubic``/``Catrom``/``Mitchell``/``Hermite``,
+    ``Lanczos``, ``Spline16/36/64``) or is ``Box``. One that does not, such as
+    the default ``ArtCNN``, runs where it can and its result is uploaded once,
+    so everything after it stays on the GPU. Input must be 16-bit int or
+    16/32-bit float, with even size.
     """
     UnsupportedColorFamilyError.check(clip, (vs.YUV, vs.GRAY), feel_aa)
 
@@ -336,16 +322,15 @@ def feel_aa(
     if not math.isfinite(pscale):
         raise CustomValueError("pscale must be finite!", feel_aa, pscale)
 
-    # The one upload: the supersampled clip and every intermediate below exist
-    # only in VRAM.
+    # The one upload. Everything after this stays on the GPU.
     src = core.std.GPUUpload(clip=clip)
     luma = get_y(src)
 
     if mask is not False and not isinstance(mask, vs.VideoNode):
         mask = _edge_mask(mask, luma)
         mask = Morpho.binarize_mask(mask, scale_mask(mask_thr, 8, 32))
-        # std.BoxBlur, not vsrgtools' box_blur (vszip.BoxBlur): identical on
-        # float, 1 LSB apart on integers, and this one stays on the device.
+        # std.BoxBlur, not vsrgtools' box_blur. Same on float, 1 code apart on
+        # int, and this one stays on the GPU.
         mask = core.std.BoxBlur(core.std.Maximum(mask), hradius=1, hpasses=1, vradius=1, vpasses=1)
 
         if show_mask:
@@ -366,9 +351,9 @@ def feel_aa(
         )
 
     if downscaler is None:
-        # based_aa's own choice: Box for an exact integer ratio, Catrom
-        # otherwise. Box is a pure average and stays on the device, where
-        # resize2's CPU-only Custom would download the frame.
+        # Same choice as based_aa: Box for exact integer ratios, Catrom
+        # otherwise. Box is a plain average and stays on the GPU, while
+        # resize2's Custom would move the frame to the CPU.
         downscaler = (
             Box
             if (
@@ -391,16 +376,15 @@ def feel_aa(
         ss_clip = get_y(core.std.GPUUpload(clip=prefilter))
     else:
         ss_clip = luma
-    # A callable prefilter can hand back a host clip; every reader below
-    # (the pscale blend and the postfilters) needs it resident.
+    # A custom prefilter can return a CPU frame. Upload it once since several
+    # steps below read it.
     ss_clip = ensure_resident(ss_clip)
 
-    # A supersampler with no device path (ArtCNN) lands the 4K frame on the
-    # host; this is the one upload that puts it back for every reader below.
+    # A supersampler with no GPU path (like ArtCNN) returns a CPU frame.
+    # Upload it once for all readers below.
     ss = ensure_resident(scale_on_device(supersampler, ss_clip, aaw, aah))
 
-    # A class here is instantiated per call, so the default stays one object
-    # shared by every invocation without ever being mutated by one of them.
+    # Make a fresh object per call, so the shared default is never changed.
     if antialiaser is None:
         antialiaser = EEDI3
     if isinstance(antialiaser, type):
@@ -427,8 +411,8 @@ def feel_aa(
     aa = antialiaser.antialias(ss, **aa_kwargs)
     aa = ensure_resident(scale_on_device(downscaler, aa, clip.width, clip.height))
 
-    # pscale_blend's expression, on std.Expr: its own path goes through the
-    # CPU-only akarin plugin (vsexprtools), which downloads every operand.
+    # pscale blend with std.Expr. The normal path uses the CPU-only akarin
+    # plugin, which downloads each input.
     if pscale != 1.0:
         aa = core.std.Expr(
             [
@@ -440,9 +424,9 @@ def feel_aa(
         )
 
     if postfilter is BasedAA.postfilter or isinstance(postfilter, dict):
-        # based_aa's default postfilter -- a three-way median of the antialiased
-        # clip, the source and a bilateral smoother -- with vsfeel's Bilateral
-        # pinned and std.Expr in place of MeanMode's akarin call.
+        # based_aa's default postfilter: a three-way median of the result, the
+        # source, and a bilateral blur. Uses vsfeel's Bilateral and std.Expr so
+        # it stays on the GPU.
         extra = {} if postfilter is BasedAA.postfilter else dict(postfilter)
         extra.setdefault("sigmaS", 2.0)
         extra.setdefault("sigmaR", 1 / 255)
