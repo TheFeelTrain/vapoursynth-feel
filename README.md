@@ -19,7 +19,6 @@ pip install vapoursynth-feel
 | Deband     | vszipcl   | `1958 / 1126 (1.74x)` | `3115 / 1124  (2.77x)` | `1825 / 638   (2.68x)` |
 | DFTTest    | vszipcl   | `2011 / 854  (2.36x)` | `2019 / ---   (0.00x)` | `1876 / 514   (3.65x)` |
 | EEDI3      | eedi3vk2  | `2223 / 339  (6.56x)` | `2182 / 236   (9.25x)` | `2140 / 323   (6.62x)` |
-| EEDI3 (AA) | eedi3vk2  | ` 186 / 34   (5.42x)` | ` 182 / 19    (9.39x)` | ` 139 / 31    (4.48x)` |
 | GaussBlur  | vszipcl   | `2368 / 896  (2.64x)` | `2369 / 878   (2.70x)` | `1967 / 666   (2.95x)` |
 | NLMeans    | knlmvk    | `1197 / 570  (2.10x)` | `1236 / 570   (2.17x)` | `1076 / 561   (1.92x)` |
 | NNEDI3     | nnedi3vk  | `4666 / 2218 (2.10x)` | `4862 / 2269  (2.14x)` | `3967 / 1207  (3.29x)` |
@@ -70,7 +69,7 @@ core.vsfeel.BM3D(clip clip[,
     int     matrix=2])              # color matrix (VapourSynth enum): 2 = by resolution (SD/HDS/UHD),
                                     #   100 = opponent (forced for RGB input)
 ```
-`chroma=True` requires YUV444. The default `matrix`, 2, selects the color matrix from the clip's resolution (SD: smpte170m, HD: bt709, UHD: bt2020nc); it scales each plane's sigma by that plane's row norm and `th_mse` by the luma norm. RGB input is converted to the opponent color space internally and converted back on output; `matrix` is ignored for RGB. `BM3Dv2` stays registered as an alias for scripts written against the old name.
+`chroma=True` requires YUV444. RGB input is converted to the opponent color space internally and converted back on output; `matrix` is ignored for RGB.
 
 ### Box
 
@@ -84,7 +83,7 @@ core.vsfeel.Box(clip clip[,
     int height])                    # output height; defaults to the input height
 ```
 
-Any scale ratio is supported, in either direction. Omitting one dimension leaves that axis unchanged.
+Omitting one dimension leaves that axis unchanged.
 
 ### Deband
 
@@ -228,7 +227,7 @@ core.vsfeel.NNEDI3(clip clip, int field[,
 
 *Vulkan port of [zsmooth](https://github.com/adworacz/zsmooth)'s Repair by adworacz. Original Avisynth version by Kassandro.*
 
-Repair cleans up stray pixels left by other filters. For each pixel it looks at the 3x3 box around the same pixel in the `repair` clip and clamps the filtered value so it stays inside that box. It is a [median filter](https://en.wikipedia.org/wiki/Median_filter)-style rank filter, ported from zsmooth's `Repair`, and it mirrors edges the same way the reference does.
+Repair cleans up stray pixels left by other filters. For each pixel it looks at the 3x3 box around the same pixel in the `repair` clip and clamps the filtered value so it stays inside that box. It is a [median filter](https://en.wikipedia.org/wiki/Median_filter)-style rank filter.
 
 ```python
 core.vsfeel.Repair(clip clip,
@@ -238,7 +237,7 @@ core.vsfeel.Repair(clip clip,
     int[]   planes))                # planes to process; default: all
 ```
 
-`mode` 1 through 4 clamp to ranked values in the 3x3 box, from the most extreme toward the middle. Modes 11 through 14 rank only the 8 pixels around the center and then also clamp to the center pixel itself. `mode=0` skips the plane. Other zsmooth modes are not supported.
+`mode` 1 through 4 clamp to ranked values in the 3x3 box, from the most extreme toward the middle. Modes 11 through 14 rank only the 8 pixels around the center and then also clamp to the center pixel itself. `mode=0` skips the plane. Other zsmooth modes are not currently supported.
 
 ### WNNM
 
