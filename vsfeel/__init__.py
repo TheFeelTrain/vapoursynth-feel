@@ -34,11 +34,27 @@ is the same idea for the supersampler, running ``core.vsfeel.NNEDI3``.
 
 It is the same graph with every stage on the device, so only the input upload
 and the consumer's download cross the bus.
+
+So do ``vsrgtools.contrasharpening`` and ``vsrgtools.fine_sharp``:
+
+    contra = vsfeel.feel_contrasharpening(denoised, src, sharp=fine_sharp)
+
+The reference sharpener passed as ``sharp`` is recognised and replaced by its
+resident equivalent, so the call above stays on the device as written.
 """
 
 from .backend import Backend, FeelBackend
 
-__all__ = ["Backend", "FeelBackend", "EEDI3", "NNEDI3", "feel_aa", "feel_dehalo"]
+__all__ = [
+    "Backend",
+    "FeelBackend",
+    "EEDI3",
+    "NNEDI3",
+    "feel_aa",
+    "feel_contrasharpening",
+    "feel_dehalo",
+    "feel_sharp",
+]
 
 
 def __getattr__(name: str):  # pragma: no cover - thin lazy re-export
@@ -50,4 +66,8 @@ def __getattr__(name: str):  # pragma: no cover - thin lazy re-export
         from .dehalo import feel_dehalo
 
         return feel_dehalo
+    if name in ("feel_contrasharpening", "feel_sharp"):
+        from . import contra
+
+        return getattr(contra, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

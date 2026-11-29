@@ -56,6 +56,7 @@ from vstools import (
     vs,
 )
 
+from ._expr import expr as _expr
 from .vsaa import ensure_resident, scale_on_device
 
 _MASK_NAMES = ("EDGES", "SHARP_EDGES", "LARGE_EDGES", "IGNORE_DETAILS", "SHRINK", "MAIN")
@@ -65,28 +66,6 @@ _DIAMOND = tuple(Coordinates.DIAMOND)
 
 # fine_dehalo's own default.
 _GAUSS_SIGMA = 1.4
-
-
-def _expr(
-    clips: Sequence[vs.VideoNode],
-    exprs: str | Sequence[str],
-    planes: Planes = None,
-    format: vs.VideoFormat | None = None,
-) -> vs.VideoNode:
-    """One expression per processed plane, through ``std.Expr``.
-
-    ``norm_expr`` would route through the CPU-only akarin plugin and download every operand.
-    """
-    first = clips[0]
-    selected = normalize_planes(first, planes)
-    num = first.format.num_planes
-
-    if isinstance(exprs, str):
-        exprs = [exprs] * num
-
-    return core.std.Expr(
-        list(clips), [exprs[p] if p in selected else "" for p in range(num)], format
-    )
 
 
 def _token_values(clip: vs.VideoNode) -> tuple[float, float]:

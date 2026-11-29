@@ -90,7 +90,7 @@ core.vsfeel.Deband(clip clip[,
     int[]   planes])                # planes to process; default: all
 ```
 
-Each setting can be set once for all planes, or separately for each plane. `planes` picks which planes to fix and leaves the rest alone.
+Each setting can be set once for all planes, or separately for each plane.
 
 ### DFTTest
 
@@ -203,6 +203,20 @@ core.vsfeel.NNEDI3(clip clip, int field[,
 ```
 `field` 2/3 are the double-rate variants (not allowed with `dh=True`).
 
+### Repair
+
+Repair constrains a filtered clip to its reference's local range: each pixel is clamped between two order statistics of the 3x3 neighbourhood of `repair`. It is vszip/`zsmooth`'s `Repair`, ported for the square order-statistic modes, and mirrors at the frame edge exactly as the reference does.
+
+```python
+core.vsfeel.Repair(clip clip,
+    clip    repair,                 # reference clip; same format, dimensions and frame count
+    int[]   mode=3,                 # per-plane mode: 1-4 (3x3 including the centre) and
+                                    #   11-14 (the eight neighbours, clamped with the centre)
+    int[]   planes))                # planes to process; default: all
+```
+
+`mode` 1-4 clamp to the 1st..4th lowest/highest sample of the 3x3 neighbourhood; 11-14 do the same over the eight neighbours and widen the bound with the centre sample. `mode=0` leaves a plane untouched. The other zsmooth modes (5-9, 10, 15-24) are not ported.
+
 ### WNNM
 
 Weighted nuclear norm minimization is a non-local patch denoiser. Similar blocks of the clip are grouped (optionally across neighboring frames), the group's patch matrix is low-rank denoised by singular-value shrinkage, and the per-group estimates are aggregated.
@@ -259,7 +273,7 @@ with vsfeel.Backend():
     based = based_aa(clip, antialiaser=vsfeel.EEDI3())
 ```
 
-There are also two variants of vs-jetpack functions with full GPU processing. Output is identical within rounding.
+There are also variants of vs-jetpack functions with full GPU processing. Output is identical within rounding.
 
 ```python
 # based_aa with the upscale, mask, antialiasing, and downscale on the GPU
@@ -267,6 +281,11 @@ aa = vsfeel.feel_aa(clip, supersampler=vsfeel.NNEDI3())
 
 # fine_dehalo with the mask, blurs, and resizes on the GPU
 dehaloed = vsfeel.feel_dehalo(clip, pre_ss=2)
+
+# contrasharpening and fine_sharp; the reference sharpener is recognised and
+# replaced by its resident equivalent, so the call stays as it was written
+contra = vsfeel.feel_contrasharpening(denoised, src, sharp=fine_sharp)
+sharpened = vsfeel.feel_sharp(clip)
 ```
 
 ## Manual Compilation

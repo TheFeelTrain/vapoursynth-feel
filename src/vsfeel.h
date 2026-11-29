@@ -1585,4 +1585,5 @@ void vsfeel_register_dfttest(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_nlmeans(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_eedi3(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_nnedi3(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
+void vsfeel_register_repair(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_wnnm(const VSPLUGINAPI * vspapi, VSPlugin * plugin);

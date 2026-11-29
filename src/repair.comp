@@ -1,0 +1,200 @@
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#if defined(IO_F16)
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
+
+/*
+ * Repair — zsmooth's Repair for the square order-statistic modes.
+ *
+ *   INCLUDE_CENTER  modes 1-4: the 3x3 neighbourhood of `repair`, centre
+ *                   included, is sorted and the result is clamped between its
+ *                   RANK-th lowest and RANK-th highest sample.
+ *   (otherwise)     modes 11-14: the eight neighbours without the centre are
+ *                   sorted, and the bounds are min(RANK-th lowest, centre) and
+ *                   max(RANK-th highest, centre).
+ *
+ * Everything is a selection among samples that already exist, so there is no
+ * arithmetic on them at all: the sorted values are the input codes (or the
+ * input floats) and a store is exact. That is also why the working type only
+ * exists to compare -- int for integer input, float for half and f32, both of
+ * which hold their samples exactly.
+ *
+ * The border is zsmooth's single-fold mirror (`-i` past the low edge,
+ * `2*(n-1)-i` past the high one), not the core's replicate, so the result
+ * matches the reference at the frame edge as well as inside it.
+ *
+ * Buffers: clip/dst are the core's own GPU frame planes, `repair` the
+ * reference plane. RANK is a specialization constant (one module per
+ * INCLUDE_CENTER shape covers all four ranks); IO variants: -DIO_U16 /
+ * -DIO_F16 / -DIO_F32.
+ */
+
+#if !defined(IO_U16) && !defined(IO_F16) && !defined(IO_F32)
+#define IO_U16 1
+#endif
+
+#if defined(IO_U16)
+#define IO_TYPE uint16_t
+#define WORK_T int
+#define LOAD(x) int(x)
+#define STORE(slot, v) (slot) = IO_TYPE(uint(v))
+#elif defined(IO_F16)
+#define IO_TYPE float16_t
+#define WORK_T float
+#define LOAD(x) float(x)
+#define STORE(slot, v) (slot) = IO_TYPE(v)
+#else
+#define IO_TYPE float
+#define WORK_T float
+#define LOAD(x) (x)
+#define STORE(slot, v) (slot) = IO_TYPE(v)
+#endif
+
+layout(constant_id = 0) const int RANK = 0;
+
+layout(std430, binding = 0) readonly buffer ClipBuf { IO_TYPE clip[]; };
+layout(std430, binding = 1) readonly buffer RefBuf { IO_TYPE refp[]; };
+layout(std430, binding = 2) writeonly buffer DstBuf { IO_TYPE dst[]; };
+
+layout(push_constant) uniform PushConstants {
+    int width;
+    int height;
+    int clip_stride;
+    int ref_stride;
+    int dst_stride;
+} pc;
+
+#ifndef BLK_X
+#define BLK_X 32
+#endif
+#ifndef BLK_Y
+#define BLK_Y 8
+#endif
+
+layout(local_size_x = BLK_X, local_size_y = BLK_Y, local_size_z = 1) in;
+
+// zsmooth's mirror: one fold, and a clamp for a plane of one or two samples
+// where the fold would otherwise leave the plane.
+int mirror(int i, int n) {
+    if (i < 0) {
+        i = -i;
+    } else if (i >= n) {
+        i = 2 * (n - 1) - i;
+    }
+    return clamp(i, 0, n - 1);
+}
+
+// Two compare-exchanges of a sorting network, branch free.
+#define CE(a, b)                                                               \
+    {                                                                          \
+        WORK_T lo = min(a, b);                                                  \
+        WORK_T hi = max(a, b);                                                  \
+        a = lo;                                                                 \
+        b = hi;                                                                 \
+    }
+
+void main() {
+    const int x = int(gl_GlobalInvocationID.x);
+    const int y = int(gl_GlobalInvocationID.y);
+    if (x >= pc.width || y >= pc.height) {
+        return;
+    }
+
+    const int left = mirror(x - 1, pc.width);
+    const int right = mirror(x + 1, pc.width);
+    const int up = mirror(y - 1, pc.height);
+    const int down = mirror(y + 1, pc.height);
+
+    const int r = pc.ref_stride;
+    const int row_up = up * r;
+    const int row_mid = y * r;
+    const int row_down = down * r;
+
+    WORK_T v[9];
+
+#if defined(INCLUDE_CENTER)
+    v[0] = LOAD(refp[row_up + left]);
+    v[1] = LOAD(refp[row_up + x]);
+    v[2] = LOAD(refp[row_up + right]);
+    v[3] = LOAD(refp[row_mid + left]);
+    v[4] = LOAD(refp[row_mid + x]);
+    v[5] = LOAD(refp[row_mid + right]);
+    v[6] = LOAD(refp[row_down + left]);
+    v[7] = LOAD(refp[row_down + x]);
+    v[8] = LOAD(refp[row_down + right]);
+
+    // Batcher's odd-even merge network for nine inputs: 28 compare-exchanges,
+    // every index a literal so the array stays in registers.
+    CE(v[0], v[1]);
+    CE(v[2], v[3]);
+    CE(v[0], v[2]);
+    CE(v[1], v[3]);
+    CE(v[1], v[2]);
+    CE(v[4], v[5]);
+    CE(v[6], v[7]);
+    CE(v[4], v[6]);
+    CE(v[5], v[7]);
+    CE(v[5], v[6]);
+    CE(v[0], v[4]);
+    CE(v[2], v[6]);
+    CE(v[2], v[4]);
+    CE(v[1], v[5]);
+    CE(v[3], v[7]);
+    CE(v[3], v[5]);
+    CE(v[1], v[2]);
+    CE(v[3], v[4]);
+    CE(v[5], v[6]);
+    CE(v[0], v[8]);
+    CE(v[4], v[8]);
+    CE(v[2], v[4]);
+    CE(v[6], v[8]);
+    CE(v[3], v[5]);
+    CE(v[1], v[2]);
+    CE(v[3], v[4]);
+    CE(v[5], v[6]);
+    CE(v[7], v[8]);
+
+    const WORK_T low = RANK == 0 ? v[0] : (RANK == 1 ? v[1] : (RANK == 2 ? v[2] : v[3]));
+    const WORK_T high = RANK == 0 ? v[8] : (RANK == 1 ? v[7] : (RANK == 2 ? v[6] : v[5]));
+#else
+    // The eight neighbours, row-major with the centre cell skipped.
+    v[0] = LOAD(refp[row_up + left]);
+    v[1] = LOAD(refp[row_up + x]);
+    v[2] = LOAD(refp[row_up + right]);
+    v[3] = LOAD(refp[row_mid + left]);
+    v[4] = LOAD(refp[row_mid + right]);
+    v[5] = LOAD(refp[row_down + left]);
+    v[6] = LOAD(refp[row_down + x]);
+    v[7] = LOAD(refp[row_down + right]);
+
+    // The same network without the ninth input: 19 compare-exchanges.
+    CE(v[0], v[1]);
+    CE(v[2], v[3]);
+    CE(v[0], v[2]);
+    CE(v[1], v[3]);
+    CE(v[1], v[2]);
+    CE(v[4], v[5]);
+    CE(v[6], v[7]);
+    CE(v[4], v[6]);
+    CE(v[5], v[7]);
+    CE(v[5], v[6]);
+    CE(v[0], v[4]);
+    CE(v[2], v[6]);
+    CE(v[2], v[4]);
+    CE(v[1], v[5]);
+    CE(v[3], v[7]);
+    CE(v[3], v[5]);
+    CE(v[1], v[2]);
+    CE(v[3], v[4]);
+    CE(v[5], v[6]);
+
+    const WORK_T centre = LOAD(refp[row_mid + x]);
+    const WORK_T low = min(RANK == 0 ? v[0] : (RANK == 1 ? v[1] : (RANK == 2 ? v[2] : v[3])), centre);
+    const WORK_T high = max(RANK == 0 ? v[7] : (RANK == 1 ? v[6] : (RANK == 2 ? v[5] : v[4])), centre);
+#endif
+
+    const WORK_T value = LOAD(clip[y * pc.clip_stride + x]);
+    STORE(dst[y * pc.dst_stride + x], clamp(value, low, high));
+}

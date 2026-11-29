@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Deband, matching placebo's deband with per-plane `iterations`, `threshold`, `radius` and `grain`
+- Repair, matching zsmooth's square order-statistic modes (`1-4` and `11-14`)
+- `vsfeel.feel_contrasharpening` and `vsfeel.feel_sharp`, fully GPU-resident versions of the vs-jetpack functions
 - `vsfeel.feel_dehalo`, a fully GPU-resident version of `vsdehalo.fine_dehalo`
 - Box accepts upscales as well as downscales
 

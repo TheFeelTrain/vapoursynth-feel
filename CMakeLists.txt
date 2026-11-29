@@ -497,6 +497,18 @@ list(APPEND VK_WNNM_VARIANTS
     "wnnm_copy_u16|wnnm_copy.comp|-DIO_U16"
     "wnnm_copy_f16|wnnm_copy.comp|-DIO_F16")
 
+# Repair: one module per element type and per neighbourhood shape (with and
+# without the centre cell). The rank is a specialization constant, so the four
+# order statistics each shape serves need no extra module.
+set(VK_REPAIR_IO_TYPES "u16" "f16" "f32")
+set(VK_REPAIR_VARIANTS)
+foreach(io IN LISTS VK_REPAIR_IO_TYPES)
+    string(TOUPPER "${io}" io_define)
+    list(APPEND VK_REPAIR_VARIANTS
+        "repair_${io}|repair.comp|-DIO_${io_define} -DINCLUDE_CENTER"
+        "repair_${io}_nocenter|repair.comp|-DIO_${io_define}")
+endforeach()
+
 # Deband: one kernel per io variant. The round count and the grain switch are
 # specialization constants (the reference bakes both into its generated GLSL, so
 # a compile-time trip count is what keeps the loop unrolled), which makes one
@@ -519,7 +531,8 @@ set(VK_VARIANTS
     ${VK_DFT_VARIANTS}
     ${VK_NLM_VARIANTS}
     ${VK_EEDI3_VARIANTS}
-    ${VK_NNEDI3_VARIANTS})
+    ${VK_NNEDI3_VARIANTS}
+    ${VK_REPAIR_VARIANTS})
 
 # --- the glslc rule -----------------------------------------------------------
 
@@ -692,6 +705,7 @@ add_library(vsfeel SHARED
     src/wnnm.cpp
     src/eedi3.cpp
     src/nnedi3.cpp
+    src/repair.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/spirv_binaries.h"
     "${CMAKE_CURRENT_BINARY_DIR}/spirv_hash.h"
     ${VSFEEL_WEIGHTS_SOURCE})
