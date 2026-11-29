@@ -220,6 +220,43 @@ def test_bilateral_staged_paths_match_the_in_place_path(clip_gray16, monkeypatch
     monkeypatch.delenv("VSFEEL_BILAT_OSTAGE", raising=False)
 
 
+def test_bilateral_pair_store_matches_the_element_store(clip_gray16, monkeypatch):
+    """The two-column store packs both columns; it must not move a code.
+
+    The pair is the only place the u16 store is hand-packed (and the only user
+    of the aliased dword view of binding 1), so this is its arithmetic oracle:
+    the element path writes the same two values as separate stores. Half is not
+    covered: the host takes the pair for it on NVIDIA only.
+    """
+    params = dict(sigma_spatial=2.0, sigma_color=0.05)
+    monkeypatch.setenv("VSFEEL_BILAT_PAIR_STORE", "0")
+    element = _run(clip_gray16, **params)
+    monkeypatch.setenv("VSFEEL_BILAT_PAIR_STORE", "1")
+    pair = _run(clip_gray16, **params)
+    for n in (0, 7, 23):
+        a, b = _plane(element.get_frame(n), 0), _plane(pair.get_frame(n), 0)
+        assert np.array_equal(a, b), n
+    monkeypatch.delenv("VSFEEL_BILAT_PAIR_STORE", raising=False)
+
+
+def test_bilateral_banner_names_the_store_path():
+    """A plane whose pair fits must report the pair store; a stale mirror loses the win.
+
+    Both store paths write the same pixels, so no reference comparison can catch
+    a host test that disagrees with the shader's fold; the banner is the only
+    place that decision is visible.
+    """
+    stderr = _tier_stderr()
+    plan = re.search(
+        r"\[bilat\] plane 0: \d+x\d+ tier=\S+ block=\d+x\d+ "
+        r"cols=(\d+) lds=\d+ B pair=(\d+)",
+        stderr,
+    )
+    assert plan, stderr[-2000:]
+    cols, pair = int(plan.group(1)), int(plan.group(2))
+    assert pair == (1 if cols == 2 else 0), (cols, pair)
+
+
 def test_bilateral_matches_reference_u16(clip_gray16):
     """u16 input: within one output-code rounding step."""
     params = dict(sigma_spatial=2.0, sigma_color=0.05)

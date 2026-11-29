@@ -46,6 +46,12 @@ struct BilateralPlaneConfig {
     int cols {}; // output columns per thread (2 for the two-column shared tile)
     bool shared {};
     bool clip {}; // shared kernel that clips its window at the border
+    // Two columns in one store (the shared two-column kernel only). False means
+    // the kernel's stores stay element-wise, so the output copy still pays.
+    bool pair_store {};
+    // Publish this plane through a private copy (per plane: a coalesced store
+    // does not need one).
+    bool ostage {};
     VkPipeline pipeline {};
     uint32_t grid_x {};
     uint32_t grid_y {};
@@ -135,9 +141,10 @@ struct BilateralSpecData {
     int32_t shared_floats;
     int32_t block_x;
     int32_t block_y;
+    int32_t pair_store;
 };
 
-static constexpr std::array<VkSpecializationMapEntry, 12> shared_entries { {
+static constexpr std::array<VkSpecializationMapEntry, 13> shared_entries { {
     { 0, 0, sizeof(int32_t) },
     { 1, 4, sizeof(int32_t) },
     { 2, 8, sizeof(int32_t) },
@@ -150,6 +157,7 @@ static constexpr std::array<VkSpecializationMapEntry, 12> shared_entries { {
     { 9, 36, sizeof(int32_t) },
     { 10, 40, sizeof(int32_t) },
     { 11, 44, sizeof(int32_t) },
+    { 12, 48, sizeof(int32_t) },
 } };
 
 static constexpr std::array<VkSpecializationMapEntry, 9> plain_entries { {
@@ -329,12 +337,12 @@ static const VSFrame * bilateral_gpu_frame(BilateralData * d, int n,
         }
 
         const auto & cfg = d->planes[p];
-        // Publish the output through a private copy: stores into a core plane
-        // measured slower than into a filter-owned buffer (VSFEEL_BILAT_OSTAGE=0
-        // opts out).
+        // Publish the output through a private copy only where the kernel's
+        // stores are not coalesced (per plane; an explicit VSFEEL_BILAT_OSTAGE
+        // overrides).
         GpuBuffer out_stage {};
         VkBuffer dst_buffer = dst_plane.buffer;
-        if (d->ostage) {
+        if (cfg.ostage) {
             if (auto e = gpu_out_stage_begin(*d->gpu, core, ctx, dst_plane,
                                              out_stage);
                 !e.empty()) {
@@ -374,7 +382,7 @@ static const VSFrame * bilateral_gpu_frame(BilateralData * d, int n,
         const VkBuffer buffers[3] { src_buffer, dst_buffer, guide_buffer };
         gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 3);
         d->gpu->vk->vkCmdDispatch(cmd, cfg.grid_x, cfg.grid_y, 1);
-        if (d->ostage) {
+        if (cfg.ostage) {
             gpu_out_stage_commit(*d->gpu, cmd, out_stage, dst_plane);
         }
     }
@@ -644,6 +652,10 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
     d->stage = env_flag_or("VSFEEL_BILAT_STAGE", vsfeel_stage_default(*d->gpu));
     d->ostage =
         env_flag_or("VSFEEL_BILAT_OSTAGE", vsfeel_ostage_default(*d->gpu));
+    // An explicit VSFEEL_BILAT_OSTAGE (or the shared VSFEEL_OSTAGE /
+    // VSFEEL_STAGE) still wins per plane; otherwise a plane whose stores are
+    // coalesced writes the plane directly (see the tier loop).
+    const bool ostage_forced = vsfeel_ostage_forced("VSFEEL_BILAT_OSTAGE");
 
     {
         const VkPhysicalDeviceLimits & limits = d->gpu->limits;
@@ -724,13 +736,15 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
         int cols;
         bool shared;
         bool clip;
+        bool pair_store;
 
         bool operator==(const PipelineKey & other) const noexcept {
             return width == other.width && height == other.height &&
                    stride == other.stride && ss == other.ss && sc == other.sc &&
                    radius == other.radius && block_x == other.block_x &&
                    block_y == other.block_y && cols == other.cols &&
-                   shared == other.shared && clip == other.clip;
+                   shared == other.shared && clip == other.clip &&
+                   pair_store == other.pair_store;
         }
     };
     std::array<PipelineKey, 3> pipeline_keys {};
@@ -864,6 +878,24 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
         key.shared = cfg.shared;
         key.clip = cfg.clip;
 
+        // Two outputs per store, provided the pair stays inside the row: the
+        // kernel folds the same test on STRIDE/WIDTH, so the host can decide
+        // the output path from it without a second source of truth. Half's
+        // default is NVIDIA-only: its pair packs with OpPackHalf2x16, which
+        // RADV rounds toward zero where the scalar store's OpFConvert rounds to
+        // nearest even, so output would sit up to one half step off vszipcl.
+        // u16 packs the scalar expression and f32 is exact.
+        const bool pair_fits = cfg.shared && cfg.cols == 2 &&
+                               (key.stride % 2 == 0) &&
+                               (key.width % 2 == 0 || key.stride > key.width);
+        const bool pair_default = !(d->half && d->gpu->vendor_id != 0x10de);
+        cfg.pair_store =
+            pair_fits && env_flag_or("VSFEEL_BILAT_PAIR_STORE", pair_default);
+        // Outside an explicit VSFEEL_BILAT_OSTAGE the coalesced store decides:
+        // it measured as fast as the private copy, so the copy only costs VRAM.
+        cfg.ostage = ostage_forced || (d->ostage && !cfg.pair_store);
+        key.pair_store = cfg.pair_store;
+
         const int group_x = cfg.block_x * cfg.cols;
 
         // A 2D grid, so an over-wide plane cannot be folded into Y the way the
@@ -909,9 +941,10 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
                     : 0;
             fprintf(stderr,
                     "[bilat] plane %d: %dx%d tier=%s block=%dx%d "
-                    "cols=%d lds=%zu B\n",
+                    "cols=%d lds=%zu B pair=%d ostage=%d\n",
                     plane, cfg.width, cfg.height, tier, cfg.block_x,
-                    cfg.block_y, cfg.cols, lds);
+                    cfg.block_y, cfg.cols, lds, cfg.pair_store ? 1 : 0,
+                    cfg.ostage ? 1 : 0);
         }
     }
 
@@ -1006,7 +1039,8 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
                                  .shared_floats = static_cast<int32_t>(
                                      shared_bytes / sizeof(float)),
                                  .block_x = cfg.block_x,
-                                 .block_y = cfg.block_y };
+                                 .block_y = cfg.block_y,
+                                 .pair_store = cfg.pair_store ? 1 : 0 };
 
         const bool use_c2 = cfg.shared && cfg.cols == 2;
         const uint32_t * code = plain_code;

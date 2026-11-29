@@ -3,9 +3,11 @@
 Status: **shipped on the R80 GPU API.** `clip`/`ref` are `vnode:gpu` and the
 output carries `ffGPUOutput`, so the core's `GPUUpload`/`GPUDownload` cross the
 bus and the filter owns only its pipelines and one exec pool. The output frame
-is the core's own GPU plane and is written in place, or through a per-frame
-private copy on NVIDIA (`gpu_out_stage_*`); the source and guide are read in
-place, or from a per-frame private device-local copy on NVIDIA
+is the core's own GPU plane and is written in place; only a tier whose stores
+are not coalesced (the one-column and plain kernels, or a pair that cannot
+align) publishes through a per-frame private copy, and only where the vendor
+default asks for one (NVIDIA, `gpu_out_stage_*`). The source and guide are read
+in place, or from a per-frame private device-local copy on NVIDIA
 (`gpu_stage_plane`, see Historical). The old per-stream staging buffers, VRAM
 src/dst buffers, queue cap and fence are gone.
 
@@ -117,6 +119,13 @@ session noise, not a regression.
   windows once: the `k <= 2R` / `k >= 1` tests fold, so each tile value feeds
   both outputs and carries no per-tap predicate. The last column of an odd-width
   plane is skipped at the store only.
+- The two-column kernel stores its pair as one dword (u16/f16) or one `vec2`
+  (f32) through an aliased view of binding 1, halving the store instructions;
+  `PAIR_STORE` is off where the pitch cannot align the pair (odd stride, or an
+  odd width with no row slack) and for half off NVIDIA, where RADV's
+  `OpPackHalf2x16` rounds toward zero instead of to nearest even. The host's
+  `BilateralPlaneConfig::pair_store` folds the same tests and decides whether
+  that plane still needs the output copy.
 - The 32-bit element-offset guard rejects a plane whose last element
   `(h-1)*stride + w - 1` would not fit an int.
 - `round(sigma_spatial*3)` is clamped to 1e6 before the float→int cast (the
@@ -229,7 +238,31 @@ Benchmark call: `MANGOHUD=0 uv run tools/benchmark.py --filter bilateral
 [vsfeel vszipcl] [--cpu-cache] [--download] [--format u16|f16|f32]
 [--bilateral-args "sigma_spatial=X, sigma_color=Y"]`.
 
+- **The pair store is what lets the output copy go.** One dword/vec2 per lane
+  writes whole 32-byte sectors, so a plane write costs what a private-buffer
+  write costs and the copy only costs VRAM (mechanism: `notes/GAUSSBLUR.md`'s
+  BAR note). Isolated on this GPU the pair alone is neutral at every depth (f16
+  −0.13%, u16 −0.04%, f32 −0.02%; 1080p sigma 3.0/0.02, same binary,
+  `VSFEEL_BILAT_PAIR_STORE`, ABBA n=12), and the one-column tier's lost
+  `restrict` on binding 1 only got a noisy screen (sigma_spatial=20, 6.5 fps
+  arms, spread 16-35%). On the RTX 5060 the pair is worth +25.9% u16, +26.8%
+  f16 and +39.1% f32 end to end, because there the copy was being paid
+  (Historical).
+
 ## Historical
+
+- **2026-11-29 — a coalesced pair store lets the output copy go (+25.9% u16,
+  RTX 5060).** The pair was two element stores at a 4-byte lane stride, half
+  filling every sector; one packed dword (u16/f16) or `vec2` (f32) per lane made
+  the plane write cost what a private buffer costs, and the staged copy stopped
+  paying. Same session, ABBA n=12, 5 s window, 1080p sigma 3.0/0.02: u16 771.8
+  -> 972.0, f16 780.6 -> 989.4, f32 609.0 -> 846.9 fps; with the copy forced on
+  in both arms the pair is neutral (773.5 against 771.8 u16), so the store is
+  the enabler and the removed copy the win. On the RX 7900 XTX, where output
+  staging was already off, the end-to-end change is neutral (u16 +0.15%, f32
+  -0.04%, 1080p default args). Half keeps the element store off NVIDIA: RADV's
+  `OpPackHalf2x16` rounds toward zero, which measured two half steps against
+  vsfeel's own f32 path.
 
 - **2026-11-16 — the output plane is published through a copy (+43%, 1080p16).**
   The kernel writes two columns per thread, a 4-byte lane stride into the output
@@ -395,6 +428,11 @@ SDMA and the port reaches parity without any core change.
   halve the per-tap ALU, but `exp2` is emitted per tap (`v_exp_f32`, a
   quarter-rate SFU op) and cannot be packed, so it cannot halve the frame and is
   unlikely to clear the 30% bar that would justify the accuracy loss.
+- **The one-column and plain tiers still publish through a copy.** Their stores
+  are single elements at consecutive lane addresses, i.e. already coalesced, so
+  the same argument applies and they still pay the copy on NVIDIA. Unmeasured:
+  the benchmark has no tier knob (on a 64 KiB-LDS device `sigma_spatial=20`
+  lands on the 8x8 one-column tier), so it needs a scratch A/B.
 
 ### Do not retry
 
@@ -460,7 +498,11 @@ SDMA and the port reaches parity without any core change.
 - `VSFEEL_BILAT_STAGE=1|0` — stage the source and guide planes per frame, or
   read them in place (default: NVIDIA; `VSFEEL_STAGE` sets the default for
   every filter). See Historical for the vendor gate.
-- `VSFEEL_BILAT_OSTAGE=1|0` — publish the output through a private copy, or
-  write the plane directly (default: NVIDIA).
+- `VSFEEL_BILAT_OSTAGE=1|0` — force the output through a private copy (`1`), or
+  never take it (`0`). Default: NVIDIA, and then only for a plane whose stores
+  are not coalesced (see `pair_store`).
+- `VSFEEL_BILAT_PAIR_STORE=1|0` — take (`1`) or refuse (`0`) the two-column
+  pair store; refusing it also brings the output copy back. Default: on, except
+  for half off NVIDIA (rounding).
 - `VSFEEL_DEBUG=1|2`, `VSFEEL_TRACE=1|2` — the shared error trace and trail
   (`acquire`/`record`/`submit` marks are recorded in the frame path).

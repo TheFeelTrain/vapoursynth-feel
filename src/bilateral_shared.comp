@@ -66,11 +66,28 @@ layout(constant_id = 7) const int TILE_X = 34;
 layout(constant_id = 8) const int TILE_Y = 26;
 layout(constant_id = 9) const int SHARED_FLOATS = 884;
 
+// 1 stores both columns in one dword/vec2. The host clears it where the pair
+// cannot align (odd pitch and an odd width with no row slack) or where the half
+// packing rounds differently (half off NVIDIA).
+layout(constant_id = 12) const int PAIR_STORE = 1;
+
 layout(local_size_x_id = 10, local_size_y_id = 11, local_size_z = 1) in;
 
 layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
-layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_TYPE dst[]; };
+// not restrict: the pair path also writes it through the vector view below
+layout(std430, binding = 1) writeonly buffer DstBuf { IO_TYPE dst[]; };
 layout(std430, binding = 2) restrict readonly buffer RefBuf { IO_TYPE ref[]; };
+
+#if defined(COLS2)
+// Vector view of the same plane for the two-column store: one dword (u16/f16)
+// or one vec2 (f32) per lane instead of two element stores at a 2-element lane
+// stride, which halves the store instructions and fills whole sectors.
+#if defined(IO_F32)
+layout(std430, binding = 1) writeonly buffer DstPair { vec2 dst_pair[]; };
+#else
+layout(std430, binding = 1) writeonly buffer DstPair32 { uint dst_pair32[]; };
+#endif
+#endif
 
 shared float buf[SHARED_FLOATS];
 
@@ -108,6 +125,26 @@ void store_value(int idx, float v) {
     dst[idx] = uint16_t(uint(v * PEAK + 0.5f) & 0xFFFFu);
 #endif
 }
+
+#if defined(COLS2)
+// Two adjacent output columns in one store. The pair is element-aligned when
+// the pitch is even, and the odd-width tail's second value lands in the row's
+// pitch padding, which needs STRIDE > WIDTH (both are spec constants, so the
+// caller's identical test folds here). Neither half's arithmetic changes.
+void store_pair(int idx, float v0, float v1) {
+#if defined(IO_F32)
+    dst_pair[idx >> 1] = vec2(v0, v1);
+#elif defined(IO_F16)
+    // RADV rounds OpPackHalf2x16 toward zero where the scalar store's
+    // OpFConvert rounds to nearest even, so the host sets PAIR_STORE to 0 for
+    // half off NVIDIA; there the two agree bit for bit.
+    dst_pair32[idx >> 1] = packHalf2x16(vec2(v0, v1));
+#else
+    dst_pair32[idx >> 1] = (uint(v0 * PEAK + 0.5f) & 0xFFFFu) |
+                           (uint(v1 * PEAK + 0.5f) << 16);
+#endif
+}
+#endif
 
 #if defined(CLIP_BORDERS)
 // One output pixel the way the reference's plain kernel computes it: the
@@ -256,9 +293,17 @@ void main() {
         }
     }
 
-    store_value(y * STRIDE + x, num0 / den0);
-    if (second) {
-        store_value(y * STRIDE + x + 1, num1 / den1);
+    // One dword (or vec2) per lane writes 4 (8) bytes at a 4 (8) byte lane
+    // stride, so a warp's stores are contiguous; the scalar pair is the guarded
+    // fallback for a pitch or width that cannot align the group.
+    if (PAIR_STORE != 0 && (STRIDE & 1) == 0 &&
+        (STRIDE > WIDTH || (WIDTH & 1) == 0)) {
+        store_pair(y * STRIDE + x, num0 / den0, num1 / den1);
+    } else {
+        store_value(y * STRIDE + x, num0 / den0);
+        if (second) {
+            store_value(y * STRIDE + x + 1, num1 / den1);
+        }
     }
 #else
     const float center = buf[ref_offset + (RADIUS + ty) * TILE_X + RADIUS + tx];
