@@ -25,16 +25,17 @@ Design (current):
   row, so the ±RAD halo is 1.09x the tile at radius 3 instead of 1.19x, and both
   its LDS accesses are conflict-free), and the horizontal pass is 16x8 with 8
   output columns per thread (a warp spanning two rows, where a wider per-lane
-  stride splits each load across more lines). On NVIDIA the horizontal pass
-  stages each block's input span in LDS (skewed, 1-way banks) and writes the
-  result through a private copy that is bulk-copied into the plane; both are
-  off elsewhere (`VSFEEL_GAUSS_HORIZ_LDS`/`_OSTAGE`).
+  stride splits each load across more lines). That pass' output is one 16-byte
+  group per lane (uvec4 for u16/f16, two vec4 for f32) instead of 8 element
+  stores at an 8-element lane stride. On NVIDIA the horizontal pass also stages
+  its input span in LDS (skewed, 1-way banks, `VSFEEL_GAUSS_HORIZ_LDS`); the
+  output copy is taken only where a store is scattered (see Performance).
 - Per-plane float scratch is one transient `createGPUBuffer` per frame (record
   stage: 10 µs/frame with it).
-- `WIDTH/HEIGHT/STRIDE/KLEN/RAD` plus the horizontal LDS switch and tile size
-  are specialization constants read off a probe frame at creation; five
-  push-descriptor bindings (`wt`, `src`, `dst`, `tmp`, `dst` dword view), only
-  `tmp_elem`/`wt_base` push constants carry values.
+- `WIDTH/HEIGHT/STRIDE/KLEN/RAD` plus the horizontal LDS switch, tile size and
+  vector-store switch are specialization constants read off a probe frame at
+  creation; five push-descriptor bindings (`wt`, `src`, `dst`, `tmp`, `dst`
+  16-byte view), only `tmp_elem`/`wt_base` push constants carry values.
 - Unprocessed planes ride along via `newVideoFrame2`; `num_streams` and
   `device_id` are registered no-ops (never read).
 - Runs need `RADV_EXPERIMENTAL=transfer_queue`, which `tools/benchmark.py`
@@ -213,8 +214,39 @@ sigma, frames and repeats (3-repeat medians, one session):
   frame's span, so its numbers sit above the throughput the same binary reaches
   (~166 µs spanned vs 101 µs/frame). Use it for attribution within one run and
   the benchmark for a verdict.
+- **The output copy only pays where the stores are scattered.** A core plane
+  sits in a large-BAR heap here, so a store into it is a per-sector write over
+  PCIe: 8 element stores at an 8-element lane stride leave most of each sector
+  half-filled, which is the 9x that put the copy there. Stride-1 columns (the
+  fused path) and 16-byte groups (the horizontal pass) fill whole sectors, so
+  the plane costs what a private buffer costs and the copy is only a second pass
+  over it. The copy is therefore taken only for a scattered store, and an
+  explicit `VSFEEL_GAUSS_OSTAGE=1` still forces it. With the copy on in both
+  arms the wide store is +1.4% (f32) and a tie (u16); the removed copy is the
+  win (Historical). On an RX 7900 XTX the store shape alone is neutral (u16
+  -0.0%, f32 +0.3%, 1080p sigma=56), and output staging already defaults off
+  there.
+- **Half's 16-byte store is NVIDIA-only.** `packHalf2x16` is specified to round
+  to nearest even, but RADV lowers it to `v_cvt_pkrtz_f16_f32` (toward zero):
+  measured against the scalar `OpFConvert` store it moves f16 output down by one
+  half step on about a sixth of the samples (613- and 630-px widths). So the
+  half horizontal pass keeps element stores off NVIDIA, where the two lowerings
+  agree bit for bit. u16's packed store is the scalar expression and f32's is
+  exact, so both take the vector form on every vendor.
 
 ## Historical
+
+- **2026-11-29 — coalesced output stores let the copy go (+25.1% u16, RTX 5060).**
+  With output staging forced on in both arms the horizontal pass' new 16-byte
+  groups were +1.4% (f32, 1080p sigma=56) and a u16 tie, but with the copy
+  skipped the same build measured u16 1380.1 -> 1726.1 fps, f16 1364.5 ->
+  1749.0, f32 914.4 -> 1042.7 (1080p sigma=56, default args, ABBA n=12, 5 s
+  window, same-session medians), and the fused path +5.3% (sigma=0.5) to +13.5%
+  (sigma=1.2). The copy is 19.2% of the frame when forced (u16, staged 1387.8 vs
+  direct 1717.2 fps). On an RX 7900 XTX, where output staging was already off,
+  the store shape alone is neutral (u16 0.0%, f32 +0.3%); f16 stays scalar there
+  because RADV rounds `OpPackHalf2x16` toward zero (Performance). f16 output is
+  byte-identical on the RTX 5060 and on RADV with the gate.
 
 - **2026-11-17 — the staging copies are BAR-aperture bound.** On the RTX 5060
   `GPUTRACE` attributed ~178 us to the input copy and ~225 us to the publish
@@ -337,6 +369,11 @@ Pre-R80 rounds, superseded by the port but kept for their mechanisms:
 
 ## Open work
 
+- **The f32 vector store still half-fills sectors.** Two `vec4` at a 32-byte
+  lane stride put 16 bytes of one store and 16 of the next in each 32-byte
+  sector, while u16/f16 fill a whole sector per lane: that gap is what is left
+  of the f32-vs-u16 win (14.0% vs 25.1%, RTX 5060, Historical). A skewed LDS
+  transpose that lets a warp store fully contiguous floats is the untried fix.
 - **A packed dword load is the remaining f16 compute win.** A half load returns
   2 bytes per lane for a full load slot, so two halves per instruction would
   halve both the issue count and the L1 traffic. The horizontal pass' rolling
@@ -397,8 +434,10 @@ Pre-R80 rounds, superseded by the port but kept for their mechanisms:
   not as an absolute per-frame cost. Record+submit is ~23 µs per call.
 - `VSFEEL_GAUSS_STAGE=1|0` — stage the source plane per frame, or read it in
   place (default: NVIDIA; `VSFEEL_STAGE` sets the default for every filter).
-- `VSFEEL_GAUSS_OSTAGE=1|0` — publish the output through a private copy, or
-  write the plane directly (default: NVIDIA).
+- `VSFEEL_GAUSS_OSTAGE=1|0` — force the output through a private copy (`1`), or
+  never take it (`0`). Default: NVIDIA, and then only where a store is scattered
+  (the fused path and the 16-byte-group horizontal store write the plane
+  directly).
 - `VSFEEL_GAUSS_HORIZ_LDS=1|0` — tile the horizontal pass' input span in LDS,
   or use the untiled kernel (default: NVIDIA, where the tile fits).
 - `VSFEEL_GAUSS_GPUTRACE=<first frame>` and `VSFEEL_GAUSS_GPUTRACE_RANGE=<n>`

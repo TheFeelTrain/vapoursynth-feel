@@ -26,9 +26,10 @@
  * is the constant weights buffer. Compile-time variants:
  * -DIO_U16 / -DIO_F16 / -DIO_F32. The u16 and f16 paths use native uint16_t /
  * float16_t SSBO elements (the device enables storageBuffer16BitAccess), so
- * loads and stores are plain coalesced element accesses — no shift/mask
- * unpacking, no dword packing, no atomics; a half element widens and narrows
- * with an OpFConvert, which needs no shaderFloat16 feature.
+ * loads are plain coalesced element accesses; a half element widens and
+ * narrows with an OpFConvert, which needs no shaderFloat16 feature. Stores are
+ * element stores except in the horizontal pass, whose eight-output-per-lane
+ * geometry needs the packed 16-byte form to stay coalesced.
  *
  * Accumulation is f32 in every variant and `tmp` stays f32 (as the references'
  * internal buffer is): a half element is a storage width, not a precision, so
@@ -133,30 +134,65 @@ void store_value(int idx, float v) {
 #endif
 }
 
-#if defined(ENTRY_HORIZ) && (defined(IO_U16))
-// raw dword view of the u16 output buffer (even element = low halfword),
-// used by the packed pair stores of the horizontal pass
-layout(std430, binding = 4) writeonly buffer DstU32 { uint dst32[]; };
+#if defined(ENTRY_HORIZ)
+#if R != 8
+#error "the horizontal store writes exactly 8 values per lane"
+#endif
+// 1 takes the vector store; the host clears it for the half format off NVIDIA
+// (see GaussPlaneConfig::vector_store), where the packed half rounding differs.
+layout(constant_id = 7) const int VEC_STORE = 1;
+// Vector view of the output plane: one 16-byte store per lane (u16/f16) or two
+// per lane (f32) instead of R scalar stores at an R-element lane stride. The
+// caller guarantees the first element is 16-byte aligned, so a warp's stores
+// cover whole 32-byte sectors. Aliases the element view on binding 2, which is
+// why neither view is declared restrict.
+#if defined(IO_F32)
+layout(std430, binding = 4) writeonly buffer DstVec4 { vec4 dst_vec4[]; };
+#else
+layout(std430, binding = 4) writeonly buffer DstVec16 { uvec4 dst_vec16[]; };
+#endif
 
-// Horizontal-pass output, interior rows only: write R consecutive values as
-// packed dword pairs (R/2 32-bit stores). The caller guarantees x0 is even
-// and x0+R-1 < WIDTH, so each thread owns its dwords outright.
+// Horizontal-pass output, interior threads only: R consecutive values as wide
+// stores. x0 is a multiple of R (R = 8) and STRIDE is 8-aligned here, so every
+// store owns its whole group outright.
 void store_row_packed(int row, int x0, float vals[R]) {
-    const int base32 = (pc.dst_base + row + x0) >> 1;   // dword index
+    const int elem = pc.dst_base + row + x0;
+#if defined(IO_F32)
+    const int base = elem >> 2;                        // vec4 index
+    dst_vec4[base] = vec4(vals[0], vals[1], vals[2], vals[3]);
+    dst_vec4[base + 1] = vec4(vals[4], vals[5], vals[6], vals[7]);
+#elif defined(IO_F16)
+    // Two packed dwords. RADV's OpPackHalf2x16 rounds toward zero where the
+    // scalar store's OpFConvert rounds to nearest even, so the host takes this
+    // path on NVIDIA only, where the two agree bit for bit.
+    const int base = elem >> 3;                        // uvec4 index
+    dst_vec16[base] = uvec4(packHalf2x16(vec2(vals[0], vals[1])),
+                            packHalf2x16(vec2(vals[2], vals[3])),
+                            packHalf2x16(vec2(vals[4], vals[5])),
+                            packHalf2x16(vec2(vals[6], vals[7])));
+#else
+    const int base = elem >> 3;                        // uvec4 index
+    uvec4 packed;
     #pragma unroll
-    for (int p = 0; p < R / 2; ++p) {
-        const uint lo = uint(clamp(roundEven(vals[2 * p]), 0.0f, PEAK)) & 0xFFFFu;
-        const uint hi = uint(clamp(roundEven(vals[2 * p + 1]), 0.0f, PEAK)) & 0xFFFFu;
-        dst32[base32 + p] = lo | (hi << 16);
+    for (int p = 0; p < 4; ++p) {
+        const uint lo =
+            uint(clamp(roundEven(vals[2 * p]), 0.0f, PEAK)) & 0xFFFFu;
+        const uint hi =
+            uint(clamp(roundEven(vals[2 * p + 1]), 0.0f, PEAK)) & 0xFFFFu;
+        packed[p] = lo | (hi << 16);
     }
+    dst_vec16[base] = packed;
+#endif
 }
-#elif defined(ENTRY_HORIZ)
-// f32/f16 path: no packing needed, plain element stores
-void store_row_packed(int row, int x0, float vals[R]) {
-    #pragma unroll
-    for (int j = 0; j < R; ++j) {
-        store_value(row + x0 + j, vals[j]);
-    }
+
+// A vector store owns whole 16-byte groups, so the row pitch, the element base
+// and the window all have to keep one aligned, and the host has to have picked
+// the form. The host's GaussPlaneConfig::vector_store mirrors this test and
+// decides whether the output plane can skip its private copy, so the two must
+// agree.
+bool vector_store_ok(int x0) {
+    return VEC_STORE != 0 && (STRIDE & 7) == 0 && (pc.dst_base & 7) == 0 &&
+           x0 + R <= WIDTH;
 }
 #endif
 
@@ -374,9 +410,10 @@ void main() {
 
 // Large path, horizontal pass: R consecutive output columns per thread,
 // reading the vertical pass' float tmp buffer. Same optimizations as the
-// vertical pass (interior fast path + taps in flight), plus the output
-// is written as packed dword pairs — R/2 32-bit stores instead of R 16-bit
-// stores (thread ownership of whole dwords is guaranteed: x0 is even).
+// vertical pass (interior fast path + taps in flight), plus the output is
+// written as one 16-byte group per lane (uvec4 for u16/f16, two vec4 for f32)
+// instead of R element stores at an R-element lane stride, which is what makes
+// a warp's stores cover whole sectors.
 //
 // A lane's consecutive taps are R elements apart, so the untiled form's warp
 // load spans 32 sectors to use 4 of them and the pass ends up at L2 speed
@@ -508,8 +545,8 @@ void horiz_tiled() {
             if (j > t) sum[j] = fma(v, wreg[j], sum[j]);
     }
 
-    // the packed form owns whole dwords, so it needs the whole window in range
-    if (x0 + R <= WIDTH) {
+    // the vector form needs the whole window in range and an aligned group
+    if (vector_store_ok(x0)) {
         store_row_packed(row, x0, sum);
     } else {
         #pragma unroll
@@ -580,7 +617,16 @@ void main() {
             for (int j = 0; j < R; ++j)
                 if (j > t) sum[j] = fma(v, wreg[j], sum[j]);
         }
-        store_row_packed(row, x0, sum);
+        // interior store: vector when the pitch keeps the group aligned and the
+        // whole window is in range, scalar otherwise (same values either way)
+        if (vector_store_ok(x0)) {
+            store_row_packed(row, x0, sum);
+        } else {
+            #pragma unroll
+            for (int j = 0; j < R; ++j) {
+                if (x0 + j < WIDTH) store_value(row + x0 + j, sum[j]);
+            }
+        }
     } else if (KLEN > R) {
         // same three-phase window as the vertical mirror path
         #pragma unroll
@@ -621,9 +667,14 @@ void main() {
             for (int j = 0; j < R; ++j)
                 if (j > t) sum[j] = fma(v, wreg[j], sum[j]);
         }
-        #pragma unroll
-        for (int j = 0; j < R; ++j) {
-            if (x0 + j < WIDTH) store_value(row + x0 + j, sum[j]);
+        // border groups: the taps are mirrored but the store is not
+        if (vector_store_ok(x0)) {
+            store_row_packed(row, x0, sum);
+        } else {
+            #pragma unroll
+            for (int j = 0; j < R; ++j) {
+                if (x0 + j < WIDTH) store_value(row + x0 + j, sum[j]);
+            }
         }
     } else {
         for (int k = 0; k < KLEN + (R - 1); ++k) {
@@ -638,11 +689,14 @@ void main() {
             for (int j = 0; j < R; ++j)
                 sum[j] = accum(v, wreg[j], sum[j]);
         }
-        #pragma unroll
-        for (int j = 0; j < R; ++j) {
-            if (x0 + j < WIDTH) store_value(row + x0 + j, sum[j]);
+        if (vector_store_ok(x0)) {
+            store_row_packed(row, x0, sum);
+        } else {
+            #pragma unroll
+            for (int j = 0; j < R; ++j) {
+                if (x0 + j < WIDTH) store_value(row + x0 + j, sum[j]);
+            }
         }
     }
 }
-
 #endif

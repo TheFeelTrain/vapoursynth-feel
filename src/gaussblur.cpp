@@ -84,10 +84,13 @@ constexpr int GAUSS_TS_SLOTS = 6; // 3 planes x 2 passes
 struct GaussPlaneConfig {
     int width {}; // visible pixels
     int height {};
-    int stride {};            // the core's plane pitch in elements
-    int ksize {};             // kernel taps
-    int radius {};            // ksize / 2
-    bool small {};            // fused small path vs two-pass large path
+    int stride {}; // the core's plane pitch in elements
+    int ksize {};  // kernel taps
+    int radius {}; // ksize / 2
+    bool small {}; // fused small path vs two-pass large path
+    // The horizontal pass' 16-byte stores need a 16-byte-aligned group start,
+    // which the row pitch decides; false means its stores stay scalar.
+    bool vector_store {};
     VkPipeline pipeline {};   // small path (gauss entry)
     VkPipeline v_pipeline {}; // large path vertical pass
     VkPipeline h_pipeline {}; // large path horizontal pass
@@ -129,8 +132,11 @@ struct GaussData {
     // gpu_stage_plane); off with VSFEEL_GAUSS_STAGE=0.
     bool stage { true };
     // Write the result into filter-owned memory and bulk-copy it into the output
-    // plane (see the frame path); off with VSFEEL_GAUSS_OSTAGE=0.
+    // plane (see the frame path); off with VSFEEL_GAUSS_OSTAGE=0. Once the
+    // horizontal pass writes 16-byte groups it is only a VRAM cost, so this is
+    // the vendor default unless an explicit value was set.
     bool ostage { true };
+    bool ostage_forced { false };
     std::atomic<uint64_t> ht_acquire_ns {}, ht_record_ns {}, ht_submit_ns {},
         ht_total_ns {}, ht_n {};
 
@@ -287,9 +293,10 @@ struct GaussSpecData {
     int32_t radius;
     int32_t horiz_lds; // 1: stage the horizontal pass' span in workgroup memory
     int32_t horiz_twords; // HORIZ_TWORDS: the tile's float count, 1 when off
+    int32_t vec_store; // VEC_STORE: 1 takes the horizontal pass' vector store
 };
 
-static constexpr std::array<VkSpecializationMapEntry, 7> spec_entries { {
+static constexpr std::array<VkSpecializationMapEntry, 8> spec_entries { {
     { 0, 0, sizeof(int32_t) },
     { 1, 4, sizeof(int32_t) },
     { 2, 8, sizeof(int32_t) },
@@ -297,6 +304,7 @@ static constexpr std::array<VkSpecializationMapEntry, 7> spec_entries { {
     { 4, 16, sizeof(int32_t) },
     { 5, 20, sizeof(int32_t) },
     { 6, 24, sizeof(int32_t) },
+    { 7, 28, sizeof(int32_t) },
 } };
 
 // The horizontal pass' staging tile, mirroring HORIZ_TSPAN / HORIZ_TSTRIDE in
@@ -468,9 +476,9 @@ static const VSFrame * gauss_gpu_frame(GaussData * d, int n,
                         " is not GPU resident");
         }
 
-        // Binding 4 is the dword view of the destination (packed pair stores
-        // of the horizontal pass). Without a two-pass plane there is no
-        // scratch to bind, so the source stands in where no shader reads it.
+        // Binding 4 is the 16-byte view of the destination (the horizontal
+        // pass' vector stores). Without a two-pass plane there is no scratch to
+        // bind, so the source stands in where no shader reads it.
         VkBuffer src_buffer = sp.buffer;
         if (d->stage) {
             GpuBuffer staged {};
@@ -485,12 +493,18 @@ static const VSFrame * gauss_gpu_frame(GaussData * d, int n,
                                     d->tmp_total > 0 ? tmp.buffer : src_buffer,
                                     dp.buffer };
         // Write the result into filter-owned memory and hand it to the plane
-        // with one bulk copy: shader stores into a core frame plane measured 9x
-        // slower than stores into a private buffer on an RTX 5060 (1080p16,
-        // VSFEEL_GAUSS_OSTAGE=0 restores the direct write).
+        // with one bulk copy only where the kernel's stores are not coalesced:
+        // element stores into a core frame plane measured 9x slower than into a
+        // private buffer on an RTX 5060 (1080p16). The fused path's threads
+        // write stride-1 columns and the horizontal pass writes 16-byte groups,
+        // so for both the copy is only a pass over the plane. An explicit
+        // VSFEEL_GAUSS_OSTAGE still forces it, which the staged-path test and
+        // any A/B of the copy need.
         VkBuffer dst_buffer = dp.buffer;
         GpuBuffer out_stage {};
-        if (d->ostage) {
+        const bool staged_out =
+            d->ostage && (d->ostage_forced || !(cfg.small || cfg.vector_store));
+        if (staged_out) {
             if (auto e = gpu_out_stage_begin(*d->gpu, core, ctx, dp, out_stage);
                 !e.empty()) {
                 return fail("staged output: " + e);
@@ -531,7 +545,7 @@ static const VSFrame * gauss_gpu_frame(GaussData * d, int n,
             d->gpu->vk->vkCmdDispatch(cmd, cfg.h_grid_x, cfg.h_grid_y, 1);
             stamp(p, 1);
         }
-        if (d->ostage) {
+        if (staged_out) {
             gpu_out_stage_commit(*d->gpu, cmd, out_stage, dp);
         }
     }
@@ -716,6 +730,7 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
     d->stage = env_flag_or("VSFEEL_GAUSS_STAGE", vsfeel_stage_default(*d->gpu));
     d->ostage =
         env_flag_or("VSFEEL_GAUSS_OSTAGE", vsfeel_ostage_default(*d->gpu));
+    d->ostage_forced = vsfeel_ostage_forced("VSFEEL_GAUSS_OSTAGE");
     // Stage the horizontal pass' input span in workgroup memory; the untiled
     // kernel is the A/B arm (VSFEEL_GAUSS_HORIZ_LDS=0) and the fallback for a
     // plane whose tile the device's LDS cannot hold. The tile is an address
@@ -985,6 +1000,14 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
         cfg.radius = radius;
         cfg.small = cfg_small[ci];
         cfg.tmp_elem = plane_tmp_elem;
+        // mirrors the horizontal shader's (STRIDE & 7) == 0 fold: with it the
+        // pass writes coalesced 16-byte groups straight into the plane. Half
+        // is the exception off NVIDIA: its 16-byte store packs with
+        // OpPackHalf2x16, which RADV rounds toward zero where the scalar
+        // store's OpFConvert rounds to nearest even, so the output moves by up
+        // to one half step against vszipcl. u16 and f32 pack identically.
+        cfg.vector_store = !cfg.small && (cfg.stride & 7) == 0 &&
+                           !(d->half && d->gpu->vendor_id != 0x10de);
 
         // 64-bit: a width/height near INT32_MAX would otherwise overflow the
         // additions before the quotient widens, and a wrapped grid could pass
@@ -1051,7 +1074,8 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
             .horiz_lds = h_lds ? 1 : 0,
             .horiz_twords =
                 h_lds ? static_cast<int32_t>(H_BLK_Y * h_tile_stride(cfg.ksize))
-                      : 1
+                      : 1,
+            .vec_store = cfg.vector_store ? 1 : 0
         };
 
         if (cfg.small) {

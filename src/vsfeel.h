@@ -1028,6 +1028,22 @@ inline bool vsfeel_ostage_default(const GPUDevice & gpu) {
     return vsfeel_stage_default(gpu);
 }
 
+// Whether the write side was asked for explicitly, by this filter's knob or by
+// either shared one. A filter that skips the copy by default uses this to keep
+// the staged path reachable, so an A/B cannot end up measuring one path twice.
+inline bool vsfeel_ostage_forced(const char * filter_env) {
+    if (std::getenv(filter_env)) {
+        return env_flag(filter_env);
+    }
+    if (std::getenv("VSFEEL_OSTAGE")) {
+        return env_flag("VSFEEL_OSTAGE");
+    }
+    if (std::getenv("VSFEEL_STAGE")) {
+        return env_flag("VSFEEL_STAGE");
+    }
+    return false;
+}
+
 inline void gpu_stage_barrier(const GPUDevice & g, VkCommandBuffer cmd) {
     VkMemoryBarrier2 mb {};
     mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
