@@ -231,9 +231,9 @@ struct GPUWNNM {
     // Native 16-bit transport: a 2-byte clip's planes are widened into a
     // persistent f32 ring by the copy kernel and every kernel reads the ring
     // instead of the frame planes. `io` is 0 for f32, 1 for f16 and 2 for u16.
-    // The ring has one slot per frame of the temporal window plus one, keyed by
-    // frame number; the queue's execution order makes a slot reusable as soon
-    // as this frame's copies are recorded after the previous frame's reads.
+    // The ring is keyed by frame number (its depth is set in create); the
+    // queue's execution order makes a slot reusable as soon as this frame's
+    // copies are recorded after the previous frame's reads.
     int io {};
     int elem_bytes { 4 };
     GpuBuffer src_ring;
@@ -568,19 +568,7 @@ static VkDeviceAddress plane_address(const GPUDevice & gpu, VkBuffer buffer) {
 // everything already submitted on the compute queue (the same cross-submission
 // handoff the BM3D ring relies on).
 static void record_queue_barrier(const GPUDevice & gpu, VkCommandBuffer cmd) {
-    VkMemoryBarrier2 mb {};
-    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
-    mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    mb.srcAccessMask =
-        VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT;
-    mb.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    mb.dstAccessMask =
-        VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_MEMORY_READ_BIT;
-    VkDependencyInfo dep {};
-    dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-    dep.memoryBarrierCount = 1;
-    dep.pMemoryBarriers = &mb;
-    gpu.vk->vkCmdPipelineBarrier2(cmd, &dep);
+    gpu_queue_barrier(gpu, cmd);
 }
 
 // Zero the accumulator regions and make the writes visible to the dispatches.
@@ -2016,13 +2004,46 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
     // Native 16-bit transport: widen the window's planes into a persistent f32
     // ring, because the matcher and the estimate each read a source sample more
     // than once and a typed load would put the conversion in their inner loops.
-    // One slot per frame of the window plus one, keyed by frame number. A slot
-    // can be reused while an earlier frame's kernels still read it, which the
-    // per-frame queue barrier (WNNMGetFrame) orders. The ring is sized before
-    // anything is allocated so an addressing overflow costs no memory.
+    // A slot is keyed by frame number; the 16-bit ring takes one per window frame
+    // plus one, the f32 staged path one per frame value its in-flight windows can
+    // reach. A slot can be reused while an earlier frame's kernels still read it,
+    // which the per-frame queue barrier (WNNMGetFrame) orders. The ring is sized
+    // before anything is allocated so an addressing overflow costs no memory.
     if (d->elem_bytes == 2 || d->stage_ring) {
         const int layers = 4 * d->max_radius + 1;
-        d->src_slots = layers + 1;
+        // The f32 staged path's slots have to span the frames the core keeps in
+        // flight: k consecutive windows cover layers + k - 1 frame values, and a
+        // ring shorter than that evicts a tag before the frame that would hit it
+        // reads it, so that frame re-copies a slice it just had. k is the exec
+        // pool's own depth (clamp(threads, 2, 8)); the fifo request order vspipe
+        // produces is what makes "consecutive" hold. The 16-bit widening ring is
+        // mandatory and stays at the two-frame floor: growing it on every vendor
+        // was never measured and it is the larger resident cost.
+        int slots = layers + 1;
+        if (d->stage_ring && d->max_radius > 0) {
+            VSCoreInfo info {};
+            vsapi->getCoreInfo(core, &info);
+            slots = layers + std::clamp(info.numThreads, 2, 8) - 1;
+            VkDeviceSize per_slot = 0;
+            for (int st = 0; st < (d->ref_node ? 2 : 1); ++st) {
+                for (const WnnmPlane & pl : d->plane) {
+                    if (pl.process) {
+                        per_slot += VkDeviceSize(pl.npix);
+                    }
+                }
+            }
+            // One buffer holds the whole ring, so the extra slots are only kept
+            // while the ring fits the addressable size and its VRAM share;
+            // below the floor there is nothing left to trade.
+            const VkDeviceSize cap =
+                std::min<VkDeviceSize>(d->gpu->limits.maxStorageBufferRange,
+                                       vram > 0 ? vram / 4 : VK_WHOLE_SIZE);
+            while (slots > layers + 1 &&
+                   VkDeviceSize(slots) * per_slot * sizeof(float) > cap) {
+                --slots;
+            }
+        }
+        d->src_slots = slots;
         d->src_sets = d->ref_node ? 2 : 1;
         VkDeviceSize elems = 0;
         for (int st = 0; st < d->src_sets; ++st) {

@@ -910,6 +910,44 @@ def test_ring_spans_the_request_depth_without_a_slot_cap():
     assert int(match.group(1)) == 512, proc.stderr[-2000:]
 
 
+_SRC_RING_SCRIPT = r"""
+import sys
+import vapoursynth as vs
+
+core = vs.core
+core.num_threads = int(sys.argv[1])
+clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420PS, length=2)
+core.vsfeel.WNNM(clip, sigma=[3, 3, 3], radius=1)
+"""
+
+
+def test_source_ring_spans_the_in_flight_frames():
+    """The f32 staged-source ring grows with the request depth.
+
+    One slot per window frame covers only two frames in flight, which re-copies
+    a slice every frame at the core's real depth; the banner is the only place
+    the ring's size is visible. Skipped where staging is off (the ring is
+    NVIDIA-only).
+    """
+    sizes = {}
+    for threads in (2, 16):
+        env = {**os.environ, "MANGOHUD": "0", "VSFEEL_WNNM_DEBUG": "1"}
+        proc = subprocess.run(
+            [sys.executable, "-c", _SRC_RING_SCRIPT, str(threads)],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=300,
+        )
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        match = re.search(r"src ring=([\d.]+) MiB", proc.stderr)
+        assert match, proc.stderr[-2000:]
+        sizes[threads] = float(match.group(1))
+    if sizes[2] == 0.0:
+        pytest.skip("source ring is off (staging defaults to NVIDIA only)")
+    assert sizes[16] > sizes[2], sizes
+
+
 _CACHE_LIMIT_SCRIPT = r"""
 import vapoursynth as vs
 

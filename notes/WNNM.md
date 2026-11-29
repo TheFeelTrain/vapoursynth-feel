@@ -95,27 +95,27 @@ The port is f32 end to end; there is no f64 path any more.
   match buffer, while the temporal planes use the ring; every dispatch binds
   that plane's buffer, so the two never share a record slot.
 - **Native 16-bit transport**: a u16/f16 clip's processed planes are widened
-  into a persistent device-local ring of `4*Rmax+2` slots, one per frame of the
-  widest plane's window plus one; each plane copies only its own window, and the
-  address table points at those slots; the source ring keeps the source's
-  *sample* stride, so each copy is one linear range and the kernels' `STRIDE` is
-  samples at every depth. Only the planes the filter processes are converted (a
-  sigma-0 plane is a bit-exact copy of the centre frame) and an `rclip` gets its
-  own set of slots. The slots are only tagged after the submit, like the match
-  ring; a 16-bit frame
-  holds the ring lock through its submit and starts its command buffer with a
-  whole-queue barrier, so a later copy cannot overwrite a slot an earlier
-  submission still reads. The window's clamped positions collapse to one queued
-  copy per (set, plane, frame), so a boundary frame is written to its slot once.
-  The ring is the filter's own buffer: it must not go through
-  `gpuExecUsesBuffer`, which transfers ownership to the submission and frees it,
-  and doing so here produced a wrong frame 0 and a core-teardown crash.
-  `wnnm_copy.comp`
+  into a persistent device-local ring of `4*Rmax+2` slots (one per frame of the
+  widest plane's window, plus one); each plane copies only its own window and
+  the address table points at those slots. The ring keeps the source's *sample*
+  stride, so each copy is one linear range and the kernels' `STRIDE` is samples
+  at every depth. Only processed planes are converted (a sigma-0 plane is a
+  bit-exact copy of the centre frame) and an `rclip` gets its own slots. Slots
+  are tagged only after the submit, and a 16-bit frame holds the ring lock
+  through its submit behind a whole-queue barrier, so a later copy cannot
+  overwrite a slot an earlier submission still reads; the window's clamped
+  positions collapse to one queued copy per (set, plane, frame). The ring is the
+  filter's own buffer: it must not go through `gpuExecUsesBuffer`, which
+  transfers ownership to the submission and frees it (that produced a wrong
+  frame 0 and a core-teardown crash). `wnnm_copy.comp`
   has one arm per depth: the integer arm applies `(code * gain - neutral)`
   with the gain/neutral of that frame's `_Range` (full range is the whole code
   span, limited is 219/224 of it with luma's 4096 and chroma's 32768), and the
   half arm is an exact widening. The finish kernel stores the inverse mapping,
   `clamp(v * 1/gain + neutral + 0.5, 0, 65535)`, or narrows to half.
+- **The f32 staged ring is sized by the frames in flight.** One window plus one
+  covers two frames, so deeper requests evict tags; it takes
+  `4*Rmax + clamp(threads, 2, 8)` slots and shrinks toward the old floor.
 - **Estimate phase** (any radius, `group_size <= 8`), three kernels over
   `NG * (2*radius+1)` slots, so each phase runs at the width its work needs:
   - `ENTRY_GRAM`: 8 lanes per group, lane l takes column l of every patch row.
@@ -276,6 +276,13 @@ staying a bit-exact copy and the request orders on both.
 
 ## Historical
 
+- **2026-11-29 — the f32 source ring is sized by the request depth (+4.5%,
+  RTX 5060).** `4*Rmax+2` slots covered two frames in flight where the core
+  keeps eight, so tags evicted and frames re-copied slices they had;
+  `4*Rmax + clamp(threads,2,8)` took 311.2 -> 325.4 fps (1080p yuv420 f32,
+  default args, ABBA n=12), and +0.07% on an RX 7900 XTX with staging forced.
+  Growing it unconditionally failed creation against the suite's 70 MiB
+  `maxStorageBufferRange` knob, hence the shrink-to-floor cap.
 - **2026-11-19 — the solved-M estimate ring moves as `vec4` (+2.8% RTX 5060,
   flat on RX 7900 XTX).** `EstBuf` holds one 68-float record per cached
   centre; `ENTRY_SOLVE` wrote 64 scalars and `ENTRY_APPLY` read them back
@@ -582,6 +589,8 @@ staying a bit-exact copy and the request orders on both.
 
 ## Open work
 
+- **The depth-sized f32 ring assumes consecutive frame numbers** (vspipe's fifo
+  order, not a guarantee); its win is inferred from tag eviction, not logged.
 - **The eigen step is the next latency-bound dispatch (~0.18 ms after the M
   cache, 0.26 before).** One thread per group means ~2 waves/SIMD whatever the
   group count, mostly a dependency chain (560 rotations of two transcendentals
