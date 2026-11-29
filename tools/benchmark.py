@@ -58,7 +58,11 @@ pixels, so the implicit download is not inserted and the fps is the script's own
 cost. --cpu-cache keeps the cached frames in RAM instead (a GPU filter pays the
 upload), and --download writes to /dev/null so the output transfer is timed
 too. The two together measure the CPU-fed, downloaded chain that used to be the
-default. The filter still runs its full-frame kernels; notes/METHOD.md has what
+default. --adaptive-cache splits the difference per arm instead of per run:
+GPU filters consume preloaded device frames like the default path while CPU
+filters read preloaded RAM frames like --cpu-cache, so each arm is timed the
+way its own chain would run it, with no transfer on either side. The filter
+still runs its full-frame kernels; notes/METHOD.md has what
 the mode's residual costs.
 
 A/B mode (--ab-so and/or --ab-a-env/--ab-b-env) compares two builds or two env
@@ -1950,6 +1954,8 @@ def _cache_desc(
 def _mode_desc(ns: argparse.Namespace) -> str:
     """The run header's mode field, naming any opt-out from the default path."""
     modes = []
+    if ns.adaptive_cache:
+        modes.append("--adaptive-cache")
     if not ns.gpu_cache:
         modes.append("--cpu-cache")
     if not ns.no_download:
@@ -2081,14 +2087,27 @@ def _prepare_filter(
     # through std.GPUDownload and pays that transfer, which is what the real
     # chain would charge it. (An arm that would have been handed a CPU cache
     # instead is not a fair comparison -- its neighbour's input is in VRAM and it
-    # would never see that.) --cpu-cache skips this whole branch.
+    # would never see that.) --cpu-cache skips this whole branch, while
+    # --adaptive-cache gives each arm its native residency instead: GPU arms
+    # take the device frames like the default path and CPU arms read a RAM
+    # cache like --cpu-cache, so neither side pays a transfer its own chain
+    # would not include.
     #
     # The AA vpy is rebuilt per arm rather than substituting names: with
     # download_inputs it defines clip/mclip/sclip as downloads of the warmed
     # device frames, so the chain string stays as it is.
     gpu_arms: list[str] = []
     download_arms: list[str] = []
-    if ns.gpu_cache:
+    if ns.adaptive_cache:
+        gpu_arms = [p for p in calls if p in spec.gpu_plugins]
+        if not spec.aa:
+            # The CPU arms keep the chain as built (over the RAM-served
+            # clip); only the GPU arms are pointed at the device frames.
+            gpu_calls = spec.build(ns, _input_on(input_expr, "clip_gpu"), spec)
+            for p in calls:
+                if p in spec.gpu_plugins:
+                    calls[p] = gpu_calls[p]
+    elif ns.gpu_cache:
         gpu_arms = list(calls)
         download_arms = [p for p in calls if p not in spec.gpu_plugins]
         if not spec.aa:
@@ -2159,15 +2178,24 @@ def bench_filter(fname: str, ns: argparse.Namespace) -> bool:
     if _BENCH_VERBOSE:
         # Naming each arm's input path guards against the harness itself being
         # the measurement: an arm not in gpu_plugins is handed GPUDownload(clip_gpu),
-        # so it pays a per-frame D2H the in-place arms do not.
+        # so it pays a per-frame D2H the in-place arms do not -- unless
+        # --adaptive-cache gave it a RAM cache instead, with no transfer at all.
         in_place = sorted(p for p in plan.plugins if p in spec.gpu_plugins)
-        downloaded = sorted(p for p in plan.plugins if p not in spec.gpu_plugins)
-        print(
-            "input: "
-            + (f"in-place {', '.join(in_place)}" if in_place else "in-place none")
-            + " | GPUDownload "
-            + (", ".join(downloaded) if downloaded else "none")
-        )
+        others = sorted(p for p in plan.plugins if p not in spec.gpu_plugins)
+        if ns.adaptive_cache:
+            print(
+                "input: "
+                + (f"in-place {', '.join(in_place)}" if in_place else "in-place none")
+                + " | RAM cache "
+                + (", ".join(others) if others else "none")
+            )
+        else:
+            print(
+                "input: "
+                + (f"in-place {', '.join(in_place)}" if in_place else "in-place none")
+                + " | GPUDownload "
+                + (", ".join(others) if others else "none")
+            )
         print(
             f"{_cache_desc(spec, ns, plan.synth, plan.cache_frames)}{_mode_desc(ns)} | "
             f"repeat: {ns.repeat} | timeout: {ns.timeout:g}s"
@@ -2675,6 +2703,16 @@ def parse_args() -> argparse.Namespace:
         "chain that used to be the default",
     )
     parser.add_argument(
+        "--adaptive-cache",
+        action="store_true",
+        default=False,
+        help="give each arm its native cache instead of one per run: GPU "
+        "filters get preloaded device frames like the default path while CPU "
+        "filters read preloaded RAM frames like --cpu-cache, so neither arm "
+        "pays a transfer its own chain would not include (conflicts with "
+        "--cpu-cache)",
+    )
+    parser.add_argument(
         "--gpu-cache-mb",
         type=int,
         default=6144,
@@ -2854,6 +2892,8 @@ def main() -> None:
     # The float guards reject non-finite values outright: a NaN slips through
     # every ``<=`` comparison (silently benchmarking 1x under --scale nan), and
     # an inf only fails later, as a window that can never fill.
+    if ns.adaptive_cache and not ns.gpu_cache:
+        sys.exit("--adaptive-cache conflicts with --cpu-cache: adaptive already picks per-arm")
     if not ns.repeat >= 1:
         sys.exit(f"--repeat must be >= 1, got {ns.repeat}")
     if not math.isfinite(ns.seconds) or ns.seconds <= 0:
