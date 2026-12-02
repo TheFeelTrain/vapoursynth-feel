@@ -86,10 +86,21 @@ layout(constant_id = 14) const float PAD_ZERO = 0.0;
 // consecutive rows, 0 re-loads the window per output row (the RDNA3 default;
 // the preload measured 18-22% slower there).
 layout(constant_id = 15) const int WEIGHT_PRELOAD = 1;
+// Padded window slots: a ring of SLOTS tiles per (clip, channel) keyed by frame
+// number, so a frame composes only the layers it does not share with the frames
+// still in the ring. A power of two so layer -> slot is an AND, and at least
+// 4*NLM_D + 1 + the exec depth so no slot is rewritten while a submission still
+// reads it.
+layout(constant_id = 16) const int SLOTS = 1;
 
 #define LAYERS     (2*NLM_D+1)
 #define TILE_ELEMS (PSTRIDE*PH)
 #define U4_LAYER   (STRIDE*VI_DIM_Y)
+// Temporal layer `l` of the current window: the ring base (pc4) advances with
+// the frame number, so layer 0 of the window lives in slot pc4 and layer l in
+// (pc4 + l) & (SLOTS-1). Channel `c` (or the packed U/V pair, c = 0) sits in
+// its own band of SLOTS tiles.
+#define WIN_TILE(c, l) ((((c)*SLOTS) + ((pc.pc4 + (l)) & (SLOTS-1)))*TILE_ELEMS)
 
 layout(local_size_x = 32, local_size_y = 8, local_size_z = 1) in;
 
@@ -140,6 +151,7 @@ layout(push_constant) uniform PushConstants {
     int pc1;
     int pc2;
     int pc3;   /* acc: last sweep round -> apply the finish transform */
+    int pc4;   /* window ring base: slot of temporal layer 0 of this frame */
 } pc;
 
 #if defined(PAIR_UINT)
@@ -206,11 +218,29 @@ void main() {
     const int py = int(gl_GlobalInvocationID.y);
     if (px >= PSTRIDE || py >= PH) return;
     const int tile = int(gl_WorkGroupID.z);
-    const int idx = tile*TILE_ELEMS + py*PSTRIDE + px;
+#if defined(PAIR_UINT)
+    const int clip = tile / LAYERS;
+    const int layer = tile % LAYERS;
+    const int band = clip; /* one packed tile per (clip, layer) */
+#else
+    const int band = tile / LAYERS; /* clip*NLM_CHANNELS + channel */
+    const int layer = tile % LAYERS;
+    const int clip = band / NLM_CHANNELS;
+#endif
+    // Only the layers whose slot does not already hold their frame are
+    // composed; the rest of the ring is the previous frames' tiles. One 64-bit
+    // mask per clip: the layer count reaches 33 at d=16.
+    const uint mask_lo = uint(clip != 0 ? pc.pc2 : pc.pc0);
+    const uint mask_hi = uint(clip != 0 ? pc.pc3 : pc.pc1);
+    const uint bit = layer < 32 ? (mask_lo >> uint(layer))
+                               : (mask_hi >> uint(layer - 32));
+    if ((bit & 1u) == 0u) {
+        return;
+    }
+    const int idx =
+        (band*SLOTS + ((pc.pc4 + layer) & (SLOTS-1)))*TILE_ELEMS + py*PSTRIDE + px;
     if (px >= PAD && px < PAD + VI_DIM_X && py >= PAD && py < PAD + VI_DIM_Y) {
 #if defined(PAIR_UINT)
-        const int clip = tile / LAYERS;
-        const int layer = tile % LAYERS;
         const int src = (py - PAD)*STRIDE + (px - PAD);
         const int base = clip*NLM_CHANNELS*LAYERS + layer;
 #if defined(IO_F16)
@@ -349,12 +379,12 @@ void main() {
 
     // guide tile bases for layers t (reference) and t+qz (candidate)
     const int gb = GUIDE_OFF * TILE_ELEMS;
-    const int a0 = gb + t*TILE_ELEMS,              b0 = gb + (t+qz)*TILE_ELEMS;
+    const int a0 = gb + WIN_TILE(0, t),            b0 = gb + WIN_TILE(0, t+qz);
 #if defined(PAIR_UINT)
     const int a1 = a0, b1 = b0, a2 = a0, b2 = b0;
 #else
-    const int a1 = gb + (LAYERS + t)*TILE_ELEMS,   b1 = gb + (LAYERS + t+qz)*TILE_ELEMS;
-    const int a2 = gb + (2*LAYERS + t)*TILE_ELEMS, b2 = gb + (2*LAYERS + t+qz)*TILE_ELEMS;
+    const int a1 = gb + WIN_TILE(1, t),            b1 = gb + WIN_TILE(1, t+qz);
+    const int a2 = gb + WIN_TILE(2, t),            b2 = gb + WIN_TILE(2, t+qz);
 #endif
 
     const int lx = int(gl_LocalInvocationID.x);
@@ -603,9 +633,9 @@ void main() {
     // first batch starts from constants (replaces u2/u5 zero-fills)
     const bool first = pc.pc2 != 0;
     // source tile base of channel c, centre temporal layer
-    const int s0 = NLM_D*TILE_ELEMS;
-    const int s1 = (LAYERS + NLM_D)*TILE_ELEMS;
-    const int s2 = (2*LAYERS + NLM_D)*TILE_ELEMS;
+    const int s0 = WIN_TILE(0, NLM_D);
+    const int s1 = WIN_TILE(1, NLM_D);
+    const int s2 = WIN_TILE(2, NLM_D);
 
     float u5v = first ? 1.1920929e-7f : u5[g];
     // Accumulate both +q and -q per entry: weight(p,p+q)==weight(p,p-q).
@@ -623,8 +653,8 @@ void main() {
                                 ? 0.0f : u4a[sm*U4_LAYER + ym*STRIDE + xm];
             u5v = max(u4, max(u4_mq, u5v));
             const int qps = qy*PSTRIDE + qx;
-            const float pq0 = load_src((NLM_D+qz)*TILE_ELEMS, gpad + qps);
-            const float mq0 = load_src((NLM_D-qz)*TILE_ELEMS, gpad - qps);
+            const float pq0 = load_src(WIN_TILE(0, NLM_D+qz), gpad + qps);
+            const float mq0 = load_src(WIN_TILE(0, NLM_D-qz), gpad - qps);
             acc0 += (u4*pq0) + (u4_mq*mq0);
             accw += (u4 + u4_mq);
         }
@@ -649,15 +679,15 @@ void main() {
             u5v = max(u4, max(u4_mq, u5v));
             const int qps = qy*PSTRIDE + qx;
 #if defined(PAIR_UINT)
-            const vec2 pq = load_src_pair((NLM_D+qz)*TILE_ELEMS, gpad + qps);
-            const vec2 mq = load_src_pair((NLM_D-qz)*TILE_ELEMS, gpad - qps);
+            const vec2 pq = load_src_pair(WIN_TILE(0, NLM_D+qz), gpad + qps);
+            const vec2 mq = load_src_pair(WIN_TILE(0, NLM_D-qz), gpad - qps);
             acc0 += (u4*pq.x) + (u4_mq*mq.x);
             acc1 += (u4*pq.y) + (u4_mq*mq.y);
 #else
-            const float pq0 = load_src((NLM_D+qz)*TILE_ELEMS, gpad + qps);
-            const float mq0 = load_src((NLM_D-qz)*TILE_ELEMS, gpad - qps);
-            const float pq1 = load_src((LAYERS+NLM_D+qz)*TILE_ELEMS, gpad + qps);
-            const float mq1 = load_src((LAYERS+NLM_D-qz)*TILE_ELEMS, gpad - qps);
+            const float pq0 = load_src(WIN_TILE(0, NLM_D+qz), gpad + qps);
+            const float mq0 = load_src(WIN_TILE(0, NLM_D-qz), gpad - qps);
+            const float pq1 = load_src(WIN_TILE(1, NLM_D+qz), gpad + qps);
+            const float mq1 = load_src(WIN_TILE(1, NLM_D-qz), gpad - qps);
             acc0 += (u4*pq0) + (u4_mq*mq0);
             acc1 += (u4*pq1) + (u4_mq*mq1);
 #endif
@@ -691,12 +721,12 @@ void main() {
                                 ? 0.0f : u4a[sm*U4_LAYER + ym*STRIDE + xm];
             u5v = max(u4, max(u4_mq, u5v));
             const int qps = qy*PSTRIDE + qx;
-            const float pq0 = load_src((NLM_D+qz)*TILE_ELEMS, gpad + qps);
-            const float mq0 = load_src((NLM_D-qz)*TILE_ELEMS, gpad - qps);
-            const float pq1 = load_src((LAYERS+NLM_D+qz)*TILE_ELEMS, gpad + qps);
-            const float mq1 = load_src((LAYERS+NLM_D-qz)*TILE_ELEMS, gpad - qps);
-            const float pq2 = load_src((2*LAYERS+NLM_D+qz)*TILE_ELEMS, gpad + qps);
-            const float mq2 = load_src((2*LAYERS+NLM_D-qz)*TILE_ELEMS, gpad - qps);
+            const float pq0 = load_src(WIN_TILE(0, NLM_D+qz), gpad + qps);
+            const float mq0 = load_src(WIN_TILE(0, NLM_D-qz), gpad - qps);
+            const float pq1 = load_src(WIN_TILE(1, NLM_D+qz), gpad + qps);
+            const float mq1 = load_src(WIN_TILE(1, NLM_D-qz), gpad - qps);
+            const float pq2 = load_src(WIN_TILE(2, NLM_D+qz), gpad + qps);
+            const float mq2 = load_src(WIN_TILE(2, NLM_D-qz), gpad - qps);
             acc0 += (u4*pq0) + (u4_mq*mq0);
             acc1 += (u4*pq1) + (u4_mq*mq1);
             acc2 += (u4*pq2) + (u4_mq*mq2);
@@ -740,9 +770,9 @@ void main() {
     const int gpad = cy*PSTRIDE + cx;
     const int q_base = pc.pc0, nb = pc.pc1;
     const bool first = pc.pc2 != 0;
-    const int s0 = NLM_D*TILE_ELEMS;
-    const int s1 = (LAYERS + NLM_D)*TILE_ELEMS;
-    const int s2 = (2*LAYERS + NLM_D)*TILE_ELEMS;
+    const int s0 = WIN_TILE(0, NLM_D);
+    const int s1 = WIN_TILE(1, NLM_D);
+    const int s2 = WIN_TILE(2, NLM_D);
 
     vec2 u5vv;
     if (first) {
@@ -771,7 +801,7 @@ void main() {
             u5vv.x = max(sc4.x, max(u4_mq0, u5vv.x));
             u5vv.y = max(sc4.y, max(u4_mq1, u5vv.y));
             const int qps = qy*PSTRIDE + qx;
-            const int q0 = (NLM_D+qz)*TILE_ELEMS, q1 = (NLM_D-qz)*TILE_ELEMS;
+            const int q0 = WIN_TILE(0, NLM_D+qz), q1 = WIN_TILE(0, NLM_D-qz);
             const float pq0 = load_src(q0, gpad + qps);
             const float mq0 = load_src(q1, gpad - qps);
             const float pq1 = load_src(q0, gpad + qps + 1);
@@ -821,23 +851,23 @@ void main() {
             u5vv.y = max(sc4.y, max(u4_mq1, u5vv.y));
             const int qps = qy*PSTRIDE + qx;
 #if defined(PAIR_UINT)
-            const vec2 pqA = load_src_pair((NLM_D+qz)*TILE_ELEMS, gpad + qps);
-            const vec2 mqA = load_src_pair((NLM_D-qz)*TILE_ELEMS, gpad - qps);
-            const vec2 pqB = load_src_pair((NLM_D+qz)*TILE_ELEMS, gpad + qps + 1);
-            const vec2 mqB = load_src_pair((NLM_D-qz)*TILE_ELEMS, gpad - qps + 1);
+            const vec2 pqA = load_src_pair(WIN_TILE(0, NLM_D+qz), gpad + qps);
+            const vec2 mqA = load_src_pair(WIN_TILE(0, NLM_D-qz), gpad - qps);
+            const vec2 pqB = load_src_pair(WIN_TILE(0, NLM_D+qz), gpad + qps + 1);
+            const vec2 mqB = load_src_pair(WIN_TILE(0, NLM_D-qz), gpad - qps + 1);
             a.x += (sc4.x*pqA.x) + (u4_mq0*mqA.x);
             a.y += (sc4.x*pqA.y) + (u4_mq0*mqA.y);
             b.y += (sc4.y*pqB.x) + (u4_mq1*mqB.x);
             c.x += (sc4.y*pqB.y) + (u4_mq1*mqB.y);
 #else
-            const float pq0 = load_src((NLM_D+qz)*TILE_ELEMS, gpad + qps);
-            const float mq0 = load_src((NLM_D-qz)*TILE_ELEMS, gpad - qps);
-            const float pq1 = load_src((LAYERS+NLM_D+qz)*TILE_ELEMS, gpad + qps);
-            const float mq1 = load_src((LAYERS+NLM_D-qz)*TILE_ELEMS, gpad - qps);
-            const float pq2 = load_src((NLM_D+qz)*TILE_ELEMS, gpad + qps + 1);
-            const float mq2 = load_src((NLM_D-qz)*TILE_ELEMS, gpad - qps + 1);
-            const float pq3 = load_src((LAYERS+NLM_D+qz)*TILE_ELEMS, gpad + qps + 1);
-            const float mq3 = load_src((LAYERS+NLM_D-qz)*TILE_ELEMS, gpad - qps + 1);
+            const float pq0 = load_src(WIN_TILE(0, NLM_D+qz), gpad + qps);
+            const float mq0 = load_src(WIN_TILE(0, NLM_D-qz), gpad - qps);
+            const float pq1 = load_src(WIN_TILE(1, NLM_D+qz), gpad + qps);
+            const float mq1 = load_src(WIN_TILE(1, NLM_D-qz), gpad - qps);
+            const float pq2 = load_src(WIN_TILE(0, NLM_D+qz), gpad + qps + 1);
+            const float mq2 = load_src(WIN_TILE(0, NLM_D-qz), gpad - qps + 1);
+            const float pq3 = load_src(WIN_TILE(1, NLM_D+qz), gpad + qps + 1);
+            const float mq3 = load_src(WIN_TILE(1, NLM_D-qz), gpad - qps + 1);
             a.x += (sc4.x*pq0) + (u4_mq0*mq0);
             a.y += (sc4.x*pq1) + (u4_mq0*mq1);
             b.y += (sc4.y*pq2) + (u4_mq1*mq2);
@@ -921,9 +951,9 @@ void main() {
             u5vv.x = max(sc4.x, max(u4_mq0, u5vv.x));
             u5vv.y = max(sc4.y, max(u4_mq1, u5vv.y));
             const int qps = qy*PSTRIDE + qx;
-            const int q0 = (NLM_D+qz)*TILE_ELEMS, q1 = (NLM_D-qz)*TILE_ELEMS;
-            const int q2 = (LAYERS+NLM_D+qz)*TILE_ELEMS, q3 = (LAYERS+NLM_D-qz)*TILE_ELEMS;
-            const int q4 = (2*LAYERS+NLM_D+qz)*TILE_ELEMS, q5 = (2*LAYERS+NLM_D-qz)*TILE_ELEMS;
+            const int q0 = WIN_TILE(0, NLM_D+qz), q1 = WIN_TILE(0, NLM_D-qz);
+            const int q2 = WIN_TILE(1, NLM_D+qz), q3 = WIN_TILE(1, NLM_D-qz);
+            const int q4 = WIN_TILE(2, NLM_D+qz), q5 = WIN_TILE(2, NLM_D-qz);
             const float pq0 = load_src(q0, gpad + qps);
             const float mq0 = load_src(q1, gpad - qps);
             const float pq1 = load_src(q2, gpad + qps);

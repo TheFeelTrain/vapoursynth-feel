@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - WNNM is about 5% faster on NVIDIA GPUs, measured on an RTX 5060
 - DFTTest uses about 67 MiB less VRAM per frame in flight at 1080p
 - WNNM runs without its temporal source cache when it does not fit, instead of failing to create
+- NLMeans reuses the temporal window across frames instead of rebuilding it, faster by up to 3% and using less VRAM
 
 ## [v1.4.0] - 2026-11-23
 

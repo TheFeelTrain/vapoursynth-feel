@@ -794,8 +794,8 @@ def test_parallel_load_deterministic_f16(clip_grayh):
 
 @pytest.mark.parametrize("d", [2, 16])
 def test_frame_request_order_matches_serial(d):
-    """NLMeans keeps no cross-frame cache, but the request order must not
-    change the pixels once a cache is added: this pins the invariant."""
+    """The window ring shares tiles across frames, so the request order must not
+    change the pixels: six orders graded exactly against the serial run."""
     assert_temporal_order_consistent("NLMeans", {"d": d}, tol=0.0, timeout=300)
 
 

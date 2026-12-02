@@ -69,12 +69,6 @@ io depth (default: resident GPU input, no download, same config, medians of 3):
   the frame, so f16 lands +3% over u16 and +15% over f32. The io width is
   the whole difference: the kernels are the same shape at every depth.
 
-The f32 weight ring (2026-10-02) replaces the fp16 one for accuracy: 2^-11
-relative weight quantisation drifts the average by up to ~2e-3 f32 / ~180 codes
-u16 at `a=64`, while f32 holds the whole comparison surface at ≤1 LSB /
-≤4.4e-6. The −7.2% it cost when widened was measured under the superseded fixed
-128 MiB ring budget; the round sizing below absorbs its 2x bytes.
-
 ## Implementation
 
 ### Frame path (`nlmeans_gpu_frame`, `src/nlmeans.cpp`)
@@ -84,10 +78,21 @@ u16 at `a=64`, while f32 holds the whole comparison surface at ≤1 LSB /
   takes the output frame (`newGPUVideoFrame` when every plane is processed,
   `newVideoFrame2` sharing the unprocessed planes from the centre otherwise)
   and acquires one exec context.
-- Per frame, in one command buffer: address table (binding 0) → compose
-  (one dispatch, `z = clips*C*(2d+1)` tiles) → barrier → the weight/acc rounds
-  → `gpuExecReadsFrame` per distinct source, `gpuExecWritesPlane` per processed
-  plane → `gpuExecSubmit`.
+- Per frame, in one command buffer: window-ring dependency (buffer barrier) →
+  address table (binding 0) → compose (one dispatch, `z = clips*C*(2d+1)`
+  tiles, of which the ring already holds all but the newly entered layers) →
+  barrier → the weight/acc rounds → `gpuExecReadsFrame` per distinct source,
+  `gpuExecWritesPlane` per processed plane → `gpuExecSubmit`.
+- The window is a **persistent ring of frame slots** (`win_slots`, a power of
+  two ≥ `2d+1` + the exec depth): tile `(clip*C + channel)*win_slots +
+  (frame & mask)`, so layer `l` of frame `n` reads slot `(n-d+l) & mask` and
+  consecutive frames reuse the `2d` layers they share. A frame composes only the
+  layers whose slot tag (`[clip][slot] -> frame`, published after a good
+  submit) is not already its frame; the record-to-submit lock plus a buffer
+  barrier on the window are the DFTTest/WNNM ring protocol. Clamped boundary
+  layers each still get their own slot, so the shader needs no clamp.
+  `VSFEEL_NLMEANS_WINCACHE=0` composes everything every frame (A/B arm, and the
+  fallback when the ring does not fit).
 - The address table is a small host-visible buffer of `2*C*(2d+1)`
   `VkDeviceAddress` values, filled with `getGPUPlane` +
   `vkGetBufferDeviceAddress`. It may land in the write-combining VRAM BAR, so
@@ -96,13 +101,16 @@ u16 at `a=64`, while f32 holds the whole comparison surface at ≤1 LSB /
   `rclip` the guide half repeats the source addresses and `GUIDE_OFF` is 0.
 - Window geometry: `PAD = a`, `PSTRIDE = (width + 2a + 7) & ~7`,
   `PH = height + 2a`, one tile of `PSTRIDE*PH` elements per `(clip, channel,
-  layer)`. The `PAD` margin is the reference's zero border, so the sweep needs
-  no bounds checks. The compose writes the whole tile (margins zeroed) and the
-  interior is a straight copy of the core's plane at its own row stride.
-- Per-frame size is not capped in bytes; a window whose element counts pass
-  2^31, or whose buffers exceed `maxStorageBufferRange`, is a clean creation error
-  (the frame-time allocation keeps the check as a backstop) instead of an
-  out-of-bounds access.
+  slot)` (a packed pair tile holds both channels in a 4-byte element, so its
+  band is `channels*elem_bytes` per sample like the scalar layout). The `PAD`
+  margin is the reference's zero border, so the sweep needs no bounds checks.
+  The compose writes the whole tile (margins zeroed) and the interior is a
+  straight copy of the core's plane at its own row stride. Slot reuse is a
+  steady-state saving too: the pool used to hold one `2d+1`-tile window per
+  frame in flight (40 tiles at 1080p `d=2`, depth 8) and the ring is 16.
+- A window whose element counts pass 2^31, or whose buffers exceed
+  `maxStorageBufferRange`, is a clean creation error, not an out-of-bounds
+  access.
 - `num_streams`/`device_id` stay registered so existing scripts load; both are
   never read (see the banner).
 
@@ -183,32 +191,14 @@ also in `tests/test_geometry.py`'s cropped-width matrix and in
   medians, 1080p jpbd UV16 d=2 a=2 h=0.2: `s=2` 1369.0 → 1445.2 fps; `s=4`
   1229.0 → 1316.1; `s=8` 956.6 → 1017.4; luma `s=4` 314.7 → 339.1. `s=0/1`
   keep the scalar loop.
-- **The f32 weight ring is an accuracy purchase, not a free one.** The fp16
-  ring (×4096 to dodge the subnormal cliff) quantises every weight to 2^-11
-  relative, which on real content drifts the weighted average by up to 2.1e-3
-  f32 / ~180 codes u16 at `a=64` and ~6 codes on the cropped geometry - the
-  recorded 1 LSB band held only on the old near-black clip, where every weight
-  sat on exactly 4096. f32 collapses the whole comparison surface to ≤1 LSB /
-  ≤4.4e-6; its 2x bytes are paid inside the cache-sized round above, so the
-  −7.2% that widening first cost does not apply to the shipped sizing.
+- **The f32 weight ring is an accuracy purchase, not a free one** (mechanism in
+  Historical): it holds the whole comparison surface at ≤1 LSB / ≤4.4e-6, and
+  its 2x bytes are paid inside the cache-sized round above.
 
-- **Full-fp16 internals are a measured dead end: +10.4%.** With the half io
-  window already shipped, a probe that also narrowed the weight ring, the
-  accumulators and the LDS tiles to half (no range management, output wrong by
-  design) measured 1053.7 → 1162.8 fps; narrowing only the ring measured
-  1056.2 → 1168.2 fps (f16 io, default: resident GPU input, no download, 3000
-  frames, medians of 3). So the ring is the whole of it and the half
-  LDS/accumulators are slightly negative, the same mechanism as
-  `notes/BILATERAL.md` and `notes/GAUSSBLUR.md`: a scalar half access still
-  takes a load slot and every tap adds a widening convert, and ACO emits scalar
-  `v_fma_f16`, never a packed `v_pk_*`. The fp16 ring alone already fails the
-  accuracy bar (2^-11 relative, ~180 codes u16 at `a=64`), so f16 ships mixed
-  precision.
-- **Where the half io win comes from.** The window halves to the clip's own
-  2-byte samples, so the f16 sweep reads half the bytes per guide/source load
-  that the f32 io arm does; weights, accumulators and LDS are identical at every
-  depth. Compute-only f16 is +3.5% over u16 (same 2-byte io, one 4-byte ring
-  load per entry unchanged) and +12.2% over f32 (the window loads halve).
+- **Where the half io win comes from.** Only the window halves (weights,
+  accumulators and LDS are identical at every depth): compute-only f16 is +3.5%
+  over u16 (its one 4-byte ring load per entry is unchanged) and +12.2% over
+  f32, whose window loads it halves.
 - **Half costs one store rounding, not a precision loss.** Over the 47-case f16
   comparison surface (640x360 fixture, frames 0/11/23) the residual vs vszipcl is
   one half step, 4.88e-4 at |v| in [0.5, 1), and against the same-input f32 run
@@ -221,8 +211,8 @@ also in `tests/test_geometry.py`'s cropped-width matrix and in
   ones dividing by a denormal sum up to 0.8 off; knlmvk's same fallback is 0.14
   off). Pinned instead: finiteness, and the exact source bit-for-bit fallback
   at `h <= 0.1` / `wmode` 1-3.
-- **knlmvk is a spatial-only second oracle**: bit-for-bit f32, ≤1 LSB u16 at
-  `d=0`; its temporal pairing differs (3.7e-2 at `d=2`), as it does from vszipcl.
+- **knlmvk is a spatial-only second oracle**: bit-for-bit f32 and ≤1 LSB u16 at
+  `d=0`; its temporal pairing differs at `d=2` (3.7e-2), as vszipcl's does.
 - **`d=16` with `a=64` stays out of the comparison sweep**: it hard-recovers a
   shared GPU (see Do not retry); the neighbouring `a=64` entries are all within
   4.4e-6 on the f32 ring.
@@ -241,14 +231,30 @@ also in `tests/test_geometry.py`'s cropped-width matrix and in
 - **Transfers** (mechanism: `notes/BILATERAL.md`): with the SDMA opt-in the
   CPU-fed chain (`--cpu-cache --download`) is at parity and `--download` is
   +1.6% (core planes in place on this GPU).
-- **The window is rebuilt every frame.** A persistent GPU slot cache copying
-  only the layers that newly entered the window would cut the compose cost, but
-  at the shipped `d=2` it is ~2% and not worth the holder/lifetime machinery the
-  port exists to delete. Revisit only if a large-`d` config measures the copy
-  above a few percent.
+- **The window is a frame-slot ring; a full compose costs 1.7-7.8%.** Ablating
+  the compose dispatch (frame 0 fills the window, later frames read it: the
+  ring's steady state) is +3.12% at the benchmark default (`a=2`), +7.84% at
+  `a=1`, +1.67% at `a=4` (1080p16 UV, 5 s medians): the compose scales with
+  `2d+1` and the sweep with `(2d+1)(2a+1)^2`, so only `a` moves its share. The
+  ring captures about a third here, **+1.0-3.1% at the default and +2.8% at
+  `a=1`** (ABBA n=12, the saving less the per-frame ring barrier). It ships for
+  the protocol DFTTest and WNNM already use, the 2.5x smaller steady-state
+  window (40 in-flight tiles → 16 slots at `d=2`), and the per-layer staging
+  copies it also removes on NVIDIA, which the ablation never paid.
 
 ## Historical
 
+- **2026-11-18 — full-fp16 internals are a dead end (+10.4%).** A probe that
+  narrowed the weight ring, accumulators and LDS tiles to half (output wrong by
+  design) went 1053.7 → 1162.8 fps, and the ring alone 1056.2 → 1168.2; a scalar
+  half access still takes a load slot, every tap adds a widening convert, and ACO
+  emits scalar `v_fma_f16`, never a packed `v_pk_*`
+  (`notes/BILATERAL.md`/`notes/GAUSSBLUR.md` share the mechanism). Its 2^-11
+  relative ring also fails the accuracy bar, so f16 ships mixed precision.
+- **2026-10-02 — the weight ring went f32 (accuracy, −7.2% under the old fixed
+  128 MiB budget).** 2^-11 relative weight quantisation drifted the average by up
+  to ~2e-3 f32 / ~180 codes u16 at `a=64`; f32 holds the whole comparison surface
+  at ≤1 LSB / ≤4.4e-6; the round sizing in Performance absorbs its 2x bytes.
 - **2026-11-18 — the accumulation kernel runs two pixels per thread
   (+5.5% UV, +7.9% Y, 1080p16 d=2 a=2, RTX 5060 Laptop / GB206).** `ENTRY_ACC`
   gained a paired form (x = 2*id): aligned vec2 weight loads, vector u2/u5
@@ -507,6 +513,9 @@ Flags are `VSFEEL_NLMEANS_<FLAG>`.
 - `VSFEEL_NLMEANS_STAGE=1|0` — stage the window's planes per frame, or read
   them in place (default: NVIDIA; `VSFEEL_STAGE` sets the default for every
   filter).
+- `VSFEEL_NLMEANS_WINCACHE=1|0` — compose only the layers the window ring does
+  not already hold, or rebuild the whole window every frame (the A/B arm, and
+  the fallback when the ring does not fit).
 - `VSFEEL_NLMEANS_PAIR=1|0` — pack the UV window tiles as 32-bit pairs, or use
   scalar tiles (default: on for 16-bit UV).
 - `VSFEEL_NLMEANS_PAIR_X2=1|0` — two pixels per accumulation thread, or the scalar kernel (default: on where the lattice, pitch and u4a layer stride are even).

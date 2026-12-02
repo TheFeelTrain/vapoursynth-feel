@@ -9,6 +9,7 @@
 #include <cstring>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <variant>
@@ -68,9 +69,12 @@ struct NLMeansSpecData {
     // re-loads it per output row. The preload is a measured NVIDIA win and an
     // RDNA3 loss, so the host picks it (VSFEEL_NLMEANS_WEIGHT_PRELOAD).
     int32_t weight_preload;
+    // Window ring depth (a power of two); one slot per layer when the ring did
+    // not fit, which makes layer -> slot the identity.
+    int32_t slots;
 };
 
-static constexpr std::array<VkSpecializationMapEntry, 16> spec_entries { {
+static constexpr std::array<VkSpecializationMapEntry, 17> spec_entries { {
     { 0, 0, sizeof(int32_t) },
     { 1, 4, sizeof(int32_t) },
     { 2, 8, sizeof(int32_t) },
@@ -87,6 +91,7 @@ static constexpr std::array<VkSpecializationMapEntry, 16> spec_entries { {
     { 13, 52, sizeof(int32_t) },
     { 14, 56, sizeof(float) },
     { 15, 60, sizeof(int32_t) },
+    { 16, 64, sizeof(int32_t) },
 } };
 
 // Workgroup tile geometry of the weight kernel (must match nlmeans.comp). A
@@ -166,6 +171,18 @@ struct NLMeansData {
     GpuBuffer tables_wq {};
     GpuBuffer tables_aq {};
 
+    // Zero-padded temporal window, persistent: `win_slots` tiles per (clip,
+    // channel) in a ring keyed by frame number. A frame composes only the
+    // layers whose slot does not already hold their frame, so consecutive
+    // frames reuse the 2*NLM_D of 2*NLM_D+1 layers they share.
+    GpuBuffer window {};
+    int win_slots {};
+    bool win_cache { true };
+    // [clip][slot] -> frame number, or INT_MIN. Published only after a good
+    // submit, like the staged-source tags.
+    std::array<std::vector<int>, 2> win_tag {};
+    std::mutex win_lock;
+
     // VSFEEL_NLMEANS_TIMING=1: per-frame host stage split (acquire/record/
     // submit). The host side is only those three under the API, but the split
     // still says whether the frame is host- or GPU-bound.
@@ -218,6 +235,7 @@ struct NLMeansData {
         gpu_destroy_buffer(*gpu, ts_buf);
         gpu_destroy_buffer(*gpu, tables_wq);
         gpu_destroy_buffer(*gpu, tables_aq);
+        gpu_destroy_buffer(*gpu, window);
         if (acc_pipeline) {
             gpu->vk->vkDestroyPipeline(dev, acc_pipeline, nullptr);
         }
@@ -432,15 +450,67 @@ static const VSFrame * nlmeans_gpu_frame(NLMeansData * d, int n,
         return fail("max-weight buffer: " + e);
     }
 
-    // The zero-padded temporal window the sweep reads: clips*C*L tiles, one per
-    // (clip, channel, temporal layer). Rebuilt every frame by the compose pass.
-    GpuBuffer window {};
-    if (auto e = gpu_frame_buffer(*d->gpu, core, ctx,
-                                  static_cast<VkDeviceSize>(d->clips) * C * L *
-                                      d->tile_elems * d->elem_bytes,
-                                  window);
-        !e.empty()) {
-        return fail("temporal window: " + e);
+    // The zero-padded temporal window the sweep reads: it is persistent, a ring
+    // of win_slots tiles per (clip, channel) keyed by frame number, so the
+    // compose pass only writes the layers this frame does not share with the
+    // frames still in the ring. `win_base` is the slot layer 0 lives in.
+    const int win_mask_bits = d->win_slots - 1;
+    const int win_base = d->win_cache ? ((n - d->d) & win_mask_bits) : 0;
+    uint64_t win_mask[2] { 0, 0 };
+    // Slots this frame's compose writes, published to the tags after a good
+    // submit (a failed one must not claim bytes nobody wrote).
+    struct WinWrite {
+        int clip, slot, frame;
+    };
+    std::array<WinWrite, 2 * 34> win_writes {};
+    int win_write_count = 0;
+    std::unique_lock<std::mutex> win_guard(d->win_lock, std::defer_lock);
+    if (d->win_cache) {
+        // The ring's tiles are written by earlier submissions and read here, so
+        // this frame starts behind their stores; holding the lock to the submit
+        // is what makes record order the submission order the ring needs. Only
+        // the compute stage is involved (the ring is written by the compose
+        // dispatch, never by a copy), so a compute barrier is the whole
+        // dependency.
+        win_guard.lock();
+        {
+            // Buffer-scoped: only the window ring crosses submissions here, so
+            // the dependency does not have to flush every other buffer's
+            // caches the way a whole-queue barrier does.
+            VkBufferMemoryBarrier2 bb {};
+            bb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+            bb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            bb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            bb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            bb.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                               VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            bb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            bb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            bb.buffer = d->window.buffer;
+            bb.offset = 0;
+            bb.size = VK_WHOLE_SIZE;
+            VkDependencyInfo dep {};
+            dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            dep.bufferMemoryBarrierCount = 1;
+            dep.pBufferMemoryBarriers = &bb;
+            d->gpu->vk->vkCmdPipelineBarrier2(cmd, &dep);
+        }
+        for (int clip = 0; clip < d->clips; ++clip) {
+            for (int l = 0; l < L; ++l) {
+                const int f = std::clamp(n - d->d + l, 0, nf - 1);
+                const int slot = (win_base + l) & win_mask_bits;
+                if (d->win_tag[clip][slot] == f) {
+                    continue;
+                }
+                win_mask[clip] |= uint64_t(1) << l;
+                if (win_write_count < static_cast<int>(win_writes.size())) {
+                    win_writes[win_write_count++] = { clip, slot, f };
+                }
+            }
+        }
+    } else {
+        win_mask[0] = win_mask[1] =
+            L >= 64 ? ~uint64_t(0) : ((uint64_t(1) << L) - 1);
     }
 
     // Address table: [0, C*L) source planes, [C*L, 2*C*L) guide planes.
@@ -535,7 +605,7 @@ static const VSFrame * nlmeans_gpu_frame(NLMeansData * d, int n,
         dst_buf[c] = dst_buf[0];
     }
 
-    const VkBuffer buffers[10] { addr.buffer,         window.buffer,
+    const VkBuffer buffers[10] { addr.buffer,         d->window.buffer,
                                  dst_buf[0],          dst_buf[1],
                                  dst_buf[2],          d->tables_wq.buffer,
                                  d->tables_aq.buffer, u4a.buffer,
@@ -549,13 +619,26 @@ static const VSFrame * nlmeans_gpu_frame(NLMeansData * d, int n,
         const uint32_t cgx =
             static_cast<uint32_t>((d->pstride + BLK_X - 1) / BLK_X);
         const uint32_t cgy = static_cast<uint32_t>((d->ph + BLK_Y - 1) / BLK_Y);
-        d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                      d->compose_pipeline);
-        d->gpu->vk->vkCmdDispatch(
-            cmd, cgx, cgy,
-            static_cast<uint32_t>(d->clips) *
-                static_cast<uint32_t>(d->pair ? L : C * L));
-        gpu_barrier(*d->gpu, cmd);
+        // The workgroups of the layers already resident in the ring return at
+        // once; what is left is the layers this frame newly needs.
+        if (win_mask[0] != 0 || win_mask[1] != 0) {
+            const int32_t c_push[5] {
+                static_cast<int32_t>(static_cast<uint32_t>(win_mask[0])),
+                static_cast<int32_t>(static_cast<uint32_t>(win_mask[0] >> 32)),
+                static_cast<int32_t>(static_cast<uint32_t>(win_mask[1])),
+                static_cast<int32_t>(static_cast<uint32_t>(win_mask[1] >> 32)),
+                static_cast<int32_t>(win_base)
+            };
+            d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                          d->compose_pipeline);
+            gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, c_push,
+                               sizeof(c_push));
+            d->gpu->vk->vkCmdDispatch(
+                cmd, cgx, cgy,
+                static_cast<uint32_t>(d->clips) *
+                    static_cast<uint32_t>(d->pair ? L : C * L));
+            gpu_barrier(*d->gpu, cmd);
+        }
     }
 
     const uint32_t gx = static_cast<uint32_t>((d->width + BLK_X - 1) / BLK_X);
@@ -587,8 +670,8 @@ static const VSFrame * nlmeans_gpu_frame(NLMeansData * d, int n,
                 ts_used++);
         }
         {
-            const int32_t w_push[4] { static_cast<int32_t>(v.w_base + p0), 0, 0,
-                                      0 };
+            const int32_t w_push[5] { static_cast<int32_t>(v.w_base + p0), 0, 0,
+                                      0, static_cast<int32_t>(win_base) };
             d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                           d->weight_pipeline);
             gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, w_push,
@@ -603,9 +686,10 @@ static const VSFrame * nlmeans_gpu_frame(NLMeansData * d, int n,
         }
 
         {
-            const int32_t a_push[4] { static_cast<int32_t>(v.q_base + q0),
+            const int32_t a_push[5] { static_cast<int32_t>(v.q_base + q0),
                                       static_cast<int32_t>(nb), bi == 0 ? 1 : 0,
-                                      q0 + nb >= v.q_cnt ? 1 : 0 };
+                                      q0 + nb >= v.q_cnt ? 1 : 0,
+                                      static_cast<int32_t>(win_base) };
             d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                           d->acc_pipeline);
             gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, a_push,
@@ -663,6 +747,15 @@ static const VSFrame * nlmeans_gpu_frame(NLMeansData * d, int n,
     ctx = nullptr; // consumed either way
     if (submit_error) {
         return fail("submit failed: "s + errbuf);
+    }
+    // Publish the window slots only now: a failed submit must not claim tiles
+    // nobody wrote. From here the queue owns their contents.
+    for (int i = 0; i < win_write_count; ++i) {
+        const WinWrite & w = win_writes[i];
+        d->win_tag[w.clip][w.slot] = w.frame;
+    }
+    if (win_guard.owns_lock()) {
+        win_guard.unlock();
     }
     auto t3 = d->host_timing ? std::chrono::steady_clock::now()
                              : std::chrono::steady_clock::time_point {};
@@ -982,6 +1075,10 @@ static void VS_CC NLMeansCreate(const VSMap * in, VSMap * out,
     // +8.7% on the RTX 5060, so it ships for every vendor with an opt-out.
     d->pair = d->bits == 16 && d->ref_mode == REF_CHROMA && d->channels == 2 &&
               env_flag_or("VSFEEL_NLMEANS_PAIR", true);
+    // Persistent window ring: a frame composes only the temporal layers whose
+    // slot does not already hold its frame. VSFEEL_NLMEANS_WINCACHE=0 composes
+    // the whole window every frame (the A/B arm, and the pre-ring behaviour).
+    d->win_cache = env_flag_or("VSFEEL_NLMEANS_WINCACHE", true);
 
     // The plane geometry has to be the one the core's GPU frames carry, because
     // kernel addressing is STRIDE elements per row (see vsfeel_probe_strides).
@@ -1014,10 +1111,29 @@ static void VS_CC NLMeansCreate(const VSMap * in, VSMap * out,
     d->ph = d->height + 2 * d->pad;
     d->tile_elems = static_cast<int64_t>(d->pstride) * d->ph;
     d->clips = d->has_ref ? 2 : 1;
+    // The window is a ring of frame slots: a layer's tile is at
+    // (clip*C + channel)*win_slots + slot, and the guide half starts one band
+    // of slots later. Slots are a power of two so layer -> slot is an AND, and
+    // the ring spans the widest in-flight window: 2d+1 layers plus the frames
+    // the exec pool keeps queued (its depth, the bound the staged rings use).
+    {
+        VSCoreInfo info {};
+        vsapi->getCoreInfo(core, &info);
+        const int depth = std::clamp(info.numThreads, 2, 8);
+        const int want = d->win_cache ? (2 * dd + 1) + depth - 1 : (2 * dd + 1);
+        d->win_slots = 1;
+        while (d->win_slots < want) {
+            d->win_slots <<= 1;
+        }
+        if (d->win_slots > 64) {
+            return set_error("\"d\" needs more window slots than the ring "
+                             "supports; lower it.");
+        }
+    }
     // Pair tiles halve the tile count (both channels in one), so the guide
     // half starts one tile run later.
     d->guide_off =
-        d->has_ref ? (d->pair ? (2 * dd + 1) : d->channels * (2 * dd + 1)) : 0;
+        d->has_ref ? (d->pair ? d->win_slots : d->channels * d->win_slots) : 0;
 
     // Sweep entries per weight+acc round, sized so one round's live set fits the
     // GPU's last-level cache. That set is the f32 weight ring (one slot per
@@ -1119,7 +1235,9 @@ static void VS_CC NLMeansCreate(const VSMap * in, VSMap * out,
               "accumulator buffer" },
             { d->npix * static_cast<int64_t>(sizeof(float)),
               "max-weight buffer" },
-            { d->clips * static_cast<int64_t>(d->channels) * (2 * dd + 1) *
+            // The ring's whole allocation: one persistent buffer that has to
+            // fit one descriptor's range.
+            { d->clips * static_cast<int64_t>(d->channels) * d->win_slots *
                   d->tile_elems * d->elem_bytes,
               "temporal window" },
             { 2 * static_cast<int64_t>(d->channels) * (2 * dd + 1) *
@@ -1138,9 +1256,8 @@ static void VS_CC NLMeansCreate(const VSMap * in, VSMap * out,
     // int32 addressing bound of the device-side layouts (the reference falls
     // back to 64-bit indices here; we reject instead)
     {
-        const int64_t window_elems = d->clips *
-                                     static_cast<int64_t>(d->channels) *
-                                     (2 * dd + 1) * d->tile_elems;
+        const int64_t window_elems =
+            d->clips * d->channels * d->win_slots * d->tile_elems;
         const int64_t idx_max = std::max(
             { d->npix * static_cast<int64_t>(d->slots),
               d->npix * static_cast<int64_t>(d->channels), window_elems });
@@ -1148,6 +1265,47 @@ static void VS_CC NLMeansCreate(const VSMap * in, VSMap * out,
             return set_error("resolution/temporal radius combination exceeds "
                              "the addressable range.");
         }
+    }
+
+    // The window ring is persistent, so it is allocated once here rather than
+    // per frame. A device that cannot host it loses the cache but keeps
+    // working: the ring shrinks to one slot per layer and every frame composes
+    // the whole window, which is what the filter did before the cache.
+    {
+        // A packed pair tile holds both channels in a 4-byte element, so its
+        // band is channels*elem_bytes per sample; the scalar layout has one
+        // elem_bytes-wide band per channel either way.
+        const int64_t band = d->channels;
+        for (;;) {
+            const VkDeviceSize bytes = static_cast<VkDeviceSize>(d->clips) *
+                                       band * d->win_slots * d->tile_elems *
+                                       d->elem_bytes;
+            const std::string e =
+                gpu_make_buffer(*d->gpu, core, bytes, d->window,
+                                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if (e.empty()) {
+                break;
+            }
+            if (!d->win_cache) {
+                return set_error("temporal window: " + e);
+            }
+            if (vsfeel_debug_enabled()) {
+                fprintf(stderr,
+                        "[nlmeans] no window ring (%s): composing every layer "
+                        "each frame\n",
+                        e.c_str());
+            }
+            d->win_cache = false;
+            d->win_slots = 1;
+            while (d->win_slots < 2 * dd + 1) {
+                d->win_slots <<= 1;
+            }
+            d->guide_off = d->has_ref ? (d->pair ? d->win_slots
+                                                 : d->channels * d->win_slots)
+                                      : 0;
+        }
+        d->win_tag[0].assign(static_cast<size_t>(d->win_slots), INT_MIN);
+        d->win_tag[1].assign(static_cast<size_t>(d->win_slots), INT_MIN);
     }
 
     // Run-merged sweep tables, equivalent to the reference q-batched sweep:
@@ -1259,7 +1417,8 @@ static void VS_CC NLMeansCreate(const VSMap * in, VSMap * out,
                                  .h2_inv_norm = nlm_norm / denom,
                                  .guide_off = d->guide_off,
                                  .pad_zero = 0.0f,
-                                 .weight_preload = d->weight_preload ? 1 : 0 };
+                                 .weight_preload = d->weight_preload ? 1 : 0,
+                                 .slots = d->win_slots };
 
     {
         const auto result = gpu_push_set_layout(*d->gpu, 10);
@@ -1270,7 +1429,7 @@ static void VS_CC NLMeansCreate(const VSMap * in, VSMap * out,
     }
     {
         const auto result =
-            gpu_pipeline_layout(*d->gpu, d->set_layout, 4 * sizeof(int32_t));
+            gpu_pipeline_layout(*d->gpu, d->set_layout, 5 * sizeof(int32_t));
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }
@@ -1436,10 +1595,16 @@ static void VS_CC NLMeansCreate(const VSMap * in, VSMap * out,
     if (vsfeel_debug_flag("VSFEEL_NLMEANS_VRAM")) {
         const double mib = 1024.0 * 1024.0;
         const double ring_mib = static_cast<double>(d->ring_bytes) / mib;
+        // The window is persistent now: the banner reports its allocation
+        // (win_slots tiles per (clip, channel)) and, separately, the bytes of
+        // it one frame actually reads, which is what the L2 plan sizes against.
         const double window_mib = static_cast<double>(d->clips) * d->channels *
-                                  (2 * d->d + 1) * d->tile_elems *
-                                  d->elem_bytes / mib;
-        const double per_frame = ring_mib + window_mib +
+                                  d->win_slots * d->tile_elems * d->elem_bytes /
+                                  mib;
+        const double window_live_mib = static_cast<double>(d->clips) *
+                                       d->channels * (2 * d->d + 1) *
+                                       d->tile_elems * d->elem_bytes / mib;
+        const double per_frame = ring_mib + window_live_mib +
                                  static_cast<double>(d->npix) *
                                      (d->channels + 2) * sizeof(float) / mib;
         const double llc_mib = static_cast<double>(vsfeel_gpu_llc_bytes(
@@ -1457,12 +1622,14 @@ static void VS_CC NLMeansCreate(const VSMap * in, VSMap * out,
             static_cast<double>(d->aq_host.size()) * sizeof(int32_t) / mib;
         fprintf(stderr,
                 "[nlmeans] %.1f MiB per in-flight frame (ring %.1f MiB of "
-                "%.1f MiB target, %d slots, batch %u; window %.1f MiB, %dx%d "
-                "tiles; u2 %.1f MiB, u5 %.1f MiB, addr %.1f MiB, tables %.1f "
-                "MiB = wq %.1f + aq %.1f; cache %.1f MiB)\n",
+                "%.1f MiB target, %d slots, batch %u; window %.1f MiB of %.1f "
+                "MiB resident, %d of %d slots, %dx%d tiles; u2 %.1f MiB, u5 "
+                "%.1f MiB, addr %.1f MiB, tables %.1f MiB = wq %.1f + aq %.1f; "
+                "cache %.1f MiB)\n",
                 per_frame, ring_mib, static_cast<double>(d->ring_target) / mib,
-                d->slots, d->batch, window_mib, d->pstride, d->ph, u2_mib,
-                u5_mib, addr_mib, wq_mib + aq_mib, wq_mib, aq_mib, llc_mib);
+                d->slots, d->batch, window_live_mib, window_mib, 2 * d->d + 1,
+                d->win_slots, d->pstride, d->ph, u2_mib, u5_mib, addr_mib,
+                wq_mib + aq_mib, wq_mib, aq_mib, llc_mib);
     }
 
     NLMeansData * data = d.release();
