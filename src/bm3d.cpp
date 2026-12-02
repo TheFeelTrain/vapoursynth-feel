@@ -452,6 +452,9 @@ struct BM3DData {
     // the count kEmittedMax, lowered by the VRAM budget at creation.
     std::map<int, VSFrame *> emitted {};
     size_t emitted_cap { kEmittedMax };
+    // The capacity the emitted cache was planned against; released with the
+    // instance.
+    CacheClaim cache_claim {};
     // Frames the core has requested but not yet taken. A frame is normalized
     // only if it is needed now or still pending, so a prefetch that jumps ahead
     // costs the window it advances through, not a normalize per frame.
@@ -3437,6 +3440,28 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
             room / std::max<VkDeviceSize>(frame_bytes, 1);
         d->emitted_cap = static_cast<size_t>(std::min<VkDeviceSize>(
             frames, static_cast<VkDeviceSize>(kEmittedMax)));
+    }
+
+    // The finished-frame cache is the optional half of the plan, and the only
+    // part that grows lazily, so it is what claims capacity from the graph: the
+    // rings above are sized against this filter's own quarter of the allowance
+    // and fail creation rather than shrink.
+    {
+        // A cached frame keeps every plane, including the passed-through ones
+        // the budget's own frame_bytes leaves out. pe is stride times height
+        // from the core's stride probe above, so padding is already in.
+        VkDeviceSize cached_frame = 0;
+        for (int p = 0; p < d->num_planes; ++p) {
+            cached_frame += d->planes[p].pe * d->elem_bytes;
+        }
+        const VkDeviceSize want =
+            static_cast<VkDeviceSize>(d->emitted_cap) * cached_frame;
+        d->cache_claim = vsfeel_cache_claim(*d->gpu, core, want);
+        if (d->cache_claim.granted < want) {
+            d->emitted_cap =
+                static_cast<size_t>(d->cache_claim.granted /
+                                    std::max<VkDeviceSize>(cached_frame, 1));
+        }
     }
 
     if (d->trace_frame >= 0) {

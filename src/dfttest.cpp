@@ -644,6 +644,9 @@ struct DftData {
     std::array<VkDeviceSize, 3> src_slot_bytes {};
     int src_slots {};
     bool src_ring_on {};
+    // Capacity the staged-source ring was planned against, released with the
+    // instance.
+    CacheClaim src_claim {};
     std::atomic<uint64_t> ht_acquire_ns {}, ht_record_ns {}, ht_submit_ns {},
         ht_total_ns {}, ht_n {};
 
@@ -1779,7 +1782,12 @@ static void VS_CC DftCreate(const VSMap * in, VSMap * out,
             total += bytes * slots;
         }
         const VkDeviceSize vram = vsfeel_vram_limit(*d->gpu, core);
-        if (fits && (vram == 0 || total <= vram / 8)) {
+        // Optional cache: it claims its bytes from the graph's shared capacity,
+        // and a grant short of the ring stages per frame instead.
+        d->src_claim =
+            fits ? vsfeel_cache_claim(*d->gpu, core, total) : CacheClaim {};
+        if (fits && (vram == 0 || total <= vram / 8) &&
+            d->src_claim.granted == total) {
             for (int plane = 0; plane < num_planes && fits; ++plane) {
                 if (!d->process[plane]) {
                     continue;
@@ -1812,6 +1820,9 @@ static void VS_CC DftCreate(const VSMap * in, VSMap * out,
                         "resident\n",
                         slots, static_cast<double>(total) / (1024 * 1024));
             }
+        }
+        if (!d->src_ring_on) {
+            d->src_claim = CacheClaim {};
         }
     }
 

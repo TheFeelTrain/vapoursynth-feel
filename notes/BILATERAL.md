@@ -436,6 +436,12 @@ SDMA and the port reaches parity without any core change.
 
 ### Do not retry
 
+- **Naming the core-plane read tax by memory type or producer.** A plane is
+  `DEVICE_LOCAL` with host-visible preferred, so any ReBAR device, RADV
+  included, reads it in place from host-visible device-local memory, the fast
+  path (staging costs 2.9% here, 4.5% on the 7900 XTX). The plugin cannot see or
+  choose a plane's memory type, usage or exportability, and a producer pair only
+  says whether the host or the GPU wrote the bytes.
 - **Three output columns per thread (`-DCOLS3`).** On an RTX 5060 it lost at
   every radius outside noise (default sigma 3.0 -0.85%, sigma 2.0 -1.96%,
   sigma 8.0 -32.8%; sigma 4.0 was noise): the tile grows from `2R+2*32` to

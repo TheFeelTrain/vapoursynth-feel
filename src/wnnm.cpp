@@ -225,6 +225,11 @@ struct GPUWNNM {
     GpuBuffer est_ring;
     int64_t est_bytes {};
     std::mutex cache_lock;
+    // Capacity each optional cache was planned against, released with the
+    // instance.
+    CacheClaim cache_claim {};
+    CacheClaim est_claim {};
+    CacheClaim src_claim {};
     // Per plane: the centre frame each ring slot holds, or INT_MIN.
     std::array<std::vector<int>, 3> ring_tag;
     int dist_stride_max {};
@@ -1768,13 +1773,21 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
     // plans a cache that competes with the core's frame cache.
     constexpr int64_t kCacheBudget = INT64_C(160) << 20;
     const int64_t vram = static_cast<int64_t>(vsfeel_vram_limit(*d->gpu, core));
-    const int64_t cache_budget = std::min<int64_t>(
+    int64_t cache_budget = std::min<int64_t>(
         kCacheBudget,
         std::min<int64_t>(
             static_cast<int64_t>(d->gpu->limits.maxStorageBufferRange),
             vram > 0 ? vram / 8 : kCacheBudget));
     d->cache =
         d->split_match && d->max_radius > 0 && !env_flag("VSFEEL_WNNM_NOCACHE");
+    // The ring is optional, so it claims capacity from the graph: a smaller
+    // grant halves it below, or drops the cache entirely.
+    if (d->cache) {
+        d->cache_claim =
+            vsfeel_cache_claim(*d->gpu, core, VkDeviceSize(cache_budget));
+        cache_budget = static_cast<int64_t>(std::min<VkDeviceSize>(
+            VkDeviceSize(cache_budget), d->cache_claim.granted));
+    }
     // A centre's record is only published when its own frame is submitted, so
     // the ring has to span the frames the core keeps in flight: a smaller ring
     // evicts a tag before the neighbouring frame that would hit it reads it,
@@ -2001,6 +2014,38 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
     if (auto e = layout(); !e.empty()) {
         return set_error(e);
     }
+    if (d->cache && d->ring_bytes > cache_budget) {
+        // Records over budget: halve the ring while it still spans more than
+        // one centre's folds. A smaller ring keeps the hits it can, which beats
+        // dropping to per-frame slots; below the fold count there is no reuse
+        // left to keep and the cache goes away entirely. Settled before the
+        // source ring below is claimed, so the shrink hands room to it.
+        const int floor_ring = round_up_pow2(2 * d->max_folds);
+        while (d->ring > floor_ring && d->ring_bytes > cache_budget) {
+            d->ring /= 2;
+            if (auto e = layout(); !e.empty()) {
+                return set_error(e);
+            }
+        }
+        if (d->ring_bytes > cache_budget) {
+            d->cache = false;
+            d->ring = d->max_folds;
+            if (auto e = layout(); !e.empty()) {
+                return set_error(e);
+            }
+        }
+        if (d->cache) {
+            vsfeel_cache_shrink(d->cache_claim, VkDeviceSize(std::max<int64_t>(
+                                                    d->ring_bytes, 0)));
+        } else {
+            d->cache_claim = CacheClaim {};
+        }
+    } else if (d->cache) {
+        // Claimed the budget cap, sized smaller: hand the difference back so
+        // the source and estimate rings claimed below see it.
+        vsfeel_cache_shrink(d->cache_claim,
+                            VkDeviceSize(std::max<int64_t>(d->ring_bytes, 0)));
+    }
     // Native 16-bit transport: widen the window's planes into a persistent f32
     // ring, because the matcher and the estimate each read a source sample more
     // than once and a typed load would put the conversion in their inner loops.
@@ -2079,9 +2124,15 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         // single descriptor's range or its share of the allowance drops to
         // staging instead of failing creation. The 16-bit widening ring is the
         // only way to read a 2-byte plane, so it keeps its error.
-        if (d->stage_ring && (VkDeviceSize(d->src_ring_bytes) >
-                                  d->gpu->limits.maxStorageBufferRange ||
-                              (vram > 0 && d->src_ring_bytes > vram / 4))) {
+        if (d->stage_ring) {
+            d->src_claim = vsfeel_cache_claim(*d->gpu, core,
+                                              VkDeviceSize(d->src_ring_bytes));
+        }
+        if (d->stage_ring &&
+            (VkDeviceSize(d->src_ring_bytes) >
+                 d->gpu->limits.maxStorageBufferRange ||
+             (vram > 0 && d->src_ring_bytes > vram / 4) ||
+             d->src_claim.granted < VkDeviceSize(d->src_ring_bytes))) {
             if (vsfeel_debug_flag_alias("VSFEEL_WNNM_DEBUG", "VSFEEL_WNNM")) {
                 fprintf(stderr,
                         "[wnnm] source slot ring (%.1f MiB) does not fit: "
@@ -2091,26 +2142,7 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
             d->stage_ring = false;
             d->src_slots = 0;
             d->src_ring_bytes = 0;
-        }
-    }
-    if (d->cache && d->ring_bytes > cache_budget) {
-        // Records over budget: halve the ring while it still spans more than
-        // one centre's folds. A smaller ring keeps the hits it can, which beats
-        // dropping to per-frame slots; below the fold count there is no reuse
-        // left to keep and the cache goes away entirely.
-        const int floor_ring = round_up_pow2(2 * d->max_folds);
-        while (d->ring > floor_ring && d->ring_bytes > cache_budget) {
-            d->ring /= 2;
-            if (auto e = layout(); !e.empty()) {
-                return set_error(e);
-            }
-        }
-        if (d->ring_bytes > cache_budget) {
-            d->cache = false;
-            d->ring = d->max_folds;
-            if (auto e = layout(); !e.empty()) {
-                return set_error(e);
-            }
+            d->src_claim = CacheClaim {};
         }
     }
     if (d->cache) {
@@ -2140,6 +2172,10 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
             }
         }
     }
+    if (!d->cache) {
+        // No ring to hold the capacity it was planned for.
+        d->cache_claim = CacheClaim {};
+    }
     // Per-centre solved-M cache: the match ring already knows which centres
     // are published, so the estimate cache uses the same slot and depth. It is
     // a persistent buffer with its own budget; when it does not fit, Gram and
@@ -2159,6 +2195,14 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
     }
     d->est_cache = d->cache && !d->residual && !env_flag("VSFEEL_WNNM_NOEST");
     d->est_bytes = 0;
+    // Optional like the centre ring, and claimed before it is sized: a smaller
+    // grant turns it off below rather than shrinking its slots.
+    if (d->est_cache) {
+        d->est_claim =
+            vsfeel_cache_claim(*d->gpu, core, VkDeviceSize(est_budget));
+        est_budget = static_cast<int64_t>(std::min<VkDeviceSize>(
+            VkDeviceSize(est_budget), d->est_claim.granted));
+    }
     if (d->est_cache) {
         int64_t elems = 0;
         for (auto & p : d->plane) {
@@ -2180,6 +2224,14 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
                 d->est_cache = false;
                 d->est_bytes = 0;
             }
+        }
+        if (!d->est_cache) {
+            d->est_claim = CacheClaim {};
+        } else {
+            // Claimed the budget cap, sized smaller: hand the difference back.
+            // No later claim needs it, but the next filter in the graph does.
+            vsfeel_cache_shrink(
+                d->est_claim, VkDeviceSize(std::max<int64_t>(d->est_bytes, 0)));
         }
     }
     if (d->dump_frame >= 0) {
@@ -2262,6 +2314,7 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
             d->stage_ring = false;
             d->src_slots = 0;
             d->src_ring_bytes = 0;
+            d->src_claim = CacheClaim {};
         }
         d->src_tag.assign(size_t(d->src_sets) * 3 * size_t(d->src_slots),
                           INT_MIN);

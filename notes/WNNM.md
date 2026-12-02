@@ -77,14 +77,14 @@ The port is f32 end to end; there is no f64 path any more.
   push-constant fold index; each fold owns a `locs` region, so the dispatches
   are recorded back-to-back with one barrier before the estimate. Records
   store the position *within the centre's own window*, and the consumer rebases
-  it onto its own address table (`layer_base_of`), which is what makes a record
-  reusable by a frame whose table starts elsewhere. Tags are published after
-  the submit and every cached frame starts with a whole-queue barrier, the same
-  cross-submission handoff the BM3D ring uses; the record slot is the only state
-  shared across frames, and holding one lock across record-to-submit keeps
-  record order equal to submission order. A `min(160 MiB, range, vram/8)`
-  budget halves the ring when its records do not fit (a partial cache still
-  hits), and `VSFEEL_WNNM_NOCACHE` drops the ring for per-frame slots.
+  it onto its own table (`layer_base_of`), so a frame whose table starts
+  elsewhere reuses it. Tags are published after the submit and every cached
+  frame starts with a whole-queue barrier; the record slot is the only
+  cross-frame state and one lock spans record-to-submit, so record order is
+  submission order. A `min(160 MiB, range, vram/8)` budget, claimed from the
+  graph's shared capacity like the estimate ring's, halves the ring when its
+  records do not fit (a partial cache still hits); `VSFEEL_WNNM_NOCACHE` drops
+  it for per-frame slots.
 - **Per-plane radius**: each plane owns its window end to end. Its address table
   holds `4r+1` entries for `n-2r..n+2r` (so the frame requests the widest
   plane's window and maps a frame number onto it), its scratch and dispatch

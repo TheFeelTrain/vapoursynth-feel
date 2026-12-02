@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - DFTTest uses about 67 MiB less VRAM per frame in flight at 1080p
 - WNNM runs without its temporal source cache when it does not fit, instead of failing to create
 - NLMeans reuses the temporal window across frames instead of rebuilding it, faster by up to 3% and using less VRAM
+- A graph with several BM3D, WNNM or DFTTest instances now keeps their caches within one share of the VRAM allowance, instead of each planning its own
 
 ## [v1.4.0] - 2026-11-23
 

@@ -84,7 +84,8 @@ IO depth, jpbd 1080p, 3000 frames, medians of 3, one session
   the WNNM ring's: a leading `gpu_queue_barrier`, a record-through-submit mutex
   (record order is submission order), and tags published only after a good
   submit. Off with `VSFEEL_DFT_STAGECACHE=0`, and dropped (back to per-frame
-  copies) when the stride probe fails or the ring does not fit `vram/8`.
+  copies) when the stride probe fails, the ring does not fit `vram/8`, or the
+  graph's shared cache capacity cannot cover its `vsfeel_cache_claim`.
 - Push descriptors with seven bindings: `wt` (scalar view), `padded`, `spatial`,
   `dst`, the tw source planes as one descriptor array (binding 4, pad only), and
   two vector views of `wt` (5 = vec2 for the window_freq pairs, 6 = vec4 for the

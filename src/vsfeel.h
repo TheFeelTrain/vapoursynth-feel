@@ -658,6 +658,191 @@ inline VkDeviceSize vsfeel_vram_limit(const GPUDevice & dev, VSCore * core) {
     return limit;
 }
 
+// --- Graph-wide cache capacity ----------------------------------------------
+//
+// BM3D, WNNM and DFTTest each keep an optional persistent cache and size it
+// against a fraction of the core's allowance: a quarter, an eighth, a capped
+// 160 MiB. Those fractions bound one instance, not a graph. Several instances
+// add up, and the core cannot reclaim a filter-owned ring the way it reclaims a
+// cached frame, because a submission may still be reading it. So the optional
+// caches draw on one shared capacity here and plan smaller when it is already
+// spoken for.
+//
+// A claim reserves capacity, it does not allocate: it only decides how large
+// the cache this instance may plan for, and the bytes themselves are charged to
+// the core's own accounting as they are allocated, so nothing is declared
+// twice. Claims are taken once, at creation, and released when the instance is
+// destroyed, which is the only point a ring is known not to be in use; nothing
+// is resized later, so no ring is ever taken back under a live submission. The
+// shared capacity is three quarters of the allowance, leaving the rest to the
+// core's frame cache and to one-shot scratch.
+//
+// Only optional caches claim. A buffer whose absence is an error (BM3D's
+// temporal rings, WNNM's 16-bit conversion ring, DFTTest's per-frame scratch)
+// is sized against its own fraction and never asks, so a crowded graph loses
+// cache size and stays correct.
+struct CacheClaim {
+    CacheClaim() = default;
+    CacheClaim(CacheClaim && other) noexcept;
+    CacheClaim & operator=(CacheClaim && other) noexcept;
+    ~CacheClaim();
+    CacheClaim(const CacheClaim &) = delete;
+    CacheClaim & operator=(const CacheClaim &) = delete;
+
+    // Bytes the instance may plan its optional cache for: the request when
+    // there is no allowance to coordinate against, otherwise what was left.
+    VkDeviceSize granted {};
+
+    // Ledger bookkeeping; the claim's destructor is the only user.
+    std::array<uint8_t, VK_UUID_SIZE> key {};
+    bool held {};
+};
+
+struct CacheLedgerSlot {
+    VkDeviceSize capacity {};
+    VkDeviceSize used {};
+    uint32_t claims {};
+};
+
+inline std::mutex & cache_ledger_mutex() {
+    static std::mutex m;
+    return m;
+}
+
+// Keyed by the device's UUID rather than the core: two cores in one process
+// share the VRAM, and a UUID cannot dangle the way a freed VSCore* can.
+inline std::map<std::array<uint8_t, VK_UUID_SIZE>, CacheLedgerSlot> &
+cache_ledger() {
+    static std::map<std::array<uint8_t, VK_UUID_SIZE>, CacheLedgerSlot> slots;
+    return slots;
+}
+
+// Three quarters of the allowance, or 0 when the device reports none (every
+// caller then plans exactly as it did before). VSFEEL_CACHE_BUDGET lowers it
+// further, so a crowded graph's plan can be exercised on a large card.
+inline VkDeviceSize vsfeel_cache_capacity(const GPUDevice & dev,
+                                          VSCore * core) {
+    const VkDeviceSize allowance = vsfeel_vram_limit(dev, core);
+    if (allowance == 0) {
+        return 0;
+    }
+    VkDeviceSize capacity = allowance - allowance / 4;
+    if (const char * v = env_str("VSFEEL_CACHE_BUDGET")) {
+        char * end = nullptr;
+        errno = 0;
+        const long long parsed = std::strtoll(v, &end, 10);
+        if (end != v && *end == '\0' && errno != ERANGE && parsed > 0) {
+            capacity = std::min(capacity, static_cast<VkDeviceSize>(parsed));
+        }
+    }
+    return capacity;
+}
+
+inline CacheClaim vsfeel_cache_claim(const GPUDevice & dev, VSCore * core,
+                                     VkDeviceSize want) {
+    CacheClaim claim;
+    const VkDeviceSize capacity = vsfeel_cache_capacity(dev, core);
+    if (want == 0 || capacity == 0) {
+        claim.granted = want;
+        return claim;
+    }
+    VSVulkanCoreInfo info {};
+    char err[256] {};
+    if (dev.api->getVulkanCoreInfo(core, &info, err, sizeof(err)) != 0) {
+        claim.granted = want;
+        return claim;
+    }
+    std::copy(info.deviceUUID, info.deviceUUID + VK_UUID_SIZE,
+              claim.key.begin());
+    std::lock_guard<std::mutex> lock(cache_ledger_mutex());
+    CacheLedgerSlot & slot = cache_ledger()[claim.key];
+    // The smallest allowance any live instance was planned against wins, so a
+    // graph whose cores disagree cannot overdraw the tighter one.
+    slot.capacity = slot.claims ? std::min(slot.capacity, capacity) : capacity;
+    const VkDeviceSize room =
+        slot.capacity > slot.used ? slot.capacity - slot.used : 0;
+    claim.granted = std::min(want, room);
+    if (claim.granted != 0) {
+        claim.held = true;
+        slot.used += claim.granted;
+        ++slot.claims;
+    }
+    return claim;
+}
+
+inline void vsfeel_cache_release(CacheClaim & claim) {
+    if (!claim.held) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(cache_ledger_mutex());
+    const auto it = cache_ledger().find(claim.key);
+    if (it != cache_ledger().end()) {
+        CacheLedgerSlot & slot = it->second;
+        slot.used = slot.used >= claim.granted ? slot.used - claim.granted : 0;
+        slot.claims = slot.claims > 0 ? slot.claims - 1 : 0;
+        // Nothing holds capacity any more, so the next graph may size against
+        // its own core's allowance instead of this one's.
+        if (slot.claims == 0) {
+            cache_ledger().erase(it);
+        }
+    }
+    claim.held = false;
+    claim.granted = 0;
+}
+
+// Give back the difference between what was claimed and what the ring finally
+// sized to, so a budget-sized claim does not starve the rings claimed after
+// it. Never grows: a ring larger than its grant is the caller's error to
+// handle, not extra capacity to take. Shrinking to zero releases the claim.
+inline void vsfeel_cache_shrink(CacheClaim & claim, VkDeviceSize actual) {
+    if (!claim.held) {
+        claim.granted = actual;
+        return;
+    }
+    if (actual >= claim.granted) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(cache_ledger_mutex());
+    const auto it = cache_ledger().find(claim.key);
+    if (it != cache_ledger().end()) {
+        CacheLedgerSlot & slot = it->second;
+        const VkDeviceSize excess = claim.granted - actual;
+        slot.used = slot.used >= excess ? slot.used - excess : 0;
+        if (actual == 0) {
+            slot.claims = slot.claims > 0 ? slot.claims - 1 : 0;
+            if (slot.claims == 0) {
+                cache_ledger().erase(it);
+            }
+        }
+    }
+    claim.granted = actual;
+    if (actual == 0) {
+        claim.held = false;
+    }
+}
+
+inline CacheClaim::CacheClaim(CacheClaim && other) noexcept
+    : granted(other.granted), key(other.key), held(other.held) {
+    other.held = false;
+    other.granted = 0;
+}
+
+inline CacheClaim & CacheClaim::operator=(CacheClaim && other) noexcept {
+    if (this != &other) {
+        vsfeel_cache_release(*this);
+        granted = other.granted;
+        key = other.key;
+        held = other.held;
+        other.held = false;
+        other.granted = 0;
+    }
+    return *this;
+}
+
+inline CacheClaim::~CacheClaim() {
+    vsfeel_cache_release(*this);
+}
+
 // A device-class override seam, like VSFEEL_LIMIT_DRIVER_ID: a policy keyed on
 // the part cannot be tested on one GPU without standing on the other side of its
 // rule, so the reported identity can be forced for a test.

@@ -163,11 +163,10 @@ the native type, dropping the caller's `depth()` node (see Performance).
   the accumulation buffer `coherent`. No cheaper fallback exists without the bit:
   shared-memory atomics cannot help, a group's patches land anywhere.
 - Radius accepts up to 16: accumulator ring `2r+1` two-plane slots, source
-  ring `2r+3` (1080p radius 16 ~550 MiB per entry). The isolated duplicate is
-  allocated on the first seek, so linear playback never pays it. Persistent
-  allocations share a quarter of the core's VRAM allowance: an oversized
-  temporal configuration fails at creation, and the cache gets the rest (40
-  frames at most); `maxStorageBufferRange` still names every refusal.
+  ring `2r+3` (1080p radius 16 ~550 MiB per entry); the isolated duplicate is
+  allocated on the first seek. Persistent allocations share a quarter of the
+  core's VRAM allowance: an oversized temporal configuration fails at creation,
+  and the cache gets the rest (40 frames at most, less what the graph claimed).
 - Degenerate paths: `sigma < FLT_EPSILON` copies a plane through, and with no
   plane above it the filter is not built (the clip is handed back). Validation
   runs before that shortcut: `extractor_exp` `[0, 127]` as bm3dvk does, `th_mse`
