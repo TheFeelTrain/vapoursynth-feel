@@ -115,7 +115,11 @@ The port is f32 end to end; there is no f64 path any more.
   `clamp(v * 1/gain + neutral + 0.5, 0, 65535)`, or narrows to half.
 - **The f32 staged ring is sized by the frames in flight.** One window plus one
   covers two frames, so deeper requests evict tags; it takes
-  `4*Rmax + clamp(threads, 2, 8)` slots and shrinks toward the old floor.
+  `4*Rmax + clamp(threads, 2, 8)` slots and shrinks toward the old floor. Being
+  an optimization over per-frame staging, a ring that does not fit its `vram/4`
+  share or one descriptor's range, or that fails to allocate, drops to staging
+  rather than failing creation (the same frames, one re-copy each, at `2r+1`
+  staged planes per frame that no budget covers). Only the 16-bit ring must fit.
 - **Estimate phase** (any radius, `group_size <= 8`), three kernels over
   `NG * (2*radius+1)` slots, so each phase runs at the width its work needs:
   - `ENTRY_GRAM`: 8 lanes per group, lane l takes column l of every patch row.
@@ -147,13 +151,11 @@ The port is f32 end to end; there is no f64 path any more.
   - `ENTRY_FINISH`: a 16x8-pixel tile stages the `BS x BS` block-weight window
     in shared memory and reduces it separably (a `BS`-tap row sum, then `BS`
     row sums per pixel) before dividing the numerator, then stores the native
-    depth. The finish variant is compiled per block class (`-DBSMAX` 8/16/32/64,
-    picked from `block_size`), so the common 8x8 block's window is 2.3 KiB and
-    a 64x64 block's is 27 KiB.
-  - Scratch: `split_stride(m, residual)` floats per group (the Gram then M,
-    the residual mean when `residual`, and the aggregation weight), so a larger
-    block gets its own stride instead of overrunning a fixed one. It is the same
-    per-frame buffer the fused path uses for its patch matrix.
+    depth. It is compiled per block class (`-DBSMAX` 8/16/32/64, from
+    `block_size`): 2.3 KiB of window at 8x8, 27 KiB at 64x64.
+  - Scratch: `split_stride(m, residual)` floats per group (the Gram then M, the
+    residual mean, the aggregation weight), so a larger block gets its own
+    stride; it is the buffer the fused path uses for its patch matrix.
 - **Fused path** (`group_size > 8`), one workgroup per group:
   streaming top-k match, Gram, nssfactory's round-robin parallel Jacobi in f32
   (vszip's own Jacobi is a serial row-major sweep), shrink,
@@ -172,12 +174,12 @@ The port is f32 end to end; there is no f64 path any more.
 ### Numerics
 
 The f32 estimate reproduces vszip's f64 *decisions* except where an eigenvalue
-sits within ~1e-5 of the shrink threshold, which happens on ~0.2% of groups and
-moves the affected pixels by up to 1.4e-2 (typically ~3e-3). That is a deliberate
-trade for 13.5x on the estimate, and the bound is documented in the tests
-(`REF_TOL`). The default-parameter error against an f64 exact-SVD oracle is
-3.1e-5 with 47 bad pixels at 640x360, i.e. 150x closer than the nssfactory CPU
-reference (4.7e-3, 889 bad); `REF_TOL` keeps both references' own spread visible.
+sits within ~1e-5 of the shrink threshold (~0.2% of groups), which moves the
+affected pixels by up to 1.4e-2 (typically ~3e-3): a deliberate trade for 13.5x
+on the estimate, with the bound documented in the tests (`REF_TOL`). The
+default-parameter error against an f64 exact-SVD oracle is 3.1e-5 with 47 bad
+pixels at 640x360, 150x closer than the nssfactory CPU reference (4.7e-3, 889
+bad); `REF_TOL` keeps both references' own spread visible.
 
 ### Tests
 
@@ -186,14 +188,13 @@ per-plane sigma, `residual`, `adaptive_aggregation`, starved and tiny frames, od
 geometry, temporal with the boundary fold), the fused f32 path
 (`VSFEEL_WNNM_NOSPLIT`; there is no f64 path), self-consistency (determinism,
 parallel load, request order, frame props, GPU chaining), creation variants and
-every error path. Per-plane radius has no reference to compare against, so each
-plane of a mixed configuration is graded against a single-plane run at that
-plane's radius (the atomic-ordering floor is the only difference), plus the
-short-list repeat rule, a mixed-radius request order with and without the cache,
-and the u16 chain on the mixed radii. The native depths are graded against the
-same filter on the manually widened clip: u16 (limited and full range, with and
-without `rclip`) to **1 code**, f16 to **half an ulp**, plus a sigma-0 plane
-staying a bit-exact copy and the request orders on both.
+every error path. Per-plane radius has no reference, so each plane of a mixed
+configuration is graded against a single-plane run at that plane's radius (the
+atomic-ordering floor is the only difference), plus the short-list repeat rule,
+a mixed-radius request order with and without the cache, and the u16 chain on
+the mixed radii. Native depths are graded against the same filter on the
+manually widened clip (u16 limited and full range with and without `rclip`) to
+**1 code**, f16 to **half an ulp**, plus a sigma-0 bit-exact copy.
 
 ## Performance
 
@@ -235,11 +236,9 @@ staying a bit-exact copy and the request orders on both.
   is roughly what the shorter source uploads save, so a caller no longer pays
   a `depth` node in either direction.
 - The benchmark chain (device-resident frames, no decode) and the live-decode
-  screen now differ only by the decoder: 984 fps for the filter's own work, and
-  a live 1080p source is decode-bound at about 560-630 fps. The screen that read
-  ~630 while the benchmark read 505 was not a harness residual or the decoder:
-  the small ring made the filter re-search every fold once enough frames were
-  queued (see Historical).
+  screen differ only by the decoder: 984 fps vs a decode-bound 560-630. The
+  screen that read ~630 while the benchmark read 505 was the small ring
+  re-searching every fold, not a harness residual (see Historical).
 - Staging the search window in LDS is worth 1.17x on the whole frame (ABBA,
   n=12: 1140 -> 1329 fps): the SSD's two global loads per term become two LDS
   loads out of a 2 KB window that the whole workgroup shares.
@@ -262,12 +261,11 @@ staying a bit-exact copy and the request orders on both.
   (alternate A/B, n=6, 1080p 5 s medians: 1200 vs 1177 fps at the benchmark
   default, +2.0%; 2192 vs 2036 at `radius=0`, +7.7%).** The apply adds up to
   eight weights per group instead of `BS*BS` per member, and the finish stages
-  the `BS x BS` block window in a 16x8 tile and reduces it separably (one-frame
+  the `BS x BS` window in a 16x8 tile and reduces it separably (one-frame
   `VSFEEL_WNNM_GPUTRACE` screen at 360p, radius 4: 24 vs 14 µs, so the tile
-  costs ~10 µs against the scatter saving). The gain is largest where the
-  scatter is a bigger share (spatial); at the temporal default the matcher and
-  eigen step dominate. The finish variant is classed by `block_size` (`BSMAX`
-  8/16/32/64: 2.3 KiB of shared window at 8x8, 27 KiB at 64x64).
+  costs ~10 µs against the scatter saving). Largest where the scatter is a
+  bigger share (spatial); the finish variant is classed by `block_size`
+  (`BSMAX` 8/16/32/64: 2.3 KiB of shared window at 8x8, 27 KiB at 64x64).
 - Match cost is bounds-checked: `bm_range` 3 vs 7 was flat when the Jacobi
   dominated, so the window size is not what makes the matcher slow; it is one
   global load pair per SSD term.
@@ -276,6 +274,17 @@ staying a bit-exact copy and the request orders on both.
 
 ## Historical
 
+- **2026-12-02 — a source ring that does not fit stages per frame instead.**
+  Creation rejected a configuration whose f32 slot ring exceeded its `vram/4`
+  share, one descriptor's range, or which simply failed to allocate, even
+  though the per-frame staging path needs no persistent buffer at all. It now
+  falls back to that path (the ring only saves the re-copies). Forced through
+  the new fault-injection knob on the 360p f32 clip, frames 0/7/12/23 differ
+  from the ring arm by 1.8e-7, inside the aggregation's own run-to-run 2.4e-7.
+  No throughput claim: the fallback is the slower arm by construction, and on
+  the target the budget checks that could reach this path never bind (per-frame
+  scratch is held to `vram/8` and is over twice the ring's bytes at every
+  radius), so it is a range/out-of-memory fallback in practice.
 - **2026-11-29 — the f32 source ring is sized by the request depth (+4.5%,
   RTX 5060).** `4*Rmax+2` slots covered two frames in flight where the core
   keeps eight, so tags evicted and frames re-copied slices they had;
@@ -645,6 +654,8 @@ staying a bit-exact copy and the request orders on both.
 - `VSFEEL_WNNM_STAGECACHE=1|0` - re-copy only window slots that fell out of the ring, or re-stage every plane per frame (default: on where staging is on).
 - `VSFEEL_WNNM_NORING=1` - forces the match-ring allocation to fail, so the
   per-frame fallback runs through the same teardown as a real out-of-memory.
+- `VSFEEL_WNNM_NOSRCRING=1` - forces the f32 source ring's allocation to fail,
+  exercising the staging fallback on a device whose ring does fit.
 - `VSFEEL_WNNM_GROUP_WG=32|64` - force the group/matcher workgroup width instead
   of taking it from the device's wave.
 - `VSFEEL_WNNM_RING=<n>` - cap the match ring at the next power of two (below

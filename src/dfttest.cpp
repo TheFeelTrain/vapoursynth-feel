@@ -1046,8 +1046,7 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
                     return fail("source plane " + std::to_string(plane) +
                                 " is not GPU resident");
                 }
-                if (static_cast<VkDeviceSize>(sp.bufferSize) ==
-                        d->src_slot_bytes[plane] &&
+                if (sp.bufferSize == d->src_slot_bytes[plane] &&
                     ring_copy_count < static_cast<int>(ring_copies.size())) {
                     VkBufferCopy2 region {};
                     region.sType = VK_STRUCTURE_TYPE_BUFFER_COPY_2;

@@ -473,9 +473,11 @@ def test_staged_input_matches_the_in_place_path(clip_yuv420p16, monkeypatch):
 
     Both storage classes are covered: the 2-byte path stages its widening source
     by descriptor, the f32 path stages device addresses, and each has its own
-    usage flags. The aggregation's atomicAdd order already moves the last code
-    between two identically configured instances (measured 0-1 codes on frames
-    0/7/23), so the bound is that same one code.
+    usage flags. The f32 path also gets its third arm, a filter whose slot ring
+    did not fit: that fallback must land in the same place, since the ring only
+    saves the re-copies. The aggregation's atomicAdd order already moves the last
+    code between two identically configured instances (measured 0-1 codes on
+    frames 0/7/23), so the bound is that same one code.
     """
     from vstools import depth
 
@@ -486,11 +488,19 @@ def test_staged_input_matches_the_in_place_path(clip_yuv420p16, monkeypatch):
         monkeypatch.setenv("VSFEEL_WNNM_STAGE", "0")
         in_place = cpu_node(WNNM(node))
         monkeypatch.setenv("VSFEEL_WNNM_STAGE", "1")
+        monkeypatch.delenv("VSFEEL_WNNM_NOSRCRING", raising=False)
         staged = cpu_node(WNNM(node))
         monkeypatch.delenv("VSFEEL_WNNM_STAGE", raising=False)
+        arms = [("in place", in_place)]
+        if fmt == "f32":
+            monkeypatch.setenv("VSFEEL_WNNM_NOSRCRING", "1")
+            arms.append(("no slot ring", cpu_node(WNNM(node))))
+            monkeypatch.delenv("VSFEEL_WNNM_NOSRCRING", raising=False)
         for n in (0, 7, 23):
-            worst = _code_diff(in_place.get_frame(n), staged.get_frame(n), (0, 1, 2))
-            assert worst <= 1, f"{fmt} frame {n}: staged path moved {worst} codes"
+            base = staged.get_frame(n)
+            for arm, other in arms:
+                worst = _code_diff(other.get_frame(n), base, (0, 1, 2))
+                assert worst <= 1, f"{fmt} {arm} frame {n}: {worst} codes apart"
 
 
 @pytest.mark.parametrize("full", [False, True], ids=["limited", "full"])

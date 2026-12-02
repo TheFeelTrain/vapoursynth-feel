@@ -2074,6 +2074,24 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
             }
         }
         d->src_ring_bytes = int64_t(elems) * int64_t(sizeof(float));
+        // The f32 ring is an optimization over the per-frame staging path, and
+        // both feed the kernels the same bytes, so a ring that does not fit a
+        // single descriptor's range or its share of the allowance drops to
+        // staging instead of failing creation. The 16-bit widening ring is the
+        // only way to read a 2-byte plane, so it keeps its error.
+        if (d->stage_ring && (VkDeviceSize(d->src_ring_bytes) >
+                                  d->gpu->limits.maxStorageBufferRange ||
+                              (vram > 0 && d->src_ring_bytes > vram / 4))) {
+            if (vsfeel_debug_flag_alias("VSFEEL_WNNM_DEBUG", "VSFEEL_WNNM")) {
+                fprintf(stderr,
+                        "[wnnm] source slot ring (%.1f MiB) does not fit: "
+                        "staging each frame instead\n",
+                        double(d->src_ring_bytes) / 1048576.0);
+            }
+            d->stage_ring = false;
+            d->src_slots = 0;
+            d->src_ring_bytes = 0;
+        }
     }
     if (d->cache && d->ring_bytes > cache_budget) {
         // Records over budget: halve the ring while it still spans more than
@@ -2208,25 +2226,42 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
     // Allocate the persistent slot rings sized above.
     if (d->elem_bytes == 2 || d->stage_ring) {
         const VkDeviceSize limit = vsfeel_vram_limit(*d->gpu, core);
-        if (limit > 0 && d->src_ring_bytes > int64_t(limit / 4)) {
-            return set_error(
-                (d->elem_bytes == 2 ? "the 16 bit conversion ring ("
-                                    : "the source slot ring (") +
-                std::to_string(d->src_ring_bytes >> 20) +
-                " MiB) exceeds a quarter of the VRAM allowance; use a "
-                "smaller radius");
+        if (d->elem_bytes == 2 && limit > 0 &&
+            d->src_ring_bytes > int64_t(limit / 4)) {
+            return set_error("the 16 bit conversion ring (" +
+                             std::to_string(d->src_ring_bytes >> 20) +
+                             " MiB) exceeds a quarter of the VRAM allowance; "
+                             "use a smaller radius");
         }
         // The kernels read the ring through the address table, so the buffer
         // needs a device address; the f32 path also copies into it verbatim.
-        if (auto e = gpu_make_buffer(
+        std::string e;
+        if (d->stage_ring && env_flag("VSFEEL_WNNM_NOSRCRING")) {
+            // Fault injection: exercise the allocation-failure fallback.
+            e = "a forced source ring allocation failure";
+        } else {
+            e = gpu_make_buffer(
                 *d->gpu, core, VkDeviceSize(d->src_ring_bytes), d->src_ring,
                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0,
                 VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
                     (d->elem_bytes == 4 ? VK_BUFFER_USAGE_TRANSFER_DST_BIT
                                         : 0));
-            !e.empty()) {
-            return set_error(d->elem_bytes == 2 ? "conversion ring: "
-                                                : "source slot ring: " + e);
+        }
+        if (!e.empty() && d->elem_bytes == 2) {
+            return set_error("conversion ring: " + e);
+        }
+        // The f32 ring is an optimization: no room for it means the per-frame
+        // staging path, which needs no persistent buffer at all.
+        if (!e.empty()) {
+            if (vsfeel_debug_flag_alias("VSFEEL_WNNM_DEBUG", "VSFEEL_WNNM")) {
+                fprintf(stderr,
+                        "[wnnm] no source slot ring (%s): staging "
+                        "each frame instead\n",
+                        e.c_str());
+            }
+            d->stage_ring = false;
+            d->src_slots = 0;
+            d->src_ring_bytes = 0;
         }
         d->src_tag.assign(size_t(d->src_sets) * 3 * size_t(d->src_slots),
                           INT_MIN);
