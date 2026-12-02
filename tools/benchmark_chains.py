@@ -53,11 +53,9 @@ class ChainSpec:
     feel_chain: str
     ref_extra: str
     ref_chain: str
-    # Extra inputs preloaded into the RAM cache alongside `clip`, as
-    # (name, expr) with `clip` naming the converted source. They evaluate
-    # during script evaluation, outside the timed window: the EEDI3-mask
-    # equivalent for setup both arms share (e.g. contrasharpening's
-    # denoised clip, which must not bill its BoxBlur per timed frame).
+    # Extra (name, expr) inputs preloaded next to `clip`, `clip` naming the
+    # converted source. Evaluated outside the timed window, so setup both arms
+    # share (contrasharpening's denoised clip) is not billed per frame.
     cached_inputs: tuple[tuple[str, str], ...] = ()
 
 
@@ -102,9 +100,10 @@ CHAINS: dict[str, ChainSpec] = {
 def _ensure_child_path() -> None:
     """Put the repo root on PYTHONPATH so vspipe children find `vsfeel`.
 
-    The harness runs from the checkout, so `import vsfeel` works here,
-    but the timed scripts are evaluated by a vspipe spawned in a temp
-    dir, which only sees installed packages otherwise.
+    `[tool.uv]` sets `package = false`, so the dev venv only carries the
+    plugin, never the `vsfeel` python package, and a vspipe child does not
+    get the cwd on sys.path: without this every timed script dies at
+    `import vsfeel`.
     """
     repo = str(REPO_ROOT)
     cur = os.environ.get("PYTHONPATH", "")
@@ -316,6 +315,13 @@ def main() -> None:
                 f"using repo clip {FALLBACK_CLIP} instead",
                 file=sys.stderr,
             )
+            print(
+                f"note: {FALLBACK_CLIP.name} is 640x360, so the per-frame "
+                "upload/download and submit round trip dominates the timed "
+                "window; its ratios are much lower than a 1080p run's and are "
+                "not comparable to the 1080p scoreboard.",
+                file=sys.stderr,
+            )
             ns.clip = str(FALLBACK_CLIP)
         else:
             sys.exit(f"--clip not found: {ns.clip}")
@@ -324,6 +330,11 @@ def main() -> None:
         sys.exit(f"--clip not found: {ns.clip}")
     if not ns.repeat >= 1:
         sys.exit(f"--repeat must be >= 1, got {ns.repeat}")
+    if not ns.cache_frames >= 1:
+        # Unlike benchmark.py's 0 ("no cache"), this tool has no live-decode
+        # path: m=0 makes the generated `Loop` count zero, which fails each
+        # arm with a vspipe "Loop count must be one or bigger" after the run.
+        sys.exit(f"--cache-frames must be >= 1, got {ns.cache_frames}")
     if not math.isfinite(ns.seconds) or ns.seconds <= 0:
         sys.exit(f"--seconds must be finite and > 0, got {ns.seconds:g}")
     if not math.isfinite(ns.timeout) or ns.timeout <= ns.seconds:

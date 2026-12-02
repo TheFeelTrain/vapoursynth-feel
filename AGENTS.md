@@ -173,8 +173,8 @@ The notes files carry the mechanism; the changelog carries the result.
 The dev environment is the project venv, not the system Python or the system
 VapourSynth: `uv sync` builds `.venv` from `uv.lock` and `.python-version` (a
 uv-managed CPython), and `tools/install.sh` installs the plugin into that venv's
-plugin directory. The `dev` group requires `vapoursynth>=81` (built from the
-upstream commit pinned in `[tool.uv.sources]`, not the PyPI wheel) and
+plugin directory. The `dev` group requires `vapoursynth>=82` (the stable PyPI
+release) and
 `vapoursynth-bm3d>=11` (the published requirement stays `vapoursynth>=80`), and
 supplies pytest/xdist, numpy, vsjetpack and the reference plugins the suite and
 the benchmark compare against (`vszipcl` from git plus `fmtconv` from JET's
