@@ -64,10 +64,15 @@ IO depth, jpbd 1080p, 3000 frames, medians of 3, one session
   stripe, which has no next writer. Then `gpuExecReadsFrame`
   per distinct source, `gpuExecWritesPlane` per processed plane,
   `gpuExecSubmit`.
-- Per-frame scratch is two `createGPUBuffer` allocations per plane — the padded
-  window (`tw*pw*ph*bytes`) and the block-buffer ring (`spatial_rows*hn*256*4`,
-  63 MB at 1080p) — handed to the context with `gpuExecUsesBuffer`.
-  Allocation is measurably free (aliasing the ring onto the padded window
+- Per-frame scratch is two `createGPUBuffer` allocations — the padded window
+  (`tw*pw*ph*bytes`) and the block-buffer ring (`spatial_rows*hn*256*4`, 63 MB
+  at 1080p) — handed to the context with `gpuExecUsesBuffer`. Both are sized for
+  the largest processed plane and **shared by every plane**: the planes run back
+  to back in one recording, so a `gpu_barrier` at the start of each plane after
+  the first orders the previous plane's `col2im` reads against the new `pad`
+  writes. That is the whole win, 139.9 → 72.7 MiB in flight at 1080p16/4:2:0
+  tbsize 3, at no measurable frame cost (A/B, 6x5 s medians, 2006.9 vs 2008.1
+  fps). Allocation is measurably free (aliasing the ring onto the padded window
   changes the frame time by <1%). Depth is the core's exec ring (2..8
   contexts), not `num_streams`.
 - The staged source is a **persistent ring**, `min(tw+1, numFrames)` device-local

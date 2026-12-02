@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Bilateral is up to 39% faster on NVIDIA GPUs, measured on an RTX 5060
 - DFTTest is up to 9% faster on NVIDIA GPUs, measured on an RTX 5060
 - WNNM is about 5% faster on NVIDIA GPUs, measured on an RTX 5060
+- DFTTest uses about 67 MiB less VRAM per frame in flight at 1080p
 
 ## [v1.4.0] - 2026-11-23
 

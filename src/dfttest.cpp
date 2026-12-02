@@ -939,27 +939,45 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
             cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, d->probe.query, 0);
     }
 
+    // Per-frame scratch, shared by every processed plane: the padded source
+    // window and the block-buffer ring between fused and col2im. The planes run
+    // one after another inside this one recording, so the same bytes serve each
+    // in turn and only the largest plane's footprint is in flight. Both are
+    // handed to the context, which recycles them once the submission completes
+    // (the pool's size buckets make this cheap).
+    VkDeviceSize padded_bytes = 0;
+    VkDeviceSize spatial_bytes = 0;
+    for (int plane = 0; plane < numPlanes; ++plane) {
+        if (d->process[plane]) {
+            padded_bytes =
+                std::max(padded_bytes, d->planes[plane].padded_bytes);
+            spatial_bytes =
+                std::max(spatial_bytes, d->planes[plane].spatial_bytes);
+        }
+    }
+    GpuBuffer padded {}, spatial {};
+    if (auto e = gpu_frame_buffer(*d->gpu, core, ctx, padded_bytes, padded);
+        !e.empty()) {
+        return fail("padded buffer: " + e);
+    }
+    if (auto e = gpu_frame_buffer(*d->gpu, core, ctx, spatial_bytes, spatial);
+        !e.empty()) {
+        return fail("spatial buffer: " + e);
+    }
+
+    bool first_plane = true;
     for (int plane = 0; plane < numPlanes; ++plane) {
         if (!d->process[plane]) {
             continue;
         }
         const auto & cfg = d->planes[plane];
 
-        // Per-frame scratch: the padded source window and the block-buffer
-        // ring between fused and col2im. Both are handed to the context, which
-        // recycles them once the submission completes (the pool's size buckets
-        // make this cheap).
-        GpuBuffer padded {}, spatial {};
-        if (auto e =
-                gpu_frame_buffer(*d->gpu, core, ctx, cfg.padded_bytes, padded);
-            !e.empty()) {
-            return fail("padded buffer: " + e);
+        // This plane's pad overwrites the padded window and its fused its block
+        // ring, both of which the previous plane's col2im may still be reading.
+        if (!first_plane) {
+            gpu_barrier(*d->gpu, cmd);
         }
-        if (auto e = gpu_frame_buffer(*d->gpu, core, ctx, cfg.spatial_bytes,
-                                      spatial);
-            !e.empty()) {
-            return fail("spatial buffer: " + e);
-        }
+        first_plane = false;
 
         VSVulkanPlaneInfo dst_plane {};
         if (d->gpu->api->getGPUPlane(dst, plane, &dst_plane)) {
@@ -1204,8 +1222,8 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
                     3);
             }
             // The next stripe's fused overwrites the ring slots this col2im
-            // read; the last stripe has no next writer, and the next plane's pad
-            // writes a buffer it re-acquires, so nothing needs ordering.
+            // read; the last stripe has no next writer (the next plane's
+            // barrier covers the shared buffers).
             if (row_end < cfg.vn) {
                 gpu_barrier(*d->gpu, cmd);
             }
@@ -2218,13 +2236,15 @@ static void VS_CC DftCreate(const VSMap * in, VSMap * out,
         VkDeviceSize per_frame = 0;
         for (int plane = 0; plane < num_planes; ++plane) {
             if (d->process[plane]) {
-                per_frame += d->planes[plane].padded_bytes +
-                             d->planes[plane].spatial_bytes;
+                per_frame =
+                    std::max(per_frame, d->planes[plane].padded_bytes +
+                                            d->planes[plane].spatial_bytes);
             }
         }
         fprintf(stderr,
                 "[dfttest] %.1f MiB per in-flight frame "
-                "(%d planes, tw=%d, %u bytes): padded planes + block ring\n",
+                "(%d planes, tw=%d, %u bytes): padded plane + block ring "
+                "shared across planes\n",
                 per_frame / (1024.0 * 1024.0), num_planes, d->tw,
                 static_cast<unsigned>(per_frame));
     }
