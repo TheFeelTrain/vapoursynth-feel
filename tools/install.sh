@@ -11,6 +11,10 @@
 #
 # Usage: tools/install.sh [-b BUILD_DIR] [-p PLUGIN_DIR] [-c BUILD_TYPE]
 #
+# VSFEEL_AVX2=ON/OFF forces the AVX2 host-code flag; otherwise it follows the
+# host CPU (OFF where the CPU has no AVX2, so the binary cannot die with
+# SIGILL on hosts like some Vast.ai boxes).
+#
 set -euo pipefail
 
 die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
@@ -23,6 +27,40 @@ root_dir=$(cd -- "$script_dir/.." && pwd)
 build_dir=${VSFEEL_BUILD_DIR:-$root_dir/build}
 plugin_dir=${VSFEEL_PLUGIN_DIR:-}
 build_type=Release
+
+# The CMake default is AVX2 on x86-64, but a binary built with -mavx2 crashes
+# with "Illegal instruction" on a host CPU without it. The build runs on the
+# host it will run on, so probe the host CPU once here. An explicit
+# VSFEEL_AVX2=ON/OFF always wins over the probe.
+host_has_avx2() {
+    case "$(uname -s)" in
+        Linux)
+            [[ -f /proc/cpuinfo ]] && grep -qwi avx2 /proc/cpuinfo 2>/dev/null
+            ;;
+        Darwin)
+            local feats leaf7
+            feats=$(sysctl -n machdep.cpu.features 2>/dev/null || true)
+            leaf7=$(sysctl -n machdep.cpu.leaf7_features 2>/dev/null || true)
+            case "$feats $leaf7" in
+                *[Aa][Vv][Xx]2*) return 0 ;;
+                *) return 1 ;;
+            esac
+            ;;
+        *) return 0 ;; # assume present elsewhere (previous behavior)
+    esac
+}
+
+avx2_opt=()
+if [[ -n ${VSFEEL_AVX2:-} ]]; then
+    case "$VSFEEL_AVX2" in
+        [Oo][Nn]|1) avx2_opt=(-DVSFEEL_AVX2=ON) ;;
+        [Oo][Ff][Ff]|0) avx2_opt=(-DVSFEEL_AVX2=OFF) ;;
+        *) die "VSFEEL_AVX2 must be ON or OFF, got '$VSFEEL_AVX2'" ;;
+    esac
+elif ! host_has_avx2; then
+    printf 'install.sh: host CPU has no AVX2; configuring with -DVSFEEL_AVX2=OFF (override with VSFEEL_AVX2=ON)\n' >&2
+    avx2_opt=(-DVSFEEL_AVX2=OFF)
+fi
 
 # The uv venv (`uv sync`) supplies the VapourSynth the plugin is built against
 # and installed into: its headers pin the API level, and get_plugin_dir() is the
@@ -113,7 +151,8 @@ echo "==> configure $root_dir in $build_dir ($build_type)"
 cmake -S "$root_dir" -B "$build_dir" -D "CMAKE_BUILD_TYPE=$build_type" \
     -D CMAKE_EXPORT_COMPILE_COMMANDS=ON \
     -D "Python3_EXECUTABLE=$py" \
-    -D "VS_INCLUDE_DIR=$vs_include"
+    -D "VS_INCLUDE_DIR=$vs_include" \
+    "${avx2_opt[@]}"
 
 echo "==> build"
 cmake --build "$build_dir" --config "$build_type"
