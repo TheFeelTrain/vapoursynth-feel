@@ -62,6 +62,7 @@ dev = [
     "vapoursynth-zsmooth>=0.20",
     "vapoursynth-bm3d>=11",
     "vapoursynth-vszipcu>=1.2.0",
+    "vapoursynth-znedi3>=3.3",
 ]
 
 lint = [

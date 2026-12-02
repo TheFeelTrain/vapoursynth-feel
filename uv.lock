@@ -1173,6 +1173,7 @@ dev = [
     { name = "vapoursynth-resize2" },
     { name = "vapoursynth-vszipcl" },
     { name = "vapoursynth-vszipcu" },
+    { name = "vapoursynth-znedi3" },
     { name = "vapoursynth-zsmooth" },
     { name = "vsjetpack", extra = ["scale"] },
 ]
@@ -1218,6 +1219,7 @@ dev = [
     { name = "vapoursynth-resize2", specifier = ">=0.4.2" },
     { name = "vapoursynth-vszipcl", git = "https://github.com/dnjulek/vapoursynth-zipcl?rev=2c1b97742bf4f086f0bd31d26ba630e834c661ed" },
     { name = "vapoursynth-vszipcu", specifier = ">=1.2.0" },
+    { name = "vapoursynth-znedi3", specifier = ">=3.3" },
     { name = "vapoursynth-zsmooth", specifier = ">=0.20" },
     { name = "vsjetpack", extras = ["scale"], specifier = ">=2.2.6" },
 ]
@@ -1437,6 +1439,24 @@ sdist = { url = "https://files.pythonhosted.org/packages/e1/b0/6ae895af5a15a2c63
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ad/af/3906459e05a23e5cbfb88037bd8e2de3ef8de0cdeae961acb2d21e1b9bcc/vapoursynth_vszipcu-1.2.0-py3-none-manylinux_2_17_x86_64.whl", hash = "sha256:e3f4d5f1f5eeebb1e507c6aee2b554a69b52ac716b574bc4f67f2701505cf7d7", size = 12954947, upload-time = "2026-07-14T16:06:01.875Z" },
     { url = "https://files.pythonhosted.org/packages/06/27/8977bc201fe31508f7af00aa261132f73af32ad4cf8bb39d31dd92dd48a1/vapoursynth_vszipcu-1.2.0-py3-none-win_amd64.whl", hash = "sha256:7c71247a8caf82883187b2560c690807cf2ea4a2db465f935cbd923ef21251fd", size = 13017813, upload-time = "2026-07-14T16:06:04.148Z" },
+]
+
+[[package]]
+name = "vapoursynth-znedi3"
+version = "3.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "vapoursynth" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/d6/c9/774a61d0e213f75a2eaf36dba9c88b84689b9d2550c1370b8112e77b4d07/vapoursynth_znedi3-3.3.tar.gz", hash = "sha256:8d94d6d74296adcf0d03d63ee204445526fed1c771be2fa8e998bffc0c32d8e4", size = 13783995, upload-time = "2026-07-11T07:30:14.273Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/06/cb/090b6eb10abea0bd0236fe24a4956f217222901b1a55568b4d31eee46c8f/vapoursynth_znedi3-3.3-py3-none-macosx_15_0_arm64.whl", hash = "sha256:886af071df4b07254df44be91d6b88c4e489a547a9c34b5f6f1de778881f071d", size = 12730337, upload-time = "2026-07-11T07:29:59.228Z" },
+    { url = "https://files.pythonhosted.org/packages/54/b2/ee40afdeb83747a840fff8b21b7cd3e3ef0efd221b68b43b1c2b250ee99f/vapoursynth_znedi3-3.3-py3-none-macosx_15_0_x86_64.whl", hash = "sha256:f751c69561027238b0ddfc14ecd793979ecd29ae8740ce6d10a8bebd8fdf46ec", size = 12765185, upload-time = "2026-07-11T07:30:01.602Z" },
+    { url = "https://files.pythonhosted.org/packages/da/c8/9ff54092ce476d618d1d42aabe657af3a2d3b256c5c2c9036ee2df792f15/vapoursynth_znedi3-3.3-py3-none-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:2c5e91a0ae760c150b56fb8e8c4ff521c20edca46cb53c4c7764bd8887660601", size = 12890612, upload-time = "2026-07-11T07:30:03.704Z" },
+    { url = "https://files.pythonhosted.org/packages/81/18/05910dd731033fa0ac988caa8cccca430955aef5263fd2c5d9f548c3775a/vapoursynth_znedi3-3.3-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:4bfb62f6746e94fd526d4b8c5d88eb1b732f9a5b21e8a08d9d8c7bb4cc536478", size = 12937546, upload-time = "2026-07-11T07:30:05.799Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/46/ea6ecdb0eb5caebefb588cc05ce68cb5e046bd160f90dd67cd6b7cbc66b6/vapoursynth_znedi3-3.3-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:6e00688e90ce88278fcf3225e2a02f14e0f1a7aa143420f6cd81a64ddb9c9e8a", size = 13722992, upload-time = "2026-07-11T07:30:07.93Z" },
+    { url = "https://files.pythonhosted.org/packages/eb/8f/03ef6395d9ee95d7b3a394d8b700ee6b200fced1e9277ea5524975b0453d/vapoursynth_znedi3-3.3-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:82b12eab8b39ea454ee997e995166e0a787cb81c66d38ad62122376db13cbd8a", size = 13810732, upload-time = "2026-07-11T07:30:10.026Z" },
+    { url = "https://files.pythonhosted.org/packages/99/8e/fb2e045b4fbeda28df0ed6773563a04345a45ca878ad8ce1cb017005fde8/vapoursynth_znedi3-3.3-py3-none-win_amd64.whl", hash = "sha256:28115bbef036b746f68e0b79359de8a69fe0cdcae3320bad55eabb73982bf504", size = 13179222, upload-time = "2026-07-11T07:30:12.076Z" },
 ]
 
 [[package]]
