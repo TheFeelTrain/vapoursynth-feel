@@ -2,8 +2,6 @@
 
 GPU-accelerated filters in Vulkan for VapourSynth.
 
-Primarily optimized for running on RDNA 3 with the RADV driver on Linux.
-
 VapourSynth R80+ and a Vulkan 1.4 capable GPU are required.
 
 ```bash
@@ -11,6 +9,8 @@ pip install vapoursynth-feel
 ```
 
 ## Performance
+
+Measured on a Ryzen 9 7950X + RX 7900 XTX system with 1080p input.
 
 | Filter     | Reference | u16                   | f16                    | f32                    |
 |------------|-----------|----------------------:|-----------------------:|-----------------------:|
@@ -25,15 +25,25 @@ pip install vapoursynth-feel
 | Repair     | zsmooth*  | `3862 / 1351 (2.86x)` | `3907 / 127  (30.89x)` | `1920 / 650   (2.95x)` |
 | WNNM       | nss_vk    | `1213 / ---  (0.00x)` | `1216 / ---   (0.00x)` | `1180 / 98   (12.08x)` |
 
-<sub>Output of `tools/benchmark.py --filter <filter> --format <u16|f16|f32> --download` on an RX 7900 XTX with 1080p input.</sub>
+<sub>Output of `tools/benchmark.py --format <u16|f16|f32> --download`. zsmooth runs on CPU.</sub>
 
-<sub>*Measured on a Ryzen 9 7950X. No other GPU implementations exist.</sub>
+| Function                  | Reference                  | u16                   | f16                   | f32                   |
+|---------------------------|----------------------------|----------------------:|----------------------:|----------------------:|
+| feel_aa[^1]               | vsaa.based_aa              | ` 196 / 33   (5.88x)` | ` 176 / ---  (0.00x)` | ` 138 / 25   (5.46x)` |
+| feel_contrasharpening[^2] | vsrgtools.contrasharpening | `1400 / 209  (6.69x)` | `1390 / 65  (21.46x)` | ` 749 / 104  (7.18x)` |
+| feel_dehalo(pre_ss=2)     | vsdehalo.fine_dehalo       | ` 228 / 28   (8.14x)` | ` 229 / ---  (0.00x)` | ` 160 / 15  (10.46x)` |
+| feel_sharp                | vsrgtools.fine_sharp       | `1949 / 275  (7.09x)` | `1938 / 105 (18.43x)` | `1008 / 138  (7.32x)` |
+
+<sub>Output of `tools/benchmark_chains.py --format <u16|f16|f32>`. All vs-jetpack functions run on CPU.</sub>
+
+[^1]: `supersampler=Point` to measure AA performance rather than upscaling
+[^2]: `sharp=fine_sharp` and the `flt` input is `core.std.BoxBlur(clip, 1, 2, 1, 2)`
 
 ## Filters
 
 ### Bilateral
 
-*Vulkan port of [VapourSynth-BilateralGPU](https://github.com/WolframRhodium/VapourSynth-BilateralGPU) by WolframRhodium.*
+Vulkan port of [VapourSynth-BilateralGPU](https://github.com/WolframRhodium/VapourSynth-BilateralGPU) by WolframRhodium.
 
 A [Bilateral filter](https://en.wikipedia.org/wiki/Bilateral_filter) is a non-linear, edge-preserving and noise-reducing smoothing filter for images. The intensity value at each pixel in an image is replaced by a weighted average of intensity values from nearby pixels. This weight can be based on a Gaussian distribution.
 
@@ -49,7 +59,7 @@ core.vsfeel.Bilateral(clip clip[,
 
 ### BM3D
 
-*Vulkan port of [VapourSynth-BM3D](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-BM3D) by mawen and HolyWu.*
+Vulkan port of [VapourSynth-BM3D](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-BM3D) by mawen and HolyWu.
 
 [BM3D](https://en.wikipedia.org/wiki/Block-matching_and_3D_filtering) is a block-matching and 3D collaborative filtering denoiser. Groups of similar blocks (across space and time) are stacked into 3D arrays, denoised together with a hard-thresholded 3D transform, and the overlapping estimates are aggregated into the output.
 
@@ -73,7 +83,7 @@ core.vsfeel.BM3D(clip clip[,
 
 ### Box
 
-*Vulkan port of [resize2](https://github.com/Jaded-Encoding-Thaumaturgy/vapoursynth-resize2)'s Box by Jaded Encoding Thaumaturgy.*
+Vulkan port of [resize2](https://github.com/Jaded-Encoding-Thaumaturgy/vapoursynth-resize2)'s Box by Jaded Encoding Thaumaturgy.
 
 [Box sampling](https://en.wikipedia.org/wiki/Image_scaling#Box_sampling) treats each output pixel as a box over the source image and averages the source pixels inside it with equal weight, so every input pixel contributes. Downscaling with it gives a clean, smooth result, without the ringing or added sharpness a cubic kernel can introduce. Upscaling with it takes the single source sample its box covers, matching resize2's Box.
 
@@ -87,7 +97,7 @@ Omitting one dimension leaves that axis unchanged.
 
 ### Deband
 
-*Vulkan port of [libplacebo](https://github.com/haasn/libplacebo)'s Deband by haasn.*
+Vulkan port of [libplacebo](https://github.com/haasn/libplacebo)'s Deband by haasn.
 
 Deband smooths away [color banding](https://en.wikipedia.org/wiki/Colour_banding), the visible steps that appear in smooth gradients like skies when there are not enough colors to blend them seamlessly. It softens those steps while keeping real detail, then adds a touch of grain so what is left blends in.
 
@@ -104,7 +114,7 @@ Each setting can be set once for all planes, or separately for each plane.
 
 ### DFTTest
 
-*Vulkan port of [VapourSynth-DFTTest](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-DFTTest) by HolyWu. Original Avisynth version by tritical.*
+Vulkan port of [VapourSynth-DFTTest](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-DFTTest) by HolyWu. Original Avisynth version by tritical.
 
 DFTTest is a 3D block-wise frequency-domain denoiser. Each 16x16 spatial block is stacked with temporally neighboring frames, transformed to the frequency domain, filtered, and transformed back with overlap-add. It reduces noise while preserving detail, with configurable spatial and temporal windowing and a choice of frequency-domain filter variants.
 
@@ -141,7 +151,7 @@ core.vsfeel.DFTTest(clip clip[,
 
 ### EEDI3
 
-*Vulkan port of [VapourSynth-EEDI3](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-EEDI3) by HolyWu. Original Avisynth version by tritical.*
+Vulkan port of [VapourSynth-EEDI3](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-EEDI3) by HolyWu. Original Avisynth version by tritical.
 
 EEDI3 is an [edge-directed interpolator](https://en.wikipedia.org/wiki/Image_scaling#Edge-directed_interpolation) for deinterlacing, upscaling, and antialiasing. For each missing pixel it searches candidate connection angles between the neighboring lines, picks the one minimizing a cost functional over local neighborhoods, and interpolates along that direction so edges stay sharp instead of stair-stepping.
 
@@ -172,7 +182,7 @@ core.vsfeel.EEDI3(clip clip, int field[,   # and EEDI3H, same args, horizontal
 
 ### GaussBlur
 
-*Vulkan port of [vapoursynth-zipcl](https://github.com/dnjulek/vapoursynth-zipcl)'s GaussBlur by dnjulek.*
+Vulkan port of [vapoursynth-zipcl](https://github.com/dnjulek/vapoursynth-zipcl)'s GaussBlur by dnjulek.
 
 [Gaussian blur](https://en.wikipedia.org/wiki/Gaussian_blur) is a smoothing filter that blends each pixel with its neighbors, weighting nearby pixels more heavily than distant ones according to a bell-shaped (Gaussian) curve. It is commonly used to soften an image or reduce noise.
 
@@ -183,7 +193,7 @@ core.vsfeel.GaussBlur(clip clip[,
 
 ### NLMeans
 
-*Vulkan port of [KNLMeansCL](https://github.com/Khanattila/KNLMeansCL) by Khanattila.*
+Vulkan port of [KNLMeansCL](https://github.com/Khanattila/KNLMeansCL) by Khanattila.
 
 [Non-local means](https://en.wikipedia.org/wiki/Non-local_means) is a denoising filter that replaces every pixel with a weighted average of pixels across a search window, weighting them by the similarity of their surrounding patches. Searching across space and time suppresses noise while preserving detail.
 
@@ -204,7 +214,7 @@ core.vsfeel.NLMeans(clip clip[,
 
 ### NNEDI3
 
-*Vulkan port of [vapoursynth-nnedi3](https://github.com/dubhater/vapoursynth-nnedi3) by dubhater. Original Avisynth version by tritical.*
+Vulkan port of [vapoursynth-nnedi3](https://github.com/dubhater/vapoursynth-nnedi3) by dubhater. Original Avisynth version by tritical.
 
 NNEDI3 is a neural-network [edge-directed interpolator](https://en.wikipedia.org/wiki/Image_scaling#Edge-directed_interpolation) for deinterlacing and upscaling. A small neural network predicts each missing pixel from its local neighborhood, while a prescreener network skips pixels that simple cubic interpolation already handles.
 
@@ -225,7 +235,7 @@ core.vsfeel.NNEDI3(clip clip, int field[,
 
 ### Repair
 
-*Vulkan port of [zsmooth](https://github.com/adworacz/zsmooth)'s Repair by adworacz. Original Avisynth version by Kassandro.*
+Vulkan port of [zsmooth](https://github.com/adworacz/zsmooth)'s Repair by adworacz. Original Avisynth version by Kassandro.
 
 Repair cleans up stray pixels left by other filters. For each pixel it looks at the 3x3 box around the same pixel in the `repair` clip and clamps the filtered value so it stays inside that box. It is a [median filter](https://en.wikipedia.org/wiki/Median_filter)-style rank filter.
 
@@ -241,7 +251,7 @@ core.vsfeel.Repair(clip clip,
 
 ### WNNM
 
-*Vulkan port of [VapourSynth-WNNM](https://github.com/WolframRhodium/VapourSynth-WNNM) by WolframRhodium.*
+Vulkan port of [VapourSynth-WNNM](https://github.com/WolframRhodium/VapourSynth-WNNM) by WolframRhodium.
 
 Weighted nuclear norm minimization is a non-local patch denoiser. Similar blocks of the clip are grouped (optionally across neighboring frames), the group's patch matrix is low-rank denoised by singular-value shrinkage, and the per-group estimates are aggregated.
 
@@ -311,16 +321,4 @@ contra = vsfeel.feel_contrasharpening(denoised, src, sharp=fine_sharp)
 sharpened = vsfeel.feel_sharp(clip)
 ```
 
-## Manual Compilation
-
-### Full Python Package
-```bash
-pip install .
-```
-
-### Plugin-Only
-```bash
-cmake -S . -B build -D CMAKE_BUILD_TYPE=Release
-cmake --build build --config Release
-cmake --install build
 ```

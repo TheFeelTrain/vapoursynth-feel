@@ -4,27 +4,27 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [v1.5.0] - 2026-12-03
 
 ### Added
 
-- Deband, matching placebo's deband with per-plane `iterations`, `threshold`, `radius` and `grain`
-- Repair, matching zsmooth's Repair for modes `1` to `4` and `11` to `14`
-- `vsfeel.feel_contrasharpening` and `vsfeel.feel_sharp`, GPU versions of the vs-jetpack functions
-- `vsfeel.feel_dehalo`, a fully GPU-resident version of `vsdehalo.fine_dehalo`
+- `core.vsfeel.Deband`, matching placebo's deband but with per-plane `iterations`, `threshold`, `radius`, and `grain`
+- `core.vsfeel.Repair`, matching zsmooth's Repair for modes `1-4` and `11-14`
+- `vsfeel.feel_contrasharpening` and `vsfeel.feel_sharp`, GPU versions of `vsrgtools.contrasharpening` and `vsrgtools.fine_sharp`
+- `vsfeel.feel_dehalo`, a GPU version of `vsdehalo.fine_dehalo`
 - Box accepts upscales as well as downscales
 
 ### Changed
 
-- `feel_aa` keeps a Box supersampler upscale on the device instead of uploading it
-- GaussBlur is up to 25% faster on NVIDIA GPUs, measured on an RTX 5060
-- Bilateral is up to 39% faster on NVIDIA GPUs, measured on an RTX 5060
-- DFTTest is up to 9% faster on NVIDIA GPUs, measured on an RTX 5060
-- WNNM is about 5% faster on NVIDIA GPUs, measured on an RTX 5060
-- DFTTest uses about 67 MiB less VRAM per frame in flight at 1080p
-- WNNM runs without its temporal source cache when it does not fit, instead of failing to create
-- NLMeans reuses the temporal window across frames instead of rebuilding it, faster by up to 3% and using less VRAM
-- A graph with several BM3D, WNNM or DFTTest instances now keeps their caches within one share of the VRAM allowance, and gives that memory back when the allowance drops, instead of each planning its own
+- Bilateral, GaussBlur, DFTTest, and WNNM are faster on NVIDIA GPUs (about 39%, 25%, 9%, and 5% faster respectively on an RTX 5060)
+- DFTTest uses about 67 MiB less VRAM per frame at 1080p
+- NLMeans reuses its temporal window across frames, up to 3% faster and uses less VRAM
+- BM3D, WNNM, and DFTTest share one VRAM budget across instances in the same script
+
+### Fixed
+
+- WNNM still creates when its temporal cache does not fit, running without it instead of failing
+
 
 ## [v1.4.0] - 2026-11-23
 
@@ -55,7 +55,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - BM3D no longer loses denoise strength at large temporal radii on some GPUs
 - DFTTest no longer hangs on some GPU drivers
 - Bilateral matches vszipcl at frame edges on some GPUs
-- `feel_aa` with a Box supersampler at `rfactor` > 1 runs the upscale on the CPU instead of failing
 
 ## [v1.3.4] - 2026-11-05
 
@@ -228,6 +227,7 @@ The plugin now uses the core's GPU device, queues, and transfers instead of mana
 - First release: Bilateral, BM3D, GaussBlur, DFTTest, NLMeans, EEDI3, EEDI3H, EEDI3AA, and NNEDI3
 - A benchmark harness, vs-jetpack backend integration, and Windows and Linux wheels
 
+[v1.5.0]: https://github.com/TheFeelTrain/vapoursynth-feel/compare/v1.4.0...v1.5.0
 [v1.4.0]: https://github.com/TheFeelTrain/vapoursynth-feel/compare/v1.3.4...v1.4.0
 [v1.3.4]: https://github.com/TheFeelTrain/vapoursynth-feel/compare/v1.3.3...v1.3.4
 [v1.3.3]: https://github.com/TheFeelTrain/vapoursynth-feel/compare/v1.3.2...v1.3.3
