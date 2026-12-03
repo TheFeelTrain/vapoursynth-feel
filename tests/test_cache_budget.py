@@ -2,16 +2,22 @@
 
 Each of them keeps an optional persistent cache and sizes it against a fraction
 of the core's VRAM allowance, which bounds one instance and not a graph. The
-optional caches draw on one shared capacity (three quarters of the allowance,
-`VSFEEL_CACHE_BUDGET` lowers it), so several cached filters in one graph plan a
-smaller cache instead of adding up.
+optional caches draw on one shared capacity (three quarters of the currently
+available allowance, `VSFEEL_CACHE_BUDGET` lowers it), so several cached filters
+in one graph plan a smaller cache instead of adding up.
 
 The regressions pinned here are the ones the per-filter sizing cannot catch: an
 instance that plans exactly as it would alone while a sibling holds the same
 capacity (the ledger not consulted), a claim that is not released when its
 filter is destroyed (every later graph in the process plans smaller), and a
 dropped cache that changes output (a cache is a performance structure, not part
-of the result).
+of the result). They also cover the cache depth each filter claims: a spatial
+BM3D has no finished-frame cache, a short clip cannot fill the full depth, a
+grant that is not a whole number of frames hands the remainder back, and a
+claim that departs stops constraining the graph. Last, a running cache must
+respond to a lowered allowance: it shrinks under pressure, ignores drift, and
+regrows after the cooldown, while a copy cache is retired without changing a
+sample.
 
 Run from the repository root:  tools/test.sh tests/test_cache_budget.py -q
 """
@@ -31,17 +37,13 @@ from conftest import CLIP_PATH, CLIP_FRAMES
 _TIGHT = 320 << 20
 
 _PLAN_SCRIPT = r"""
-import sys
-
 import vapoursynth as vs
 
 core = vs.core
-count = int(sys.argv[1])
-clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420P16, length=1)
-node = clip
-for _ in range(count):
-    node = core.vsfeel.BM3D(node, radius=3)
-node.get_frame(0)
+clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420P16, length=64)
+nodes = []
+for _ in range(3):
+    nodes.append(core.vsfeel.BM3D(clip, radius=3))
 """
 
 _RELEASE_SCRIPT = r"""
@@ -50,20 +52,17 @@ import gc
 import vapoursynth as vs
 
 core = vs.core
-clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420P16, length=1)
+clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420P16, length=64)
 
 
 def build():
-    node = core.vsfeel.BM3D(clip, radius=3)
-    node.get_frame(0)
-    return node
+    return core.vsfeel.BM3D(clip, radius=3)
 
 
 first = build()
 del first
 gc.collect()
 second = build()
-second.get_frame(0)
 """
 
 # DFTTest's staged-source ring is a copy cache, so it is the one optional cache
@@ -88,10 +87,10 @@ for p in range(frame.format.num_planes):
     if p:
         w, h = (w + 1) // 2, (h + 1) // 2
     view = np.ctypeslib.as_array(
-        ctypes.cast(frame.get_read_ptr(p), ctypes.POINTER(ctypes.c_uint8)),
-        shape=(h, frame.get_stride(p)),
+        ctypes.cast(frame.get_read_ptr(p), ctypes.POINTER(ctypes.c_uint16)),
+        shape=(h, frame.get_stride(p) // 2),
     )
-    planes[f"p{p}"] = view[:, : w * 2].copy()
+    planes[f"p{p}"] = view[:, :w].copy()
 np.savez(sys.argv[3], **planes)
 """
 
@@ -109,8 +108,8 @@ node = core.vsfeel.DFTTest(node, tbsize=3, sigma=5.0)
 node.get_frame(0)
 """
 
-# WNNM's caches are performance structures like DFTTest's ring: dropping them
-# must leave the frame bit-identical.
+# WNNM's caches are performance structures like DFTTest's ring, but the
+# fallback regroups the same arithmetic: dropping them must match to a code.
 _WNNM_RING_SCRIPT = r"""
 import ctypes
 import sys
@@ -131,10 +130,10 @@ for p in range(frame.format.num_planes):
     if p:
         w, h = (w + 1) // 2, (h + 1) // 2
     view = np.ctypeslib.as_array(
-        ctypes.cast(frame.get_read_ptr(p), ctypes.POINTER(ctypes.c_uint8)),
-        shape=(h, frame.get_stride(p)),
+        ctypes.cast(frame.get_read_ptr(p), ctypes.POINTER(ctypes.c_uint16)),
+        shape=(h, frame.get_stride(p) // 2),
     )
-    planes[f"p{p}"] = view[:, : w * 2].copy()
+    planes[f"p{p}"] = view[:, :w].copy()
 np.savez(sys.argv[2], **planes)
 """
 
@@ -155,9 +154,8 @@ _ZERO_GRANT_SCRIPT = r"""
 import vapoursynth as vs
 
 core = vs.core
-clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420P16, length=1)
+clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420P16, length=64)
 node = core.vsfeel.BM3D(clip, radius=3)
-node.get_frame(0)
 """
 
 # The MATCHTRACE range check runs after the finished-frame cache is claimed,
@@ -168,17 +166,160 @@ import os
 import vapoursynth as vs
 
 core = vs.core
-clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420P16, length=1)
+clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420P16, length=64)
 os.environ["VSFEEL_BM3D_MATCHTRACE"] = "99999,0,0"
 try:
     node = core.vsfeel.BM3D(clip, radius=3)
-    node.get_frame(0)
     print("UNEXPECTED_SUCCESS")
 except vs.Error:
     print("EXPECTED_FAILURE")
 del os.environ["VSFEEL_BM3D_MATCHTRACE"]
 node = core.vsfeel.BM3D(clip, radius=3)
+"""
+
+# 1080p16 4:2:0 luma plus both chroma planes, the unit BM3D's finished-frame
+# cache is counted in (the stride probe reports unpadded strides here).
+_FRAME_1080P16 = 1920 * 1080 * 2 + 2 * (960 * 540 * 2)
+
+# A spatial instance never stores a finished frame, and four frames cannot fill
+# a forty-frame cap: nothing here should take capacity from the temporal one.
+_SPATIAL_SCRIPT = r"""
+import vapoursynth as vs
+
+core = vs.core
+clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420P16, length=4)
+spatial = [core.vsfeel.BM3D(clip, radius=0) for _ in range(2)]
+temporal = core.vsfeel.BM3D(clip, radius=3)
+"""
+
+# The large clip's grant is 9.5 frames; the surplus must reach the small clip,
+# whose whole 16-frame cache is under one tenth of it.
+_REMAINDER_SCRIPT = r"""
+import vapoursynth as vs
+
+core = vs.core
+big = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420P16, length=16)
+small = core.std.BlankClip(width=320, height=180, format=vs.YUV420P16, length=16)
+first = core.vsfeel.BM3D(big, radius=3)
+second = core.vsfeel.BM3D(small, radius=3)
+"""
+
+# The first instance is built while the allowance is low, the second after it is
+# restored, and the third after the first is destroyed.
+_DEPARTED_SCRIPT = r"""
+import gc
+import os
+import sys
+
+import vapoursynth as vs
+
+core = vs.core
+clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420P16, length=12)
+os.environ["VSFEEL_CACHE_BUDGET"] = sys.argv[1]
+first = core.vsfeel.BM3D(clip, radius=3)
+del os.environ["VSFEEL_CACHE_BUDGET"]
+second = core.vsfeel.BM3D(clip, radius=3)
+del first
+gc.collect()
+third = core.vsfeel.BM3D(clip, radius=3)
+"""
+
+# A 12-frame plan is ~71 MiB. Dropping the allowance by 1.5% is drift and must
+# not resize; 16 MiB is material. Restoring it regrows only after the cooldown.
+_PRESSURE_SCRIPT = r"""
+import os
+import sys
+import time
+
+import vapoursynth as vs
+
+core = vs.core
+clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420P16, length=12)
+node = core.vsfeel.BM3D(clip, radius=3)
 node.get_frame(0)
+os.environ["VSFEEL_CACHE_BUDGET"] = str(70 << 20)
+for f in (1, 2):
+    node.get_frame(f)
+os.environ["VSFEEL_CACHE_BUDGET"] = sys.argv[1]
+for f in (3, 4):
+    node.get_frame(f)
+del os.environ["VSFEEL_CACHE_BUDGET"]
+time.sleep(1.1)
+node.get_frame(5)
+"""
+
+# The other pressure input: the core itself filling the allowance.
+_ALLOCATION_PRESSURE_SCRIPT = r"""
+import os
+
+import vapoursynth as vs
+
+core = vs.core
+clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420P16, length=12)
+node = core.vsfeel.BM3D(clip, radius=3)
+node.get_frame(0)
+os.environ["VSFEEL_CACHE_ALLOCATED"] = str(1 << 40)
+node.get_frame(1)
+"""
+
+# The staged-source ring is a pure copy cache: retiring it under pressure must
+# leave every sample unchanged.
+_DFT_PRESSURE_SCRIPT = r"""
+import ctypes
+import os
+import sys
+
+import numpy as np
+import vapoursynth as vs
+
+core = vs.core
+clip = core.bs.VideoSource(sys.argv[1])
+clip = core.std.Trim(clip, first=0, length=6)
+clip = core.resize.Bicubic(clip, width=320, height=180, format=vs.YUV420P16)
+node = core.std.GPUDownload(clip=core.vsfeel.DFTTest(clip, tbsize=3, sigma=10.0))
+planes = {}
+for f in range(4):
+    if f == 1 and len(sys.argv) > 3 and sys.argv[3]:
+        os.environ["VSFEEL_CACHE_BUDGET"] = sys.argv[3]
+    frame = node.get_frame(f)
+    for p in range(frame.format.num_planes):
+        w, h = frame.width, frame.height
+        if p:
+            w, h = (w + 1) // 2, (h + 1) // 2
+        view = np.ctypeslib.as_array(
+            ctypes.cast(frame.get_read_ptr(p), ctypes.POINTER(ctypes.c_uint16)),
+            shape=(h, frame.get_stride(p) // 2),
+        )
+        planes[f"f{f}p{p}"] = view[:, :w].copy()
+np.savez(sys.argv[2], **planes)
+"""
+
+# WNNM's f32 source ring only exists on the staged f32 path, and like DFTTest's
+# ring it holds copies: its retirement must not move a sample beyond atomics.
+_WNNM_PRESSURE_SCRIPT = r"""
+import ctypes
+import os
+import sys
+
+import numpy as np
+import vapoursynth as vs
+
+core = vs.core
+clip = core.bs.VideoSource(sys.argv[1])
+clip = core.std.Trim(clip, first=0, length=6)
+clip = core.resize.Bicubic(clip, width=320, height=180, format=vs.GRAYS)
+node = core.std.GPUDownload(clip=core.vsfeel.WNNM(clip, sigma=3.0, radius=2))
+planes = {}
+for f in range(5):
+    if f == 1 and len(sys.argv) > 3 and sys.argv[3]:
+        os.environ["VSFEEL_CACHE_BUDGET"] = sys.argv[3]
+    frame = node.get_frame(f)
+    view = np.ctypeslib.as_array(
+        ctypes.cast(frame.get_read_ptr(0), ctypes.POINTER(ctypes.c_float)),
+        shape=(frame.height, frame.get_stride(0) // 4),
+    )
+    planes[f"f{f}"] = view[:, : frame.width].copy()
+np.savez(sys.argv[2], **planes)
 """
 
 
@@ -217,8 +358,8 @@ def _dfttest_rings(stderr):
 def test_later_instances_plan_smaller_than_they_would_alone():
     """Three cached instances under a shared capacity must not each take a full
     per-instance plan."""
-    alone = _emitted_caps(_run(_PLAN_SCRIPT, "3"), 3)
-    shared = _emitted_caps(_run(_PLAN_SCRIPT, "3", env={"VSFEEL_CACHE_BUDGET": str(_TIGHT)}), 3)
+    alone = _emitted_caps(_run(_PLAN_SCRIPT), 3)
+    shared = _emitted_caps(_run(_PLAN_SCRIPT, env={"VSFEEL_CACHE_BUDGET": str(_TIGHT)}), 3)
     # With the capacity to themselves the three plan identically: nothing else
     # bounds them.
     assert len(set(alone)) == 1, alone
@@ -268,7 +409,7 @@ def test_mixed_graph_shares_one_capacity():
     tight = _run(_MIXED_SCRIPT, env=env_tight)
     # The roomy graph fits everything: full BM3D cache, both WNNM caches and
     # the DFTTest ring.
-    assert _emitted_caps(roomy, 1) == [40], roomy[-2000:]
+    assert _emitted_caps(roomy, 1) == [5], roomy[-2000:]
     assert _wnnm_caches(roomy) == [(1, 1)], roomy[-2000:]
     assert len(_dfttest_rings(roomy)) == 1, roomy[-2000:]
     # The tight graph still builds, and at least one cache gives way. The
@@ -346,3 +487,109 @@ def test_failed_creation_hands_capacity_back():
     assert "EXPECTED_FAILURE" in proc.stdout, (proc.stdout, proc.stderr[-2000:])
     assert "UNEXPECTED_SUCCESS" not in proc.stdout
     assert _emitted_caps(proc.stderr, 1) == [40], proc.stderr[-2000:]
+
+
+def _emitted_changes(stderr):
+    """The finished-frame cap changes the frame path reported, as (new, old)."""
+    return [
+        (int(new), int(old)) for new, old in re.findall(r"emitted_cap=(\d+) \(was (\d+)\)", stderr)
+    ]
+
+
+def test_spatial_and_short_clips_claim_only_what_they_use():
+    """A spatial BM3D has no finished-frame cache to fill, and a four-frame clip
+    cannot fill a forty-frame cap: neither may reserve capacity a later temporal
+    instance could use."""
+    stderr = _run(_SPATIAL_SCRIPT, env={"VSFEEL_CACHE_BUDGET": str(64 << 20)})
+    assert _emitted_caps(stderr, 3) == [0, 0, 4], stderr[-2000:]
+
+
+def test_a_whole_frame_grant_hands_back_the_remainder():
+    """A budget of 9.5 frames must give the unused half frame to the next claim:
+    rounding the grant down to whole frames without returning the difference
+    starves a smaller filter built afterwards."""
+    budget = 9 * _FRAME_1080P16 + _FRAME_1080P16 // 2
+    stderr = _run(_REMAINDER_SCRIPT, env={"VSFEEL_CACHE_BUDGET": str(budget)})
+    assert _emitted_caps(stderr, 2) == [9, 16], stderr[-2000:]
+
+
+def test_a_departed_instance_stops_constraining_the_graph():
+    """A filter built while the allowance was low must not keep the capacity low
+    for the filters that stay live: destroying it restores their plan."""
+    stderr = _run(_DEPARTED_SCRIPT, str(80 << 20))
+    caps = _emitted_caps(stderr, 3)
+    assert caps[0] == 12, caps
+    assert caps[1] < caps[0], caps
+    assert caps[2] == caps[0], caps
+
+
+def test_a_zero_grant_instance_stops_pinning_capacity_after_release():
+    """A request that receives nothing still participates in the ledger, so that
+    destroying it hands its allowance back instead of pinning the graph."""
+    stderr = _run(_DEPARTED_SCRIPT, str(1 << 20))
+    caps = _emitted_caps(stderr, 3)
+    assert caps[:2] == [0, 0], caps
+    assert caps[2] == 12, caps
+
+
+def test_a_running_cache_shrinks_and_regrows_under_pressure():
+    """A lowered allowance must resize an existing cache, drift within the
+    hysteresis band must not, and the cap must regrow after the cooldown."""
+    env = {"VSFEEL_CACHE_POLL_MS": "0", "VSFEEL_BM3D_TRACE": "1"}
+    stderr = _run(_PRESSURE_SCRIPT, str(16 << 20), env=env)
+    assert _emitted_changes(stderr) == [(2, 12), (12, 2)], stderr[-2000:]
+
+
+def test_a_cache_responds_to_the_cores_own_allocation():
+    """A graph that has already allocated the allowance (another filter, or
+    another process's driver budget) must retire an existing cache too."""
+    env = {"VSFEEL_CACHE_POLL_MS": "0", "VSFEEL_BM3D_TRACE": "1"}
+    stderr = _run(_ALLOCATION_PRESSURE_SCRIPT, env=env)
+    assert _emitted_changes(stderr) == [(0, 12)], stderr[-2000:]
+
+
+def test_retiring_the_dfttest_ring_does_not_change_output(tmp_path):
+    """The staged-source ring is a copy cache, so a pressure retirement must
+    leave every sample bit-identical to the run that kept it."""
+    frames = {}
+    retired = {}
+    env = {
+        "VSFEEL_CACHE_POLL_MS": "0",
+        "VSFEEL_DFT_STAGE": "1",
+        "VSFEEL_DFTTEST_TRACE": "1",
+    }
+    for name, budget in (("roomy", ""), ("tight", str(64 << 10))):
+        out = tmp_path / f"dft-pressure-{name}.npz"
+        stderr = _run(_DFT_PRESSURE_SCRIPT, CLIP_PATH, str(out), budget, env=env)
+        retired[name] = "retired under memory pressure" in stderr
+        with np.load(out) as saved:
+            frames[name] = {key: saved[key] for key in saved.files}
+    assert not retired["roomy"], "the roomy arm retired its ring"
+    assert retired["tight"], "the tight arm did not retire its ring"
+    assert frames["roomy"].keys() == frames["tight"].keys()
+    for key, roomy in frames["roomy"].items():
+        assert np.array_equal(roomy, frames["tight"][key]), key
+
+
+def test_retiring_the_wnnm_source_ring_does_not_change_output(tmp_path):
+    """WNNM's f32 source ring is a copy cache too: dropping it under pressure
+    must stay inside the suite's float tolerance for the same computation."""
+    frames = {}
+    retired = {}
+    env = {
+        "VSFEEL_CACHE_POLL_MS": "0",
+        "VSFEEL_WNNM_STAGE": "1",
+        "VSFEEL_WNNM_STAGECACHE": "1",
+    }
+    for name, budget in (("roomy", ""), ("tight", str(64 << 10))):
+        out = tmp_path / f"wnnm-pressure-{name}.npz"
+        stderr = _run(_WNNM_PRESSURE_SCRIPT, CLIP_PATH, str(out), budget, env=env)
+        retired[name] = "source slot ring retired" in stderr
+        with np.load(out) as saved:
+            frames[name] = {key: saved[key] for key in saved.files}
+    assert not retired["roomy"], "the roomy arm retired its ring"
+    assert retired["tight"], "the tight arm did not retire its ring"
+    assert frames["roomy"].keys() == frames["tight"].keys()
+    for key, roomy in frames["roomy"].items():
+        worst = float(np.abs(roomy.astype(np.float64) - frames["tight"][key]).max())
+        assert worst <= 1e-6, (key, worst)

@@ -87,16 +87,22 @@ All filters share an inline (zero-overhead, C++20) plumbing layer in
   `vkCmdPipelineBarrier` at the start of the reader's first command buffer
   supplies the dependency. Never signal or hand-roll the pool's timeline; the
   worked mechanism is `src/bm3d.cpp`'s cross-frame ordering comment.
-- **Persistent caches claim capacity**: an optional cache (BM3D's finished-frame
-  cache, WNNM's centre/estimate rings and f32 source ring, DFTTest's
-  staged-source ring) takes `vsfeel_cache_claim` and plans against the grant. The
-  claim shares three quarters of the core's allowance across the filters of the
-  graph, because the per-filter fractions bound one instance and not a graph, and
-  the core cannot reclaim a ring a submission may still read. It is a
-  reservation, not an allocation, taken once at creation and released by the
-  claim's destructor; never resize a ring afterwards, and never claim a buffer
-  whose absence is an error. `VSFEEL_CACHE_BUDGET` lowers the capacity for a
-  test.
+- **Persistent caches claim capacity, and give it back under pressure**: an
+  optional cache (BM3D's finished-frame cache, WNNM's centre/estimate rings and
+  f32 source ring, DFTTest's staged-source ring) takes `vsfeel_cache_claim` and
+  plans against the grant. The claim shares three quarters of the currently
+  available allowance (the tighter of the core's limit and the driver's live
+  budget, less what the core has already allocated) across the filters of the
+  graph, because the per-filter fractions bound one instance and not a graph,
+  and the core cannot reclaim a ring a submission may still read. It is a
+  reservation, not an allocation, released by the claim's destructor. A cache
+  that can retire calls `vsfeel_cache_poll` at a frame boundary and shrinks to
+  the grant it returns (an eighth deadband, then a cooldown before it regrows);
+  a cache whose size is a pipeline specialization constant cannot shrink after
+  creation. Never resize a mandatory buffer, and never claim one whose absence
+  is an error. `VSFEEL_CACHE_BUDGET` lowers the capacity for a test;
+  `VSFEEL_CACHE_ALLOCATED` fakes the core's own use; `VSFEEL_CACHE_POLL_MS` sets
+  the poll interval.
 - **Debug flags** go through `vsfeel_debug_flag` / `vsfeel_debug_trace` /
   `vsfeel_debug_probe`, never `env_flag` directly, with one env name per filter.
   The levels, what each helper prints and what `VSFEEL_DEBUG=1|2` turns on are in

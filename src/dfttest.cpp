@@ -647,6 +647,9 @@ struct DftData {
     // Capacity the staged-source ring was planned against, released with the
     // instance.
     CacheClaim src_claim {};
+    // Bytes the ring holds: what its claim was planned against, and what a
+    // pressure shrink is measured against.
+    VkDeviceSize src_ring_total {};
     std::atomic<uint64_t> ht_acquire_ns {}, ht_record_ns {}, ht_submit_ns {},
         ht_total_ns {}, ht_n {};
 
@@ -919,6 +922,35 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
     std::unique_lock<std::mutex> stage_guard(d->stage_lock, std::defer_lock);
     if (d->src_ring_on) {
         stage_guard.lock();
+        // Under pressure the copy cache gives way: hand every slot to this
+        // recording (ownership transfers, and the pool destroys it once the
+        // submission completes) and let the per-frame staging path take over.
+        // The ring only holds copies, so the output does not change.
+        if (vsfeel_cache_poll(d->src_claim, *d->gpu, core) <
+            d->src_ring_total) {
+            for (auto & plane_ring : d->src_ring) {
+                for (auto & slot : plane_ring) {
+                    if (slot.handle) {
+                        d->gpu->api->gpuExecUsesBuffer(ctx, slot.handle);
+                        slot = {};
+                    }
+                }
+                plane_ring.clear();
+            }
+            for (auto & tags : d->src_tag) {
+                tags.clear();
+            }
+            d->src_ring_on = false;
+            d->src_slots = 0;
+            d->src_ring_total = 0;
+            vsfeel_cache_resize(d->src_claim, 0);
+            if (dfttest_trace()) {
+                fprintf(stderr, "[dfttest-plan] staged-source ring retired "
+                                "under memory pressure\n");
+            }
+        }
+    }
+    if (d->src_ring_on) {
         gpu_queue_barrier(*d->gpu, cmd);
     }
     // Slots this frame filled, published to the tags only after a good submit.
@@ -1820,6 +1852,7 @@ static void VS_CC DftCreate(const VSMap * in, VSMap * out,
                         "resident\n",
                         slots, static_cast<double>(total) / (1024 * 1024));
             }
+            d->src_ring_total = fits ? total : 0;
         }
         if (!d->src_ring_on) {
             d->src_claim = CacheClaim {};

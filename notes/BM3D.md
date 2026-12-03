@@ -1,9 +1,8 @@
 # BM3D — notes
 
-**shipped.** Vulkan port of BM3D whose block matcher and collaborative filtering
-are mawen's CPU V-BM3D (`reference/VapourSynth-BM3D`), so output differs from any
-CUDA-matcher build. The CPU plugin is the only oracle, driven from
-`tests/test_bm3d.py` (`bm3d.Basic`, `VBasic`/`VFinal` + `VAggregate`).
+**shipped.** Vulkan port of mawen's CPU V-BM3D (`reference/VapourSynth-BM3D`), so
+output differs from any CUDA-matcher build. The CPU plugin is the only oracle,
+driven from `tests/test_bm3d.py` (`bm3d.Basic`, `VBasic`/`VFinal` + `VAggregate`).
 
 - **Agreement: exact except the CPU's tie order.** Reference-only groups
   (`th_mse=0`) agree to 2.4e-7. Over all 32400 reference blocks of frame 28885
@@ -45,11 +44,10 @@ medians of 3, default (resident GPU input, no output download):
 - bm3dvk2 is the close one: its per-frame accumulators (this round's design)
   took it from 146 to ~1005; its fixed eight-member groups still filter less.
 
-u16 and f16 input are the same filter: the ring, estimate stacks and every
-kernel's arithmetic are float at every depth, a 2-byte sample is widened once
-when copied into the ring (integer by the reference's `Int2Float` gain and
-chroma neutral, half by an exact widening), and the aggregation stores back to
-the native type, dropping the caller's `depth()` node (see Performance).
+u16 and f16 input are the same filter: every depth runs float arithmetic, a
+2-byte sample is widened once into the ring (integer by the reference's
+`Int2Float` gain and chroma neutral, half exactly), and the store returns to the
+native type, dropping the caller's `depth()` node (see Performance).
 
 ## Implementation
 
@@ -70,11 +68,10 @@ the native type, dropping the caller's `depth()` node (see Performance).
 - A u16 clip follows its frame's **`_Range`** like the CPU reference: full maps
   the whole code range, limited 219/224 with 4096 luma/RGB and 32768 chroma
   offsets; an f16 clip is already in the reference's float domain.
-- One entry per processed plane, or one over all three planes of a 4:4:4 clip
-  under `chroma=True`. An entry owns a source ring `[slot][clip][plane][h][stride]`
-  and an accumulator ring `[slot][plane][2][h][stride]` (numerator, denominator);
-  its planes share one geometry, so the plane stride is a spec constant
-  (NPLANES folds to 1 in the per-plane mode).
+- One entry per processed plane, or one over all three of a 4:4:4 clip under
+  `chroma=True`. An entry owns a source ring `[slot][clip][plane][h][stride]`
+  and an accumulator ring `[slot][plane][2][h][stride]`; its planes share one
+  geometry, so the plane stride is a spec constant (1 in per-plane mode).
 - Per-plane `sigma`, `radius`, `block_step`, `bm_range`, `ps_num`, `ps_range`
   inherit; each entry's kernel uses its own radius/window, the frame requests
   the widest entry's and the shared rings are sized for it (joint mode uses the
@@ -163,10 +160,14 @@ the native type, dropping the caller's `depth()` node (see Performance).
   the accumulation buffer `coherent`. No cheaper fallback exists without the bit:
   shared-memory atomics cannot help, a group's patches land anywhere.
 - Radius accepts up to 16: accumulator ring `2r+1` two-plane slots, source
-  ring `2r+3` (1080p radius 16 ~550 MiB per entry); the isolated duplicate is
-  allocated on the first seek. Persistent allocations share a quarter of the
-  core's VRAM allowance: an oversized temporal configuration fails at creation,
-  and the cache gets the rest (40 frames at most, less what the graph claimed).
+  ring `2r+3` (1080p radius 16 ~550 MiB per entry); the duplicate the isolated
+  path needs is allocated on the first seek. Persistent allocations share a
+  quarter of the core's VRAM allowance: an oversized temporal configuration
+  fails at creation, and the cache gets the rest (40 frames at most, less what
+  the graph claimed). It claims only frames that can exist, hands back the
+  slack a whole-frame grant leaves, and polls its claim at each frame boundary:
+  reaping under a falling allowance (drift under an eighth ignored) and
+  regrowing after a one-second cooldown.
 - Degenerate paths: `sigma < FLT_EPSILON` copies a plane through, and with no
   plane above it the filter is not built (the clip is handed back). Validation
   runs before that shortcut: `extractor_exp` `[0, 127]` as bm3dvk does, `th_mse`

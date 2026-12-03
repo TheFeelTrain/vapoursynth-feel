@@ -84,7 +84,8 @@ The port is f32 end to end; there is no f64 path any more.
   submission order. A `min(160 MiB, range, vram/8)` budget, claimed from the
   graph's shared capacity like the estimate ring's, halves the ring when its
   records do not fit (a partial cache still hits); `VSFEEL_WNNM_NOCACHE` drops
-  it for per-frame slots.
+  it for per-frame slots. `RING` is a spec constant, so these rings are planned
+  once at creation and cannot shrink; the f32 source ring can retire.
 - **Per-plane radius**: each plane owns its window end to end. Its address table
   holds `4r+1` entries for `n-2r..n+2r` (so the frame requests the widest
   plane's window and maps a frame number onto it), its scratch and dispatch
@@ -115,11 +116,10 @@ The port is f32 end to end; there is no f64 path any more.
   `clamp(v * 1/gain + neutral + 0.5, 0, 65535)`, or narrows to half.
 - **The f32 staged ring is sized by the frames in flight.** One window plus one
   covers two frames, so deeper requests evict tags; it takes
-  `4*Rmax + clamp(threads, 2, 8)` slots and shrinks toward the old floor. Being
-  an optimization over per-frame staging, a ring that does not fit its `vram/4`
-  share or one descriptor's range, or that fails to allocate, drops to staging
-  rather than failing creation (the same frames, one re-copy each, at `2r+1`
-  staged planes per frame that no budget covers). Only the 16-bit ring must fit.
+  `4*Rmax + clamp(threads, 2, 8)` slots, shrinks toward the old floor, and
+  retires under pressure by handing its buffer to the recording in flight. A
+  ring that does not fit its `vram/4` share or one descriptor's range, or that
+  fails to allocate, drops to per-frame staging.
 - **Estimate phase** (any radius, `group_size <= 8`), three kernels over
   `NG * (2*radius+1)` slots, so each phase runs at the width its work needs:
   - `ENTRY_GRAM`: 8 lanes per group, lane l takes column l of every patch row.

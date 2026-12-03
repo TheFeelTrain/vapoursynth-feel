@@ -455,6 +455,10 @@ struct BM3DData {
     // The capacity the emitted cache was planned against; released with the
     // instance.
     CacheClaim cache_claim {};
+    // Bytes one cached finished frame costs, and the depth the creation budget
+    // planned for: polling rescales the cap between zero and this.
+    VkDeviceSize emitted_frame_bytes {};
+    size_t emitted_plan { kEmittedMax };
     // Frames the core has requested but not yet taken. A frame is normalized
     // only if it is needed now or still pending, so a prefetch that jumps ahead
     // costs the window it advances through, not a normalize per frame.
@@ -1844,6 +1848,32 @@ static const VSFrame * temporalFrame(BM3DData * d, int n,
     }
     if (n < 0 || n >= d->nframes) {
         return nullptr;
+    }
+    // The finished-frame cache is the one persistent structure that can give
+    // way at a frame boundary: drop finished frames down to the grant a memory
+    // query returns, and let the cap regrow to the creation plan when the
+    // pressure is gone. Only frame references are dropped, so this stays safe
+    // with any submission in flight.
+    if (d->cache_claim.registered) {
+        const VkDeviceSize grant =
+            vsfeel_cache_poll(d->cache_claim, *d->gpu, core, true);
+        const size_t affordable =
+            d->emitted_frame_bytes
+                ? static_cast<size_t>(grant / d->emitted_frame_bytes)
+                : 0;
+        const size_t next = std::min(d->emitted_plan, affordable);
+        if (next != d->emitted_cap) {
+            const size_t previous = d->emitted_cap;
+            d->emitted_cap = next;
+            reap_emitted(d, vsapi, n);
+            vsfeel_cache_resize(d->cache_claim,
+                                static_cast<VkDeviceSize>(next) *
+                                    d->emitted_frame_bytes);
+            if (d->trace) {
+                fprintf(stderr, "[t] n=%d emitted_cap=%zu (was %zu)\n", n, next,
+                        previous);
+            }
+        }
     }
     const int r = d->max_radius;
     int req_lo = std::max(0, n - 2 * r);
@@ -3446,22 +3476,35 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     // part that grows lazily, so it is what claims capacity from the graph: the
     // rings above are sized against this filter's own quarter of the allowance
     // and fail creation rather than shrink.
-    {
+    if (d->max_radius > 0) {
         // A cached frame keeps every plane, including the passed-through ones
         // the budget's own frame_bytes leaves out. pe is stride times height
         // from the core's stride probe above, so padding is already in.
-        VkDeviceSize cached_frame = 0;
         for (int p = 0; p < d->num_planes; ++p) {
-            cached_frame += d->planes[p].pe * d->elem_bytes;
+            d->emitted_frame_bytes += d->planes[p].pe * d->elem_bytes;
         }
+        // No clip can cache more frames than it has: a short temporal clip that
+        // claims for the full depth starves the filters created after it.
+        d->emitted_plan =
+            std::min<size_t>(d->emitted_cap, static_cast<size_t>(d->nframes));
+        d->emitted_cap = d->emitted_plan;
         const VkDeviceSize want =
-            static_cast<VkDeviceSize>(d->emitted_cap) * cached_frame;
+            static_cast<VkDeviceSize>(d->emitted_plan) * d->emitted_frame_bytes;
         d->cache_claim = vsfeel_cache_claim(*d->gpu, core, want);
         if (d->cache_claim.granted < want) {
-            d->emitted_cap =
-                static_cast<size_t>(d->cache_claim.granted /
-                                    std::max<VkDeviceSize>(cached_frame, 1));
+            d->emitted_cap = static_cast<size_t>(
+                d->cache_claim.granted /
+                std::max<VkDeviceSize>(d->emitted_frame_bytes, 1));
         }
+        // A whole number of frames cannot use the whole of a budget-sized grant:
+        // hand the remainder back so a later filter can plan with it.
+        vsfeel_cache_resize(d->cache_claim,
+                            static_cast<VkDeviceSize>(d->emitted_cap) *
+                                d->emitted_frame_bytes);
+    } else {
+        // A spatial instance never stores a finished frame, so it must not
+        // reserve capacity a sibling's cache could put to use.
+        d->emitted_cap = 0;
     }
 
     if (d->trace_frame >= 0) {

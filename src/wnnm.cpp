@@ -721,12 +721,31 @@ static const VSFrame * wnnm_frame(GPUWNNM * d, int n, VSFrameContext * frameCtx,
     // the lock from here to the submit is what makes record order the
     // submission order the ring needs; without it a later frame can enqueue
     // its copy before the frame whose slot it overwrites.
-    const bool f32_ring = d->stage_ring;
-    const bool src_ring_active = d->elem_bytes == 2 || f32_ring;
     std::unique_lock<std::mutex> submit_guard(d->cache_lock, std::defer_lock);
-    if (d->cache || src_ring_active) {
+    if (d->cache || d->stage_ring || d->elem_bytes == 2) {
         submit_guard.lock();
     }
+    // The f32 source ring is a pure copy cache: under pressure, hand its buffer
+    // to this recording (the pool destroys it once the submission completes)
+    // and let the per-frame staging path take over. Holding the lock across
+    // record-to-submit orders this after every submission that still reads it.
+    if (d->stage_ring && vsfeel_cache_poll(d->src_claim, *d->gpu, core) <
+                             VkDeviceSize(d->src_ring_bytes)) {
+        if (d->src_ring.handle) {
+            d->gpu->api->gpuExecUsesBuffer(ctx, d->src_ring.handle);
+            d->src_ring = {};
+        }
+        d->stage_ring = false;
+        d->src_slots = 0;
+        d->src_ring_bytes = 0;
+        vsfeel_cache_resize(d->src_claim, 0);
+        if (d->debug) {
+            fprintf(stderr,
+                    "[wnnm] source slot ring retired under memory pressure\n");
+        }
+    }
+    const bool f32_ring = d->stage_ring;
+    const bool src_ring_active = d->elem_bytes == 2 || f32_ring;
     // Folds this frame has to search, per plane: a cached centre is one an
     // earlier frame already computed, and a seek throws the whole ring away.
     // The tags are per plane because each plane keeps its own record, and a

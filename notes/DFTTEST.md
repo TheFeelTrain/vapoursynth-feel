@@ -85,7 +85,10 @@ IO depth, jpbd 1080p, 3000 frames, medians of 3, one session
   (record order is submission order), and tags published only after a good
   submit. Off with `VSFEEL_DFT_STAGECACHE=0`, and dropped (back to per-frame
   copies) when the stride probe fails, the ring does not fit `vram/8`, or the
-  graph's shared cache capacity cannot cover its `vsfeel_cache_claim`.
+  graph's shared cache capacity cannot cover its `vsfeel_cache_claim`. The claim
+  is polled at a frame boundary, and under pressure the ring hands every slot to
+  the recording being made (the pool destroys them with that submission) before
+  the per-frame copies take over.
 - Push descriptors with seven bindings: `wt` (scalar view), `padded`, `spatial`,
   `dst`, the tw source planes as one descriptor array (binding 4, pad only), and
   two vector views of `wt` (5 = vec2 for the window_freq pairs, 6 = vec4 for the

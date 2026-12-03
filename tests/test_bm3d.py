@@ -737,7 +737,7 @@ _VRAM_BANNER_SCRIPT = r"""
 import vapoursynth as vs
 
 core = vs.core
-clip = core.std.BlankClip(width=640, height=360, format=vs.GRAYS, length=8)
+clip = core.std.BlankClip(width=640, height=360, format=vs.GRAYS, length=64)
 core.vsfeel.BM3D(clip, sigma=0.7, radius=2, bm_range=16, ps_range=7, block_step=4)
 """
 
