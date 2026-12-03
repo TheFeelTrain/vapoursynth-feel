@@ -12,6 +12,8 @@ pip install vapoursynth-feel
 
 Measured on a Ryzen 9 7950X + RX 7900 XTX system with 1080p input.
 
+#### Filters
+
 | Filter     | Reference | u16                   | f16                    | f32                    |
 |------------|-----------|----------------------:|-----------------------:|-----------------------:|
 | Bilateral  | vszipcl   | `2626 / 740  (3.55x)` | `2642 / 754   (3.50x)` | `2616 / 473   (5.53x)` |
@@ -27,14 +29,18 @@ Measured on a Ryzen 9 7950X + RX 7900 XTX system with 1080p input.
 
 <sub>Output of `tools/benchmark.py --format <u16|f16|f32> --download`. zsmooth runs on CPU.</sub>
 
-| vsfeel                    | vs-jetpack       | u16                   | f16                   | f32                   |
-|---------------------------|------------------|----------------------:|----------------------:|----------------------:|
-| feel_aa[^1]               | based_aa         | ` 196 / 33   (5.88x)` | ` 176 / ---  (0.00x)` | ` 138 / 25   (5.46x)` |
-| feel_contrasharpening[^2] | contrasharpening | `1400 / 209  (6.69x)` | `1390 / 65  (21.46x)` | ` 749 / 104  (7.18x)` |
-| feel_dehalo(pre_ss=2)     | fine_dehalo      | ` 228 / 28   (8.14x)` | ` 229 / ---  (0.00x)` | ` 160 / 15  (10.46x)` |
-| feel_sharp                | fine_sharp       | `1949 / 275  (7.09x)` | `1938 / 105 (18.43x)` | `1008 / 138  (7.32x)` |
+#### Functions
 
-<sub>Output of `tools/benchmark_chains.py --format <u16|f16|f32>`. All vs-jetpack functions run on CPU.</sub>
+| vsfeel                    | vs-jetpack           | u16                   | f32                   |
+|---------------------------|----------------------|----------------------:|----------------------:|
+| feel_aa[^1]               | based_aa             | ` 196 / 33   (5.88x)` | ` 138 / 25   (5.46x)` |
+| feel_contrasharpening[^2] | contrasharpening     | `1400 / 209  (6.69x)` | ` 749 / 104  (7.18x)` |
+| feel_dehalo(pre_ss=2)     | fine_dehalo          | ` 228 / 28   (8.14x)` | ` 160 / 15  (10.46x)` |
+| feel_sharp                | fine_sharp           | `1949 / 275  (7.09x)` | `1008 / 138  (7.32x)` |
+
+<sub>Output of `tools/benchmark_chains.py --format <u16|f32>`. All vs-jetpack functions run on CPU.</sub>
+
+<sub>f16 omitted as only some vs-jetpack functions support f16, and vsfeel f16 speed is the same as u16. Also the full table doesn't fit on GitHub.</sub>
 
 [^1]: `supersampler=Point` to measure AA performance rather than upscaling
 [^2]: `sharp=fine_sharp` and the `flt` input is `core.std.BoxBlur(clip, 1, 2, 1, 2)`
