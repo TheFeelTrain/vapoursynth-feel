@@ -31,19 +31,16 @@ Measured on a Ryzen 9 7950X + RX 7900 XTX system with 1080p input.
 
 #### Functions
 
-| vsfeel                    | vs-jetpack           | u16                   | f32                   |
-|---------------------------|----------------------|----------------------:|----------------------:|
-| feel_aa[^1]               | based_aa             | ` 196 / 33   (5.88x)` | ` 138 / 25   (5.46x)` |
-| feel_contrasharpening[^2] | contrasharpening     | `1400 / 209  (6.69x)` | ` 749 / 104  (7.18x)` |
-| feel_dehalo(pre_ss=2)     | fine_dehalo          | ` 228 / 28   (8.14x)` | ` 160 / 15  (10.46x)` |
-| feel_sharp                | fine_sharp           | `1949 / 275  (7.09x)` | `1008 / 138  (7.32x)` |
+| vsfeel                            | vs-jetpack           | u16                   | f32                   |
+|-----------------------------------|----------------------|----------------------:|----------------------:|
+| <span title="vsfeel.feel_aa(clip, supersampler=Point)">feel_aa</span> | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | ` 196 / 33   (5.88x)` | ` 138 / 25   (5.46x)` |
+| <span title="vsfeel.feel_contrasharpening(denoised, clip, sharp=fine_sharp)">feel_contrasharpening</span> | <span title="vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)">contrasharpening</span> | `1400 / 209  (6.69x)` | ` 749 / 104  (7.18x)` |
+| <span title="vsfeel.feel_dehalo(clip, pre_ss=2)">feel_dehalo</span> | <span title="vsdehalo.fine_dehalo(clip, pre_ss=2)">fine_dehalo</span> | ` 228 / 28   (8.14x)` | ` 160 / 15  (10.46x)` |
+| <span title="vsfeel.feel_sharp(clip)">feel_sharp</span> | <span title="vsrgtools.fine_sharp(clip)">fine_sharp</span> | `1949 / 275  (7.09x)` | `1008 / 138  (7.32x)` |
 
-<sub>Output of `tools/benchmark_chains.py --format <u16|f32>`. All vs-jetpack functions run on CPU.</sub>
+<sub>Output of `tools/benchmark_chains.py --format <u16|f32>`. All vs-jetpack functions run on CPU. Hover function names for parameters.</sub>
 
 <sub>f16 omitted as only some vs-jetpack functions support f16, and vsfeel f16 speed is the same as u16. Also the full table doesn't fit on GitHub.</sub>
-
-[^1]: `supersampler=Point` to measure AA performance rather than upscaling
-[^2]: `sharp=fine_sharp` and the `flt` input is `core.std.BoxBlur(clip, 1, 2, 1, 2)`
 
 ## Filters
 
@@ -278,7 +275,7 @@ core.vsfeel.WNNM(clip clip[,
 
 ## vs-jetpack integration
 
-The wheel ships a small Python module alongside the plugin that adds vsfeel as a backend for the [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) wrappers.
+The wheel ships a Python module alongside the plugin that adds vsfeel as a backend for the [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) wrappers.
 
 vs-jetpack is an optional dependency, only needed at runtime when you use these backends.
 
@@ -325,6 +322,4 @@ dehaloed = vsfeel.feel_dehalo(clip, pre_ss=2)
 # contrasharpening and fine_sharp; passing fine_sharp keeps the call on the GPU
 contra = vsfeel.feel_contrasharpening(denoised, src, sharp=fine_sharp)
 sharpened = vsfeel.feel_sharp(clip)
-```
-
 ```
