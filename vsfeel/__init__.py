@@ -37,7 +37,7 @@ and the output download move between CPU and GPU.
 
 So do ``vsrgtools.contrasharpening`` and ``vsrgtools.fine_sharp``:
 
-    contra = vsfeel.feel_contrasharpening(denoised, src, sharp=fine_sharp)
+    contra = vsfeel.feel_contrasharp(denoised, src, sharp=fine_sharp)
 
 If ``sharp`` is ``fine_sharp``, it runs on the GPU too, so nothing moves back to the CPU.
 """
@@ -50,6 +50,7 @@ __all__ = [
     "EEDI3",
     "NNEDI3",
     "feel_aa",
+    "feel_contrasharp",
     "feel_contrasharpening",
     "feel_dehalo",
     "feel_sharp",
@@ -65,7 +66,7 @@ def __getattr__(name: str):  # pragma: no cover - thin lazy re-export
         from .dehalo import feel_dehalo
 
         return feel_dehalo
-    if name in ("feel_contrasharpening", "feel_sharp"):
+    if name in ("feel_contrasharp", "feel_contrasharpening", "feel_sharp"):
         from . import contra
 
         return getattr(contra, name)

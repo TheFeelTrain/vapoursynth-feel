@@ -63,7 +63,7 @@ CHAINS: dict[str, ChainSpec] = {
     "contrasharpening": ChainSpec(
         title="contrasharpening (sharp=fine_sharp)",
         feel_extra="import vsfeel\nimport vsrgtools",
-        feel_chain="vsfeel.feel_contrasharpening(denoised, clip, sharp=vsrgtools.fine_sharp)",
+        feel_chain="vsfeel.feel_contrasharp(denoised, clip, sharp=vsrgtools.fine_sharp)",
         ref_extra="import vsrgtools",
         ref_chain="vsrgtools.contrasharpening(denoised, clip, sharp=vsrgtools.fine_sharp)",
         cached_inputs=(

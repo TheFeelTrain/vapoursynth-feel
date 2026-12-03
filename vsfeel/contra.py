@@ -2,9 +2,9 @@
 
 Usage:
 
-    from vsfeel import feel_contrasharpening
+    from vsfeel import feel_contrasharp
 
-    out = feel_contrasharpening(denoised, src, sharp=fine_sharp)
+    out = feel_contrasharp(denoised, src, sharp=fine_sharp)
 
 Same arguments as ``vsrgtools.contrasharpening``. Both inputs are uploaded once
 and everything after that runs on the GPU. Passing ``sharp=fine_sharp`` uses the
@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Callable
 if TYPE_CHECKING:
     import vapoursynth as vs
 
-__all__ = ["feel_contrasharpening", "feel_sharp"]
+__all__ = ["feel_contrasharp", "feel_contrasharpening", "feel_sharp"]
 
 from jetpytools import CustomValueError
 from vstools import (
@@ -193,7 +193,7 @@ def _resident_sharp(sharp: Any) -> Callable[[vs.VideoNode], vs.VideoNode] | None
     return lambda clip: feel_sharp(clip, *args, **kwargs)
 
 
-def feel_contrasharpening(
+def feel_contrasharp(
     flt: vs.VideoNode,
     src: vs.VideoNode,
     radius: int = 1,
@@ -223,8 +223,8 @@ def feel_contrasharpening(
     Returns:
         Sharpened clip, on the GPU.
     """
-    check_ref_clip(src, flt, feel_contrasharpening)
-    _check_format(flt, feel_contrasharpening)
+    check_ref_clip(src, flt, feel_contrasharp)
+    _check_format(flt, feel_contrasharp)
 
     selected = normalize_planes(flt, planes)
 
@@ -235,7 +235,7 @@ def feel_contrasharpening(
         if radius != 1:
             raise CustomValueError(
                 "only radius=1 is supported on the GPU, which needs a 3x3 median",
-                feel_contrasharpening,
+                feel_contrasharp,
                 f"radius={radius}",
             )
 
@@ -266,3 +266,7 @@ def feel_contrasharpening(
         f"y {neutral} - abs z {neutral} - abs < y {neutral} - z {neutral} - ? x +",
         selected,
     )
+
+
+# The name v1.5.0 shipped under. Drop it in 2.0.0.
+feel_contrasharpening = feel_contrasharp

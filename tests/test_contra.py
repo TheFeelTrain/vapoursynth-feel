@@ -1,4 +1,4 @@
-"""Tests for ``vsfeel.feel_contrasharpening`` and ``feel_sharp``.
+"""Tests for ``vsfeel.feel_contrasharp`` and ``feel_sharp``.
 
 Checked against ``vsrgtools`` itself. The default path (no sharp clip) matches
 exactly except for a 2-pixel edge ring, where the core median repeats the edge
@@ -17,7 +17,7 @@ from conftest import assert_preserves_frame_props, eval_parallel, plane, transfe
 
 from vstools import Range, get_peak_value
 
-from vsfeel.contra import feel_contrasharpening, feel_sharp
+from vsfeel.contra import feel_contrasharp, feel_sharp
 from vsrgtools import contrasharpening as ref_contrasharpening
 from vsrgtools import fine_sharp as ref_fine_sharp
 
@@ -83,21 +83,21 @@ def _diff(a, b, n=0, inset=0, p=0):
     return d
 
 
-def test_feel_contrasharpening_is_resident(clip_gray16, denoised):
+def test_feel_contrasharp_is_resident(clip_gray16, denoised):
     """Both paths stay on the GPU, including with fine_sharp."""
     for kwargs in ({}, {"sharp": ref_fine_sharp}):
         out, insertions = _transfers(
-            lambda kwargs=kwargs: feel_contrasharpening(denoised, clip_gray16, **kwargs)
+            lambda kwargs=kwargs: feel_contrasharp(denoised, clip_gray16, **kwargs)
         )
         assert out.gpu_resident, kwargs
         assert insertions == [], kwargs
 
 
 @pytest.mark.parametrize("name,kwargs", DEFAULT_CASES, ids=[c[0] for c in DEFAULT_CASES])
-def test_feel_contrasharpening_matches_reference(clip_gray16, denoised, name, kwargs):
+def test_feel_contrasharp_matches_reference(clip_gray16, denoised, name, kwargs):
     """Each repair mode matches the reference outside the edge ring."""
     ref = ref_contrasharpening(denoised, clip_gray16, **kwargs)
-    out = feel_contrasharpening(denoised, clip_gray16, **kwargs)
+    out = feel_contrasharp(denoised, clip_gray16, **kwargs)
 
     assert out.gpu_resident, name
     for n in (0, 11, 23):
@@ -106,23 +106,23 @@ def test_feel_contrasharpening_matches_reference(clip_gray16, denoised, name, kw
 
 
 @pytest.mark.parametrize("name,kwargs", DEFAULT_CASES[:3], ids=[c[0] for c in DEFAULT_CASES[:3]])
-def test_feel_contrasharpening_matches_reference_float(clip_grays, name, kwargs):
+def test_feel_contrasharp_matches_reference_float(clip_grays, name, kwargs):
     """Float output is within rounding noise of the reference."""
     den = vs.core.std.BoxBlur(clip_grays, hradius=1, hpasses=2, vradius=1, vpasses=2)
 
     ref = ref_contrasharpening(den, clip_grays, **kwargs)
-    out = feel_contrasharpening(den, clip_grays, **kwargs)
+    out = feel_contrasharp(den, clip_grays, **kwargs)
 
     assert _diff(ref, out, inset=RING).max() <= 2e-7, name
     assert _diff(ref, out).mean() <= 1e-4, name
 
 
-def test_feel_contrasharpening_matches_reference_half(clip_grayh):
+def test_feel_contrasharp_matches_reference_half(clip_grayh):
     """Half float matches the reference too."""
     den = vs.core.std.BoxBlur(clip_grayh, hradius=1, hpasses=2, vradius=1, vpasses=2)
 
     ref = ref_contrasharpening(den, clip_grayh)
-    out = feel_contrasharpening(den, clip_grayh)
+    out = feel_contrasharp(den, clip_grayh)
 
     assert out.gpu_resident
     assert _diff(ref, out, inset=RING).max() == 0.0
@@ -130,14 +130,14 @@ def test_feel_contrasharpening_matches_reference_half(clip_grayh):
 
 
 @pytest.mark.parametrize("name,kwargs", SHARP_CASES, ids=[c[0] for c in SHARP_CASES])
-def test_feel_contrasharpening_with_fine_sharp(clip_gray16, denoised, name, kwargs):
+def test_feel_contrasharp_with_fine_sharp(clip_gray16, denoised, name, kwargs):
     """Passing ``sharp=fine_sharp`` uses the GPU copy.
 
     The reference function is passed in directly, which is how callers use it.
     It must stay on the GPU.
     """
     ref = ref_contrasharpening(denoised, clip_gray16, **kwargs)
-    out = feel_contrasharpening(denoised, clip_gray16, **kwargs)
+    out = feel_contrasharp(denoised, clip_gray16, **kwargs)
 
     d = _diff(ref, out, inset=SHARP_RING)
 
@@ -149,32 +149,32 @@ def test_feel_contrasharpening_with_fine_sharp(clip_gray16, denoised, name, kwar
     assert _diff(ref, out).mean() <= 2e-4, name
 
 
-def test_feel_contrasharpening_half_with_fine_sharp(clip_grayh):
+def test_feel_contrasharp_half_with_fine_sharp(clip_grayh):
     """Half float with fine_sharp stays close, apart from a few tied pixels."""
     den = vs.core.std.BoxBlur(clip_grayh, hradius=1, hpasses=2, vradius=1, vpasses=2)
 
     ref = ref_contrasharpening(den, clip_grayh, sharp=ref_fine_sharp)
-    out = feel_contrasharpening(den, clip_grayh, sharp=ref_fine_sharp)
+    out = feel_contrasharp(den, clip_grayh, sharp=ref_fine_sharp)
 
     assert _diff(ref, out, inset=SHARP_RING).max() <= 2e-2
     assert _diff(ref, out).mean() <= 1e-4
 
 
-def test_feel_contrasharpening_sharp_clip(clip_gray16, denoised):
+def test_feel_contrasharp_sharp_clip(clip_gray16, denoised):
     """A ready-made sharpened clip is used as is."""
     pre = feel_sharp(denoised)
 
-    by_clip = feel_contrasharpening(denoised, clip_gray16, sharp=pre)
-    by_call = feel_contrasharpening(denoised, clip_gray16, sharp=lambda clip: feel_sharp(clip))
+    by_clip = feel_contrasharp(denoised, clip_gray16, sharp=pre)
+    by_call = feel_contrasharp(denoised, clip_gray16, sharp=lambda clip: feel_sharp(clip))
 
     assert by_clip.gpu_resident
     assert np.array_equal(_read(by_clip), _read(by_call))
 
 
-def test_feel_contrasharpening_planes(clip_yuv420p16):
+def test_feel_contrasharp_planes(clip_yuv420p16):
     """Luma-only mode leaves chroma alone and matches the reference."""
     ref = ref_contrasharpening(clip_yuv420p16, clip_yuv420p16)
-    out = feel_contrasharpening(clip_yuv420p16, clip_yuv420p16)
+    out = feel_contrasharp(clip_yuv420p16, clip_yuv420p16)
 
     assert out.gpu_resident
     assert _diff(ref, out, inset=RING).max() == 0.0
@@ -185,7 +185,7 @@ def test_feel_contrasharpening_planes(clip_yuv420p16):
             plane(downloaded.get_frame(0), p, dtype=np.uint16),
         )
 
-    chroma = feel_contrasharpening(clip_yuv420p16, clip_yuv420p16, planes=[1, 2])
+    chroma = feel_contrasharp(clip_yuv420p16, clip_yuv420p16, planes=[1, 2])
     chroma_ref = ref_contrasharpening(clip_yuv420p16, clip_yuv420p16, planes=[1, 2])
     for p in (1, 2):
         assert _diff(chroma_ref, chroma, p=p, inset=RING).max() == 0.0, p
@@ -202,41 +202,46 @@ def test_feel_sharp_matches_reference(denoised, name, kwargs):
     assert _diff(ref, out).mean() <= 1e-4, name
 
 
-def test_feel_contrasharpening_flat_input(clip_gray16):
+def test_feel_contrasharp_flat_input(clip_gray16):
     """A flat clip stays flat and produces no NaN values."""
     flat = vs.core.std.BlankClip(
         width=clip_gray16.width, height=clip_gray16.height, format=vs.GRAY16, color=1000
     )
-    out = feel_contrasharpening(flat, flat)
+    out = feel_contrasharp(flat, flat)
 
     frame = _read(out)
     assert np.isfinite(frame).all()
     assert np.array_equal(frame, np.full_like(frame, 1000.0))
 
 
-def test_feel_contrasharpening_validation(clip_gray16, denoised):
+def test_feel_contrasharp_validation(clip_gray16, denoised):
     """Unsupported inputs fail at creation, not per frame."""
     with pytest.raises(Exception, match="radius=1"):
-        feel_contrasharpening(denoised, clip_gray16, radius=2)
+        feel_contrasharp(denoised, clip_gray16, radius=2)
 
     with pytest.raises(Exception, match="no GPU kernel"):
-        feel_contrasharpening(denoised, clip_gray16, mode=5)
+        feel_contrasharp(denoised, clip_gray16, mode=5)
 
     eight = vs.core.std.BlankClip(width=64, height=32, format=vs.GRAY8, length=2)
     with pytest.raises(Exception, match="u16, f16 and f32"):
-        feel_contrasharpening(eight, eight)
+        feel_contrasharp(eight, eight)
 
 
-def test_feel_contrasharpening_frame_props(clip_gray16):
+def test_feel_contrasharp_frame_props(clip_gray16):
     """Frame properties carry through to the output."""
-    assert_preserves_frame_props(lambda clip: feel_contrasharpening(clip, clip), clip_gray16)
+    assert_preserves_frame_props(lambda clip: feel_contrasharp(clip, clip), clip_gray16)
 
 
-def test_feel_contrasharpening_parallel_load(clip_gray16, denoised):
+def test_feel_contrasharp_parallel_load(clip_gray16, denoised):
     """Frames processed together match frames processed one by one."""
-    serial = _read(feel_contrasharpening(denoised, clip_gray16))
-    frames = eval_parallel(
-        lambda clip, **kw: feel_contrasharpening(clip, clip_gray16, **kw), denoised
-    )
+    serial = _read(feel_contrasharp(denoised, clip_gray16))
+    frames = eval_parallel(lambda clip, **kw: feel_contrasharp(clip, clip_gray16, **kw), denoised)
 
     assert np.array_equal(frames[0], serial)
+
+
+def test_feel_contrasharpening_is_an_alias():
+    """The v1.5.0 name keeps working until 2.0.0."""
+    import vsfeel
+
+    assert vsfeel.feel_contrasharpening is vsfeel.feel_contrasharp

@@ -34,7 +34,7 @@ Measured on a Ryzen 9 7950X + RX 7900 XTX system with 1080p input.
 | vsfeel                            | vs-jetpack           | u16                   | f32                   |
 |-----------------------------------|----------------------|----------------------:|----------------------:|
 | <span title="vsfeel.feel_aa(clip, supersampler=Point)">feel_aa</span> | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | ` 196 / 33   (5.88x)` | ` 138 / 25   (5.46x)` |
-| <span title="vsfeel.feel_contrasharpening(denoised, clip, sharp=fine_sharp)">feel_contrasharpening</span> | <span title="vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)">contrasharpening</span> | `1400 / 209  (6.69x)` | ` 749 / 104  (7.18x)` |
+| <span title="vsfeel.feel_contrasharp(denoised, clip, sharp=fine_sharp)">feel_contrasharp</span> | <span title="vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)">contrasharpening</span> | `1400 / 209  (6.69x)` | ` 749 / 104  (7.18x)` |
 | <span title="vsfeel.feel_dehalo(clip, pre_ss=2)">feel_dehalo</span> | <span title="vsdehalo.fine_dehalo(clip, pre_ss=2)">fine_dehalo</span> | ` 228 / 28   (8.14x)` | ` 160 / 15  (10.46x)` |
 | <span title="vsfeel.feel_sharp(clip)">feel_sharp</span> | <span title="vsrgtools.fine_sharp(clip)">fine_sharp</span> | `1949 / 275  (7.09x)` | `1008 / 138  (7.32x)` |
 
@@ -320,6 +320,6 @@ aa = vsfeel.feel_aa(clip, supersampler=vsfeel.NNEDI3())
 dehaloed = vsfeel.feel_dehalo(clip, pre_ss=2)
 
 # contrasharpening and fine_sharp; passing fine_sharp keeps the call on the GPU
-contra = vsfeel.feel_contrasharpening(denoised, src, sharp=fine_sharp)
+contra = vsfeel.feel_contrasharp(denoised, src, sharp=fine_sharp)
 sharpened = vsfeel.feel_sharp(clip)
 ```

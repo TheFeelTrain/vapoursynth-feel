@@ -9,10 +9,10 @@ Gray/YUV/RGB at u16, f16 or f32. Every ported mode is bit-exact against
 | 1080p, 10-frame loop (200 outputs), single vspipe window | vsfeel | reference | ratio |
 |---|---:|---:|---:|
 | Repair alone (mode 3), u16 | 2657 | 747 | 3.6x |
-| `feel_contrasharpening(sharp=fine_sharp)`, u16 YUV420P16 | 1554 | 162 | 9.6x |
-| `feel_contrasharpening` (default mode 3), u16 YUV420P16 | 1610 | 275 | 5.9x |
+| `feel_contrasharp(sharp=fine_sharp)`, u16 YUV420P16 | 1554 | 162 | 9.6x |
+| `feel_contrasharp` (default mode 3), u16 YUV420P16 | 1610 | 275 | 5.9x |
 
-The last two are `vsfeel.feel_contrasharpening` against
+The last two are `vsfeel.feel_contrasharp` against
 `vsrgtools.contrasharpening`; the GPU arm amortises one upload over the looped
 frames, which is the chain a GPU filter actually runs in. Three runs of one
 window each, not graded medians: read the ratios.
