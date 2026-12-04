@@ -65,6 +65,9 @@ struct RepairData {
     bool half {}; // stFloat + 16 bits: a 2-byte element whose sample is a float
 
     std::shared_ptr<GPUDevice> gpu;
+    // Per-frame input copies, on by default where reading a core plane measured
+    // slower than reading a private one (see vsfeel_stage_default).
+    bool stage {};
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
     std::array<RepairPlane, 3> planes {};
@@ -153,6 +156,13 @@ static const VSFrame * repair_gpu_frame(RepairData * d, int n,
         return nullptr;
     }
 
+    if (d->num_planes == 0) {
+        // No plane is processed, so the source frame is the whole result and
+        // no frame allocation or submission is needed.
+        vsapi->freeFrame(ref);
+        return src;
+    }
+
     // An unprocessed plane is shared from the source frame, which the core
     // does (keeping that plane's own producer pair) instead of this filter
     // paying a full-plane dispatch for it.
@@ -205,26 +215,27 @@ static const VSFrame * repair_gpu_frame(RepairData * d, int n,
     vsfeel_trace_mark("record");
     VkCommandBuffer cmd = d->gpu->api->gpuExecCommandBuffer(ctx);
 
-    // The plane dispatches read and write disjoint buffers, so no barrier is
-    // needed between them.
+    // Resolve every plane up front, so all the staging copies are recorded
+    // before one barrier and the dispatches follow in a second pass.
+    std::array<VSVulkanPlaneInfo, 3> sp {};
+    std::array<VSVulkanPlaneInfo, 3> rp {};
+    std::array<VSVulkanPlaneInfo, 3> dp {};
+    std::array<int, 3> src_stride {};
+    std::array<int, 3> ref_stride {};
+    std::array<int, 3> dst_stride {};
     for (int p = 0; p < numPlanes; ++p) {
         if (!d->process[p]) {
             continue;
         }
-        const RepairPlane & cfg = d->planes[p];
-
-        VSVulkanPlaneInfo sp {};
-        VSVulkanPlaneInfo rp {};
-        VSVulkanPlaneInfo dp {};
-        if (d->gpu->api->getGPUPlane(src, p, &sp)) {
+        if (d->gpu->api->getGPUPlane(src, p, &sp[p])) {
             return fail("source plane " + std::to_string(p) +
                         " is not GPU resident");
         }
-        if (d->gpu->api->getGPUPlane(ref, p, &rp)) {
+        if (d->gpu->api->getGPUPlane(ref, p, &rp[p])) {
             return fail("repair plane " + std::to_string(p) +
                         " is not GPU resident");
         }
-        if (d->gpu->api->getGPUPlane(dst, p, &dp)) {
+        if (d->gpu->api->getGPUPlane(dst, p, &dp[p])) {
             return fail("output plane " + std::to_string(p) +
                         " is not GPU resident");
         }
@@ -232,22 +243,68 @@ static const VSFrame * repair_gpu_frame(RepairData * d, int n,
         // The push block takes the live frames' own pitches: the probe at
         // creation read the same allocator rule, but a frame's pitch is the
         // core's to choose.
-        const int src_stride =
+        src_stride[p] =
             static_cast<int>(vsapi->getStride(src, p) / d->elem_bytes);
-        const int ref_stride =
+        ref_stride[p] =
             static_cast<int>(vsapi->getStride(ref, p) / d->elem_bytes);
-        const int dst_stride =
+        dst_stride[p] =
             static_cast<int>(vsapi->getStride(dst, p) / d->elem_bytes);
+    }
 
+    // Read the inputs from a private device-local copy when the filter's
+    // staging switch is on (see gpu_stage_plane). `Repair(clip, clip)` reads
+    // the same plane twice, so it is copied once and bound twice.
+    std::array<GpuBuffer, 3> staged_src {};
+    std::array<GpuBuffer, 3> staged_ref {};
+    std::array<VkBuffer, 3> src_buf {};
+    std::array<VkBuffer, 3> ref_buf {};
+    for (int p = 0; p < numPlanes; ++p) {
+        src_buf[p] = sp[p].buffer;
+        ref_buf[p] = rp[p].buffer;
+    }
+    if (d->stage) {
+        for (int p = 0; p < numPlanes; ++p) {
+            if (!d->process[p]) {
+                continue;
+            }
+            if (auto e = gpu_stage_plane(*d->gpu, core, ctx, cmd, sp[p],
+                                         staged_src[p]);
+                !e.empty()) {
+                return fail("staged clip plane " + std::to_string(p) + ": " +
+                            e);
+            }
+            src_buf[p] = staged_src[p].buffer;
+            if (rp[p].buffer == sp[p].buffer) {
+                ref_buf[p] = src_buf[p];
+                continue;
+            }
+            if (auto e = gpu_stage_plane(*d->gpu, core, ctx, cmd, rp[p],
+                                         staged_ref[p]);
+                !e.empty()) {
+                return fail("staged repair plane " + std::to_string(p) + ": " +
+                            e);
+            }
+            ref_buf[p] = staged_ref[p].buffer;
+        }
+        gpu_stage_barrier(*d->gpu, cmd);
+    }
+
+    // The plane dispatches read and write disjoint buffers, so no barrier is
+    // needed between them.
+    for (int p = 0; p < numPlanes; ++p) {
+        if (!d->process[p]) {
+            continue;
+        }
+        const RepairPlane & cfg = d->planes[p];
         const RepairPush push {
             .width = cfg.w,
             .height = cfg.h,
-            .clip_stride = src_stride,
-            .ref_stride = ref_stride,
-            .dst_stride = dst_stride,
+            .clip_stride = src_stride[p],
+            .ref_stride = ref_stride[p],
+            .dst_stride = dst_stride[p],
         };
 
-        const VkBuffer buffers[3] { sp.buffer, rp.buffer, dp.buffer };
+        const VkBuffer buffers[3] { src_buf[p], ref_buf[p], dp[p].buffer };
         gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 3);
         gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &push,
                            sizeof(push));
@@ -423,6 +480,8 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
         }
         d->gpu = std::get<std::shared_ptr<GPUDevice>>(result);
     }
+    d->stage =
+        env_flag_or("VSFEEL_REPAIR_STAGE", vsfeel_stage_default(*d->gpu));
 
     // Geometry and the core's row pitch. The output has the input's format and
     // dimensions, so one probe serves both sides.

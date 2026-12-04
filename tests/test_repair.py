@@ -88,6 +88,44 @@ def test_repair_planes_passthrough(clip_yuv420p16):
         )
 
 
+def test_repair_all_zero_modes_is_the_source_frame(clip_yuv420p16):
+    """A frame with no processed plane is the source frame itself.
+
+    This is the early-out path: no output frame is allocated and no command
+    buffer is submitted, unlike the per-plane sharing a mode-0 entry uses.
+    """
+    out = vs.core.std.GPUDownload(clip=_run(clip_yuv420p16, [0, 0, 0]))
+    src_frame, dst_frame = clip_yuv420p16.get_frame(0), out.get_frame(0)
+
+    for p in range(3):
+        assert np.array_equal(
+            plane(src_frame, p, dtype=np.uint16), plane(dst_frame, p, dtype=np.uint16)
+        ), p
+
+
+def test_repair_staged_input_matches_the_in_place_path(clip_gray16, monkeypatch):
+    """The per-frame staging copy may not move a sample.
+
+    Staging defaults on for NVIDIA and off elsewhere, so on this box the copy is
+    only exercised when a test forces it. Both input shapes are pinned: two
+    distinct planes, and `Repair(clip, clip)`, where one copy is bound twice.
+    """
+    up = vs.core.std.GPUUpload(clip=clip_gray16)
+    # Any second clip gives the two inputs distinct buffers.
+    blurred = vs.core.std.GPUUpload(
+        clip=vs.core.std.Convolution(clip_gray16, [1, 1, 1, 1, 1, 1, 1, 1, 1])
+    )
+
+    for name, ref in (("distinct", blurred), ("aliased", up)):
+        monkeypatch.setenv("VSFEEL_REPAIR_STAGE", "0")
+        direct = vs.core.vsfeel.Repair(up, ref, mode=[3])
+        monkeypatch.setenv("VSFEEL_REPAIR_STAGE", "1")
+        staged = vs.core.vsfeel.Repair(up, ref, mode=[3])
+        for n in (0, 7, 23):
+            assert np.array_equal(_read(direct, n), _read(staged, n)), (name, n)
+    monkeypatch.delenv("VSFEEL_REPAIR_STAGE", raising=False)
+
+
 @pytest.mark.parametrize(
     "clip_name,size,mode",
     [("clip_gray16", (1, 1), 3), ("clip_yuv420p16", (2, 2), 12)],

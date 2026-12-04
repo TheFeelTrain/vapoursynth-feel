@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Deband skips planes that cannot change and is up to 4% faster with grain off or at 8 or more rounds
 - Repair is 9% faster, and 20% faster in mode 1, at 1080p u16
+- Repair is faster on NVIDIA GPUs
 
 ### Fixed
 
