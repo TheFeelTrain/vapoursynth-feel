@@ -61,7 +61,9 @@ struct DebandData {
     VkPipelineLayout pipeline_layout {};
     std::array<DebandPlane, 3> planes {};
     std::array<bool, 3> process {};
-    std::array<int, 3> rank {}; // this plane's index among the processed ones
+    std::array<int, 3> rank {}; // this plane's index among the selected ones
+    // Selected planes, copied ones included: the reference dispatches one per
+    // selected plane, and its PRNG is seeded with that dispatch count.
     int num_planes {};
     // Per-frame input copies, on by default where reading a core plane measured
     // slower than reading a private one (see vsfeel_stage_default).
@@ -155,8 +157,10 @@ static const VSFrame * deband_gpu_frame(DebandData * d, int n,
     // paying a full-plane dispatch for it; newVideoFrame2 is what lets it. A
     // frame with every plane processed has no source plane to share from.
     bool all_process = true;
+    bool any_process = false;
     for (int p = 0; p < numPlanes; ++p) {
         all_process &= d->process[p];
+        any_process |= d->process[p];
     }
     const int pl[] = { 0, 1, 2 };
     const VSFrame * fr[] = { d->process[0] ? nullptr : src,
@@ -175,6 +179,11 @@ static const VSFrame * deband_gpu_frame(DebandData * d, int n,
                               frameCtx);
         vsapi->freeFrame(src);
         return nullptr;
+    }
+    if (!any_process) {
+        // Every plane is the sample, so the shared frame is the whole result.
+        vsapi->freeFrame(src);
+        return dst;
     }
 
     vsfeel_trace_frame_begin();
@@ -278,7 +287,8 @@ static const VSFrame * deband_gpu_frame(DebandData * d, int n,
         gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 2);
 
         // The reference seeds its PRNG with libplacebo's dispatch index, which
-        // advances once per plane dispatch: (frame * planes + rank) & 0xFF.
+        // advances once per selected plane: (frame * planes + rank) & 0xFF. A
+        // plane this filter copies keeps its slot, so the others match.
         const uint64_t index = static_cast<uint64_t>(static_cast<uint32_t>(n)) *
                                    static_cast<uint64_t>(d->num_planes) +
                                static_cast<uint64_t>(d->rank[p]);
@@ -400,7 +410,9 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
     std::array<float, 3> threshold {};
     std::array<float, 3> radius {};
     std::array<float, 3> grain {};
-    for (int i = 0; i < 3; ++i) {
+    // Only the planes the clip has: an entry past numPlanes is never read, so
+    // it must not fail creation either.
+    for (int i = 0; i < fmt.numPlanes; ++i) {
         iterations[i] =
             vsh::int64ToIntS(vsapi->mapGetInt(in, "iterations", i, &error));
         if (error) {
@@ -461,10 +473,6 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
         if (!sel[p]) {
             continue;
         }
-        d->process[p] = true;
-        d->rank[p] = d->num_planes;
-        ++d->num_planes;
-
         DebandPlane & cfg = d->planes[p];
         cfg.iterations = iterations[p];
         cfg.grain_on = grain[p] > 0.0f;
@@ -472,6 +480,20 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
         cfg.threshold = threshold[p] / 1000.0f;
         cfg.radius = radius[p];
         cfg.grain = grain[p] / 1000.0f;
+
+        // The rank is the plane's slot in the reference's dispatch order, so it
+        // is assigned even where this filter copies the plane instead.
+        d->rank[p] = d->num_planes;
+        ++d->num_planes;
+
+        // Two configurations compute the sample itself: no rounds with no
+        // grain, and no radius with no grain (all four taps land on the centre,
+        // so the average is the sample exactly). Sharing the source plane costs
+        // no dispatch and no plane copy.
+        if (!cfg.grain_on && (cfg.iterations == 0 || cfg.radius == 0.0f)) {
+            continue;
+        }
+        d->process[p] = true;
     }
 
     {

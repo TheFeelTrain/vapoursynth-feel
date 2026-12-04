@@ -62,9 +62,11 @@ figure above is the one that grades the kernel.
 ## Implementation
 
 - One dispatch per processed plane, one thread per sample, 32x8 workgroups (the
-  Vulkan 1.4 256-invocation floor). Planes outside `planes` are copied by the
-  core (`newVideoFrame2` with the source frame as their plane source), so a
-  selection costs no dispatch.
+  Vulkan 1.4 256-invocation floor). Planes outside `planes`, and planes whose
+  configuration is the sample itself (no rounds with no grain, or no radius with
+  no grain), are copied by the core (`newVideoFrame2` with the source frame as
+  their plane source), so they cost no dispatch, no plane copy and no pipeline.
+  A copied plane keeps its slot in the reference's seed count.
 - Per plane, the kernel is the reference's formula for formula: `pcg3d` seeded
   with `(frame * planes + rank) & 0xFF`, `dist = rand.x * (i * radius)`,
   `theta = rand.y * 6.283185` (the reference's printed 2π literal), four taps at
@@ -114,7 +116,8 @@ and the even tie rule), on cropped frames whose pitch exceeds the visible width,
 on a large finite radius (the host bound and the sampler's edge clamp), and on a
 processed plane subset,
 where the reference is told the same mask so its dispatch index still lines up. Self-consistency covers identity at zero
-rounds/grain and at zero radius with rounds, a 0..65535 ramp that must
+rounds/grain and at zero radius with rounds (pinned both on pixels and on the
+creation banner's kernel count), a 0..65535 ramp that must
 round-trip every code, the verbatim copy of unselected
 planes, the array-repeat rule for short per-plane arrays, per-plane parameter
 independence, determinism, parallel-load agreement and the staged-input path. The
@@ -135,7 +138,10 @@ survive.
 The kernel is a scattered-gather pass: per sample, one load plus four taps per
 round, over a frame that fits the 96 MiB Infinity Cache. At 2 rounds the 1080p
 benchmark is at ~22.4k fps, i.e. ~45 µs/frame, so the gathers, not the host, are
-the cost. The exact load's fixed-mask form (see Implementation) is worth 4.1% at
+the cost. A configuration that is the sample itself costs no pass at all: 0
+rounds with grain off measures 322k fps (1080p GRAY16), the harness floor,
+against 43.9k when it still ran the copy kernel. The exact load's fixed-mask
+form (see Implementation) is worth 4.1% at
 7 rounds grain off (2856 → 2974 fps) and 2.3% at 9 rounds grain on (1955 → 2000),
 A/B on 1080p GRAY16, against the 22-instruction form it replaced; the fix-up
 itself still costs 16% at 1 round and 20% at 2-4 with grain on, so that path
@@ -158,6 +164,11 @@ at the high end; it has not been checked in the ISA.
 
 ## Historical
 
+- **2026-12-04 — identity configurations stop dispatching.** `iterations=0` with
+  `grain=0`, and `radius=0` with `grain=0` (all taps on the centre), now share
+  the source plane: 43.9k → 322k fps at 0 rounds (1080p GRAY16), i.e. the
+  harness floor. A copied plane still takes its slot in the reference's dispatch
+  count, so the remaining planes' grain and taps are unchanged.
 - **2026-12-04 — the pitch comes from the live frames.** The creation-time stride
   probe is gone: each dispatch's push block takes the source and output frames'
   own `getStride`, and the buffer range and 32-bit addressing checks run there.

@@ -36,6 +36,11 @@ what vspipe does.
 Run from the repository root:  tools/test.sh tests/test_deband.py -q
 """
 
+import os
+import re
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 import vapoursynth as vs
@@ -314,6 +319,37 @@ def test_zero_radius_with_rounds_is_a_copy(request, fixture, dtype):
         assert np.array_equal(_px(out, 0, n, dtype), _px(clip, 0, n, dtype)), f"{fixture} frame {n}"
 
 
+# The banner probe has to be a subprocess: vsfeel_device_info_enabled() latches
+# its answer on first use, which another test in this process will already have
+# done, so an in-process VSFEEL_DEBUG cannot turn it on here.
+_BANNER_PROBE = r"""
+import vapoursynth as vs
+
+clip = vs.core.std.BlankClip(width=64, height=64, format=vs.GRAY16, length=2)
+vs.core.vsfeel.Deband(clip, iterations=0, grain=0)
+vs.core.vsfeel.Deband(clip, iterations=5, radius=0.0, grain=0.0)
+vs.core.vsfeel.Deband(clip, iterations=2, grain=4.0)
+"""
+
+
+def test_identity_configurations_build_no_kernel():
+    """A plane that cannot change is shared, so it builds no pipeline at all.
+
+    The identity tests above only read pixels, which a full dispatch reproduces;
+    the creation banner is where the skipped dispatch is visible.
+    """
+    proc = subprocess.run(
+        [sys.executable, "-c", _BANNER_PROBE],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        env={**os.environ, "MANGOHUD": "0", "VSFEEL_DEBUG": "1"},
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    counts = re.findall(r"\[deband\] depth=\S+ planes=\d+ kernels=(\d+)", proc.stderr)
+    assert [int(c) for c in counts] == [0, 0, 1], proc.stderr[-2000:]
+
+
 def test_every_u16_code_survives_the_round_trip():
     """A full 0..65535 ramp must come back bit-identical.
 
@@ -418,6 +454,25 @@ def test_per_plane_parameters_are_independent(clip_yuv420p16):
             f"plane {p} should be a copy"
         )
     assert not np.array_equal(_px(out, 1, 0), _px(clip_yuv420p16, 1, 0)), "plane 1 was not debanded"
+
+
+def test_a_copied_plane_keeps_its_seed_slot(clip_yuv420p16):
+    """Skipping an identity plane must not shift the seed of the planes after it.
+
+    The reference's PRNG seed counts planes dispatched, so a copied plane still
+    takes its slot. Plane 1 has the same parameters and rank in both nodes;
+    only plane 0 differs (an identity copy against two real rounds).
+    """
+    kwargs = dict(
+        planes=[0, 1],
+        threshold=[3.0, 10.0],
+        radius=[16.0, 16.0],
+        grain=[0.0, 4.0],
+    )
+    skipped = _run(clip_yuv420p16, iterations=[0, 2], **kwargs)
+    processed = _run(clip_yuv420p16, iterations=[2, 2], **kwargs)
+    for n in (0, 7):
+        assert np.array_equal(_px(skipped, 1, n), _px(processed, 1, n)), f"frame {n}"
 
 
 @pytest.mark.parametrize(
@@ -541,7 +596,6 @@ def test_rejects_8bit_and_10bit(clip_gray8):
     [
         ({"iterations": 33}, "iterations"),
         ({"iterations": -1}, "iterations"),
-        ({"iterations": [1, 40, 1]}, "iterations"),
         ({"threshold": -1.0}, "threshold"),
         ({"radius": -1.0}, "radius"),
         ({"grain": -1.0}, "grain"),
@@ -556,3 +610,21 @@ def test_rejects_8bit_and_10bit(clip_gray8):
 def test_rejects_bad_arguments(clip_gray16, kwargs, match):
     with pytest.raises(vs.Error, match=match):
         vs.core.vsfeel.Deband(clip_gray16, **kwargs)
+
+
+def test_rejects_a_bad_entry_on_a_plane_the_clip_has(clip_yuv420p16):
+    """The second array entry is validated on a clip that has a second plane."""
+    with pytest.raises(vs.Error, match="iterations"):
+        vs.core.vsfeel.Deband(clip_yuv420p16, iterations=[1, 40, 1])
+
+
+def test_ignores_entries_for_planes_the_clip_lacks(clip_gray16):
+    """A Gray clip reads only the first entry, so a junk trailing one changes nothing.
+
+    A script that writes one value per hypothetical plane still runs; the same
+    list is rejected on a YUV clip, whose second plane does read it.
+    """
+    ignored = _run(clip_gray16, iterations=[1, 40, 1], threshold=[3.0, -1.0, 3.0])
+    plain = _run(clip_gray16, iterations=1, threshold=3.0)
+    for n in (0, 7):
+        assert np.array_equal(_px(ignored, 0, n), _px(plain, 0, n)), f"frame {n}"

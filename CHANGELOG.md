@@ -8,11 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- Deband is up to 4% faster with grain off or at 8 or more rounds
+- Deband skips planes that cannot change and is up to 4% faster with grain off or at 8 or more rounds
 
 ### Fixed
 
 - Deband no longer turns a finite half-float sample into infinity
+- Deband no longer rejects per-plane values for planes the clip does not have
 
 ## [v1.5.1] - 2026-12-03
 
