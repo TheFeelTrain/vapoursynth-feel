@@ -73,10 +73,12 @@ figure above is the one that grades the kernel.
   `mix`). `threshold` and `grain` are divided by 1000 in f32 on the host, and the
   grain step is `fma(min(|res|, grain), rand.x - 0.5, res)`.
 - `iterations` and "grain on" are **specialization constants**, everything else
-  is a push constant (36 B). The reference bakes both into its generated GLSL, so
-  a compile-time trip count is what keeps the loop unrolled; one module per
-  element type then serves every per-plane parameter set, and pipelines are
-  deduplicated over (rounds, grain) so three planes cost at most three.
+  is a push constant (36 B) including each frame's own row pitch, which the host
+  reads rather than assumes. The reference bakes both constants into its
+  generated GLSL, so a compile-time trip count is what keeps the loop unrolled;
+  one module per element type then serves every per-plane parameter set, and
+  pipelines are deduplicated over (rounds, grain) so three planes cost at most
+  three.
 - The u16 load is `float(c) * (1/65535)` with the reciprocal as a **uniform**: at
   65024 of the 65536 codes that is the correctly rounded quotient the reference's
   UNORM sampling produces, and it is 1 ulp low for the rest. The grain-off
@@ -156,6 +158,11 @@ at the high end; it has not been checked in the ISA.
 
 ## Historical
 
+- **2026-12-04 — the pitch comes from the live frames.** The creation-time stride
+  probe is gone: each dispatch's push block takes the source and output frames'
+  own `getStride`, and the buffer range and 32-bit addressing checks run there.
+  No pixels move (the core's CPU and GPU pitches were already identical), and
+  creation allocates one frame less.
 - **2026-12-04 — the exact u16 load selects its bad codes with one fixed mask.**
   The 512 one-ulp-low codes are exactly those whose significand, shifted so its
   leading 1 reaches bit 31, has bit 23 of the low 25 set: 7 instructions instead

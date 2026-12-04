@@ -42,7 +42,6 @@ constexpr int kMaxIterations = 32;
 
 struct DebandPlane {
     int w {}, h {};
-    int src_stride {}, dst_stride {};
     uint32_t grid_x {}, grid_y {};
     int iterations {};
     bool grain_on {};
@@ -204,6 +203,8 @@ static const VSFrame * deband_gpu_frame(DebandData * d, int n,
 
     std::array<VSVulkanPlaneInfo, 3> sp {};
     std::array<VSVulkanPlaneInfo, 3> dp {};
+    std::array<int, 3> src_strides {};
+    std::array<int, 3> dst_strides {};
     for (int p = 0; p < numPlanes; ++p) {
         if (!d->process[p]) {
             continue;
@@ -215,6 +216,32 @@ static const VSFrame * deband_gpu_frame(DebandData * d, int n,
         if (d->gpu->api->getGPUPlane(dst, p, &dp[p])) {
             return fail("output plane " + std::to_string(p) +
                         " is not GPU resident");
+        }
+        // A frame's pitch is the core's to choose, so both sides are read from
+        // the live frames and checked where the kernel will use them.
+        src_strides[p] =
+            static_cast<int>(vsapi->getStride(src, p) / d->elem_bytes);
+        dst_strides[p] =
+            static_cast<int>(vsapi->getStride(dst, p) / d->elem_bytes);
+        const std::string plane_name = "plane " + std::to_string(p);
+        if (auto e =
+                vsfeel_plane_range_error(sp[p], *d->gpu, plane_name.c_str());
+            !e.empty()) {
+            return fail(e);
+        }
+        if (auto e =
+                vsfeel_plane_range_error(dp[p], *d->gpu, plane_name.c_str());
+            !e.empty()) {
+            return fail(e);
+        }
+        const DebandPlane & cfg = d->planes[p];
+        const int64_t last_src =
+            static_cast<int64_t>(cfg.h - 1) * src_strides[p] + cfg.w - 1;
+        const int64_t last_dst =
+            static_cast<int64_t>(cfg.h - 1) * dst_strides[p] + cfg.w - 1;
+        if (last_src > INT32_MAX || last_dst > INT32_MAX) {
+            return fail(plane_name +
+                        " is too large for the kernel's 32-bit addressing");
         }
     }
 
@@ -258,8 +285,8 @@ static const VSFrame * deband_gpu_frame(DebandData * d, int n,
         const DebandPush push {
             .width = cfg.w,
             .height = cfg.h,
-            .src_stride = cfg.src_stride,
-            .dst_stride = cfg.dst_stride,
+            .src_stride = src_strides[p],
+            .dst_stride = dst_strides[p],
             .zseed = static_cast<uint32_t>(index & 0xFFu),
             .threshold = cfg.threshold,
             .radius = cfg.radius,
@@ -457,17 +484,11 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
     d->stage =
         env_flag_or("VSFEEL_DEBAND_STAGE", vsfeel_stage_default(*d->gpu));
 
-    // Geometry and the core's row pitch. The output has the input's format and
-    // dimensions, so one probe serves both sides; the kernel addresses a plane
-    // through signed 32-bit element offsets, which the last element must fit.
+    // Geometry. The row pitch is the core's to choose, so it is read from the
+    // live frames at dispatch time (see deband_gpu_frame); what stays here is
+    // the plane's shape and the grid it needs.
     const int subW = fmt.subSamplingW;
     const int subH = fmt.subSamplingH;
-    int strides[3] {};
-    if (auto e = vsfeel_probe_strides(vsapi, core, fmt, d->vi->width,
-                                      d->elem_bytes, strides);
-        !e.empty()) {
-        return set_error(e);
-    }
     for (int p = 0; p < fmt.numPlanes; ++p) {
         if (!d->process[p]) {
             continue;
@@ -475,17 +496,6 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
         DebandPlane & cfg = d->planes[p];
         cfg.w = p == 0 ? d->vi->width : d->vi->width >> subW;
         cfg.h = p == 0 ? d->vi->height : d->vi->height >> subH;
-        const int stride = p == 0 ? strides[0] : strides[1];
-        // The output frame has this plane's format and dimensions, so it carries
-        // the same pitch; the probe reads the CPU allocator's.
-        cfg.src_stride = stride;
-        cfg.dst_stride = stride;
-        if (auto e = vsfeel_plane_range_error(
-                static_cast<VkDeviceSize>(stride), cfg.h, d->elem_bytes,
-                *d->gpu, ("plane " + std::to_string(p)).c_str());
-            !e.empty()) {
-            return set_error(e);
-        }
         // The kernel's tap coordinate is px + 0.5 + off with |off| <= radius *
         // rounds, converted straight to int (no per-tap float clamp). A tap is
         // only ever useful within the frame, so bound the reach to keep that
@@ -498,13 +508,6 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
                 "plane " + std::to_string(p) +
                 ": \"radius\" is too large for the kernel's 32-bit "
                 "addressing.");
-        }
-        const int64_t last =
-            static_cast<int64_t>(cfg.h - 1) * stride + cfg.w - 1;
-        if (last > INT32_MAX) {
-            return set_error(
-                "plane " + std::to_string(p) +
-                " is too large for the kernel's 32-bit addressing");
         }
         const int64_t gx = (static_cast<int64_t>(cfg.w) + kBlkX - 1) / kBlkX;
         const int64_t gy = (static_cast<int64_t>(cfg.h) + kBlkY - 1) / kBlkY;
