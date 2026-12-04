@@ -24,7 +24,7 @@ Measured on a Ryzen 9 7950X + RX 7900 XTX system with 1080p input.
 | GaussBlur  | vszipcl   | `2368 / 896  (2.64x)` | `2369 / 878   (2.70x)` | `1967 / 666   (2.95x)` |
 | NLMeans    | knlmvk    | `1197 / 570  (2.10x)` | `1236 / 570   (2.17x)` | `1076 / 561   (1.92x)` |
 | NNEDI3     | nnedi3vk  | `4666 / 2218 (2.10x)` | `4862 / 2269  (2.14x)` | `3967 / 1207  (3.29x)` |
-| Repair     | zsmooth*  | `3862 / 1351 (2.86x)` | `3907 / 127  (30.89x)` | `1920 / 650   (2.95x)` |
+| Repair     | zsmooth*  | `4027 / 1387 (2.90x)` | `3869 / 131  (29.47x)` | `1924 / 664   (2.90x)` |
 | WNNM       | nss_vk    | `1213 / ---  (0.00x)` | `1216 / ---   (0.00x)` | `1180 / 98   (12.08x)` |
 
 <sub>Output of `tools/benchmark.py --format <u16|f16|f32> --download`. zsmooth runs on CPU.</sub>
