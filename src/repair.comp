@@ -15,6 +15,9 @@
  *                   sorted, and the bounds are min(RANK-th lowest, centre) and
  *                   max(RANK-th highest, centre).
  *
+ * RANK 0 (modes 1 and 11) clamps to the two extremes, so it compiles to a
+ * min/max tree -- the reference's own form -- instead of the sort.
+ *
  * Everything is a selection among samples that already exist, so there is no
  * arithmetic on them at all: the sorted values are the input codes (or the
  * input floats) and a store is exact. That is also why the working type only
@@ -113,6 +116,8 @@ void main() {
     const int row_down = down * r;
 
     WORK_T v[9];
+    WORK_T low;
+    WORK_T high;
 
 #if defined(INCLUDE_CENTER)
     v[0] = LOAD(refp[row_up + left]);
@@ -125,39 +130,51 @@ void main() {
     v[7] = LOAD(refp[row_down + x]);
     v[8] = LOAD(refp[row_down + right]);
 
-    // Batcher's odd-even merge network for nine inputs: 28 compare-exchanges,
-    // every index a literal so the array stays in registers.
-    CE(v[0], v[1]);
-    CE(v[2], v[3]);
-    CE(v[0], v[2]);
-    CE(v[1], v[3]);
-    CE(v[1], v[2]);
-    CE(v[4], v[5]);
-    CE(v[6], v[7]);
-    CE(v[4], v[6]);
-    CE(v[5], v[7]);
-    CE(v[5], v[6]);
-    CE(v[0], v[4]);
-    CE(v[2], v[6]);
-    CE(v[2], v[4]);
-    CE(v[1], v[5]);
-    CE(v[3], v[7]);
-    CE(v[3], v[5]);
-    CE(v[1], v[2]);
-    CE(v[3], v[4]);
-    CE(v[5], v[6]);
-    CE(v[0], v[8]);
-    CE(v[4], v[8]);
-    CE(v[2], v[4]);
-    CE(v[6], v[8]);
-    CE(v[3], v[5]);
-    CE(v[1], v[2]);
-    CE(v[3], v[4]);
-    CE(v[5], v[6]);
-    CE(v[7], v[8]);
+    if (RANK == 0) {
+        // Mode 1 wants the two extremes only: eight min and eight max against
+        // the sort's 56, and the same values the sorted ends would hold.
+        const WORK_T lo4 = min(min(v[0], v[1]), min(v[2], v[3]));
+        const WORK_T lo8 = min(min(v[4], v[5]), min(v[6], v[7]));
+        const WORK_T hi4 = max(max(v[0], v[1]), max(v[2], v[3]));
+        const WORK_T hi8 = max(max(v[4], v[5]), max(v[6], v[7]));
+        low = min(min(lo4, lo8), v[8]);
+        high = max(max(hi4, hi8), v[8]);
+    } else {
+        // Batcher's odd-even merge network for nine inputs: 28
+        // compare-exchanges, every index a literal so the array stays in
+        // registers.
+        CE(v[0], v[1]);
+        CE(v[2], v[3]);
+        CE(v[0], v[2]);
+        CE(v[1], v[3]);
+        CE(v[1], v[2]);
+        CE(v[4], v[5]);
+        CE(v[6], v[7]);
+        CE(v[4], v[6]);
+        CE(v[5], v[7]);
+        CE(v[5], v[6]);
+        CE(v[0], v[4]);
+        CE(v[2], v[6]);
+        CE(v[2], v[4]);
+        CE(v[1], v[5]);
+        CE(v[3], v[7]);
+        CE(v[3], v[5]);
+        CE(v[1], v[2]);
+        CE(v[3], v[4]);
+        CE(v[5], v[6]);
+        CE(v[0], v[8]);
+        CE(v[4], v[8]);
+        CE(v[2], v[4]);
+        CE(v[6], v[8]);
+        CE(v[3], v[5]);
+        CE(v[1], v[2]);
+        CE(v[3], v[4]);
+        CE(v[5], v[6]);
+        CE(v[7], v[8]);
 
-    const WORK_T low = RANK == 0 ? v[0] : (RANK == 1 ? v[1] : (RANK == 2 ? v[2] : v[3]));
-    const WORK_T high = RANK == 0 ? v[8] : (RANK == 1 ? v[7] : (RANK == 2 ? v[6] : v[5]));
+        low = RANK == 1 ? v[1] : (RANK == 2 ? v[2] : v[3]);
+        high = RANK == 1 ? v[7] : (RANK == 2 ? v[6] : v[5]);
+    }
 #else
     // The eight neighbours, row-major with the centre cell skipped.
     v[0] = LOAD(refp[row_up + left]);
@@ -169,30 +186,40 @@ void main() {
     v[6] = LOAD(refp[row_down + x]);
     v[7] = LOAD(refp[row_down + right]);
 
-    // The same network without the ninth input: 19 compare-exchanges.
-    CE(v[0], v[1]);
-    CE(v[2], v[3]);
-    CE(v[0], v[2]);
-    CE(v[1], v[3]);
-    CE(v[1], v[2]);
-    CE(v[4], v[5]);
-    CE(v[6], v[7]);
-    CE(v[4], v[6]);
-    CE(v[5], v[7]);
-    CE(v[5], v[6]);
-    CE(v[0], v[4]);
-    CE(v[2], v[6]);
-    CE(v[2], v[4]);
-    CE(v[1], v[5]);
-    CE(v[3], v[7]);
-    CE(v[3], v[5]);
-    CE(v[1], v[2]);
-    CE(v[3], v[4]);
-    CE(v[5], v[6]);
-
     const WORK_T centre = LOAD(refp[row_mid + x]);
-    const WORK_T low = min(RANK == 0 ? v[0] : (RANK == 1 ? v[1] : (RANK == 2 ? v[2] : v[3])), centre);
-    const WORK_T high = max(RANK == 0 ? v[7] : (RANK == 1 ? v[6] : (RANK == 2 ? v[5] : v[4])), centre);
+    if (RANK == 0) {
+        // Mode 11 is mode 1 over the eight neighbours.
+        const WORK_T lo4 = min(min(v[0], v[1]), min(v[2], v[3]));
+        const WORK_T lo8 = min(min(v[4], v[5]), min(v[6], v[7]));
+        const WORK_T hi4 = max(max(v[0], v[1]), max(v[2], v[3]));
+        const WORK_T hi8 = max(max(v[4], v[5]), max(v[6], v[7]));
+        low = min(min(lo4, lo8), centre);
+        high = max(max(hi4, hi8), centre);
+    } else {
+        // The same network without the ninth input: 19 compare-exchanges.
+        CE(v[0], v[1]);
+        CE(v[2], v[3]);
+        CE(v[0], v[2]);
+        CE(v[1], v[3]);
+        CE(v[1], v[2]);
+        CE(v[4], v[5]);
+        CE(v[6], v[7]);
+        CE(v[4], v[6]);
+        CE(v[5], v[7]);
+        CE(v[5], v[6]);
+        CE(v[0], v[4]);
+        CE(v[2], v[6]);
+        CE(v[2], v[4]);
+        CE(v[1], v[5]);
+        CE(v[3], v[7]);
+        CE(v[3], v[5]);
+        CE(v[1], v[2]);
+        CE(v[3], v[4]);
+        CE(v[5], v[6]);
+
+        low = min(RANK == 1 ? v[1] : (RANK == 2 ? v[2] : v[3]), centre);
+        high = max(RANK == 1 ? v[6] : (RANK == 2 ? v[5] : v[4]), centre);
+    }
 #endif
 
     const WORK_T value = LOAD(clip[y * pc.clip_stride + x]);

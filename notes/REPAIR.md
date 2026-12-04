@@ -20,10 +20,12 @@ window each, not graded medians: read the ratios.
 ## Implementation
 
 `src/repair.cpp` and `src/repair.comp`. The kernel loads the reference's 3x3
-neighbourhood into registers, sorts it with Batcher's odd-even merge network (28
-compare-exchanges with the centre cell, 19 without), then clamps the clip's own
-sample between the rank pair. The output is always one of the input samples, so
-no store can round and the same code serves every integer depth.
+neighbourhood into registers and clamps the clip's own sample between the rank
+pair: modes 1 and 11 need only the two extremes, so they compile to a min/max
+tree (the reference's own form), and the other six ranks sort with Batcher's
+odd-even merge network (28 compare-exchanges with the centre cell, 19 without).
+The output is always one of the input samples, so no store can round and the
+same code serves every integer depth.
 
 Two modules per element type (`-DINCLUDE_CENTER` and not); the rank is a
 specialization constant, so the four order statistics each shape serves need no
@@ -43,10 +45,11 @@ coalesced, the same reasoning as Box's `## Open work`.
 
 ## Performance
 
-The sort is the whole kernel: 3x3 L1-resident loads, 28 branch-free
-compare-exchanges in registers, one store. It is bandwidth-bound like any map
-kernel, so the workgroup is the 32x8 floor shape and only the rank is
-specialized.
+For the six mid ranks the sort is the whole kernel: 3x3 L1-resident loads, 28
+branch-free compare-exchanges in registers, one store. Modes 1 and 11 are the
+16-instruction min/max tree instead, and that is the whole difference between
+50.4k and 44.8k fps (1080p u16, 3x5s windows). The workgroup is the 32x8 floor
+shape and only the rank is specialized.
 
 ## Historical
 
