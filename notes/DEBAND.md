@@ -1,9 +1,10 @@
 # Deband — notes
 
-Status: **shipped on the R80 GPU API**, kernel unoptimized (MVP). Port of
-libplacebo's `pl_shader_deband` as `vs-placebo` applies it, verified against
+Status: **shipped on the R80 GPU API**. Port of libplacebo's
+`pl_shader_deband` as `vs-placebo` applies it, verified against
 `src/deband.{cpp,comp}`, `tools/benchmark.py` and `tests/test_deband.py`. Target
-GPU: RX 7900 XTX (RDNA3, gfx1100), RADV.
+GPU: RX 7900 XTX (RDNA3, gfx1100), RADV. The kernel is gather-bound (see
+Performance).
 
 `core.vsfeel.Deband(clip, iterations, threshold, radius, grain, planes)` takes
 `vnode:gpu` and returns `ffGPUOutput`. The parameter surface is vszipcu's:
@@ -39,23 +40,24 @@ The u16 load is a third, smaller source. The reciprocal multiply is 1 ulp low fo
 512 of the 65536 codes. With grain off nothing masks it, and at 8+ rounds it
 compounds through the feedback, so those pipelines pay for an exact integer
 fix-up (their rows above are tap flips only). The low-round grain-on pipelines
-keep the reciprocal because the grain hides the error and the fix-up measured
-over 30% slower (see Performance). The grain-only row is that unmasked low-round
-cost: 0.0059% one-code differences.
+keep the reciprocal: the grain hides the error, and the fix-up costs 16-44% of
+fps there, more as the round count grows (see Performance). The grain-only row
+is that unmasked low-round cost: 0.0059% one-code differences.
 
-Scoreboard, `benchmark.py --filter deband` (jpbd 1080p, u16, 2 rounds, 4-5 s
-windows, medians of 3). The vsfeel arm is device-fed in place, the reference arms
-pay the harness's download, which is the mode the harness reports:
+Scoreboard, `benchmark.py --filter deband` (1080p, u16, 4 rounds with no grain,
+vs-jetpack's `placebo_deband` wrapper defaults). The vsfeel arm is device-fed in
+place, the reference arms pay the harness's download, which is the mode the
+harness reports:
 
 | plugin | fps |
 |---|---:|
-| **vsfeel** | **22387** |
-| vszipcl | 2055 |
-| placebo | 1286 |
+| **vsfeel** | **7805** |
+| vszipcl | 1896 |
+| placebo | 1403 |
 
 vszipcu has no arm on this box (CUDA, NVIDIA-only); it is registered in
 `benchmark.py` and runs where a CUDA device exists. With `--download` (the output
-transfer restored) the same arms measure 3842 / 1914 / 1236 fps, so in that mode
+transfer restored) the same arms measure 4017 / 1880 / 1379 fps, so in that mode
 the filter's own compute hides behind the per-frame download; the device-resident
 figure above is the one that grades the kernel.
 
@@ -88,8 +90,8 @@ figure above is the one that grades the kernel.
   significand, shifted so its leading 1 reaches bit 31, has exactly bit 23 of
   the low 25 set, i.e. one fixed mask on the shifted value, so the check is
   integer-exact and costs no memory. Grain-on pipelines compile it out below 8
-  rounds (the grain hides the 1-code error, and the fix-up still costs 16% at 1
-  round and 20% at 2-4 with grain on; see Performance); at 8+ rounds the error
+  rounds (the grain hides the 1-code error, and the fix-up costs 16-44% of fps
+  there, more as the round count grows; see Performance); at 8+ rounds the error
   compounds, so ITERATIONS >= 8 selects the fix-up as well. A hardware division
   is also inexact, and the exact quotient needs the residual of the product,
   which every float spelling loses to ACO (see Historical).
@@ -140,14 +142,22 @@ round, over a frame that fits the 96 MiB Infinity Cache. At 2 rounds the 1080p
 benchmark is at ~22.4k fps, i.e. ~45 µs/frame, so the gathers, not the host, are
 the cost. A configuration that is the sample itself costs no pass at all: 0
 rounds with grain off measures 322k fps (1080p GRAY16), the harness floor,
-against 43.9k when it still ran the copy kernel. The exact load's fixed-mask
-form (see Implementation) is worth 4.1% at
-7 rounds grain off (2856 → 2974 fps) and 2.3% at 9 rounds grain on (1955 → 2000),
-A/B on 1080p GRAY16, against the 22-instruction form it replaced; the fix-up
-itself still costs 16% at 1 round and 20% at 2-4 with grain on, so that path
-keeps the reciprocal. Cutting the fix-up's instruction count threefold bought
-little, which says the per-load dependent chain, not the instruction stream, sets
-the pace.
+against 43.9k when it still ran the copy kernel.
+
+The exact load's cost grows with the round count (A/B, grain on, 1080p GRAY16,
+always-exact against the shipped `GRAIN_ON == 0 || ITERATIONS >= 8` switch):
+
+| rounds | switch | always exact | cost |
+|---:|---:|---:|---:|
+| 1 | 31713 | 26562 | -16% |
+| 2 | 22542 | 18079 | -20% |
+| 4 | 10587 | 8408 | -21% |
+| 7 | 5267 | 2964 | -44% |
+
+That is why the low-round grain-on path keeps the reciprocal. The compact
+fixed-mask form (see Implementation) is worth 4.1% at 7 rounds grain off (2856 →
+2974 fps) and 2.3% at 9 rounds grain on (1955 → 2000) against the 22-instruction
+form it replaced, and its code is 18% smaller at 9 rounds (6908 against 8424 B).
 
 Dropping the per-tap float clamp and floor (the host now bounds the reach)
 measured 21,094 against 19,924 fps at 2 rounds (A/B, 5 s, six medians, +5.9%)
@@ -156,11 +166,20 @@ rounds: 32x8 is best or equal (64x4 -4.5%, 16x8 neutral); a required wave32 lost
 8%. The kernel is instruction-bound at 2 rounds and closer to cache-bound at 4,
 which is why the 4-round time ignores the instruction cut.
 
-The round count is the one cliff: 2 rounds measure 22387 fps, 8 rounds 2338 and
-32 rounds 321, ~3.3x more per round. The 8+-round exact load costs 12% at 32
-rounds (321 against 363 for the reciprocal's version). The loop bound is a
-specialization constant, so the presumed mechanism is that ACO stops unrolling
-at the high end; it has not been checked in the ISA.
+The round count is the main cliff. Its cause is the tap distance, not the
+instruction count: round `i` gathers over `i * radius`, so a wave's 32 lanes
+touch more sectors the wider the disc and each round waits on more latency. The
+kernel is not ALU-saturated at any count measured (~33% ALU utilisation at 4
+rounds, ~21% at 9). Ladder, 1080p GRAY16, grain on, device-resident: 1 round
+31.7k fps, 2 rounds 22.5k, 4 rounds 10.6k, 7 rounds 5.3k, 8 rounds 2.3k, 9 rounds
+2.0k, 32 rounds 315.
+
+The ISA confirms the loop shape. It is fully **unrolled** at every count up to
+16, so `-D` round-count variants have nothing to recover: 197 / 279 / 443 / 1215
+/ 1352 / 2298 instructions at 1 / 2 / 4 / 8 / 9 / 16 rounds, with the branch
+count fixed at 3 (the prologue guard and the store's tie path). At 32, the one
+count the plugin admits beyond 16, ACO keeps a rolled loop (278 instructions and
+one backward branch), a regime of its own.
 
 ## Historical
 
@@ -179,7 +198,7 @@ at the high end; it has not been checked in the ISA.
   leading 1 reaches bit 31, has bit 23 of the low 25 set: 7 instructions instead
   of 22 and the same codes on all 65536 inputs. 7 rounds grain off 2856 → 2974
   fps (+4.1%), 9 rounds grain on 1955 → 2000 (+2.3%), A/B 1080p GRAY16. The
-  fix-up still costs 16-20% on the grain-on low-round path, so the switch stays.
+  fix-up still costs 16-44% as the round count grows, so the switch stays.
 - **2026-12-04 — the half store saturates instead of overflowing.** A finite f16
   result past 65504 became `inf`, reachable when `grain` is above about 64000 and
   the plane sits near the top of half's range; it now clamps to 65504, which is
@@ -235,14 +254,14 @@ at the high end; it has not been checked in the ISA.
 
 ## Open work
 
-- **Flatten the round-count cliff.** `-D` variants for the common counts (1-4)
-  would keep ACO unrolling without paying 32 compiled pipelines per module.
-- **Staging is a narrow win.** Input staging measured +19% at 4 rounds on jpbd
-  1080p (+11% on the 360p fixture), but -17% at 2 rounds, -4% at 3, and negative
-  at 5-8: at 4 rounds the tap footprint (about 43 KiB per block at radius 16)
-  sits just past the 32 KiB L1, which is where a private copy pays for itself.
-  The mechanism is inferred from the footprint, not proven, so it stays an opt-in
-  (`VSFEEL_DEBAND_STAGE=1`), not the default. Tiling has no reuse to exploit (the
+- **Staging is a narrow win on the 7900 XTX and unmeasured on NVIDIA.** Input
+  staging measured +19% at 4 rounds on 1080p (+11% on the 360p fixture), but -17%
+  at 2 rounds, -4% at 3, and negative at 5-8: at 4 rounds the tap footprint
+  (about 43 KiB per block at radius 16) sits just past the 32 KiB L1, which is
+  where a private copy pays for itself. The mechanism is inferred from the
+  footprint, not proven. The default is still the vendor rule (on for NVIDIA,
+  off elsewhere), and nobody has measured it for this filter on NVIDIA; after
+  that it should be on only where it wins. Tiling has no reuse to exploit (the
   four taps are random), so it is not indicated.
 - **Workgroup shape** is 32x8, the invocation floor. A 4-round sweep found 64x4
   4.5% slower and 16x8 neutral; wave32 was 8% slower. A shape that matches the
@@ -254,9 +273,10 @@ at the high end; it has not been checked in the ISA.
 - **Float spellings of an exact product residual** (the Historical bullet above).
   Use integers.
 - **An exact u16 load on the low-round grain-on path.** The compact fixed mask
-  costs 16% at 1 round and 20% at 2-4 with grain on (1080p GRAY16), and the grain
-  masks the 1-code error anyway; the grain-off and 8+-round specializations
-  already use it. Revisit only if the kernel stops being gather-latency-bound.
+  costs 16-21% of fps at 1-4 rounds and 44% at 7, with grain on (1080p GRAY16),
+  and the grain masks the 1-code error anyway; the grain-off and 8+-round
+  specializations already use it. Revisit only if the kernel stops being
+  gather-latency-bound.
 
 ## Debug env vars
 

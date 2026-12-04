@@ -800,6 +800,9 @@ def _deband_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
     # All four plugins share the vszipcu parameter surface (per-plane arrays are
     # accepted by vszipcl/vszipcu/vsfeel; one value covers every plane here, and
     # placebo has no per-plane form at all), so the same arguments go to each.
+    # The harness feeds a Gray clip, so placebo's default plane mask (plane 0)
+    # already covers the whole frame; a colour input would need it passed
+    # `planes` too, or the reference would process one plane of three.
     args = (
         f"iterations={ns.deband_iterations}, threshold={ns.deband_threshold}, "
         f"radius={ns.deband_radius}, grain={ns.deband_grain}"
@@ -1177,10 +1180,13 @@ FILTERS: dict[str, FilterSpec] = {
     "deband": FilterSpec(
         title="Deband",
         args=[
-            Arg("iterations", "deband_iterations", int, 9),
+            # vs-jetpack's placebo_deband wrapper defaults, i.e. what a real
+            # script gets: 4 rounds, no grain. Below the 8+ round region, so
+            # the grain-off exact-load path is what is timed.
+            Arg("iterations", "deband_iterations", int, 4),
             Arg("threshold", "deband_threshold", float, 3.0),
             Arg("radius", "deband_radius", float, 16.0),
-            Arg("grain", "deband_grain", float, 4.0),
+            Arg("grain", "deband_grain", float, 0.0),
         ],
         build=_deband_build,
         # vsfeel's Deband runs on the R80 GPU API (vnode:gpu in/out); vszipcl,
