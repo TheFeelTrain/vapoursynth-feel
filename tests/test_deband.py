@@ -24,8 +24,8 @@ are measured rather than assumed:
 
 The half store is pinned device-independently as well: the f16 path widens
 exactly and runs the same f32 arithmetic as the f32 path, so its output must
-equal the f32 path's output rounded toward zero once
-(``test_f16_is_the_f32_result_rounded_toward_zero``).
+equal the f32 path's output rounded toward zero once, saturating at half's
+largest finite value (``test_f16_store_saturates_at_half_max``).
 
 The reference also seeds its PRNG from libplacebo's dispatch index, which counts
 *planes dispatched*, not frames: frame ``n`` gets ``(n * planes + rank) & 0xFF``
@@ -453,11 +453,14 @@ def _rtz_half(values):
     """Round f32 samples to half toward zero, the way the R16F target does.
 
     numpy's conversion rounds to nearest, so one nextafter toward zero fixes
-    every sample it rounded away from zero. Independent of the shader's
-    bit-level f16_rtz, which is what makes it a useful second opinion.
+    every sample it rounded away from zero. A value past half's range overflows
+    to inf, and the step back lands on 65504, which is the target's saturation.
+    Independent of the shader's bit-level f16_rtz, which is what makes it a
+    useful second opinion.
     """
     x = np.asarray(values, dtype=np.float32)
-    h = x.astype(np.float16)
+    with np.errstate(over="ignore"):
+        h = x.astype(np.float16)
     rounded_away = np.abs(h.astype(np.float32)) > np.abs(x)
     return np.where(rounded_away, np.nextafter(h, np.float16(0)), h)
 
@@ -483,6 +486,21 @@ def test_f16_is_the_f32_result_rounded_toward_zero(clip_grayh, kwargs):
         got = _px(half, 0, n, np.float16)
         want = _rtz_half(_px(wide, 0, n, np.float32))
         assert np.array_equal(got, want), f"{kwargs}: frame {n}"
+
+
+def test_f16_store_saturates_at_half_max():
+    """A finite result past 65504 clamps to the largest half, as the R16F target does.
+
+    A flat 65504 plane with grain 1e6 (strength 1000) puts most of its samples
+    over that, and truncating alone would turn them into inf; no tap feeds back,
+    so the f32 path is the exact oracle.
+    """
+    flat = vs.core.std.BlankClip(width=256, height=256, format=vs.GRAYH, length=1, color=65504)
+    half = _run(flat, iterations=0, grain=1e6)
+    wide = _run(widen_half(flat), iterations=0, grain=1e6)
+    got = _px(half, 0, 0, np.float16)
+    assert np.isfinite(got).all(), "the half store produced a non-finite sample"
+    assert np.array_equal(got, _rtz_half(_px(wide, 0, 0, np.float32)))
 
 
 # ---------------------------------------------------------------------------

@@ -123,14 +123,16 @@ float load_sample(int idx) {
 }
 
 // f32 -> f16 bits, round toward zero. The reference writes an R16F render
-// target, whose conversion truncates: a nearest-even store disagreed with it on
-// ~50% of the grain pixels by one half step.
+// target, whose conversion truncates and saturates at half's largest finite
+// value: a nearest-even store disagreed with it on ~50% of the grain pixels by
+// one half step, and an overflowing one turned a finite result into inf.
 uint f16_rtz(float v) {
     uint u = floatBitsToUint(v);
     uint s = (u >> 16) & 0x8000u;
     uint mag = u & 0x7FFFFFFFu;
-    if (mag >= 0x47800000u) { // past half's range: inf, or its NaN patterns
-        return s | (mag > 0x7F800000u ? 0x7E00u : 0x7C00u);
+    // at or past half's max: saturate; inf and NaN keep their own patterns
+    if (mag >= 0x477FE000u) {
+        return s | (mag > 0x7F800000u ? 0x7E00u : 0x7BFFu);
     }
     if (mag < 0x38800000u) { // below 2^-14: a half denormal or zero
         uint e = mag >> 23;

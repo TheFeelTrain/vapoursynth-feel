@@ -93,9 +93,10 @@ figure above is the one that grades the kernel.
   conversion: u16 rounds to nearest, a true midpoint to even (measured: every
   grain-off tie had an odd floor and the reference stored the even value, and the
   exact-load row now differs only where a tap flips), and a non-tie is decided by
-  the exact product's residual; f16 truncates (`f16_rtz`). Both are the RADV
-  behaviour measured here; the u16 target at least converts differently on another
-  vendor (see Historical), so the u16 pixels are vendor-local by construction.
+  the exact product's residual; f16 truncates and saturates at 65504 (`f16_rtz`).
+  Both are the RADV behaviour measured here; the u16 target at least converts
+  differently on another vendor (see Historical), so the u16 pixels are
+  vendor-local by construction.
 - `fetch` truncates the tap coordinate straight to int and clamps the index to
   the plane; truncation equals floor after that clamp (a negative index becomes
   0 either way), so no floor is emitted. The host bounds `radius` so the
@@ -150,6 +151,11 @@ specialization constant, so the presumed mechanism is that ACO stops unrolling
 at the high end; it has not been checked in the ISA.
 
 ## Historical
+
+- **2026-12-04 — the half store saturates instead of overflowing.** A finite f16
+  result past 65504 became `inf`, reachable when `grain` is above about 64000 and
+  the plane sits near the top of half's range; it now clamps to 65504, which is
+  what the reference's R16F target does. No perf change.
 
 - **2026-11-28 — the compiler eats every float spelling of an exact residual.**
   Both render-target conversions need the rounding residual of a product
