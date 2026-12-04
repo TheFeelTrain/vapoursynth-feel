@@ -75,15 +75,15 @@ layout(push_constant) uniform PushConstants {
 
 layout(local_size_x = BLK_X, local_size_y = BLK_Y, local_size_z = 1) in;
 
-// zsmooth's mirror: one fold, and a clamp for a plane of one or two samples
-// where the fold would otherwise leave the plane.
-int mirror(int i, int n) {
-    if (i < 0) {
-        i = -i;
-    } else if (i >= n) {
-        i = 2 * (n - 1) - i;
-    }
-    return clamp(i, 0, n - 1);
+// The neighbour one step below and above, folded like zsmooth's mirror but
+// specialized for a +/-1 offset: two selects per axis instead of the general
+// path's six operations. Exact for a plane of two samples or more; `min`/`max`
+// keep a one-sample plane at its only sample, where the fold underflows.
+int step_lo(int i, int n) {
+    return i > 0 ? i - 1 : min(1, n - 1);
+}
+int step_hi(int i, int n) {
+    return i + 1 < n ? i + 1 : max(n - 2, 0);
 }
 
 // Two compare-exchanges of a sorting network, branch free.
@@ -102,10 +102,10 @@ void main() {
         return;
     }
 
-    const int left = mirror(x - 1, pc.width);
-    const int right = mirror(x + 1, pc.width);
-    const int up = mirror(y - 1, pc.height);
-    const int down = mirror(y + 1, pc.height);
+    const int left = step_lo(x, pc.width);
+    const int right = step_hi(x, pc.width);
+    const int up = step_lo(y, pc.height);
+    const int down = step_hi(y, pc.height);
 
     const int r = pc.ref_stride;
     const int row_up = up * r;

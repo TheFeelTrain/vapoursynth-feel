@@ -88,6 +88,27 @@ def test_repair_planes_passthrough(clip_yuv420p16):
         )
 
 
+@pytest.mark.parametrize(
+    "clip_name,size,mode",
+    [("clip_gray16", (1, 1), 3), ("clip_yuv420p16", (2, 2), 12)],
+)
+def test_repair_tiny_planes_are_the_input(request, clip_name, size, mode):
+    """A one-sample plane comes back unchanged in both kernel shapes.
+
+    zsmooth's fold underflows here and reads past the plane; the clamp in the
+    neighbour step is what keeps the same call in bounds, so there is no
+    reference to compare against.
+    """
+    src = request.getfixturevalue(clip_name)
+    clip = vs.core.std.Crop(src, right=src.width - size[0], bottom=src.height - size[1])
+    out = vs.core.std.GPUDownload(clip=_run(clip, mode))
+    src_frame, dst_frame = clip.get_frame(0), out.get_frame(0)
+    dtype = _dtype(clip.format)
+
+    for p in range(clip.format.num_planes):
+        assert np.array_equal(plane(src_frame, p, dtype=dtype), plane(dst_frame, p, dtype=dtype)), p
+
+
 def test_repair_accepts_the_reference_argument_name(clip_gray16):
     """`repairclip=` works like `repair=`, and the mode defaults to 3."""
     up = vs.core.std.GPUUpload(clip=clip_gray16)
