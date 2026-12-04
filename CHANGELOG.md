@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Deband is up to 4% faster with grain off or at 8 or more rounds
+
 ### Fixed
 
 - Deband no longer turns a finite half-float sample into infinity

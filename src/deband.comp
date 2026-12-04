@@ -101,22 +101,21 @@ float load_sample(int idx) {
     // The reference samples a UNORM16 texture, whose conversion is the correctly
     // rounded c/65535. The reciprocal is that quotient for 65024 of the 65536
     // codes and 1 ulp low for the rest. With grain off nothing masks that, so
-    // the grain-off pipeline pays for the exact fix-up: the two sets are decided
-    // by the code's bit pattern (for a leading bit n >= 8 the low n-6 mantissa
-    // bits are 2^(n-8)), and integer compare is exact where a float residual is
-    // not. With grain on the grain hides the error and the fix-up measured over
-    // 30% slower, so grain-on pipelines use it only where the error compounds
-    // into the result over many rounds. Both switches are specialization
-    // constants, so an unused branch is compiled out.
+    // the grain-off pipeline pays for the exact fix-up: the bad codes are those
+    // whose significand, shifted so its leading 1 sits at bit 31, is 1 followed
+    // by zeros in bits 24..0, which is one fixed mask on the shifted value.
+    // Integer compare is exact where a float residual is not. With grain on the
+    // grain hides the error and the fix-up still costs 16-20% there (it measured
+    // over 30% when it was 22 instructions), so grain-on pipelines use it only
+    // where the error compounds into the result over many rounds. Both switches
+    // are specialization constants, so an unused branch is compiled out.
     const uint c = uint(src[idx]);
     float p = float(c) * pc.unorm_rcp;
     if (GRAIN_ON == 0 || ITERATIONS >= 8) {
-        const int n = findMSB(c);
-        const uint nu = uint(max(n, 8));
-        const uint mant = c - (1u << nu);
-        const uint low =
-            (mant & ((1u << (nu - 6u)) - 1u)) == (1u << (nu - 8u)) ? 1u : 0u;
-        p = uintBitsToFloat(floatBitsToUint(p) + (n >= 8 ? low : 0u));
+        const uint n = uint(findMSB(c)); // 0xFFFFFFFF for c == 0
+        const uint sh = min(31u - n, 31u); // the shift wraps to 32 for c == 0
+        const uint low = ((c << sh) & 0x01FFFFFFu) == 0x00800000u ? 1u : 0u;
+        p = uintBitsToFloat(floatBitsToUint(p) + low);
     }
     return p;
 #endif

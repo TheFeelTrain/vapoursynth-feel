@@ -314,6 +314,27 @@ def test_zero_radius_with_rounds_is_a_copy(request, fixture, dtype):
         assert np.array_equal(_px(out, 0, n, dtype), _px(clip, 0, n, dtype)), f"{fixture} frame {n}"
 
 
+def test_every_u16_code_survives_the_round_trip():
+    """A full 0..65535 ramp must come back bit-identical.
+
+    The load is exact, so the store sees exactly c/65535 and must return c,
+    which pins the 65535 scale on both conversions across the whole range. One
+    round with a sub-pixel radius keeps all four taps on the centre sample, so
+    the kernel really runs over every code instead of a shared plane.
+    """
+    codes = np.arange(65536, dtype=np.uint16).reshape(256, 256)
+    base = vs.core.std.BlankClip(width=256, height=256, format=vs.GRAY16, length=1, color=0)
+
+    def fill(n, f):
+        out = f.copy()
+        np.asarray(out[0])[:] = codes
+        return out
+
+    ramp = vs.core.std.ModifyFrame(base, base, fill)
+    out = _run(ramp, iterations=1, threshold=3.0, radius=0.4, grain=0.0)
+    assert np.array_equal(_px(out, 0, 0), codes)
+
+
 def test_staged_input_matches_the_in_place_path(clip_gray16, monkeypatch):
     """The per-frame staging copy may not move a sample.
 

@@ -80,15 +80,15 @@ figure above is the one that grades the kernel.
 - The u16 load is `float(c) * (1/65535)` with the reciprocal as a **uniform**: at
   65024 of the 65536 codes that is the correctly rounded quotient the reference's
   UNORM sampling produces, and it is 1 ulp low for the rest. The grain-off
-  specialization adds a branchless exact fix-up: the bad codes are decided by the
-  code's bit pattern (leading bit n >= 8, low n-6 mantissa bits equal 2^(n-8)),
-  so the check is integer-exact and costs no memory. Grain-on pipelines compile
-  it out below 8 rounds (the grain hides the 1-code error, and both exact forms
-  measured over 30% slower; see Performance and Do not retry); at 8+ rounds the
-  error compounds, so ITERATIONS >= 8 selects the fix-up as well. A hardware
-  division is also
-  inexact, and the exact quotient needs the residual of the product, which every
-  float spelling loses to ACO (see Historical).
+  specialization adds a branchless exact fix-up: the bad codes are those whose
+  significand, shifted so its leading 1 reaches bit 31, has exactly bit 23 of
+  the low 25 set, i.e. one fixed mask on the shifted value, so the check is
+  integer-exact and costs no memory. Grain-on pipelines compile it out below 8
+  rounds (the grain hides the 1-code error, and the fix-up still costs 16% at 1
+  round and 20% at 2-4 with grain on; see Performance); at 8+ rounds the error
+  compounds, so ITERATIONS >= 8 selects the fix-up as well. A hardware division
+  is also inexact, and the exact quotient needs the residual of the product,
+  which every float spelling loses to ACO (see Historical).
 - The 16-bit stores reproduce the render-target conversions, not a shader
   conversion: u16 rounds to nearest, a true midpoint to even (measured: every
   grain-off tie had an odd floor and the reference stored the even value, and the
@@ -112,12 +112,14 @@ and the even tie rule), on cropped frames whose pitch exceeds the visible width,
 on a large finite radius (the host bound and the sampler's edge clamp), and on a
 processed plane subset,
 where the reference is told the same mask so its dispatch index still lines up. Self-consistency covers identity at zero
-rounds/grain and at zero radius with rounds, the verbatim copy of unselected
+rounds/grain and at zero radius with rounds, a 0..65535 ramp that must
+round-trip every code, the verbatim copy of unselected
 planes, the array-repeat rule for short per-plane arrays, per-plane parameter
 independence, determinism, parallel-load agreement and the staged-input path. The
 f16 store is also pinned device-independently: the half path widens exactly and
 runs the f32 arithmetic, so its output must equal the f32 path's rounded toward
-zero once. Two rules the file documents and every comparison follows: frames must
+zero once, saturating at half's max. Two rules the file documents and every
+comparison follows: frames must
 be requested **consecutively from frame 0** (the reference's PRNG seed is a
 dispatch counter, so frame `n` only gets `n * planes + rank` when nothing is
 skipped), and bounds are per parameter set, because the reference's own tap
@@ -131,11 +133,13 @@ survive.
 The kernel is a scattered-gather pass: per sample, one load plus four taps per
 round, over a frame that fits the 96 MiB Infinity Cache. At 2 rounds the 1080p
 benchmark is at ~22.4k fps, i.e. ~45 µs/frame, so the gathers, not the host, are
-the cost. The grain-off path pays for the exact load: 17.3k fps against 24.7k
-for the reciprocal's path (2 rounds, 5 s medians), while low-round grain-on is
-unaffected. Exact loads on the low-round grain-on path measured 15.6k (256 KiB
-table) and 14.2k fps (always-on integer fix-up) against 21.5k/20.2k, so they are
-not used there.
+the cost. The exact load's fixed-mask form (see Implementation) is worth 4.1% at
+7 rounds grain off (2856 → 2974 fps) and 2.3% at 9 rounds grain on (1955 → 2000),
+A/B on 1080p GRAY16, against the 22-instruction form it replaced; the fix-up
+itself still costs 16% at 1 round and 20% at 2-4 with grain on, so that path
+keeps the reciprocal. Cutting the fix-up's instruction count threefold bought
+little, which says the per-load dependent chain, not the instruction stream, sets
+the pace.
 
 Dropping the per-tap float clamp and floor (the host now bounds the reach)
 measured 21,094 against 19,924 fps at 2 rounds (A/B, 5 s, six medians, +5.9%)
@@ -152,6 +156,12 @@ at the high end; it has not been checked in the ISA.
 
 ## Historical
 
+- **2026-12-04 — the exact u16 load selects its bad codes with one fixed mask.**
+  The 512 one-ulp-low codes are exactly those whose significand, shifted so its
+  leading 1 reaches bit 31, has bit 23 of the low 25 set: 7 instructions instead
+  of 22 and the same codes on all 65536 inputs. 7 rounds grain off 2856 → 2974
+  fps (+4.1%), 9 rounds grain on 1955 → 2000 (+2.3%), A/B 1080p GRAY16. The
+  fix-up still costs 16-20% on the grain-on low-round path, so the switch stays.
 - **2026-12-04 — the half store saturates instead of overflowing.** A finite f16
   result past 65504 became `inf`, reachable when `grain` is above about 64000 and
   the plane sits near the top of half's range; it now clamps to 65504, which is
@@ -225,10 +235,10 @@ at the high end; it has not been checked in the ISA.
 
 - **Float spellings of an exact product residual** (the Historical bullet above).
   Use integers.
-- **An exact u16 load on the low-round grain-on path.** A 256 KiB table and an
-  always-on integer fix-up both measured over 30% slower, and the grain masks the
-  1-code error; the grain-off and 8+-round specializations already use the
-  fix-up. Revisit only if the kernel stops being gather-latency-bound.
+- **An exact u16 load on the low-round grain-on path.** The compact fixed mask
+  costs 16% at 1 round and 20% at 2-4 with grain on (1080p GRAY16), and the grain
+  masks the 1-code error anyway; the grain-off and 8+-round specializations
+  already use it. Revisit only if the kernel stops being gather-latency-bound.
 
 ## Debug env vars
 
