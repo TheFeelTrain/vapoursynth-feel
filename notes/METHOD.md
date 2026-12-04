@@ -169,10 +169,10 @@ Lessons from porting DFTTest and NLMeans that go beyond the method above:
 - **Only noise-clip comparisons against the reference prove correctness.**
   Constant/BlankClip input hides bugs (the references themselves deviate at
   borders on such input).
-- **Trust only end-to-end benchmark fps medians over the default 5 s window.**
-  Each arm runs until vspipe's progress reports span `--seconds` (default 5),
-  so the clock ramp is inside the window and a slow reference costs the same
-  wall time; never shrink `--seconds` to iterate faster.
+- **Trust only end-to-end benchmark fps medians over full windows.**
+  Each run lasts until vspipe's progress reports span its window (5 s pinned,
+  3 s adaptive, escalating to 2x5 s when the first pair spreads over 3%), so
+  the clock ramp is inside it; never shrink `--seconds` to iterate faster.
   GPU traces swing run-to-run, and a deep pipeline's per-kernel timings include
   other frames' work: attribute kernels only in serialized traces. A change
   that does not move the fps median did not happen. Identical binaries swing

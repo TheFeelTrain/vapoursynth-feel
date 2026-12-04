@@ -397,7 +397,7 @@ def test_benchmark_all_arms_failed_is_reported(monkeypatch):
     )
     monkeypatch.setattr(bench, "_prepare_filter", lambda *a, **k: plan)
     monkeypatch.setattr(bench, "_run_plan_once", lambda *a, **k: None)
-    assert bench.bench_filter("box", ns) is False
+    assert bench.bench_filter("box", ns, bench._make_schedule(ns)) is False
 
 
 def test_plugin_library_name_follows_the_platform(monkeypatch):
@@ -532,7 +532,7 @@ def test_benchmark_unavailable_plugin_is_listed_not_run(monkeypatch, capsys):
         return bench.Timing(100.0, 200, 2.0)
 
     monkeypatch.setattr(bench, "run_vspipe", fake_run)
-    bench.bench_filter("gaussblur", ns)
+    bench.bench_filter("gaussblur", ns, bench._make_schedule(ns))
     out = capsys.readouterr()
     assert f"  {'vszipcu':10s}  {bench._UNAVAILABLE_TAG}" in out.out
     assert len(calls) == 2  # two repeats of vsfeel, nothing for vszipcu

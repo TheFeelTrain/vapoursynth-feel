@@ -265,7 +265,12 @@ def parse_args() -> argparse.Namespace:
         default="all",
         help="chain to benchmark (default: all)",
     )
-    parser.add_argument("--clip", default=B.DEFAULT_CLIP, help="input clip path")
+    parser.add_argument(
+        "--clip",
+        default=B.DEFAULT_CLIP,
+        help="input clip path (default: clip.mkv at the repo root; the "
+        "committed 640x360 test clip when it is absent)",
+    )
     parser.add_argument(
         "--seconds",
         type=float,

@@ -26,11 +26,17 @@ Usage:
     uv run tools/benchmark.py --filter gaussblur --cpu-cache --download  # old default
     uv run tools/benchmark.py --check-fresh       # refuse to run against a stale .so
 
-Every plugin is timed --repeat times (default 3) and the median is reported with
-min/max/spread; the plugin order alternates between repeats so clock/thermal
-drift hits both arms of a comparison equally. Each vspipe run gets the
-environment from ``vspipe_env()`` -- MANGOHUD off, and RADV's transfer-only
-SDMA queue opted into -- and is killed after --timeout seconds.
+Timing is adaptive by default: each plugin gets two 3 s runs, and only if their
+spread exceeds --spread (default 3%) does it get two more 5 s runs, so a stable
+plugin costs 6 s where the old fixed schedule cost 15 s and a noisy one costs
+about what the old schedule did. fps is comparable across window lengths, so the
+long runs join the same sample set; the median is reported with min/max/spread,
+and the plugin order alternates between runs so clock/thermal drift hits both
+arms of a comparison equally. Passing --repeat and/or --seconds pins the classic
+fixed schedule instead: every plugin gets exactly those runs at that length.
+Each vspipe run gets the environment from ``vspipe_env()`` -- MANGOHUD off, and
+RADV's transfer-only SDMA queue opted into -- and is killed after --timeout
+seconds.
 
 Each filter takes its params as one ``--<filter>-args`` key=value string
 (``--help`` lists each filter's keys and defaults; the literal ``None`` means
@@ -43,11 +49,11 @@ starts at the first output frame), so timing reflects real-content filter
 throughput without the BestSource decode bottleneck. --synthetic swaps real
 content for a BlankClip; --no-cache restores live decoding.
 
-Every arm is timed by wall clock, not by frame count: --seconds (default 5)
-runs until vspipe's progress reports span that window, and fps is the frames it
-counted over the measured span. A slow reference therefore costs the same wall
-time as vsfeel, where a fixed frame count made it dominate the run. The clock
-ramp is inside the window, so do not shrink --seconds to iterate faster.
+Every run is timed by wall clock, not by frame count: it runs until vspipe's
+progress reports span its window, and fps is the frames it counted over the
+measured span. A slow reference therefore costs the same wall time as vsfeel,
+where a fixed frame count made it dominate the run. The clock ramp is inside
+the window, so do not shrink --seconds to iterate faster.
 
 The default path is the chain a GPU filter actually runs in. The cached frames
 are also uploaded to the device and handed to every arm, so a filter that takes
@@ -95,11 +101,24 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-DEFAULT_CLIP = "/home/encode/test/jpbd.mkv"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+# The benchmark clip is machine-local and untracked, so the default is a repo
+# path rather than one user's absolute file; a checkout without it runs
+# --synthetic instead.
+DEFAULT_CLIP = str(REPO_ROOT / "clip.mkv")
 DEFAULT_TIMEOUT = 900  # seconds per vspipe run (H1: a hang must not hang the harness)
-# Each arm is timed for this many seconds by default. The window is vspipe's
-# own progress reports, so a slow reference costs the same wall time as vsfeel.
+# The fixed schedule a pinned --seconds/--repeat pair gets. Each run is timed by
+# vspipe's own progress reports.
 DEFAULT_SECONDS = 5.0
+DEFAULT_REPEAT = 3
+# The adaptive default: two short runs per plugin, plus two long ones only when
+# the short pair disagrees by ADAPTIVE_SPREAD_PCT or more. fps is comparable
+# across window lengths, so the long runs join the same sample set.
+ADAPTIVE_SECONDS = 3.0
+ADAPTIVE_REPEATS = 2
+ADAPTIVE_ESCALATE_SECONDS = 5.0
+ADAPTIVE_ESCALATE_REPEATS = 2
+ADAPTIVE_SPREAD_PCT = 3.0
 # The generated script's clip length. vspipe stops when the clip runs out, and
 # the clip is a loop over the cached frames, so this is metadata only: it just
 # has to outlast the timed window at even a very high fps.
@@ -108,7 +127,6 @@ TIME_RUN_FRAMES = 4_000_000
 # frames (H8). The budget is exclusive of VapourSynth's own 48 GB frame cache,
 # which is additive: 6 GiB keeps the pair well under the incident point.
 AA_CACHE_MB = 6144
-REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _gpu_limit_line(gpu_limit_mb: int | None) -> str:
@@ -1972,11 +1990,14 @@ def _run_once(
     synth: str | None,
     cache_frames: int | None,
     cache_conv: str | None,
+    seconds: float,
     gpu_cache: bool = True,
     download_inputs: bool = False,
 ) -> Timing | None:
     """One timed vspipe run of one plugin: the repeat/interleave unit.
 
+    ``seconds`` is this run's window, which differs between runs because the
+    adaptive schedule adds 5 s windows to a noisy arm.
     `gpu_cache` (the default) says this arm's chain consumes device-resident
     frames, so the script has to build the GPU cache. `download_inputs` says the
     arm's filter does not accept them and so has to pay std.GPUDownload for
@@ -1999,7 +2020,7 @@ def _run_once(
             no_download=ns.no_download,
             upscale=spec.aa_scale == 2,
             scale=ns.scale,
-            seconds=ns.seconds,
+            seconds=seconds,
             vs_cache_mb=ns.vs_cache_mb,
             gpu_limit_mb=ns.gpu_limit_mb,
         )
@@ -2016,7 +2037,7 @@ def _run_once(
         gpu_cache_mb=ns.gpu_cache_mb,
         no_download=ns.no_download,
         scale=ns.scale,
-        seconds=ns.seconds,
+        seconds=seconds,
         vs_cache_mb=ns.vs_cache_mb,
         gpu_limit_mb=ns.gpu_limit_mb,
     )
@@ -2147,7 +2168,11 @@ def _prepare_filter(
 
 
 def _run_plan_once(
-    spec: FilterSpec, ns: argparse.Namespace, plan: FilterPlan, plugin: str
+    spec: FilterSpec,
+    ns: argparse.Namespace,
+    plan: FilterPlan,
+    plugin: str,
+    seconds: float,
 ) -> Timing | None:
     """One timed vspipe run of one plugin (the repeat/interleave unit)."""
     if plugin in plan.unavailable:
@@ -2161,17 +2186,102 @@ def _run_plan_once(
         plan.synth,
         plan.cache_frames,
         plan.cache_conv,
+        seconds,
         gpu_cache=plugin in plan.gpu_arms,
         download_inputs=plugin in plan.download_arms,
     )
 
 
-def bench_filter(fname: str, ns: argparse.Namespace) -> bool:
+@dataclass(frozen=True)
+class RunSchedule:
+    """How one plugin's timed runs are laid out.
+
+    ``initial`` always runs; ``escalate`` is appended only when the initial
+    samples' spread exceeds ``spread_pct``, so the short default pays the long
+    windows only on an arm whose own numbers disagree.
+    """
+
+    initial: tuple[float, ...]
+    escalate: tuple[float, ...] = ()
+    spread_pct: float = 0.0
+
+    @property
+    def longest(self) -> float:
+        return max(self.initial + self.escalate)
+
+    @property
+    def adaptive(self) -> bool:
+        return bool(self.escalate)
+
+
+def _windows_desc(windows: tuple[float, ...]) -> str:
+    """``2x3s`` for a uniform phase, ``3s+5s`` otherwise."""
+    if len(set(windows)) == 1:
+        return f"{len(windows)}x{windows[0]:g}s"
+    return "+".join(f"{w:g}s" for w in windows)
+
+
+def _schedule_desc(schedule: RunSchedule) -> str:
+    if not schedule.adaptive:
+        return _windows_desc(schedule.initial)
+    return (
+        f"{_windows_desc(schedule.initial)}, "
+        f"+{_windows_desc(schedule.escalate)} above {schedule.spread_pct:g}% spread"
+    )
+
+
+def _make_schedule(ns: argparse.Namespace) -> RunSchedule:
+    """Resolve --repeat/--seconds into the run layout.
+
+    Either flag forces the classic fixed schedule and the other keeps its
+    classic default: a pinned pair is what makes two runs directly comparable.
+    """
+    if ns.repeat is None and ns.seconds is None:
+        return RunSchedule(
+            initial=(ADAPTIVE_SECONDS,) * ADAPTIVE_REPEATS,
+            escalate=(ADAPTIVE_ESCALATE_SECONDS,) * ADAPTIVE_ESCALATE_REPEATS,
+            spread_pct=ns.spread,
+        )
+    repeats = DEFAULT_REPEAT if ns.repeat is None else ns.repeat
+    seconds = DEFAULT_SECONDS if ns.seconds is None else ns.seconds
+    return RunSchedule(initial=(seconds,) * repeats)
+
+
+def _needs_escalation(schedule: RunSchedule, timings: list[Timing]) -> bool:
+    """Whether a plugin's samples are too far apart to stand on their own."""
+    if not schedule.adaptive or len(timings) < 2:
+        return False
+    median, lo, hi = _stats(timings)
+    return bool(median) and 100.0 * (hi - lo) / median > schedule.spread_pct
+
+
+def _measure_rounds(
+    plugins: list[str],
+    windows: tuple[float, ...],
+    interleave: bool,
+    phase: int,
+    runs: dict[str, list[Timing]],
+    run: Callable[[str, float], Timing | None],
+) -> None:
+    """One timed run per (plugin, window), alternating the plugin order.
+
+    Alternating shares clock/thermal drift between the arms of a comparison;
+    ``phase`` continues the alternation into the escalation phase.
+    """
+    for i, seconds in enumerate(windows):
+        reverse = interleave and (phase + i) % 2 == 1
+        for plugin in list(reversed(plugins)) if reverse else plugins:
+            timing = run(plugin, seconds)
+            if timing is not None:
+                runs[plugin].append(timing)
+
+
+def bench_filter(fname: str, ns: argparse.Namespace, schedule: RunSchedule) -> bool:
     """Benchmark one filter; True when at least one measured arm produced a timing."""
     spec = FILTERS[fname]
     plan = _prepare_filter(fname, ns)
     print(
-        f"{spec.title} benchmark | {ns.seconds:g}s per run | "
+        f"{spec.title} benchmark | runs: {_schedule_desc(schedule)} | "
         f"clip: {plan.clip_desc}{plan.format_desc}"
     )
     print(f"args: {args_desc(spec, ns)}")
@@ -2198,25 +2308,35 @@ def bench_filter(fname: str, ns: argparse.Namespace) -> bool:
             )
         print(
             f"{_cache_desc(spec, ns, plan.synth, plan.cache_frames)}{_mode_desc(ns)} | "
-            f"repeat: {ns.repeat} | timeout: {ns.timeout:g}s"
+            f"timeout: {ns.timeout:g}s"
         )
     print()
 
     runs: dict[str, list[Timing]] = {p: [] for p in plan.plugins}
-    for r in range(ns.repeat):
-        # Alternate the plugin order between repeats so clock/thermal drift
-        # is shared between the arms instead of favouring the first one.
-        reverse = ns.interleave and r % 2 == 1
-        order = list(reversed(plan.plugins)) if reverse else plan.plugins
-        for plugin in order:
-            timing = _run_plan_once(spec, ns, plan, plugin)
-            if timing is not None:
-                runs[plugin].append(timing)
+    available = [p for p in plan.plugins if p not in plan.unavailable]
+
+    def run_one(plugin: str, seconds: float) -> Timing | None:
+        return _run_plan_once(spec, ns, plan, plugin, seconds)
+
+    _measure_rounds(available, schedule.initial, ns.interleave, 0, runs, run_one)
+    noisy = [p for p in available if _needs_escalation(schedule, runs[p])]
+    if noisy:
+        print(
+            f"  spread over {schedule.spread_pct:g}% for {', '.join(noisy)}; "
+            f"adding {_windows_desc(schedule.escalate)}"
+        )
+        _measure_rounds(
+            noisy, schedule.escalate, ns.interleave, len(schedule.initial), runs, run_one
+        )
     for plugin in plan.plugins:
         if plugin in plan.unavailable:
             print(f"  {plugin:10s}  {_UNAVAILABLE_TAG}")
         elif runs[plugin]:
-            print(f"  {plugin:10s}  {_fmt_stats(runs[plugin])}  ({_window_desc(runs[plugin])})")
+            escalated = "  [escalated]" if len(runs[plugin]) > len(schedule.initial) else ""
+            print(
+                f"  {plugin:10s}  {_fmt_stats(runs[plugin])}  "
+                f"({_window_desc(runs[plugin])}){escalated}"
+            )
         else:
             print(f"  {plugin:10s}  unavailable / failed")
     print()
@@ -2433,13 +2553,15 @@ def _install_ab_so(src: Path, dst: Path) -> None:
         sys.exit(f"ab: copy of {src} to {dst} failed verification (sha mismatch)")
 
 
-def bench_filter_ab(fname: str, ns: argparse.Namespace) -> bool:
+def bench_filter_ab(fname: str, ns: argparse.Namespace, schedule: RunSchedule) -> bool:
     """Interleaved A/B of two builds and/or two env configs (replaces ab_*.sh).
 
     Each round measures arm A then arm B (or the reverse / ABBA), swapping the
     installed .so and applying the arm's env overrides around every cell, and
     the original .so is restored afterwards even on failure. All filter flags
     compose: the cells run the same _run_plan_once path as a normal benchmark.
+    Each cell adapts on its own samples, so one arm escalating and the other
+    not only changes how many samples back each median.
     """
     spec = FILTERS[fname]
     rounds = _ab_rounds(ns)
@@ -2476,11 +2598,14 @@ def bench_filter_ab(fname: str, ns: argparse.Namespace) -> bool:
     # names plugins explicitly (a reference would measure the same binary in
     # both arms, i.e. pure noise at double the cost).
     plan = _prepare_filter(fname, ns, requested=ns.plugins or ["vsfeel"])
-    print(f"{spec.title} A/B | {ns.seconds:g}s per run | clip: {plan.clip_desc}{plan.format_desc}")
+    print(
+        f"{spec.title} A/B | runs: {_schedule_desc(schedule)} | "
+        f"clip: {plan.clip_desc}{plan.format_desc}"
+    )
     print(f"args: {args_desc(spec, ns)}")
     print(
         f"{_cache_desc(spec, ns, plan.synth, plan.cache_frames)}{_mode_desc(ns)} | "
-        f"repeat: {ns.repeat} | rounds: {rounds} | order: {order} | "
+        f"rounds: {rounds} | order: {order} | "
         f"timeout: {ns.timeout:g}s"
     )
     for arm in arms:
@@ -2499,6 +2624,10 @@ def bench_filter_ab(fname: str, ns: argparse.Namespace) -> bool:
     samples: dict[str, dict[str, list[Timing]]] = {
         arm.name: {p: [] for p in plan.plugins} for arm in arms
     }
+
+    def run_one(plugin: str, seconds: float) -> Timing | None:
+        return _run_plan_once(spec, ns, plan, plugin, seconds)
+
     original = install.read_bytes() if install is not None else None
     installed: Path | None = None
     try:
@@ -2515,14 +2644,23 @@ def bench_filter_ab(fname: str, ns: argparse.Namespace) -> bool:
                         if plugin in plan.unavailable:
                             continue
                         cell: list[Timing] = []
-                        for _ in range(ns.repeat):
-                            timing = _run_plan_once(spec, ns, plan, plugin)
-                            if timing is not None:
-                                cell.append(timing)
-                                samples[arm.name][plugin].append(timing)
+                        cell_runs = {plugin: cell}
+                        _measure_rounds([plugin], schedule.initial, False, 0, cell_runs, run_one)
+                        escalated = _needs_escalation(schedule, cell)
+                        if escalated:
+                            _measure_rounds(
+                                [plugin],
+                                schedule.escalate,
+                                False,
+                                len(schedule.initial),
+                                cell_runs,
+                                run_one,
+                            )
+                        samples[arm.name][plugin].extend(cell)
                         tag = f"[ab r={r}/{rounds} {arm.name}]"
+                        note = "  [escalated]" if escalated else ""
                         if cell:
-                            print(f"  {tag} {plugin:10s}  {_fmt_stats(cell)}")
+                            print(f"  {tag} {plugin:10s}  {_fmt_stats(cell)}{note}")
                         else:
                             print(f"  {tag} {plugin:10s}  unavailable / failed")
     finally:
@@ -2648,13 +2786,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--seconds",
         type=float,
-        default=DEFAULT_SECONDS,
-        help="time each run's output loop for this many seconds: vspipe is "
-        "stopped once its progress reports span the window, and fps is the "
-        "frames counted over that span, so slow references cost the same "
-        f"wall time (default: {DEFAULT_SECONDS:g})",
+        default=None,
+        help="pin the window each run's output loop is timed for: vspipe is "
+        "stopped once its progress reports span it, and fps is the frames "
+        "counted over it. Passing this or --repeat pins the classic fixed "
+        "schedule on every plugin instead of the adaptive default, which runs "
+        f"{ADAPTIVE_SECONDS:g}s windows and escalates to "
+        f"{ADAPTIVE_ESCALATE_SECONDS:g}s (pinned default: {DEFAULT_SECONDS:g}s)",
     )
-    parser.add_argument("--clip", default=DEFAULT_CLIP, help="input clip path")
+    parser.add_argument(
+        "--clip",
+        default=DEFAULT_CLIP,
+        help="input clip path (default: clip.mkv at the repo root, which is "
+        "untracked; --synthetic is used when it is absent)",
+    )
     parser.add_argument(
         "--synthetic",
         action="store_true",
@@ -2762,10 +2907,21 @@ def parse_args() -> argparse.Namespace:
         "--repeats",
         dest="repeat",
         type=int,
-        default=3,
-        help="timed runs per plugin; the median is reported with "
-        "min/max/spread and the plugin order alternates "
-        "(default: 3)",
+        default=None,
+        help="pin the timed runs per plugin (the median is reported with "
+        "min/max/spread, and the plugin order alternates). Passing this or "
+        "--seconds pins the classic fixed schedule on every plugin instead of "
+        f"the adaptive default (pinned default: {DEFAULT_REPEAT}, adaptive "
+        f"default: {ADAPTIVE_REPEATS})",
+    )
+    parser.add_argument(
+        "--spread",
+        type=float,
+        default=ADAPTIVE_SPREAD_PCT,
+        metavar="PCT",
+        help="adaptive default only: give a plugin the long runs when its "
+        f"short runs' spread exceeds this percent of their median "
+        f"(default: {ADAPTIVE_SPREAD_PCT:g})",
     )
     parser.add_argument(
         "--no-interleave",
@@ -2813,7 +2969,8 @@ def parse_args() -> argparse.Namespace:
         "--ab-rounds",
         type=int,
         default=None,
-        help="outer A/B rounds; each round measures every arm with --repeat runs (default: 2)",
+        help="outer A/B rounds; each round measures every arm through the run "
+        "schedule (default: 2)",
     )
     parser.add_argument(
         "--ab-order",
@@ -2894,19 +3051,24 @@ def main() -> None:
     # an inf only fails later, as a window that can never fill.
     if ns.adaptive_cache and not ns.gpu_cache:
         sys.exit("--adaptive-cache conflicts with --cpu-cache: adaptive already picks per-arm")
-    if not ns.repeat >= 1:
+    if ns.repeat is not None and ns.repeat < 1:
         sys.exit(f"--repeat must be >= 1, got {ns.repeat}")
-    if not math.isfinite(ns.seconds) or ns.seconds <= 0:
+    if ns.seconds is not None and (not math.isfinite(ns.seconds) or ns.seconds <= 0):
         sys.exit(f"--seconds must be finite and > 0, got {ns.seconds:g}")
-    if not math.isfinite(ns.timeout) or ns.timeout <= ns.seconds:
+    if not math.isfinite(ns.spread) or ns.spread < 0:
+        sys.exit(f"--spread must be finite and >= 0, got {ns.spread:g}")
+    schedule = _make_schedule(ns)
+    if not math.isfinite(ns.timeout) or ns.timeout <= schedule.longest:
         sys.exit(
             f"--timeout ({ns.timeout:g}) must be finite and exceed "
-            f"--seconds ({ns.seconds:g}), or a run cannot fill the window"
+            f"the longest run window ({schedule.longest:g}), or a run cannot "
+            "fill it"
         )
-    if ns.seconds < 2:
+    if not schedule.adaptive and schedule.initial[0] < 2:
         print(
-            f"warning: --seconds {ns.seconds:g} is short enough that the clock ramp and "
-            f"run-to-run swing dominate the fps; the default is {DEFAULT_SECONDS:g}.",
+            f"warning: --seconds {schedule.initial[0]:g} is short enough that the clock "
+            f"ramp and run-to-run swing dominate the fps; the adaptive default uses "
+            f"{ADAPTIVE_SECONDS:g}s and escalates to {ADAPTIVE_ESCALATE_SECONDS:g}s.",
             file=sys.stderr,
         )
     if not ns.aa_cache_mb >= 0:
@@ -2930,7 +3092,7 @@ def main() -> None:
             sys.exit(f"--{fname}-args given but --filter {ns.filter} does not run {fname}")
     failed = []
     for fname in filters:
-        ok = bench_filter_ab(fname, ns) if ab else bench_filter(fname, ns)
+        ok = bench_filter_ab(fname, ns, schedule) if ab else bench_filter(fname, ns, schedule)
         if not ok:
             failed.append(FILTERS[fname].title)
     if failed:

@@ -29,5 +29,8 @@ VP_VULKANINFO_*.json
 .vsjet/
 .dsh-managed-access.json
 
+# Local benchmark clip (the benchmark's default --clip)
+/clip.mkv
+
 # Code reviews and reports
 reports/
