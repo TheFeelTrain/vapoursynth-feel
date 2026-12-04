@@ -47,15 +47,31 @@ def test_repair_matches_zsmooth(clip_gray16, mode):
         assert np.array_equal(_read(out, n), _read(ref, n)), (mode, n)
 
 
-@pytest.mark.parametrize("clip_name", ["clip_grays", "clip_grayh"])
+@pytest.mark.parametrize(
+    "clip_name",
+    [
+        "clip_grays",
+        "clip_grayh",
+        "clip_yuv420p16",
+        "clip_rgbs",
+        "clip_rgbh",
+        "clip_rgb48",
+    ],
+)
 def test_repair_matches_zsmooth_depths(request, clip_name):
-    """f32 and f16 use their own kernels and pick the same values."""
+    """Each depth's kernel, on Gray, on subsampled chroma and on RGB planes."""
     clip = request.getfixturevalue(clip_name)
+    num_planes = clip.format.num_planes
 
     for mode in RANK_MODES:
         ref = vs.core.zsmooth.Repair(clip, clip, [mode])
         out = _run(clip, mode)
-        assert np.array_equal(_read(out), _read(ref)), (clip_name, mode)
+        for p in range(num_planes):
+            assert np.array_equal(_read(out, 0, p), _read(ref, 0, p)), (
+                clip_name,
+                mode,
+                p,
+            )
 
 
 def test_repair_is_resident(clip_gray16):
@@ -69,6 +85,30 @@ def test_repair_is_resident(clip_gray16):
 def test_repair_per_plane_modes(clip_yuv420p16):
     """A list of modes picks one mode per plane, like the reference."""
     modes = [3, 12, 12]
+
+    ref = vs.core.zsmooth.Repair(clip_yuv420p16, clip_yuv420p16, modes)
+    out = _run(clip_yuv420p16, modes)
+
+    for p in range(3):
+        assert np.array_equal(_read(out, 0, p), _read(ref, 0, p)), p
+
+
+@pytest.mark.parametrize("mode", [3, 12])
+def test_repair_matches_zsmooth_on_a_pitched_crop(clip_yuv420p16, mode):
+    """A cropped frame reads by the live stride, which is wider than its rows."""
+    cropped = vs.core.std.Crop(clip_yuv420p16, right=10, bottom=2)
+    assert (cropped.width, cropped.height) == (630, 358)
+
+    ref = vs.core.zsmooth.Repair(cropped, cropped, [mode])
+    out = _run(cropped, mode)
+    for p in range(3):
+        for n in (0, 11):
+            assert np.array_equal(_read(out, n, p), _read(ref, n, p)), (mode, p, n)
+
+
+def test_repair_zero_mode_skips_one_plane(clip_yuv420p16):
+    """A 0 entry leaves its plane alone while the other two still run."""
+    modes = [0, 3, 12]
 
     ref = vs.core.zsmooth.Repair(clip_yuv420p16, clip_yuv420p16, modes)
     out = _run(clip_yuv420p16, modes)
