@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Repair accepts `repairclip`, zsmooth's name for its reference clip
+
 ### Changed
 
 - Deband skips planes that cannot change and is up to 4% faster with grain off or at 8 or more rounds
@@ -13,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Deband no longer turns a finite half-float sample into infinity
-- Deband no longer rejects per-plane values for planes the clip does not have
+- Deband and Repair no longer reject per-plane values for planes the clip does not have
 
 ## [v1.5.1] - 2026-12-03
 

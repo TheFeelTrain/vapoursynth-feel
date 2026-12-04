@@ -335,9 +335,14 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
         vsapi->freeNode(d->node);
     };
 
+    // zsmooth calls this argument `repairclip` and rgvs calls it `repair`;
+    // accept both spellings so a script ported either way keeps working.
     d->ref_node = vsapi->mapGetNode(in, "repair", 0, &error);
     if (!d->ref_node) {
-        return set_error("\"repair\" is required.");
+        d->ref_node = vsapi->mapGetNode(in, "repairclip", 0, &error);
+    }
+    if (!d->ref_node) {
+        return set_error("\"repair\" (or \"repairclip\") is required.");
     }
 
     if (!vsh::isConstantVideoFormat(d->vi) || d->vi->width <= 0 ||
@@ -371,9 +376,11 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
     d->out_vi = *d->vi;
 
     // Per-plane modes, the vszip surface: an absent entry repeats the previous
-    // one and the first defaults to the reference's own default.
+    // one and the first defaults to the reference's own default. Only the
+    // planes the clip has are read, so an entry past them is never validated
+    // and cannot fail creation (Deband's arrays behave the same way).
     std::array<int, 3> modes {};
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < fmt.numPlanes; ++i) {
         modes[i] = vsh::int64ToIntS(vsapi->mapGetInt(in, "mode", i, &error));
         if (error) {
             modes[i] = i > 0 ? modes[i - 1] : 3;
@@ -592,10 +599,11 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
 void vsfeel_register_repair(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
     vspapi->registerFunction("Repair",
                              "clip:vnode:gpu;"
-                             "repair:vnode:gpu;"
+                             "repair:vnode:gpu:opt;"
                              "mode:int[]:opt;"
                              "planes:int[]:opt;"
                              "device_id:int:opt;"
-                             "num_streams:int:opt;",
+                             "num_streams:int:opt;"
+                             "repairclip:vnode:gpu:opt;",
                              "clip:vnode:gpu;", RepairCreate, nullptr, plugin);
 }

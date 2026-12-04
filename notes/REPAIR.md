@@ -29,6 +29,10 @@ Two modules per element type (`-DINCLUDE_CENTER` and not); the rank is a
 specialization constant, so the four order statistics each shape serves need no
 extra module and a per-plane mode list costs at most three pipelines.
 
+`mode` is a per-plane list like every other vsfeel array argument: only the
+planes the clip has are read, so a longer list is accepted and its extra entries
+are inert. zsmooth rejects those, a stricter validation vsfeel does not copy.
+
 The border is zsmooth's single-fold mirror (`-i` past the low edge,
 `2*(n-1)-i` past the high one). That is what makes the comparison exact at the
 frame edge: `std.Convolution`, and the `std.Minimum`/`std.Maximum` shortcut that

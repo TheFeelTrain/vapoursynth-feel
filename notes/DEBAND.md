@@ -183,6 +183,13 @@ one backward branch), a regime of its own.
 
 ## Historical
 
+- **2026-12-04 — batching the rounds' gathers is flat.** Issuing two rounds'
+  eight taps before consuming either measured -0.4% to +0.1% at 2, 4, 8 and 9
+  rounds (A/B, 1080p GRAY16, grain on); four rounds measured +1.0% at 4 and
+  +2.9% at 8 (single A/B). VGPRs stayed at 48, nothing spilled and the code size
+  did not move, so ACO was already hoisting the unrolled rounds' independent
+  loads: the rounds wait on the random taps' L2 sectors, not on load latency,
+  and batching cannot change how many sectors the taps touch.
 - **2026-12-04 — identity configurations stop dispatching.** `iterations=0` with
   `grain=0`, and `radius=0` with `grain=0` (all taps on the centre), now share
   the source plane: 43.9k → 322k fps at 0 rounds (1080p GRAY16), i.e. the
@@ -270,6 +277,10 @@ one backward branch), a regime of its own.
 
 ### Do not retry
 
+- **Source-level batching of rounds' gathers.** Two-round batching was flat and
+  four-round only +1-3%: the unrolled rounds' loads are already independent,
+  ACO hoists them, and the limit is the taps' L2 sector throughput, which
+  batching cannot change (see Historical).
 - **Float spellings of an exact product residual** (the Historical bullet above).
   Use integers.
 - **An exact u16 load on the low-round grain-on path.** The compact fixed mask

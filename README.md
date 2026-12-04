@@ -245,6 +245,7 @@ Repair cleans up stray pixels left by other filters. For each pixel it looks at 
 ```python
 core.vsfeel.Repair(clip clip,
     clip    repair,                 # reference clip; same format, size, and frame count
+                                    #   (also accepted as `repairclip`, zsmooth's name)
     int[]   mode=3,                 # per-plane mode: 1-4 use the full 3x3 box,
                                     #   11-14 use the 8 pixels around the center
     int[]   planes))                # planes to process; default: all

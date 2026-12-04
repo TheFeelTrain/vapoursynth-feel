@@ -88,6 +88,30 @@ def test_repair_planes_passthrough(clip_yuv420p16):
         )
 
 
+def test_repair_accepts_the_reference_argument_name(clip_gray16):
+    """`repairclip=` works like `repair=`, and the mode defaults to 3."""
+    up = vs.core.std.GPUUpload(clip=clip_gray16)
+    ref = _read(vs.core.zsmooth.Repair(clip_gray16, clip_gray16, [3]))
+
+    for kwargs in ({"repair": up}, {"repairclip": up}):
+        assert np.array_equal(_read(vs.core.vsfeel.Repair(up, **kwargs)), ref), kwargs
+
+    with pytest.raises(Exception, match="repairclip"):
+        vs.core.vsfeel.Repair(up)
+
+
+def test_repair_ignores_modes_for_planes_the_clip_lacks(clip_gray16, clip_yuv420p16):
+    """A Gray clip reads only the first entry, so a junk trailing one is inert.
+
+    The same list is read on a YUV clip, whose second plane makes it an error.
+    """
+    assert np.array_equal(_read(_run(clip_gray16, [3, 5])), _read(_run(clip_gray16)))
+
+    up = vs.core.std.GPUUpload(clip=clip_yuv420p16)
+    with pytest.raises(Exception, match="no GPU kernel"):
+        vs.core.vsfeel.Repair(up, up, mode=[3, 5])
+
+
 def test_repair_validation(clip_gray16):
     """Bad modes and mismatched clips fail at creation."""
     up = vs.core.std.GPUUpload(clip=clip_gray16)
