@@ -272,6 +272,11 @@ native type, dropping the caller's `depth()` node (see Performance).
 
 Chronological; each entry keeps the mechanism, not the story.
 
+- **2026-12-05 — one 32-lane warp per block (`VSFEEL_BM3D_MATCH_WARP`) is a dead
+  end (-33%).** The walk is instruction-bound, so the decomposition gains nothing,
+  while the merge it forces is not amortised: one block merged 32-wide against
+  four merged 8-wide. Search 0.795 -> 1.560 ms, A/B 658.1 -> 440.4 fps (1080p f32).
+
 - **2026-11-16 — the reference patch's home is an arch choice; Blackwell
   inverts it (+7.2%, 1080p f32).** Non-RADV took the shared patch from one Ada
   measurement; on GB206 per-lane registers are faster (**237.5 -> 254.5 fps**,
@@ -421,17 +426,12 @@ Chronological; each entry keeps the mechanism, not the story.
   register arm is a 16% regression on Ada against the `float cur[64]` it replaced
   (193 against 229.7), which is latent while the shared arm is the Nvidia default.
 - **2026-10-09 — the shared patch got vector reads and the register arm stopped
-  being an array.** The shared copy is row-major now, so a patch row is 16-byte
-  aligned and the SSD's eight loads per row become two `ds_load_b64` instead of
-  eight `ds_load_b32` (ISA-verified; the source loads are already
-  `buffer_load_b128` on ACO either way). The register arm holds the patch in
-  sixteen `vec4` locals instead of `float cur[64]`, which is the same 64 values
-  with no private array left for a backend to stage: ACO's stats are unchanged
-  (168 VGPRs, 0 scratch), the full suite passes against the CPU, and the 7900XTX
-  A/B is 952.8 against 879.1 fps (ABBA, 1000 frames x3, n=12), i.e. the shared
-  arm's cost is 8-10%, not the 3.5% once recorded. The vectors are the arm to
-  re-test on Nvidia: they read the patch from registers, which is what vszipcu's
-  350 fps does there.
+  being an array.** The row-major shared copy makes a patch row 16-byte aligned,
+  so its eight loads become two `ds_load_b64` (ISA-verified); the register arm
+  holds the patch in sixteen `vec4` locals, leaving no private array to stage
+  (ACO: 168 VGPRs, 0 scratch). The 7900XTX A/B is 952.8 against 879.1 fps (ABBA,
+  1000 frames x3, n=12), i.e. the shared arm costs 8-10%, not the 3.5% once
+  recorded.
 - **2026-10-08 — the reference patch moved to shared memory where the backend
   will not promote it (60 -> 200 fps).** With the patch in registers the 3080 ran
   the estimation kernel at 60 fps; one shared row per group took it to 200 (GRAYS

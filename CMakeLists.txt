@@ -230,8 +230,25 @@ set(VK_BM3D_VARIANTS
     # costs six variants rather than sixteen.
     "bm3d_match|bm3d.comp|-DSPLIT_MATCH"
     "bm3d_match_lds|bm3d.comp|-DSPLIT_MATCH -DPATCH_LDS"
+    # The four-candidate window shape (GR4_ROW in src/bm3d.comp) needs the shared
+    # reference patch, so it costs one variant per arm rather than a flag.
+    "bm3d_match_lds_m4|bm3d.comp|-DSPLIT_MATCH -DPATCH_LDS -DMATCH_GRP4"
+    # The warp-per-block search (VSFEEL_BM3D_MATCH_WARP): one 32-lane warp per
+    # reference block. Only the split search build has it, because the estimate
+    # half is still eight lanes per group.
+    "bm3d_match_lds_w|bm3d.comp|-DSPLIT_MATCH -DPATCH_LDS -DMATCH_WARP"
+    "bm3d_lds_m4|bm3d.comp|-DPATCH_LDS -DMATCH_GRP4"
+    "bm3d_lds_m4_1plane|bm3d.comp|-DPATCH_LDS -DMATCH_GRP4 -DONE_PLANE"
     "bm3d_filter|bm3d.comp|-DSPLIT_FILTER"
     "bm3d_filter_1plane|bm3d.comp|-DSPLIT_FILTER -DONE_PLANE"
+    # The estimate group staged in shared memory (VSFEEL_BM3D_EST_LDS).
+    "bm3d_filter_lds|bm3d.comp|-DSPLIT_FILTER -DEST_LDS"
+    "bm3d_filter_lds_1plane|bm3d.comp|-DSPLIT_FILTER -DEST_LDS -DONE_PLANE"
+    # Without a Wiener guide the reference group is dead weight, and dropping it
+    # halves the group's shared memory (6 -> 12 CTAs per SM): the basic stage
+    # always takes this one.
+    "bm3d_filter_lds_nw|bm3d.comp|-DSPLIT_FILTER -DEST_LDS -DEST_NO_WIENER"
+    "bm3d_filter_lds_nw_1plane|bm3d.comp|-DSPLIT_FILTER -DEST_LDS -DEST_NO_WIENER -DONE_PLANE"
     "bm3d_filter_cas|bm3d.comp|-DSPLIT_FILTER -DNO_FLOAT_ATOMICS"
     "bm3d_filter_cas_1plane|bm3d.comp|-DSPLIT_FILTER -DNO_FLOAT_ATOMICS -DONE_PLANE"
     "bm3d_agg_f32|bm3d_agg.comp|-DIO_F32"

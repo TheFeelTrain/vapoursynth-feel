@@ -1182,6 +1182,33 @@ inline bool vsfeel_is_blackwell(uint32_t vendor_id, uint32_t device_id) {
     return vendor_id == 0x10de && device_id >= 0x2b00 && device_id <= 0x2fff;
 }
 
+// Whether the part is a consumer Ampere die (GA10x). Gates the BM3D codegen
+// pair: the fused estimation kernel is +4.6% here (RTX 3080 Ti / GA102, 1080p
+// f32, two interleaved 2x3 s rounds) while the split stays the default
+// elsewhere. The three ranges are GA102/103, GA104 and GA106/107; Hopper's IDs
+// (0x2321 and up) fall between them and are excluded, so an unmeasured
+// datacenter part keeps the conservative split.
+// Whether the part is a consumer Ada die (AD10x). Same rule as Ampere: the
+// split pair with the shared patch and the LDS estimate is the measured NVIDIA
+// shape, and Ada is reported to answer the register-file and window-load
+// pressure the same way. The range is the published AD10x span; Hopper's IDs
+// (0x2321-0x2340) sit below it and Blackwell's above, so neither is caught.
+inline bool vsfeel_is_ada(uint32_t vendor_id, uint32_t device_id) {
+    vendor_id = vsfeel_limit_u32("VSFEEL_LIMIT_VENDOR_ID", vendor_id);
+    device_id = vsfeel_limit_u32("VSFEEL_LIMIT_DEVICE_ID", device_id);
+    return vendor_id == 0x10de && device_id >= 0x2600 && device_id <= 0x28ff;
+}
+
+inline bool vsfeel_is_ampere(uint32_t vendor_id, uint32_t device_id) {
+    vendor_id = vsfeel_limit_u32("VSFEEL_LIMIT_VENDOR_ID", vendor_id);
+    device_id = vsfeel_limit_u32("VSFEEL_LIMIT_DEVICE_ID", device_id);
+    if (vendor_id != 0x10de)
+        return false;
+    return (device_id >= 0x2200 && device_id <= 0x223f) ||
+        (device_id >= 0x2480 && device_id <= 0x24bf) ||
+        (device_id >= 0x2500 && device_id <= 0x25bf);
+}
+
 // A cache-resident budget for a working set the filter wants to keep in the
 // last level: the part's known cache size when it is smaller than the tuned
 // value, clamped to `floor`. The floor is the filter's measured limit -- below

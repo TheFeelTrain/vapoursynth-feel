@@ -842,7 +842,7 @@ def test_bm3d_codegen_policy_is_named_and_conservative_by_default():
     The banner is the only place the policy is visible, and
     `VSFEEL_LIMIT_DRIVER_ID` is what lets one GPU stand on both sides of it.
     """
-    # Whatever this box is, the unforced default must be one of the two rule
+    # Whatever this box is, the unforced default must be one of the rule
     # outcomes, and the measured pair belongs to RADV only.
     default = _policy_banner()
     plan = re.search(r"\[bm3d\] estimation: (.+) \(policy: ([^,]+), driver (\d+)\)", default)
@@ -854,12 +854,19 @@ def test_bm3d_codegen_policy_is_named_and_conservative_by_default():
             -2000:
         ]
     else:
-        assert (choice, source) == ("match + filter split", "conservative default"), plan.group(0)
+        # Ada and Blackwell keep the split; Ampere takes the fused kernel, so
+        # either outcome is legal here and the pinned cases below name both.
+        assert (choice, source) in (
+            ("match + filter split", "conservative default"),
+            ("match + filter split", "measured Ampere/Ada"),
+            ("fused match/estimate", "measured Ampere/Ada"),
+        ), plan.group(0)
         patch_line = re.search(r"\[bm3d\] reference patch: (.+) \(policy: ([^)]+)\)", default)
         assert patch_line, default[-2000:]
         assert (patch_line.group(1), patch_line.group(2)) in (
             ("per-lane registers", "measured Blackwell"),
             ("shared memory", "conservative default"),
+            ("shared memory", "measured Ampere/Ada"),
         ), patch_line.group(0)
 
     # Both sides of the rule, deterministically.
@@ -868,7 +875,10 @@ def test_bm3d_codegen_policy_is_named_and_conservative_by_default():
         -2000:
     ]
     assert "reference patch: per-lane registers (policy: measured driver)" in radv, radv[-2000:]
-    other = _policy_banner({"VSFEEL_LIMIT_DRIVER_ID": "1"})
+    # A non-RADV compiler on a non-Ampere part keeps the split. The arch has to
+    # be pinned as well as the driver: the split's default depends on both now.
+    # 0x2330 is Hopper: outside both the GA10x and the AD10x ranges.
+    other = _policy_banner({"VSFEEL_LIMIT_DRIVER_ID": "1", "VSFEEL_LIMIT_DEVICE_ID": "9008"})
     assert "estimation: match + filter split (policy: conservative default, driver 1)" in other, (
         other[-2000:]
     )
@@ -899,7 +909,7 @@ def test_bm3d_codegen_policy_is_named_and_conservative_by_default():
             "VSFEEL_LIMIT_DEVICE_ID": "9860",
         }
     )
-    assert _patch_line(ada) == ("shared memory", "conservative default"), _patch_line(ada)
+    assert _patch_line(ada) == ("shared memory", "measured Ampere/Ada"), _patch_line(ada)
     amd = _policy_banner(
         {
             "VSFEEL_LIMIT_DRIVER_ID": "1",
@@ -908,6 +918,41 @@ def test_bm3d_codegen_policy_is_named_and_conservative_by_default():
         }
     )
     assert _patch_line(amd) == ("shared memory", "conservative default"), _patch_line(amd)
+    # Ampere keeps the shared patch but inverts the split: 0x2208 is GA102.
+    ampere = _policy_banner(
+        {
+            "VSFEEL_LIMIT_DRIVER_ID": "1",
+            "VSFEEL_LIMIT_VENDOR_ID": "4318",
+            "VSFEEL_LIMIT_DEVICE_ID": "8712",
+        }
+    )
+    assert "estimation: match + filter split (policy: measured Ampere/Ada, driver 1)" in ampere, (
+        ampere[-2000:]
+    )
+    assert _patch_line(ampere) == ("shared memory", "measured Ampere/Ada"), _patch_line(ampere)
+    # Ada takes the same pair: 0x2786 is an AD104 part.
+    ada = _policy_banner(
+        {
+            "VSFEEL_LIMIT_DRIVER_ID": "1",
+            "VSFEEL_LIMIT_VENDOR_ID": "4318",
+            "VSFEEL_LIMIT_DEVICE_ID": str(0x2786),
+        }
+    )
+    assert "estimation: match + filter split (policy: measured Ampere/Ada, driver 1)" in ada, (
+        ada[-2000:]
+    )
+    assert _patch_line(ada) == ("shared memory", "measured Ampere/Ada"), _patch_line(ada)
+    # Hopper's ID sits between the GA10x ranges, so it keeps the split.
+    hopper = _policy_banner(
+        {
+            "VSFEEL_LIMIT_DRIVER_ID": "1",
+            "VSFEEL_LIMIT_VENDOR_ID": "4318",
+            "VSFEEL_LIMIT_DEVICE_ID": "9008",
+        }
+    )
+    assert "estimation: match + filter split (policy: conservative default, driver 1)" in hopper, (
+        hopper[-2000:]
+    )
 
     # Either half can still be forced, and the banner names the knob as the
     # source rather than the rule.

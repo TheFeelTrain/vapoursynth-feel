@@ -11,6 +11,18 @@
 #extension GL_KHR_shader_subgroup_shuffle : enable
 #extension GL_KHR_shader_subgroup_basic : enable
 
+// -DMATCH_WARP gives one reference block one 32-lane warp: the window's items
+// are dealt out over all 32 lanes and the per-lane lists merge 32-wide. The
+// estimate half is 8 lanes per group, so only the split search build may carry
+// it (the fused build would hand the estimate a lane id it cannot use), and the
+// walk reads the shared reference patch.
+#if defined(MATCH_WARP) && !defined(SPLIT_MATCH)
+#error MATCH_WARP is the split search build's walk; -DSPLIT_MATCH is required.
+#endif
+#if defined(MATCH_WARP) && !defined(PATCH_LDS)
+#error MATCH_WARP reads the shared reference patch; -DPATCH_LDS is required.
+#endif
+
 /*
  * BM3D collaborative-filtering kernel. A workgroup holds GROUPS independent
  * groups of 8 lanes, each processing one 8x8 reference block; the launch size is
@@ -731,6 +743,219 @@ float reduce_group8(float x) {
     } while (false)
 #endif
 
+#ifdef MATCH_GRP4
+// Five vertically adjacent candidates per lane step for the spatial window: the
+// five eight-row windows span twelve window rows, so one row load feeds five
+// SSDs -- 19.2 loads per candidate against 22.4 at four rows. Only the load count
+// changes; each candidate keeps its own four accumulators and takes its rows in
+// the same ascending order as SSD_AT, so its distance is bit-identical.
+#define GR4_ADD(K, R, W0, W1, W2, W3, W4, W5, W6, W7)                      \
+    {                                                                      \
+        const int jj = (R) - (K);                                           \
+        const float q0 = CUR(0, jj) - (W0);                                 \
+        const float q1 = CUR(1, jj) - (W1);                                 \
+        const float q2 = CUR(2, jj) - (W2);                                 \
+        const float q3 = CUR(3, jj) - (W3);                                 \
+        const float q4 = CUR(4, jj) - (W4);                                 \
+        const float q5 = CUR(5, jj) - (W5);                                 \
+        const float q6 = CUR(6, jj) - (W6);                                 \
+        const float q7 = CUR(7, jj) - (W7);                                 \
+        g0_##K = g0_##K + q0 * q0;                                          \
+        g1_##K = g1_##K + q1 * q1;                                          \
+        g2_##K = g2_##K + q2 * q2;                                          \
+        g3_##K = g3_##K + q3 * q3;                                          \
+        g0_##K = g0_##K + q4 * q4;                                          \
+        g1_##K = g1_##K + q5 * q5;                                          \
+        g2_##K = g2_##K + q6 * q6;                                          \
+        g3_##K = g3_##K + q7 * q7;                                          \
+    }
+#define GR4_A(K, R) GR4_ADD(K, R, w0, w1, w2, w3, w4, w5, w6, w7)
+#define GR4_ROW(R, ADDS)                                                   \
+    {                                                                      \
+        const int wb = anchor_pc + min(mcy0 + (R), HEIGHT - 1) * STRIDE + mcx; \
+        const float w0 = src[wb + 0];                                       \
+        const float w1 = src[wb + 1];                                       \
+        const float w2 = src[wb + 2];                                       \
+        const float w3 = src[wb + 3];                                       \
+        const float w4 = src[wb + 4];                                       \
+        const float w5 = src[wb + 5];                                       \
+        const float w6 = src[wb + 6];                                       \
+        const float w7 = src[wb + 7];                                       \
+        ADDS                                                               \
+    }
+// Rows past the clipped window's bottom still accumulate (their loads clamp in
+// bounds) and are dropped by `keep`, which is cheaper than breaking a row loop
+// the whole warp shares.
+#define GR4_EMIT(K)                                                        \
+    {                                                                      \
+        const int cyk = mcy0 + (K);                                         \
+        const float e = ((g0_##K + g1_##K) + g2_##K) + g3_##K;              \
+        const bool inw = cyk <= bottom;                                     \
+        const bool keep = inw && e <= TH_SSE && (mcx != x || cyk != y);     \
+        insert_cand(pe, pxy, keep ? e : FLT_MAX_,                           \
+                    keep ? pack_xy(mcx, cyk) : INT_MAX_);                   \
+    }
+#endif
+
+// Three vertically adjacent candidates per lane step for the temporal windows,
+// which are nine rows tall: three-row items divide that exactly (no padded rows)
+// and span ten rows, so a row load feeds three SSDs -- 27 loads per candidate
+// against 36 for two-row items and 64 for the per-candidate scan.
+#define GR3_ADD(K, R, W0, W1, W2, W3, W4, W5, W6, W7)                      \
+    {                                                                      \
+        const int jj = (R) - (K);                                           \
+        const float q0 = CUR(0, jj) - (W0);                                 \
+        const float q1 = CUR(1, jj) - (W1);                                 \
+        const float q2 = CUR(2, jj) - (W2);                                 \
+        const float q3 = CUR(3, jj) - (W3);                                 \
+        const float q4 = CUR(4, jj) - (W4);                                 \
+        const float q5 = CUR(5, jj) - (W5);                                 \
+        const float q6 = CUR(6, jj) - (W6);                                 \
+        const float q7 = CUR(7, jj) - (W7);                                 \
+        g0_##K = g0_##K + q0 * q0;                                          \
+        g1_##K = g1_##K + q1 * q1;                                          \
+        g2_##K = g2_##K + q2 * q2;                                          \
+        g3_##K = g3_##K + q3 * q3;                                          \
+        g0_##K = g0_##K + q4 * q4;                                          \
+        g1_##K = g1_##K + q5 * q5;                                          \
+        g2_##K = g2_##K + q6 * q6;                                          \
+        g3_##K = g3_##K + q7 * q7;                                          \
+    }
+#define GR3_A(K, R) GR3_ADD(K, R, w0, w1, w2, w3, w4, w5, w6, w7)
+#define GR3_ROW(R, BASE, ADDS)                                             \
+    {                                                                      \
+        const int wb = (BASE) + min(mcy0 + (R), HEIGHT - 1) * STRIDE + mcx; \
+        const float w0 = src[wb + 0];                                       \
+        const float w1 = src[wb + 1];                                       \
+        const float w2 = src[wb + 2];                                       \
+        const float w3 = src[wb + 3];                                       \
+        const float w4 = src[wb + 4];                                       \
+        const float w5 = src[wb + 5];                                       \
+        const float w6 = src[wb + 6];                                       \
+        const float w7 = src[wb + 7];                                       \
+        ADDS                                                               \
+    }
+// The ownership test only filters origins, so taking it at emit time (after the
+// candidates are computed from the shared rows) selects the same set.
+#define GR3_EMIT(K, OK)                                                    \
+    {                                                                      \
+        if (OK) {                                                          \
+            const int cyk = mcy0 + (K);                                     \
+            const float e = ((g0_##K + g1_##K) + g2_##K) + g3_##K;          \
+            const bool keep = e <= TH_SSE;                                  \
+            insert_cand(pe, pxy, keep ? e : FLT_MAX_,                       \
+                        keep ? pack_xy(mcx, cyk) : INT_MAX_);               \
+        }                                                                  \
+    }
+
+// Five vertically adjacent candidates per lane step for the temporal windows:
+// nine rows fit two items of five with one padded row, and the twelve-row span
+// costs 19.2 window loads per candidate against 27 at three rows.
+#define GR5_ADD(K, R, W0, W1, W2, W3, W4, W5, W6, W7)                      \
+    {                                                                      \
+        const int jj = (R) - (K);                                           \
+        const float q0 = CUR(0, jj) - (W0);                                 \
+        const float q1 = CUR(1, jj) - (W1);                                 \
+        const float q2 = CUR(2, jj) - (W2);                                 \
+        const float q3 = CUR(3, jj) - (W3);                                 \
+        const float q4 = CUR(4, jj) - (W4);                                 \
+        const float q5 = CUR(5, jj) - (W5);                                 \
+        const float q6 = CUR(6, jj) - (W6);                                 \
+        const float q7 = CUR(7, jj) - (W7);                                 \
+        g0_##K = g0_##K + q0 * q0;                                          \
+        g1_##K = g1_##K + q1 * q1;                                          \
+        g2_##K = g2_##K + q2 * q2;                                          \
+        g3_##K = g3_##K + q3 * q3;                                          \
+        g0_##K = g0_##K + q4 * q4;                                          \
+        g1_##K = g1_##K + q5 * q5;                                          \
+        g2_##K = g2_##K + q6 * q6;                                          \
+        g3_##K = g3_##K + q7 * q7;                                          \
+    }
+#define GR5_A(K, R) GR5_ADD(K, R, w0, w1, w2, w3, w4, w5, w6, w7)
+#define GR5_ROW(R, BASE, ADDS)                                             \
+    {                                                                      \
+        const int wb = (BASE) + min(mcy0 + (R), HEIGHT - 1) * STRIDE + mcx; \
+        const float w0 = src[wb + 0];                                       \
+        const float w1 = src[wb + 1];                                       \
+        const float w2 = src[wb + 2];                                       \
+        const float w3 = src[wb + 3];                                       \
+        const float w4 = src[wb + 4];                                       \
+        const float w5 = src[wb + 5];                                       \
+        const float w6 = src[wb + 6];                                       \
+        const float w7 = src[wb + 7];                                       \
+        ADDS                                                               \
+    }
+#define GR5_EMIT(K, OK)                                                    \
+    {                                                                      \
+        if (OK) {                                                          \
+            const int cyk = mcy0 + (K);                                     \
+            const float e = ((g0_##K + g1_##K) + g2_##K) + g3_##K;          \
+            const bool keep = e <= TH_SSE;                                  \
+            insert_cand(pe, pxy, keep ? e : FLT_MAX_,                       \
+                        keep ? pack_xy(mcx, cyk) : INT_MAX_);               \
+        }                                                                  \
+    }
+
+#ifdef MATCH_WARP
+// The warp walk's item: four vertically adjacent candidates per lane step, the
+// shape the four-row group walk uses, with the window base passed in because
+// the temporal walk reads a different ring slot per frame. The four eight-row
+// windows span eleven window rows, so one source row feeds up to four SSDs.
+// Each candidate keeps its own four accumulators and takes its rows in the same
+// ascending order as SSD_AT, so every distance stays bit-identical to the
+// per-candidate scan's.
+#define GW_ADD(K, R, W0, W1, W2, W3, W4, W5, W6, W7)                       \
+    {                                                                      \
+        const int jj = (R) - (K);                                          \
+        const float q0 = CUR(0, jj) - (W0);                                \
+        const float q1 = CUR(1, jj) - (W1);                                \
+        const float q2 = CUR(2, jj) - (W2);                                \
+        const float q3 = CUR(3, jj) - (W3);                                \
+        const float q4 = CUR(4, jj) - (W4);                                \
+        const float q5 = CUR(5, jj) - (W5);                                \
+        const float q6 = CUR(6, jj) - (W6);                                \
+        const float q7 = CUR(7, jj) - (W7);                                \
+        g0_##K = g0_##K + q0 * q0;                                         \
+        g1_##K = g1_##K + q1 * q1;                                         \
+        g2_##K = g2_##K + q2 * q2;                                         \
+        g3_##K = g3_##K + q3 * q3;                                         \
+        g0_##K = g0_##K + q4 * q4;                                         \
+        g1_##K = g1_##K + q5 * q5;                                         \
+        g2_##K = g2_##K + q6 * q6;                                         \
+        g3_##K = g3_##K + q7 * q7;                                         \
+    }
+#define GW_A(K, R) GW_ADD(K, R, w0, w1, w2, w3, w4, w5, w6, w7)
+#define GW_ROW(R, BASE, ADDS)                                              \
+    {                                                                      \
+        const int wb =                                                     \
+            (BASE) + min(mcy0 + (R), HEIGHT - 1) * STRIDE + mcx;           \
+        const float w0 = src[wb + 0];                                      \
+        const float w1 = src[wb + 1];                                      \
+        const float w2 = src[wb + 2];                                      \
+        const float w3 = src[wb + 3];                                      \
+        const float w4 = src[wb + 4];                                      \
+        const float w5 = src[wb + 5];                                      \
+        const float w6 = src[wb + 6];                                      \
+        const float w7 = src[wb + 7];                                      \
+        ADDS                                                               \
+    }
+// Rows past the clipped window's bottom still load (their addresses clamp in
+// bounds) and are dropped here, which is cheaper than a row loop whose trip
+// count varies per lane. `OK` is the caller's ownership or reference-block
+// test; it only filters origins, so taking it after the SSDs selects the same
+// set.
+#define GW_EMIT(K, OK)                                                     \
+    {                                                                      \
+        const int cyk = mcy0 + (K);                                        \
+        if (cyk <= bottom && (OK)) {                                       \
+            const float e = ((g0_##K + g1_##K) + g2_##K) + g3_##K;          \
+            const bool keep = e <= TH_SSE;                                 \
+            insert_cand(pe, pxy, keep ? e : FLT_MAX_,                      \
+                        keep ? pack_xy(mcx, cyk) : INT_MAX_);              \
+        }                                                                  \
+    }
+#endif
+
 // The candidate's (x, y) pair travels packed in one word: the insert shifts one
 // array per position, and folding x and y into a single word makes that two
 // arrays instead of three. Packing y in the high half makes the packed word
@@ -814,6 +1039,59 @@ void merge_group(int n, bool seeds, out int count, out float me[8], out int mxy[
         }
     }
 }
+
+#ifdef MATCH_WARP
+// 32-way merge of the warp's per-lane lists into the block's best `n` entries,
+// in the same (error, y, x) order as the group merge. Five xor-shuffle rounds
+// pick the smallest head across the 32 lists, so every lane ends up holding
+// identical copies. The lemma is unchanged: the entries a lane dropped are
+// below its own n-th, so they are below the n-th of the union too, and a
+// per-lane top-n recovers the block's top-n.
+void merge_group32(int n, bool seeds, out int count, out float me[8],
+                   out int mxy[8], const float e[8], const int xy[8]) {
+    const int lid = int(gl_LocalInvocationID.x);
+    const int group = lid >> 5;
+    const int sl = lid & 31;
+    float ke[8];
+    int kx[8];
+    for (int i = 0; i < 8; ++i) {
+        ke[i] = i < n ? e[i] : FLT_MAX_;
+        kx[i] = i < n ? xy[i] : INT_MAX_;
+    }
+    count = 0;
+    for (int out_k = 0; out_k < 8; ++out_k) {
+        float be = ke[0];
+        int bx = kx[0];
+        int winner = sl;
+        for (int d = 1; d < 32; d <<= 1) {
+            const float oe = subgroupShuffleXor(be, d);
+            const int ox = subgroupShuffleXor(bx, d);
+            const int ol = subgroupShuffleXor(winner, d);
+            const bool better = oe < be || (oe == be && ox < bx);
+            be = better ? oe : be;
+            bx = better ? ox : bx;
+            winner = better ? ol : winner;
+        }
+        // The shuffle rounds must run for every lane, so there is no early
+        // break: a sentinel head is simply not counted as an entry.
+        me[out_k] = be;
+        mxy[out_k] = bx;
+        count = be < FLT_MAX_ ? out_k + 1 : count;
+        if (seeds && be < FLT_MAX_ && out_k < PS_NUM && sl == 0) {
+            s_x[group][out_k] = bx & 0xFFFF;
+            s_y[group][out_k] = bx >> XY_SHIFT;
+        }
+        if (sl == winner) {
+            for (int i = 0; i < 7; ++i) {
+                ke[i] = ke[i + 1];
+                kx[i] = kx[i + 1];
+            }
+            ke[7] = FLT_MAX_;
+            kx[7] = INT_MAX_;
+        }
+    }
+}
+#endif
 
 // Append one retained candidate to the combined group, in CPU concatenation
 // order. While the list is short the order is the concatenation itself -- the
@@ -977,6 +1255,193 @@ void collaborative_wiener(inout float denoising_patch[64], inout float ref_patch
     transform_group_inv(denoising_patch, n);
 }
 
+#ifdef EST_LDS
+// The estimate stage with the group in shared memory: [coefficient][lane], one
+// 8-lane group's 512 floats (2 KB) shared instead of 64 per lane, plus one more
+// for the Wiener guide. Nothing about the arithmetic changes -- each lane still
+// owns one column of every member, the cross-lane transposes stay subgroup
+// shuffles, and every value is the one the register arm computes -- so the
+// outputs are identical by construction. The point is the register file: the
+// register arm keeps 64 (128 on the Wiener stage) floats live per lane, which
+// is what makes it the slow arm on a part that honours the private array.
+shared float grp_d[GROUPS][512];
+#ifndef EST_NO_WIENER
+shared float grp_r[GROUPS][512];
+#endif
+
+void tpack_g(int g, int sl, bool inv) {
+    for (int it = 0; it < 8; ++it) {
+        float v[8];
+        for (int i = 0; i < 8; ++i) v[i] = grp_d[g][(it * 8 + i) * 8 + sl];
+        if (inv) dct_inv(v); else dct_fwd(v);
+        for (int i = 0; i < 8; ++i) grp_d[g][(it * 8 + i) * 8 + sl] = v[i];
+    }
+}
+
+void tpack_g_1d(int g, int sl, int n, bool inv) {
+    for (int it = 0; it < 8; ++it) {
+        float v[8];
+        for (int i = 0; i < 8; ++i) v[i] = grp_d[g][(it + i * 8) * 8 + sl];
+        // The group axis is the length-N transform for a short group: the n == 8
+        // fast path is only the N = 8 case of the same pair.
+        if (n == 8) {
+            if (inv) dct_inv(v); else dct_fwd(v);
+        } else if (inv) {
+            group_dct_inv_n(v, n);
+        } else {
+            group_dct_fwd_n(v, n);
+        }
+        for (int i = 0; i < 8; ++i) grp_d[g][(it + i * 8) * 8 + sl] = v[i];
+    }
+}
+
+#ifndef EST_NO_WIENER
+void tpack_r(int g, int sl) {
+    for (int it = 0; it < 8; ++it) {
+        float v[8];
+        for (int i = 0; i < 8; ++i) v[i] = grp_r[g][(it * 8 + i) * 8 + sl];
+        dct_fwd(v);
+        for (int i = 0; i < 8; ++i) grp_r[g][(it * 8 + i) * 8 + sl] = v[i];
+    }
+}
+#endif
+
+#ifndef EST_NO_WIENER
+void tpack_r_1d(int g, int sl, int n) {
+    for (int it = 0; it < 8; ++it) {
+        float v[8];
+        for (int i = 0; i < 8; ++i) v[i] = grp_r[g][(it + i * 8) * 8 + sl];
+        if (n == 8) dct_fwd(v); else group_dct_fwd_n(v, n);
+        for (int i = 0; i < 8; ++i) grp_r[g][(it + i * 8) * 8 + sl] = v[i];
+    }
+}
+#endif
+
+void transpose_g(int g, int sl) {
+    for (int it = 0; it < 8; ++it) {
+        for (int b = 0; b < 3; ++b) {
+            const int mask = 1 << b;
+            float t[8];
+            for (int j = 0; j < 8; ++j)
+                t[j] = subgroupShuffleXor(grp_d[g][(it * 8 + (j ^ mask)) * 8 + sl], mask);
+            for (int j = 0; j < 8; ++j)
+                if (((j >> b) & 1) != ((sl >> b) & 1))
+                    grp_d[g][(it * 8 + j) * 8 + sl] = t[j];
+        }
+    }
+}
+
+#ifndef EST_NO_WIENER
+void transpose_r(int g, int sl) {
+    for (int it = 0; it < 8; ++it) {
+        for (int b = 0; b < 3; ++b) {
+            const int mask = 1 << b;
+            float t[8];
+            for (int j = 0; j < 8; ++j)
+                t[j] = subgroupShuffleXor(grp_r[g][(it * 8 + (j ^ mask)) * 8 + sl], mask);
+            for (int j = 0; j < 8; ++j)
+                if (((j >> b) & 1) != ((sl >> b) & 1))
+                    grp_r[g][(it * 8 + j) * 8 + sl] = t[j];
+        }
+    }
+}
+#endif
+
+float hard_g(int g, int sl, float sigma, int n) {
+    float ks[4] = float[4](0.0f, 0.0f, 0.0f, 0.0f);
+    const float scale = 1.0f / (512.0f * float(n));
+    for (int i = 0; i < 8; ++i) {
+        const float m = i < n ? 1.0f : 0.0f;
+        for (int j = 0; j < 8; ++j) {
+            const int idx = (i * 8 + j) * 8 + sl;
+            const float val = grp_d[g][idx];
+            const bool keep = abs(val) > sigma;
+            ks[j % 4] += m * (keep ? 1.0f : 0.0f);
+            grp_d[g][idx] = m > 0.0f ? (keep ? (val * scale) : 0.0f) : val;
+        }
+    }
+    float k = (ks[0] + ks[1]) + (ks[2] + ks[3]);
+    k = reduce_group8(k);
+    return 1.0f / max(k, 1.0f);
+}
+
+#ifndef EST_NO_WIENER
+float wiener_g(int g, int sl, float sigma, int n) {
+    float ks[4] = float[4](0.0f, 0.0f, 0.0f, 0.0f);
+    const float scale = 1.0f / (512.0f * float(n));
+    const float sgmsqr = sigma * sigma;
+    for (int i = 0; i < 8; ++i) {
+        const float m = i < n ? 1.0f : 0.0f;
+        for (int j = 0; j < 8; ++j) {
+            const int idx = (i * 8 + j) * 8 + sl;
+            const float val = grp_d[g][idx];
+            const float rv = grp_r[g][idx];
+            const float ref_sqr = rv * rv;
+            const float den = ref_sqr + sgmsqr;
+            const float coeff = den > 0.0f ? ref_sqr / den : 1.0f;
+            ks[j % 4] += m * coeff * coeff;
+            grp_d[g][idx] = m > 0.0f ? val * coeff * scale : val;
+        }
+    }
+    float k = (ks[0] + ks[1]) + (ks[2] + ks[3]);
+    k = reduce_group8(k);
+    return 1.0f / max(k, FLT_EPS_);
+}
+#endif
+
+
+// The column axis is already in the buffer: with the group in shared memory the
+// eight values of column c of member i are one contiguous run
+// (grp_d[(i * 8 + j) * 8 + c]), so the second axis transforms in place, lane l
+// taking row j = l, and the physical transposes the register arm needs between
+// axes disappear. The axis order (rows, columns, members) is unchanged, which is
+// what keeps the arithmetic identical.
+void tpack_cols(int g, int sl, bool inv) {
+    for (int i = 0; i < 8; ++i) {
+        float v[8];
+        for (int c = 0; c < 8; ++c) v[c] = grp_d[g][(i * 8 + sl) * 8 + c];
+        if (inv) dct_inv(v); else dct_fwd(v);
+        for (int c = 0; c < 8; ++c) grp_d[g][(i * 8 + sl) * 8 + c] = v[c];
+    }
+}
+
+#ifndef EST_NO_WIENER
+void tpack_cols_r(int g, int sl) {
+    for (int i = 0; i < 8; ++i) {
+        float v[8];
+        for (int c = 0; c < 8; ++c) v[c] = grp_r[g][(i * 8 + sl) * 8 + c];
+        dct_fwd(v);
+        for (int c = 0; c < 8; ++c) grp_r[g][(i * 8 + sl) * 8 + c] = v[c];
+    }
+}
+#endif
+
+void collaborative_g(int g, int sl, float sigma, int n, out float adaptive_weight) {
+    tpack_g(g, sl, false);
+    tpack_cols(g, sl, false);
+    tpack_g_1d(g, sl, n, false);
+    adaptive_weight = hard_g(g, sl, sigma_for_n(sigma, n), n);
+    tpack_g(g, sl, true);
+    tpack_cols(g, sl, true);
+    tpack_g_1d(g, sl, n, true);
+}
+
+#ifndef EST_NO_WIENER
+void collaborative_g_wiener(int g, int sl, float sigma, int n, out float adaptive_weight) {
+    tpack_g(g, sl, false);
+    tpack_cols(g, sl, false);
+    tpack_g_1d(g, sl, n, false);
+    tpack_r(g, sl);
+    tpack_cols_r(g, sl);
+    tpack_r_1d(g, sl, n);
+    adaptive_weight = wiener_g(g, sl, sigma_for_n(sigma, n), n);
+    tpack_g(g, sl, true);
+    tpack_cols(g, sl, true);
+    tpack_g_1d(g, sl, n, true);
+}
+#endif
+#endif
+
 // The clipped predictive window of one seed, as the CPU's _SearchBoundary
 // builds it at search_step = 1: [max(seed - range, 0), min(seed + range, dim - 8)].
 // A candidate enumerated inside one window is always in the image, so the
@@ -1034,8 +1499,12 @@ void estimate_patch(bool is_active, int sl, int n,
         }
 #endif
 
+#ifdef EST_LDS
+        const int g = int(gl_LocalInvocationID.x) >> 3;
+#else
         float denoising_patch[64];
         float ref_patch[64];
+#endif
 
         float adaptive_weight;
         {
@@ -1052,17 +1521,38 @@ void estimate_patch(bool is_active, int sl, int n,
                 const int refp = src_search(mz, plane) + my * STRIDE + mx + sl;
                 const int srcp = src_input(mz, plane) + my * STRIDE + mx + sl;
                 for (int j = 0; j < 8; ++j) {
+#ifdef EST_LDS
+                    grp_d[g][(i * 8 + j) * 8 + sl] = m * src[srcp + j * STRIDE];
+#ifndef EST_NO_WIENER
+                    if (FINAL != 0) {
+                        grp_r[g][(i * 8 + j) * 8 + sl] = m * src[refp + j * STRIDE];
+                    }
+#endif
+#else
                     denoising_patch[i * 8 + j] = m * src[srcp + j * STRIDE];
                     if (FINAL != 0) {
                         ref_patch[i * 8 + j] = m * src[refp + j * STRIDE];
                     }
+#endif
                 }
             }
+#ifdef EST_LDS
+#ifdef EST_NO_WIENER
+            collaborative_g(g, sl, sigma, n, adaptive_weight);
+#else
+            if (FINAL != 0) {
+                collaborative_g_wiener(g, sl, sigma, n, adaptive_weight);
+            } else {
+                collaborative_g(g, sl, sigma, n, adaptive_weight);
+            }
+#endif
+#else
             if (FINAL != 0) {
                 collaborative_wiener(denoising_patch, ref_patch, sigma, n, adaptive_weight);
             } else {
                 collaborative_hard(denoising_patch, sigma, n, adaptive_weight);
             }
+#endif
         }
 
         if (is_active) {
@@ -1098,7 +1588,11 @@ void estimate_patch(bool is_active, int sl, int n,
                 }
 
                 for (int j = 0; j < 8; ++j) {
+#ifdef EST_LDS
+                    float wdst_val = m * adaptive_weight * grp_d[g][(i * 8 + j) * 8 + sl];
+#else
                     float wdst_val = m * adaptive_weight * denoising_patch[i * 8 + j];
+#endif
 
                     // extractor_exp pre-rounding: makes the float atomic sums
                     // order-independent. `precise` is load-bearing — without
@@ -1126,8 +1620,14 @@ void main() {
     const int zhi = min(2 * KRADIUS, pc.nframes - 1 - m + KRADIUS);
 
     const int lid = int(gl_LocalInvocationID.x);
+#ifdef MATCH_WARP
+    // One warp per reference block: 32 lanes deal out one window.
+    const int group = lid >> 5;
+    const int sl = lid & 31;
+#else
     const int group = lid >> 3;
     const int sl = lid & 7;
+#endif
     const int gid = int(gl_WorkGroupID.x);
     const int wgy = int(gl_WorkGroupID.y);
 
@@ -1166,11 +1666,15 @@ void main() {
     const int anchor_pc = src_search(KRADIUS, 0);
 #ifdef PATCH_LDS
     // The reference patch depends on the group's block origin, not on `sl`, so
-    // all eight lanes of a group share one copy. In shared memory it costs 72
-    // floats per group instead of 64 registers per lane. `k` is the row-major
-    // index, so lane `sl` fills column `sl` of every row, and each group's eight
-    // lanes read one coalesced 32-byte run of a source row per step.
+    // all lanes of a group share one copy. In shared memory it costs 72 floats
+    // per group instead of 64 registers per lane. `k` is the row-major index, so
+    // lane `sl` fills column `sl` of every row, and each group's lanes read one
+    // coalesced run of a source row per step.
+#ifdef MATCH_WARP
+    for (int k = sl; k < 64; k += 32) {
+#else
     for (int k = sl; k < 64; k += 8) {
+#endif
         cur_s[group][k] =
             src[anchor_pc + (y + (k >> 3)) * STRIDE + (x + (k & 7))];
     }
@@ -1246,6 +1750,85 @@ void main() {
             const int top = max(y - BM_RANGE, 0);
             const int bottom = min(y + BM_RANGE, HEIGHT - 8);
             const int rw = right - left + 1;
+#ifdef MATCH_WARP
+            // The same four-row item grid the group walk uses, dealt out over the
+            // warp: lane `sl` takes items `sl, sl + 32, ...`, so a lane walks a
+            // thirty-second of the window instead of half of it. A partial last
+            // group has rows past `bottom`, which GW_EMIT drops.
+            const int nrg = (bottom - top + 4) / 4;
+            const int nitems = rw * nrg;
+            int icol = sl % rw;
+            int irow = sl / rw;
+            for (int it = sl; it < nitems; it += 32) {
+                const int mcx = left + icol;
+                const int mcy0 = top + irow * 4;
+                float g0_0 = 0.0f, g1_0 = 0.0f, g2_0 = 0.0f, g3_0 = 0.0f;
+                float g0_1 = 0.0f, g1_1 = 0.0f, g2_1 = 0.0f, g3_1 = 0.0f;
+                float g0_2 = 0.0f, g1_2 = 0.0f, g2_2 = 0.0f, g3_2 = 0.0f;
+                float g0_3 = 0.0f, g1_3 = 0.0f, g2_3 = 0.0f, g3_3 = 0.0f;
+                GW_ROW(0, anchor_pc, GW_A(0, 0))
+                GW_ROW(1, anchor_pc, GW_A(0, 1) GW_A(1, 1))
+                GW_ROW(2, anchor_pc, GW_A(0, 2) GW_A(1, 2) GW_A(2, 2))
+                GW_ROW(3, anchor_pc,
+                       GW_A(0, 3) GW_A(1, 3) GW_A(2, 3) GW_A(3, 3))
+                GW_ROW(4, anchor_pc,
+                       GW_A(0, 4) GW_A(1, 4) GW_A(2, 4) GW_A(3, 4))
+                GW_ROW(5, anchor_pc,
+                       GW_A(0, 5) GW_A(1, 5) GW_A(2, 5) GW_A(3, 5))
+                GW_ROW(6, anchor_pc,
+                       GW_A(0, 6) GW_A(1, 6) GW_A(2, 6) GW_A(3, 6))
+                GW_ROW(7, anchor_pc,
+                       GW_A(0, 7) GW_A(1, 7) GW_A(2, 7) GW_A(3, 7))
+                GW_ROW(8, anchor_pc, GW_A(1, 8) GW_A(2, 8) GW_A(3, 8))
+                GW_ROW(9, anchor_pc, GW_A(2, 9) GW_A(3, 9))
+                GW_ROW(10, anchor_pc, GW_A(3, 10))
+                GW_EMIT(0, mcx != x || mcy0 + 0 != y)
+                GW_EMIT(1, mcx != x || mcy0 + 1 != y)
+                GW_EMIT(2, mcx != x || mcy0 + 2 != y)
+                GW_EMIT(3, mcx != x || mcy0 + 3 != y)
+                icol += 32;
+                while (icol >= rw) {
+                    icol -= rw;
+                    irow += 1;
+                }
+            }
+#elif defined(MATCH_GRP4)
+            // Each lane step covers one column and four rows, so the eleven rows
+            // the four windows need are loaded once. A partial last group has
+            // rows past `bottom`, which GR4_EMIT drops.
+            const int nrg = (bottom - top + 4) / 4;
+            const int nitems = rw * nrg;
+            int icol = sl % rw;
+            int irow = sl / rw;
+            for (int it = sl; it < nitems; it += 8) {
+                const int mcx = left + icol;
+                const int mcy0 = top + irow * 4;
+                float g0_0 = 0.0f, g1_0 = 0.0f, g2_0 = 0.0f, g3_0 = 0.0f;
+                float g0_1 = 0.0f, g1_1 = 0.0f, g2_1 = 0.0f, g3_1 = 0.0f;
+                float g0_2 = 0.0f, g1_2 = 0.0f, g2_2 = 0.0f, g3_2 = 0.0f;
+                float g0_3 = 0.0f, g1_3 = 0.0f, g2_3 = 0.0f, g3_3 = 0.0f;
+                GR4_ROW(0, GR4_A(0, 0))
+                GR4_ROW(1, GR4_A(0, 1) GR4_A(1, 1))
+                GR4_ROW(2, GR4_A(0, 2) GR4_A(1, 2) GR4_A(2, 2))
+                GR4_ROW(3, GR4_A(0, 3) GR4_A(1, 3) GR4_A(2, 3) GR4_A(3, 3))
+                GR4_ROW(4, GR4_A(0, 4) GR4_A(1, 4) GR4_A(2, 4) GR4_A(3, 4))
+                GR4_ROW(5, GR4_A(0, 5) GR4_A(1, 5) GR4_A(2, 5) GR4_A(3, 5))
+                GR4_ROW(6, GR4_A(0, 6) GR4_A(1, 6) GR4_A(2, 6) GR4_A(3, 6))
+                GR4_ROW(7, GR4_A(0, 7) GR4_A(1, 7) GR4_A(2, 7) GR4_A(3, 7))
+                GR4_ROW(8, GR4_A(1, 8) GR4_A(2, 8) GR4_A(3, 8))
+                GR4_ROW(9, GR4_A(2, 9) GR4_A(3, 9))
+                GR4_ROW(10, GR4_A(3, 10))
+                GR4_EMIT(0)
+                GR4_EMIT(1)
+                GR4_EMIT(2)
+                GR4_EMIT(3)
+                icol += 8;
+                while (icol >= rw) {
+                    icol -= rw;
+                    irow += 1;
+                }
+            }
+#else
             const int total = (bottom - top + 1) * rw;
             int col_i = left + sl % rw;
             int row_i = top + sl / rw;
@@ -1265,11 +1848,16 @@ void main() {
                     row_i += 1;
                 }
             }
+#endif
         }
         float ce[8];
         int cxy[8];
         int cc;
+#ifdef MATCH_WARP
+        merge_group32(8, false, cc, ce, cxy, pe, pxy);
+#else
         merge_group(8, false, cc, ce, cxy, pe, pxy);
+#endif
         // At most seven non-reference entries, so the combined list cannot
         // overflow here and the CPU's stable_sort of a short list is exactly
         // this concatenation order.
@@ -1348,6 +1936,100 @@ void main() {
                     const int bottom = min(sy + PS_RANGE, HEIGHT - 8);
                     const int rw = right - left + 1;
                     const int total = (bottom - top + 1) * rw;
+#ifdef MATCH_WARP
+                    // The warp's temporal walk is the same dealt-out item grid
+                    // over the union of the seeds' windows: four rows per item
+                    // (fifteen rows fit four items with one padded row, dropped
+                    // by GW_EMIT), ownership taken before any pixel is read.
+                    const int nrg = (bottom - top + 4) / 4;
+                    const int nitems = rw * nrg;
+                    int icol = sl % rw;
+                    int irow = sl / rw;
+                    for (int it = sl; it < nitems; it += 32) {
+                        const int mcx = left + icol;
+                        const int mcy0 = top + irow * 4;
+                        const bool o0 = mcy0 + 0 <= bottom &&
+                            is_first_owner(group, mcx, mcy0 + 0, i, px0, py0);
+                        const bool o1 = mcy0 + 1 <= bottom &&
+                            is_first_owner(group, mcx, mcy0 + 1, i, px0, py0);
+                        const bool o2 = mcy0 + 2 <= bottom &&
+                            is_first_owner(group, mcx, mcy0 + 2, i, px0, py0);
+                        const bool o3 = mcy0 + 3 <= bottom &&
+                            is_first_owner(group, mcx, mcy0 + 3, i, px0, py0);
+                        if (o0 || o1 || o2 || o3) {
+                            float g0_0 = 0.0f, g1_0 = 0.0f, g2_0 = 0.0f, g3_0 = 0.0f;
+                            float g0_1 = 0.0f, g1_1 = 0.0f, g2_1 = 0.0f, g3_1 = 0.0f;
+                            float g0_2 = 0.0f, g1_2 = 0.0f, g2_2 = 0.0f, g3_2 = 0.0f;
+                            float g0_3 = 0.0f, g1_3 = 0.0f, g2_3 = 0.0f, g3_3 = 0.0f;
+                            GW_ROW(0, spc, GW_A(0, 0))
+                            GW_ROW(1, spc, GW_A(0, 1) GW_A(1, 1))
+                            GW_ROW(2, spc, GW_A(0, 2) GW_A(1, 2) GW_A(2, 2))
+                            GW_ROW(3, spc,
+                                   GW_A(0, 3) GW_A(1, 3) GW_A(2, 3) GW_A(3, 3))
+                            GW_ROW(4, spc,
+                                   GW_A(0, 4) GW_A(1, 4) GW_A(2, 4) GW_A(3, 4))
+                            GW_ROW(5, spc,
+                                   GW_A(0, 5) GW_A(1, 5) GW_A(2, 5) GW_A(3, 5))
+                            GW_ROW(6, spc,
+                                   GW_A(0, 6) GW_A(1, 6) GW_A(2, 6) GW_A(3, 6))
+                            GW_ROW(7, spc,
+                                   GW_A(0, 7) GW_A(1, 7) GW_A(2, 7) GW_A(3, 7))
+                            GW_ROW(8, spc, GW_A(1, 8) GW_A(2, 8) GW_A(3, 8))
+                            GW_ROW(9, spc, GW_A(2, 9) GW_A(3, 9))
+                            GW_ROW(10, spc, GW_A(3, 10))
+                            GW_EMIT(0, o0)
+                            GW_EMIT(1, o1)
+                            GW_EMIT(2, o2)
+                            GW_EMIT(3, o3)
+                        }
+                        icol += 32;
+                        while (icol >= rw) {
+                            icol -= rw;
+                            irow += 1;
+                        }
+                    }
+#elif defined(MATCH_GRP4)
+                    const int nrg = (bottom - top + 3) / 3;
+                    const int nitems = rw * nrg;
+                    int icol = sl % rw;
+                    int irow = sl / rw;
+                    for (int it = sl; it < nitems; it += 8) {
+                        const int mcx = left + icol;
+                        const int mcy0 = top + irow * 3;
+                        // Ownership first: an item whose three origins an earlier
+                        // window already covered computes no SSD at all, which is
+                        // what the per-candidate scan got for free.
+                        const bool o0 = mcy0 + 0 <= bottom &&
+                            is_first_owner(group, mcx, mcy0 + 0, i, px0, py0);
+                        const bool o1 = mcy0 + 1 <= bottom &&
+                            is_first_owner(group, mcx, mcy0 + 1, i, px0, py0);
+                        const bool o2 = mcy0 + 2 <= bottom &&
+                            is_first_owner(group, mcx, mcy0 + 2, i, px0, py0);
+                        if (o0 || o1 || o2) {
+                            float g0_0 = 0.0f, g1_0 = 0.0f, g2_0 = 0.0f, g3_0 = 0.0f;
+                            float g0_1 = 0.0f, g1_1 = 0.0f, g2_1 = 0.0f, g3_1 = 0.0f;
+                            float g0_2 = 0.0f, g1_2 = 0.0f, g2_2 = 0.0f, g3_2 = 0.0f;
+                            GR3_ROW(0, spc, GR3_A(0, 0))
+                            GR3_ROW(1, spc, GR3_A(0, 1) GR3_A(1, 1))
+                            GR3_ROW(2, spc, GR3_A(0, 2) GR3_A(1, 2) GR3_A(2, 2))
+                            GR3_ROW(3, spc, GR3_A(0, 3) GR3_A(1, 3) GR3_A(2, 3))
+                            GR3_ROW(4, spc, GR3_A(0, 4) GR3_A(1, 4) GR3_A(2, 4))
+                            GR3_ROW(5, spc, GR3_A(0, 5) GR3_A(1, 5) GR3_A(2, 5))
+                            GR3_ROW(6, spc, GR3_A(0, 6) GR3_A(1, 6) GR3_A(2, 6))
+                            GR3_ROW(7, spc, GR3_A(0, 7) GR3_A(1, 7) GR3_A(2, 7))
+                            GR3_ROW(8, spc, GR3_A(1, 8) GR3_A(2, 8))
+                            GR3_ROW(9, spc, GR3_A(2, 9))
+                            GR3_EMIT(0, o0)
+                            GR3_EMIT(1, o1)
+                            GR3_EMIT(2, o2)
+                        }
+                        icol += 8;
+                        while (icol >= rw) {
+                            icol -= rw;
+                            irow += 1;
+                        }
+                    }
+#else
                     int col_i = left + sl % rw;
                     int row_i = top + sl / rw;
                     for (int s = sl; s < total; s += 8) {
@@ -1368,12 +2050,17 @@ void main() {
                             row_i += 1;
                         }
                     }
+#endif
                 }
             }
             float fe[8];
             int fxy[8];
             int fc;
+#ifdef MATCH_WARP
+            merge_group32(8, true, fc, fe, fxy, pe, pxy);
+#else
             merge_group(8, true, fc, fe, fxy, pe, pxy);
+#endif
             for (int k = 0; k < 8; ++k) {
                 if (goverflow && k < fc && fe[k] >= ge[7]) {
                     break;
