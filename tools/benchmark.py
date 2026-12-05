@@ -348,7 +348,10 @@ def make_vpy(
         )
     gpu_limit_line = _gpu_limit_line(gpu_limit_mb)
     threads_line = f"core.num_threads = {threads}\n" if threads else ""
-    synth_pin_line = f"_synth_pin = {synth_pin}\n" if synth_format and gpu_cache else ""
+    # The synthetic clip is only `frames` long.
+    synth_pin_line = (
+        f"_synth_pin = {min(synth_pin, frames)}\n" if synth_format and gpu_cache else ""
+    )
     return f"""\
 from vssource import BestSource
 from vstools import core, depth, get_y

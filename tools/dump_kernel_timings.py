@@ -232,6 +232,7 @@ def main() -> None:
 
     digest: list[str] = []
     sections: list[str] = []
+    failures: list[str] = []
     for fname in fnames:
         env = dict(base_env)
         shown: list[str] = []
@@ -241,6 +242,8 @@ def main() -> None:
             shown.append(f"{key}={formatted}")
         print(f"probing {fname} ...", flush=True)
         rc, err = _run_filter(fname, args, env)
+        if rc != "exit 0":
+            failures.append(f"{fname} ({rc})")
         lines = err.splitlines()
         probe_lines: list[str] = []
         in_profile = False
@@ -259,10 +262,12 @@ def main() -> None:
             elif _digest_line(line):
                 probe_lines.append(line)
         if not any("gpu" in line or "profile" in line for line in probe_lines):
-            probe_lines.append(
-                f"[{fname}] NOTE: no [*-gpu] lines; "
-                "no timestamp probe on this filter or queue, or the run failed early"
-            )
+            if rc != "exit 0":
+                probe_lines.append(f"NOTE: run failed ({rc}); see the section below")
+            else:
+                probe_lines.append(
+                    "NOTE: no [*-gpu] lines; no timestamp probe on this filter or queue"
+                )
         digest.append(f"### {fname} ({rc})")
         digest.extend(f"[{fname}] {line}" for line in probe_lines)
         sections.append(f"## {fname} ({rc})\n# env: {' '.join(shown)}\n")
@@ -281,6 +286,11 @@ def main() -> None:
         "",
     ]
     Path(args.output).write_text("\n".join(header + sections))
+    if failures:
+        print(
+            f"warning: {len(failures)} filter(s) did not complete: {', '.join(failures)}",
+            file=sys.stderr,
+        )
     print(f"wrote {args.output}")
 
 
