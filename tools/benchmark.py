@@ -38,6 +38,10 @@ Each vspipe run gets the environment from ``vspipe_env()`` -- MANGOHUD off, and
 RADV's transfer-only SDMA queue opted into -- and is killed after --timeout
 seconds.
 
+The generated script pins ``core.num_threads`` below the container's CPU limit
+(affinity and cgroup quota) and runs the OpenCL/CUDA references with
+``num_streams=2``; ``--threads`` overrides the thread count.
+
 Each filter takes its params as one ``--<filter>-args`` key=value string
 (``--help`` lists each filter's keys and defaults; the literal ``None`` means
 unset, commas inside ``[...]`` do not split so ``planes=[0,1]`` works). Unknown
@@ -129,6 +133,39 @@ TIME_RUN_FRAMES = 4_000_000
 AA_CACHE_MB = 6144
 
 
+def _cgroup_cpu_quota() -> float | None:
+    """CPUs this cgroup allows, from cgroup v2 or v1; None when unlimited."""
+    try:
+        fields = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if fields[0] != "max":
+            return float(fields[0]) / float(fields[1])
+        return None
+    except (OSError, IndexError, ValueError):
+        pass
+    try:
+        quota = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read_text())
+        period = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text())
+    except (OSError, ValueError):
+        return None
+    return quota / period if quota > 0 and period > 0 else None
+
+
+def _effective_cpu_limit() -> float:
+    """The CPUs this process may use: min(affinity, cgroup quota)."""
+    try:
+        limit = float(len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        limit = float(os.cpu_count() or 1)
+    quota = _cgroup_cpu_quota()
+    return min(limit, quota) if quota is not None else limit
+
+
+def _even_threads(limit: float) -> int:
+    """The even frame-thread count at or below ``limit`` (9.6 -> 8)."""
+    whole = max(2, math.floor(limit))
+    return whole if whole % 2 == 0 else whole - 1
+
+
 def _gpu_limit_line(gpu_limit_mb: int | None) -> str:
     """The --gpu-limit-mb pin, guarded for cores without the VRAM knob.
 
@@ -163,6 +200,8 @@ def make_vpy(
     scale: float = 1.0,
     vs_cache_mb: int = 1024 * 48,
     gpu_limit_mb: int | None = None,
+    threads: int = 0,
+    synth_pin: int = 64,
 ) -> str:
     # --scale N grades the filter at N times the source resolution (2 = 1080p ->
     # 4K). The upscale is a Point resize folded into the *cached* frames (and
@@ -217,7 +256,17 @@ def make_vpy(
             f"length={frames})"
         )
         cache_setup = ""
-        gpu_lines = "clip_gpu = core.std.GPUUpload(clip=clip)\n" if gpu_cache else ""
+        # Warm and pin the device frames like the cache_frames path, or the core
+        # re-uploads every timed frame.
+        if gpu_cache:
+            gpu_lines = (
+                "_gpu_src = core.std.GPUUpload(clip=clip)\n"
+                "_gpu_src = _pin_cache(_gpu_src, _synth_pin)\n"
+                "_gpu_warm = [_gpu_src.get_frame(n) for n in range(_synth_pin)]\n"
+                "clip_gpu = _gpu_src\n"
+            )
+        else:
+            gpu_lines = ""
     elif cache_frames:
         # real clip, but decode + convert + hold the first N frames in Python
         # while the script is being evaluated (before vspipe starts timing),
@@ -298,6 +347,8 @@ def make_vpy(
             conv + "clip_gpu = core.std.GPUUpload(clip=clip)\n" if gpu_cache else ""
         )
     gpu_limit_line = _gpu_limit_line(gpu_limit_mb)
+    threads_line = f"core.num_threads = {threads}\n" if threads else ""
+    synth_pin_line = f"_synth_pin = {synth_pin}\n" if synth_format and gpu_cache else ""
     return f"""\
 from vssource import BestSource
 from vstools import core, depth, get_y
@@ -313,12 +364,14 @@ def _pin_cache(node, budget):
     core.std.SetVideoCache(node, mode=1, fixedsize=1, maxsize=budget)
     return node
 
+{synth_pin_line}
 # Big enough that the timed region never re-runs the decode/mask chain (a
 # small value here collapses every plugin: measured 61 fps vs 220 for vsfeel
 # and 39 vs 200 for vszipcl at 8 GB). This is the *host* pool: GPU frames are
 # cached against a separate VRAM limit (--gpu-limit-mb), and shrinking this one
 # also throttles the core's staging admission, so it is not a free knob.
 core.max_cache_size = {vs_cache_mb}
+{threads_line}
 {gpu_limit_line}
 try:
     _vi = core.vulkan_device_info
@@ -379,6 +432,7 @@ def make_aa_vpy(
     scale: float = 1.0,
     vs_cache_mb: int = 1024 * 48,
     gpu_limit_mb: int | None = None,
+    threads: int = 0,
 ) -> str:
     """Real-clip vpy that mirrors vsaa.based_aa's EEDI3 usage:
 
@@ -530,6 +584,7 @@ sclip = {"core.std.Interleave([clip, clip])" if upscale and eedi3_field > 1 else
     else:
         resize_lines = "ss = luma\nmclip = mask\n"
     gpu_limit_line = _gpu_limit_line(gpu_limit_mb)
+    threads_line = f"core.num_threads = {threads}\n" if threads else ""
     return f"""\
 from vssource import BestSource
 from vstools import core, depth, get_y
@@ -546,6 +601,7 @@ def _pin_cache(node, budget):
 
 # See the make_vpy template's note on --vs-cache-mb.
 core.max_cache_size = {vs_cache_mb}
+{threads_line}
 {gpu_limit_line}
 try:
     _vi = core.vulkan_device_info
@@ -604,6 +660,7 @@ PLUGINS = {
     "knlmvk": Plugin("knlmvk"),
     # WNNM's Vulkan oracle: nssfactory's nss_vk (manually built, no PyPI package).
     "nss_vk": Plugin("nss_vk"),
+    "nss_cuda": Plugin("nss_cuda"),
     # Box's oracle: resize2's custom-kernel entry with the same box kernel
     # tests/test_box.py drives through vskernels.Box.
     "resize2": Plugin(
@@ -757,10 +814,11 @@ def _bm3d_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str
         same = common
         if ns.bm3d_radius is not None:
             same = f"{same}, radius={radii[0]}"
+        # BM3D already defaults to 4 streams, unlike the other references.
         calls.update(
             {
                 "vszipcl": f"core.vszipcl.BM3Dv2({clip}, {same})",
-                "vszipcu": f"core.vszipcu.BM3Dv2({clip}, {same})",
+                "vszipcu": f"core.vszipcu.BM3Dv2({clip}, {same}, fast_fused=1)",
                 "bm3dvk": f"core.bm3dvk.BM3Dv2({clip}, {same})",
                 # These arms derive the color matrix from the resolution when
                 # none is given, and their other defaults (8x8 blocks, 8-wide
@@ -782,8 +840,8 @@ def _bilateral_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dic
         vsfeel_args += f", block_y={ns.bilateral_block_y}"
     return {
         "vsfeel": f"core.vsfeel.Bilateral({clip}, {vsfeel_args})",
-        "vszipcl": f"core.vszipcl.Bilateral({clip}, {args})",
-        "vszipcu": f"core.vszipcu.Bilateral({clip}, {args})",
+        "vszipcl": f"core.vszipcl.Bilateral({clip}, {args}, num_streams=2)",
+        "vszipcu": f"core.vszipcu.Bilateral({clip}, {args}, num_streams=2)",
     }
 
 
@@ -791,8 +849,8 @@ def _gauss_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[st
     args = f"sigma={ns.gauss_sigma}"
     return {
         "vsfeel": f"core.vsfeel.GaussBlur({clip}, {args})",
-        "vszipcl": f"core.vszipcl.GaussBlur({clip}, {args})",
-        "vszipcu": f"core.vszipcu.GaussBlur({clip}, {args})",
+        "vszipcl": f"core.vszipcl.GaussBlur({clip}, {args}, num_streams=2)",
+        "vszipcu": f"core.vszipcu.GaussBlur({clip}, {args}, num_streams=2)",
     }
 
 
@@ -809,8 +867,8 @@ def _deband_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
     )
     return {
         "vsfeel": f"core.vsfeel.Deband({clip}, {args})",
-        "vszipcl": f"core.vszipcl.Deband({clip}, {args})",
-        "vszipcu": f"core.vszipcu.Deband({clip}, {args})",
+        "vszipcl": f"core.vszipcl.Deband({clip}, {args}, num_streams=2)",
+        "vszipcu": f"core.vszipcu.Deband({clip}, {args}, num_streams=2)",
         "placebo": f"core.placebo.Deband({clip}, {args})",
     }
 
@@ -848,8 +906,8 @@ def _dfttest_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[
     )
     return {
         "vsfeel": f"core.vsfeel.DFTTest({clip}, {args})",
-        "vszipcl": f"core.vszipcl.DFTTest({clip}, {args})",
-        "vszipcu": f"core.vszipcu.DFTTest({clip}, {args})",
+        "vszipcl": f"core.vszipcl.DFTTest({clip}, {args}, num_streams=2)",
+        "vszipcu": f"core.vszipcu.DFTTest({clip}, {args}, num_streams=2)",
     }
 
 
@@ -880,12 +938,13 @@ def _wnnm_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str
         uniform = len(set(radii)) == 1
     requested = getattr(ns, "plugins", None) or []
     if not uniform and (
-        any(p in requested for p in ("vszip", "nss_vk")) or (not requested and not _ab_active(ns))
+        any(p in requested for p in ("vszip", "nss_vk", "nss_cuda"))
+        or (not requested and not _ab_active(ns))
     ):
         sys.exit(
-            f"--wnnm-args radius=[{ns.wnnm_radius}]: vszip and nss_vk take one radius "
-            "for all planes, so a per-plane radius has a vsfeel arm only; run it as "
-            "'--filter wnnm vsfeel' (or pass a uniform list)"
+            f"--wnnm-args radius=[{ns.wnnm_radius}]: vszip, nss_vk and nss_cuda take "
+            "one radius for all planes, so a per-plane radius has a vsfeel arm only; "
+            "run it as '--filter wnnm vsfeel' (or pass a uniform list)"
         )
     radius = f"radius=[{ns.wnnm_radius}], " if ns.wnnm_radius is not None else ""
     calls = {
@@ -895,6 +954,7 @@ def _wnnm_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str
         same = f"radius={radii[0]}, " if radii else ""
         calls["vszip"] = f"core.vszip.WNNM({clip}, {common}{same}{tail})"
         calls["nss_vk"] = f"core.nss_vk.WNNM({clip}, {common}{same}{tail})"
+        calls["nss_cuda"] = f"core.nss_cuda.WNNM({clip}, {common}{same}{tail})"
     return calls
 
 
@@ -906,8 +966,8 @@ def _nlmeans_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[
     )
     return {
         "vsfeel": f"core.vsfeel.NLMeans({clip}, {args})",
-        "vszipcl": f"core.vszipcl.NLMeans({clip}, {args})",
-        "vszipcu": f"core.vszipcu.NLMeans({clip}, {args})",
+        "vszipcl": f"core.vszipcl.NLMeans({clip}, {args}, num_streams=2)",
+        "vszipcu": f"core.vszipcu.NLMeans({clip}, {args}, num_streams=2)",
         "knlmvk": f"core.knlmvk.KNLMeans({clip}, {args})",
     }
 
@@ -931,15 +991,15 @@ def _eedi3_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[st
         return {
             "vsfeel": f"core.vsfeel.EEDI3({clip}, {common})",
             "eedi3vk2": f"core.eedi3vk2.EEDI3({clip}, {common})",
-            "vszipcl": f"core.vszipcl.EEDI3({clip}, {common})",
-            "vszipcu": f"core.vszipcu.EEDI3({clip}, {common})",
+            "vszipcl": f"core.vszipcl.EEDI3({clip}, {common}, num_streams=2)",
+            "vszipcu": f"core.vszipcu.EEDI3({clip}, {common}, num_streams=2)",
         }
     masked = f"{common}, mclip=mclip" if use_mclip else common
     return {
         "vsfeel": f"core.vsfeel.EEDI3({clip}, {masked})",
         "eedi3vk2": f"core.eedi3vk2.EEDI3({clip}, {masked})",
-        "vszipcl": f"core.vszipcl.EEDI3({clip}, {common})",
-        "vszipcu": f"core.vszipcu.EEDI3({clip}, {common})",
+        "vszipcl": f"core.vszipcl.EEDI3({clip}, {common}, num_streams=2)",
+        "vszipcu": f"core.vszipcu.EEDI3({clip}, {common}, num_streams=2)",
     }
 
 
@@ -962,8 +1022,8 @@ def _eedi3h_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
         # The synthetic vpy defines only `clip` (there is no mask).
         return {
             "vsfeel": f"core.vsfeel.EEDI3H({clip}, {common})",
-            "vszipcl": f"core.vszipcl.EEDI3H({clip}, {common})",
-            "vszipcu": f"core.vszipcu.EEDI3H({clip}, {common})",
+            "vszipcl": f"core.vszipcl.EEDI3H({clip}, {common}, num_streams=2)",
+            "vszipcu": f"core.vszipcu.EEDI3H({clip}, {common}, num_streams=2)",
         }
     if use_mclip:
         vsfeel = f"core.vsfeel.EEDI3H({clip}, {common}, mclip=mclip)"
@@ -971,8 +1031,8 @@ def _eedi3h_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
         vsfeel = f"core.vsfeel.EEDI3H({clip}, {common})"
     return {
         "vsfeel": vsfeel,
-        "vszipcl": f"core.vszipcl.EEDI3H({clip}, {common})",
-        "vszipcu": f"core.vszipcu.EEDI3H({clip}, {common})",
+        "vszipcl": f"core.vszipcl.EEDI3H({clip}, {common}, num_streams=2)",
+        "vszipcu": f"core.vszipcu.EEDI3H({clip}, {common}, num_streams=2)",
     }
 
 
@@ -1061,10 +1121,11 @@ def _eedi3aa_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[
             member = _vsaa_eedi3_backend(p)
             if member is None:
                 continue
+            streams = "" if p == "eedi3vk2" else ", num_streams=2"
             out[p] = (
                 "from vsaa import EEDI3 as _VsaaEEDI3\n"
                 f"_VsaaEEDI3(backend=_VsaaEEDI3.Backend.{member}, {common_vsaa})"
-                f".antialias({clip}, tff={tff}, sclip={clip})"
+                f".antialias({clip}, tff={tff}, sclip={clip}{streams})"
             )
         return out
 
@@ -1077,10 +1138,11 @@ def _eedi3aa_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[
         member = _vsaa_eedi3_backend(p)
         if member is None:
             continue
+        streams = "" if p == "eedi3vk2" else ", num_streams=2"
         out[p] = (
             "from vsaa import EEDI3 as _VsaaEEDI3\n"
             f"_VsaaEEDI3(backend=_VsaaEEDI3.Backend.{member}, {common_vsaa})"
-            f".antialias({clip}, tff={tff}, {aa_aux})"
+            f".antialias({clip}, tff={tff}, {aa_aux}{streams})"
         )
     return out
 
@@ -1096,7 +1158,7 @@ def _nnedi3_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
     return {
         "vsfeel": f"core.vsfeel.NNEDI3({clip}, {common})",
         "nnedi3vk": f"core.nnedi3vk.NNEDI3({clip}, {common})",
-        "vszipcu": f"core.vszipcu.NNEDI3({clip}, {common})",
+        "vszipcu": f"core.vszipcu.NNEDI3({clip}, {common}, num_streams=2)",
     }
 
 
@@ -1287,7 +1349,9 @@ FILTERS: dict[str, FilterSpec] = {
         # float-only in the reference (sigma is in the 0..1 domain).
         input="depth(clip, 32)",
         synth_format="vs.YUV420PS",
-        gpu_plugins=frozenset({"vsfeel", "nss_vk"}),
+        # nss_vk takes GPU frames from R80 and nss_cuda from R81; on R80 the
+        # core downloads for nss_cuda, so it must not be handed clip_gpu there.
+        gpu_plugins=frozenset({"vsfeel", "nss_vk", "nss_cuda"}),
     ),
     "eedi3": FilterSpec(
         title="EEDI3",
@@ -1763,6 +1827,8 @@ def bench(
     seconds: float = DEFAULT_SECONDS,
     vs_cache_mb: int = 1024 * 48,
     gpu_limit_mb: int | None = None,
+    threads: int = 0,
+    synth_pin: int = 64,
 ) -> Timing | None:
     vpy = make_vpy(
         clip=clip,
@@ -1777,6 +1843,8 @@ def bench(
         scale=scale,
         vs_cache_mb=vs_cache_mb,
         gpu_limit_mb=gpu_limit_mb,
+        threads=threads,
+        synth_pin=synth_pin,
     )
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / f"bench_{plugin}.vpy"
@@ -1802,6 +1870,7 @@ def bench_aa(
     seconds: float = DEFAULT_SECONDS,
     vs_cache_mb: int = 1024 * 48,
     gpu_limit_mb: int | None = None,
+    threads: int = 0,
 ) -> Timing | None:
     """Run an EEDI3 mask benchmark (see make_aa_vpy)."""
     vpy = make_aa_vpy(
@@ -1819,6 +1888,7 @@ def bench_aa(
         scale=scale,
         vs_cache_mb=vs_cache_mb,
         gpu_limit_mb=gpu_limit_mb,
+        threads=threads,
     )
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / f"bench_{plugin}.vpy"
@@ -2032,6 +2102,7 @@ def _run_once(
             seconds=seconds,
             vs_cache_mb=ns.vs_cache_mb,
             gpu_limit_mb=ns.gpu_limit_mb,
+            threads=getattr(ns, "threads", 0),
         )
     return bench(
         plugin,
@@ -2049,6 +2120,7 @@ def _run_once(
         seconds=seconds,
         vs_cache_mb=ns.vs_cache_mb,
         gpu_limit_mb=ns.gpu_limit_mb,
+        threads=getattr(ns, "threads", 0),
     )
 
 
@@ -2945,6 +3017,14 @@ def parse_args() -> argparse.Namespace:
         help=f"kill a vspipe run after this many seconds (default: {DEFAULT_TIMEOUT:g})",
     )
     parser.add_argument(
+        "--threads",
+        type=int,
+        default=0,
+        metavar="N",
+        help="frame threads for every run; 0 picks an even count at or below "
+        "the CPU limit (affinity and cgroup quota)",
+    )
+    parser.add_argument(
         "--ab-so",
         nargs=2,
         metavar=("A", "B"),
@@ -3043,6 +3123,13 @@ def main() -> None:
     global _BENCH_VERBOSE
     ns = parse_args()
     _BENCH_VERBOSE = bool(ns.verbose)
+    if ns.threads < 0:
+        sys.exit(f"--threads must be >= 0, got {ns.threads}")
+    cpu_limit = _effective_cpu_limit()
+    if ns.threads == 0:
+        ns.threads = _even_threads(cpu_limit)
+    if _BENCH_VERBOSE:
+        print(f"threads: {ns.threads} (CPU limit {cpu_limit:g})")
     # The default clip is the dev box's file; on any other machine fall back
     # to a synthetic BlankClip instead of failing on a missing path. An
     # explicit --clip still has to exist.
