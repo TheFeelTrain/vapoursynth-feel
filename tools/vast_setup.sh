@@ -4,7 +4,7 @@
 # and loader, OpenCL user space, the uv venv, the benchmark clip, the VSScript
 # registration, and the built/installed vsfeel plugin.
 #
-# Usage: tools/vast-setup.sh [--skip-build] [--skip-clip] [--force]
+# Usage: tools/vast_setup.sh [--skip-build] [--skip-clip] [--force]
 #
 #   --skip-build   stop after the environment and the clip (no plugin build)
 #   --skip-clip    leave clip.mkv alone
@@ -19,9 +19,8 @@
 #
 # Ubuntu 24.04 ships a Vulkan 1.3 loader (libvulkan1 1.3.275), but VapourSynth
 # R80's GPU API creates a Vulkan 1.4 instance, so the SDK's loader is installed
-# into /usr/local/lib (which ldconfig searches first) and ldconfig refreshed.
-# The plugin itself links no Vulkan library: the core supplies the dispatch
-# table (see AGENTS.md).
+# into /usr/local/lib and ldconfig refreshed. The plugin itself links no Vulkan
+# library: the core supplies the dispatch table (see AGENTS.md).
 #
 # OpenCL comes from the distro's ICD loader plus the vendor ICD the NVIDIA
 # driver installs; this script installs the loader and headers and checks that
@@ -29,7 +28,7 @@
 #
 set -euo pipefail
 
-die() { printf 'vast-setup.sh: %s\n' "$*" >&2; exit 1; }
+die() { printf 'vast_setup.sh: %s\n' "$*" >&2; exit 1; }
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root_dir=$(cd -- "$script_dir/.." && pwd)
@@ -51,7 +50,7 @@ force=0
 
 usage() {
     cat <<EOF
-usage: tools/vast-setup.sh [--skip-build] [--skip-clip] [--force]
+usage: tools/vast_setup.sh [--skip-build] [--skip-clip] [--force]
 
   --skip-build   stop after the environment and the clip (no plugin build)
   --skip-clip    leave clip.mkv alone
@@ -88,6 +87,16 @@ case ":$PATH:" in
 esac
 export PATH
 mkdir -p "$scratch_dir"
+
+# --- sshd banner -----------------------------------------------------------
+# vast.ai's image sets "Banner /etc/banner", so every SSH session (and every
+# agent tool call) opens with the same welcome text. sshd re-reads the file per
+# connection, so emptying it stops the noise without touching sshd_config.
+if [[ -s /etc/banner ]]; then
+    echo '==> silencing the sshd banner'
+    "${as_root[@]}" cp -a /etc/banner /etc/banner.vast-disabled
+    "${as_root[@]}" truncate -s 0 /etc/banner
+fi
 
 # --- distro packages -------------------------------------------------------
 echo '==> system packages'
@@ -172,6 +181,13 @@ if ((need_vulkan)); then
         -name 'libvulkan.so.1.*' -print 2>/dev/null | sort -V | tail -1 || true)
     [[ -n $loader ]] || die "no Vulkan loader under $sdk_arch"
     loader_name=$(basename "$loader")
+
+    for tool in glslc glslangValidator spirv-as spirv-dis spirv-opt spirv-val vulkaninfo; do
+        if [[ -x $sdk_arch/bin/$tool ]]; then
+            ln -sfn "$sdk_arch/bin/$tool" "/usr/local/bin/$tool"
+        fi
+    done
+
     echo "    installing $loader_name into /usr/local/lib"
     install -D -m 755 "$loader" "/usr/local/lib/$loader_name"
     ln -sfn "$loader_name" /usr/local/lib/libvulkan.so.1
@@ -179,11 +195,33 @@ if ((need_vulkan)); then
     printf '%s\n' /usr/local/lib > /etc/ld.so.conf.d/vsfeel-vulkan.conf
     ldconfig
 
-    for tool in glslc glslangValidator spirv-as spirv-dis spirv-opt spirv-val vulkaninfo; do
-        if [[ -x $sdk_arch/bin/$tool ]]; then
-            ln -sfn "$sdk_arch/bin/$tool" "/usr/local/bin/$tool"
+    # The runtime loader takes the first ld.so.cache match, and ldconfig orders
+    # the cache by ld.so.conf.d file order, so /usr/local/lib alone is not
+    # enough: vast.ai's image ships a 00-nvcr-*.conf naming /usr/lib/x86_64-linux-gnu
+    # ahead of libc.conf, and the distro 1.3 loader won from there with the SDK
+    # loader installed. A versioned copy in the winning directory wins that
+    # directory's own version sort, so the ordering stops mattering.
+    cached_loader() {
+        ldconfig -p | awk '$1 == "libvulkan.so.1" { print $NF; exit }'
+    }
+    cached=$(cached_loader)
+    if [[ -n $cached && $cached != /usr/local/lib/libvulkan.so.1 ]]; then
+        echo "    copying $loader_name into $(dirname "$cached")"
+        install -m 755 "$loader" "$(dirname "$cached")/$loader_name"
+        ldconfig
+        current=$(vulkan_version)
+        if [[ -n $current ]] && ! version_ge "$current" 1.4.0; then
+            # Some layouts keep the real file under the soname itself, where the
+            # version sort cannot help and only a replacement of that path wins.
+            echo "    replacing $cached with the SDK loader"
+            if [[ ! -e $cached.distro && ! -L $cached.distro ]]; then
+                cp -a "$cached" "$cached.distro"
+            fi
+            rm -f "$cached"
+            install -m 755 "$loader" "$cached"
+            ldconfig
         fi
-    done
+    fi
 
     cat > /etc/profile.d/vsfeel-vulkan.sh <<EOF
 export VULKAN_SDK="$sdk_arch"
@@ -194,7 +232,8 @@ EOF
 
     current=$(vulkan_version)
     [[ -n $current ]] || die 'vulkaninfo cannot enumerate the instance after installing the SDK'
-    version_ge "$current" 1.4.0 || die "Vulkan loader reports $current; /usr/local/lib is not taking precedence"
+    version_ge "$current" 1.4.0 \
+        || die "Vulkan loader reports $current from $(cached_loader); expected $loader_name"
     echo "    loader reports Vulkan $current"
 else
     echo "==> Vulkan $(vulkan_version) already installed"
