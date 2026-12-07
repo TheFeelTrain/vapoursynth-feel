@@ -44,8 +44,8 @@ CROP_FROM = 640
 #   bilateral  f16 630/638 (gray, with guide, yuv420): one half step (4.88e-4)
 #                                     -> F16_STEP, the same f16 bound as
 #                                     tests/test_bilateral.py
-#   bm3d       f32, radius=1, CPU VBasic+VAggregate oracle: 1.3e-3..1.4e-3
-#                                     (block-match tie order); 7e-3 bound
+#   bm3d       f32, radius=1, bm3dvk2 oracle: block-match tie order;
+#                                     7e-3 bound
 #   eedi3      u16: bit-exact vs eedi3vk2 (shared surface); f32 ~1 ulp
 #   eedi3h     u16/f32: 0.0 vs the same-plugin transpose oracle
 #   eedi3aa    u16: 0.0; f32: a few ulp of the fused chain (~6e-8 measured)
@@ -141,14 +141,16 @@ _GEOM_SCRIPT = COMPARE_PRELUDE + textwrap.dedent(f"""\
             return core.vszipcl.Bilateral(main, ref=guide,
                                           **params)
         if filter_ == "bm3d":
-            # The CPU bm3d plugin is the only oracle test_bm3d accepts: vszipcl's
-            # CUDA matcher answers a different question (see notes/BM3D.md), so
-            # grading this pitch case against it can fail for a matcher reason.
+            # bm3dvk2 is the same port test_bm3d grades against.  It takes
+            # Gray/RGB float only, so the YUV420 pitch case feeds it the luma
+            # plane; the comparison reads plane 0 anyway.
             sigma = params.get("sigma", 3.0)
             if not isinstance(sigma, (list, tuple)):
                 sigma = [sigma]
-            cpu = dict(
-                sigma=list(sigma),
+            gray = (main if main.format.color_family == vs.GRAY
+                    else core.std.ShufflePlanes(main, 0, vs.GRAY))
+            vk = dict(
+                sigma=[sigma[0]],
                 block_size=8,
                 block_step=params["block_step"],
                 group_size=8,
@@ -159,16 +161,14 @@ _GEOM_SCRIPT = COMPARE_PRELUDE + textwrap.dedent(f"""\
             )
             radius = params.get("radius", 0)
             if radius > 0:
-                cpu.update(
+                vk.update(
                     radius=radius,
                     ps_num=params.get("ps_num", 2),
                     ps_range=params["ps_range"],
                     ps_step=1,
                 )
-                basic = core.bm3d.VBasic(main, **cpu)
-                return core.bm3d.VAggregate(basic, radius=radius,
-                                            sample=vs.FLOAT)
-            return core.bm3d.Basic(main, **cpu)
+            node = core.bm3dvk2.BM3D(gray, **vk)
+            return core.std.GPUDownload(clip=node) if node.gpu_resident else node
         if filter_ == "nnedi3":
             # Pin the reference's plain f32 kernel: its NV cooperative-vector
             # default is a device-specific fp16 path vsfeel does not port.

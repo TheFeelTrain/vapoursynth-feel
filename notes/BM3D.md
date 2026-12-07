@@ -1,8 +1,8 @@
 # BM3D — notes
 
 **shipped.** Vulkan port of mawen's CPU V-BM3D (`reference/VapourSynth-BM3D`), so
-output differs from any CUDA-matcher build. The CPU plugin is the only oracle,
-driven from `tests/test_bm3d.py` (`bm3d.Basic`, `VBasic`/`VFinal` + `VAggregate`).
+output differs from any CUDA-matcher build. The oracle is `bm3dvk2`, HolyWu's
+Vulkan port of that same implementation; the CPU plugin is no longer used.
 
 - **Agreement: exact except the CPU's tie order.** Reference-only groups
   (`th_mse=0`) agree to 2.4e-7. Over all 32400 reference blocks of frame 28885

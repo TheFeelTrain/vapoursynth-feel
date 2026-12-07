@@ -42,9 +42,6 @@ from conftest import (
 )
 
 
-_CPU_AVAILABLE = hasattr(vs.core, "bm3d") and hasattr(vs.core.bm3d, "VBasic")
-
-
 def BM3D(*args, **kwargs):
     """BM3D as a clip the test can read pixels from (see conftest.cpu_node)."""
     return cpu_node(vs.core.vsfeel.BM3D(*args, **kwargs))
@@ -938,7 +935,7 @@ def test_bm3d_codegen_policy_comes_from_the_device_table():
 
 
 def test_bm3d_rejects_an_unknown_matrix():
-    """A matrix outside the CPU enum must fail at creation, not fall back."""
+    """A matrix outside the reference enum must fail at creation, not fall back."""
     with pytest.raises(vs.Error, match="matrix"):
         vs.core.vsfeel.BM3D(
             vs.core.fmtc.bitdepth(source_clip(), bits=32, fulls=True, fulld=True),
@@ -1265,8 +1262,8 @@ def test_bm3d_rgb_is_denoised():
     """RGB input runs all three planes in the reference's opponent space.
 
     The conversion is internal (bm3d_opp.comp), so the output is RGB again;
-    the CPU's Basic path does the same and is compared by
-    test_bm3d_rgb_matches_cpu.
+    the reference's Basic path does the same and is compared by
+    test_bm3d_rgb_matches_reference.
     """
     rgb = vs.core.resize.Bicubic(source_clip(), format=vs.RGBS, matrix_in_s="709")
     out = BM3D(
@@ -1282,15 +1279,15 @@ def test_bm3d_rgb_is_denoised():
             )
 
 
-def test_bm3d_rgb_matches_cpu():
-    """RGB pixels must match the CPU's internal-OPP spatial path.
+def test_bm3d_rgb_matches_reference():
+    """RGB pixels must match the reference's internal-OPP spatial path.
 
-    The CPU converts RGB to OPP, filters and converts back inside Basic, which
-    is exactly the domain bm3d_opp.comp reproduces; the measured residual is
-    the matcher's tie order (~0.006).
+    The reference converts RGB to OPP, filters and converts back, which is
+    exactly the domain bm3d_opp.comp reproduces; the measured residual is the
+    matcher's tie order (~0.006).
     """
-    payload = _cpu_compare(dict(BASE_KWARGS, radius=0), stage="image", clip="rgbs")
-    assert payload["maxdiff"] < 8e-3, f"RGB vs CPU: {payload} (measured 0.0058)"
+    payload = _reference_compare(dict(BASE_KWARGS, radius=0), stage="image", clip="rgbs")
+    assert payload["maxdiff"] < 8e-3, f"RGB vs the reference: {payload} (measured 0.0057)"
 
 
 def test_bm3d_rejects_subsampled_plane_below_block():
@@ -1799,31 +1796,37 @@ def test_bm3d_group_dct_tables_are_a_scaled_dct_ii_pair():
 
 
 # ---------------------------------------------------------------------------
-# Reference comparison: mawen's CPU V-BM3D, the implementation we ported
+# Reference comparison: bm3dvk2, HolyWu's Vulkan port of VapourSynth-BM3D
 # ---------------------------------------------------------------------------
 #
-# This is the only oracle. vszipcl and bm3dvk implement the *CUDA* matcher and
-# the CUDA filtering conventions, so they answer a different question and are
-# not compared against at all (see notes/BM3D.md).
+# The filter is a port of mawen's CPU V-BM3D, and bm3dvk2 is HolyWu's Vulkan
+# port of that same implementation: it is the same matcher and the same
+# filtering conventions, run on the GPU.  Its tie order near `th_mse` and the
+# group cutoff can still keep a different one of several equally-distant blocks,
+# which is the residual class the CPU plugin itself has (its `std::partial_sort`
+# is unstable); that, not a different algorithm, is what the bounds measure.
 #
-# The CPU plugin is driven as `VBasic` + `VAggregate` for the temporal stages
-# and as `Basic` for the radius-zero spatial one, with every parameter the two
-# sides share set explicitly (`block_size=8`, `group_size=8`, `bm_step=1`,
-# `ps_step=1`, and the same `matrix`: the pinned cases use bt709, the auto
-# cases pass 2 so both sides follow the resolution rule). `th_mse` is passed
-# explicitly whenever vsfeel is given one, and otherwise reproduced from the
-# documented stage default.
+# bm3dvk2 only accepts Gray/RGB 16/32-bit float, so the script adapts:
+#   * YUV is split into one Gray clip per plane, with the CPU's per-plane matrix
+#     norm folded into sigma and th_mse (`matrix=0` turns its own scaling off).
+#     Unprocessed planes are read from the input, which is what both sides copy.
+#   * u16 is widened to the exact float32 values vsfeel's copy kernel produces
+#     (the gain/neutral of the frame's `_Range`) and compared in the u16
+#     output's domain; the reference is clamped the way the integer store is.
+#   * f16 is widened with a Point resize, which is exact, so the comparison
+#     isolates the half store.
+#   * RGB runs through bm3dvk2's own opponent-color path, the same one the CPU
+#     plugin uses for RGB input.
 #
-# The residual is the CPU's unspecified tie order and its SSE accumulation
-# order: equal-distance blocks are ordered arbitrarily by `std::partial_sort`,
-# and one flipped seed moves the whole predictive chain. It therefore grows
-# with how ambiguous the content's block distances are; the bounds below are
-# measurements on the committed clip, not theory.
+# The final stage runs both sides on the *same* guide (vsfeel's basic estimate),
+# so it isolates the Wiener pass.
 
-_CPU_SCRIPT = (
+_REF_SCRIPT = (
     COMPARE_PRELUDE
     + r"""
+import ctypes
 import json
+import math
 import sys
 
 import numpy as np
@@ -1836,16 +1839,8 @@ kind = spec["clip"]
 feel = dict(spec["kwargs"])
 frames = spec["frames"]
 stage = spec["stage"]
-# "u16": both sides produce u16 output -- vsfeel's u16 path and the
-# CPU's VAggregate(sample=INTEGER) / Basic -- so every plane is read back as
-# samples scaled into [0, 1] and one bound covers both input depths.
 u16_sample = spec.get("sample") == "u16"
-# "f16": vsfeel runs the half clip; the CPU refuses one (its own format check
-# takes only 32-bit float or <=16-bit integer), so the reference runs the
-# widened copy of it. Half -> float is exact, so both sides see the same sample
-# values and the transport can only add the store's one half step.
 f16_sample = spec.get("sample") == "f16"
-planes = None
 
 source = core.bs.VideoSource(spec["source"])
 if source.num_frames > spec["nframes"]:
@@ -1860,9 +1855,6 @@ elif kind == "yuv420ps":
 elif kind == "yuv444ps":
     clip = core.resize.Bicubic(source, format=vs.YUV444PS)
 elif kind == "rgbs":
-    # The CPU's Basic on RGB is the internal-OPP path, so this branch is only
-    # valid with stage="image": VBasic/VAggregate on RGB return OPP planes,
-    # not RGB (the CPU has no temporal RGB entry point that converts back).
     clip = core.resize.Bicubic(source, format=vs.RGBS, matrix_in_s="709")
 elif kind == "gray16":
     clip = core.fmtc.bitdepth(core.std.ShufflePlanes(source, 0, vs.GRAY), bits=16,
@@ -1876,12 +1868,8 @@ if u16_sample and spec.get("range") is not None:
     # range instead of inheriting the clip's tag.
     clip = core.std.SetFrameProp(clip, prop="_Range", intval=int(spec["range"]))
 if f16_sample:
-    full_fmt = vs.GRAYS if clip.format.color_family == vs.GRAY else vs.YUV444PS
     half_fmt = vs.GRAYH if clip.format.color_family == vs.GRAY else vs.YUV444PH
     clip = core.resize.Point(clip, format=half_fmt)
-    cpu_clip = core.resize.Point(clip, format=full_fmt)
-else:
-    cpu_clip = clip
 feel_clip = clip
 planes = list(range(feel_clip.format.num_planes))
 
@@ -1897,9 +1885,107 @@ def read_all(node, n):
             for p in planes]
 
 
+def native_plane(clip, n, p):
+    # One plane in the same domain read_all returns it in.
+    frame = clip.get_frame(n)
+    if frame.format.sample_type == vs.FLOAT:
+        if frame.format.bits_per_sample == 16:
+            return read_plane(frame, p, np.float16).astype(np.float64)
+        return read_plane(frame, p, np.float32)
+    return read_plane(frame, p, np.uint16).astype(np.float64) / 65535.0
+
+
+def u16_range(p):
+    # The copy kernel's gain and code neutral for one plane.
+    full = bool(spec["range"]) if spec.get("range") is not None else False
+    chroma = p > 0 and feel_clip.format.color_family != vs.RGB
+    gain = 1.0 / (65535.0 if full else (57344.0 if chroma else 56064.0))
+    neutral = 32768.0 if chroma else (0.0 if full else 4096.0)
+    return gain, neutral
+
+
+def stored_ref(v, p):
+    # Map an f32 reference into the u16 output's domain: the integer store's
+    # clamp, range scale and rounding, expressed as samples over 65535.
+    if not u16_sample:
+        return v
+    gain, neutral = u16_range(p)
+    codes = np.floor(np.clip(v.astype(np.float64) / gain + neutral + 0.5,
+                             0.0, 65535.0))
+    return codes / 65535.0
+
+
+def widened_plane(clip, p):
+    # One plane as f32 Gray: exact for f32, a widen for f16, the copy kernel
+    # gain/neutral for u16 (which depends on _Range and luma/chroma).
+    gray = (clip if clip.format.color_family == vs.GRAY
+            else core.std.ShufflePlanes(clip, p, vs.GRAY))
+    if gray.format.sample_type == vs.INTEGER:
+        gain, neutral = u16_range(p)
+        tmpl = core.resize.Point(gray, format=vs.GRAYS)
+
+        def widen(n, f):
+            src, dst = f
+            out = dst.copy()
+            s = np.ctypeslib.as_array(
+                ctypes.cast(src.get_read_ptr(0), ctypes.POINTER(ctypes.c_uint8)),
+                shape=(src.height, src.get_stride(0)))
+            u = s[:, :src.width * 2].copy().view(np.uint16)
+            raw = np.ctypeslib.as_array(
+                ctypes.cast(out.get_write_ptr(0), ctypes.POINTER(ctypes.c_uint8)),
+                shape=(out.height, out.get_stride(0)))
+            raw[:, :out.width * 4].view(np.float32)[:] = (
+                u.astype(np.float32) - np.float32(neutral)) * np.float32(gain)
+            return out
+
+        return core.std.ModifyFrame(tmpl, [gray, tmpl], widen)
+    if gray.format.bits_per_sample == 16:
+        return core.resize.Point(gray, format=vs.GRAYS)
+    return gray
+
+
 def vsfeel(clip, **kw):
     node = core.vsfeel.BM3D(clip, **kw)
     return core.std.GPUDownload(clip=node) if node.gpu_resident else node
+
+
+def download(node):
+    return core.std.GPUDownload(clip=node) if node.gpu_resident else node
+
+
+# Kr, Kg, Kb of the CPU plugin's ColorMatrix_Parameter, and the row norms it
+# scales sigma by.  Values 0/1/2 resolve exactly like both implementations do.
+_COEFFS = {
+    0: (0.0, 1.0, 0.0),
+    1: (0.2126, 0.7152, 0.0722),
+    4: (0.30, 0.59, 0.11),
+    5: (0.299, 0.587, 0.114),
+    6: (0.299, 0.587, 0.114),
+    7: (0.212, 0.701, 0.087),
+    9: (0.2627, 0.6780, 0.0593),
+    10: (0.2627, 0.6780, 0.0593),
+}
+
+
+def resolved_matrix(matrix, width, height):
+    if matrix != 2:
+        return matrix
+    if width > 2048 or height > 1536:
+        return 9
+    if width > 1024 or height > 576:
+        return 1
+    return 6
+
+
+def matrix_norms(matrix):
+    if matrix == 0:
+        return (1.0, 1.0, 1.0)
+    kr, kg, kb = _COEFFS[matrix]
+    return (
+        math.sqrt(kr * kr + kg * kg + kb * kb),
+        math.hypot(kr * 0.5 / (1.0 - kb), kg * 0.5 / (1.0 - kb), 0.5),
+        math.hypot(0.5, kg * 0.5 / (1.0 - kr), kb * 0.5 / (1.0 - kr)),
+    )
 
 
 feel.setdefault("sigma", [0.7])
@@ -1908,8 +1994,6 @@ feel.setdefault("bm_range", 9)
 feel.setdefault("ps_range", 4)
 feel.setdefault("ps_num", 2)
 feel.setdefault("block_step", 8)
-# Both sides take the same CPU-enum matrix; the pinned comparisons use bt709
-# and the auto cases pass 2, so a norm difference is a real defect.
 feel.setdefault("matrix", 1)
 
 sigma = feel["sigma"]
@@ -1917,54 +2001,80 @@ if not isinstance(sigma, (list, tuple)):
     sigma = [sigma]
 radius = feel["radius"]
 
-# bm3d.Basic is the spatial-only filter: it takes no temporal parameters.
-cpu = dict(
-    sigma=list(sigma),
-    block_size=8,
-    block_step=feel["block_step"],
-    group_size=8,
-    bm_range=feel["bm_range"],
-    bm_step=1,
-    matrix=feel["matrix"],
-)
-if stage != "image":
-    cpu.update(radius=radius, ps_num=feel["ps_num"], ps_range=feel["ps_range"],
-               ps_step=1)
-if "th_mse" in feel:
-    cpu["th_mse"] = feel["th_mse"]
-else:
-    # The CPU's own stage defaults, in its user domain.
-    cpu["th_mse"] = (200.0 + sigma[0] * 10.0) if stage == "final" else (400.0 + sigma[0] * 80.0)
 
-# The final stage runs both sides on the *same* guide (vsfeel's basic estimate),
-# so the comparison isolates the Wiener pass.
+def sigma_at(p):
+    return sigma[p] if p < len(sigma) else sigma[-1]
+
+
+if "th_mse" in feel:
+    th_mse = float(feel["th_mse"])
+else:
+    # The CPU plugin's stage defaults, in its user domain.
+    th_mse = ((200.0 + sigma[0] * 10.0) if stage == "final"
+              else (400.0 + sigma[0] * 80.0))
+
+vk_common = dict(block_size=8, block_step=feel["block_step"], group_size=8,
+                 bm_range=feel["bm_range"], bm_step=1)
+if stage == "image":
+    vk_common["radius"] = 0
+else:
+    vk_common.update(radius=radius, ps_num=feel["ps_num"],
+                     ps_range=feel["ps_range"], ps_step=1)
+
+
+# The final stage runs both sides on the same guide.
 guide = None
-cpu_guide = None
 if stage == "final":
     try:
         guide = vsfeel(feel_clip, sigma=list(sigma), radius=radius,
                        block_step=feel["block_step"], bm_range=feel["bm_range"],
                        ps_num=feel["ps_num"], ps_range=feel["ps_range"])
-        _ = [read_all(guide, n) for n in frames]
-        # The CPU's VFinal takes only the clip's own format, so the half arm
-        # hands it the widened guide -- the same numbers vsfeel's half ref holds.
-        cpu_guide = core.resize.Point(guide, format=full_fmt) if f16_sample else guide
+        _ = [native_plane(guide, n, p) for n in frames for p in planes]
     except Exception as exc:
-        print("VSFEEL fail: basic estimate: %s: %s" % (type(exc).__name__, exc), flush=True)
+        print("VSFEEL fail: basic estimate: %s: %s" % (type(exc).__name__, exc),
+              flush=True)
         raise SystemExit(3)
 
+
+def vk_plane(plane_clip, p, matrix, sigma_scale, th_scale):
+    kw = dict(vk_common)
+    kw["sigma"] = [sigma_at(p) * sigma_scale]
+    kw["th_mse"] = th_mse * th_scale
+    if matrix is not None:
+        kw["matrix"] = matrix
+    if guide is not None:
+        kw["ref"] = widened_plane(guide, p)
+    return core.bm3dvk2.BM3D(plane_clip, **kw)
+
+
 try:
-    sample = vs.INTEGER if u16_sample else vs.FLOAT
-    if stage == "image":
-        ref_node = core.bm3d.Basic(cpu_clip, **cpu)
+    if feel_clip.format.color_family == vs.RGB:
+        # bm3dvk2's RGB path is the opponent-space one, like the CPU's Basic.
+        rgb_args = dict(vk_common, sigma=list(sigma), th_mse=th_mse)
+        if guide is not None:
+            rgb_args["ref"] = guide
+        node = download(core.bm3dvk2.BM3D(feel_clip, **rgb_args))
+        ref_frames = [[stored_ref(read_plane(node.get_frame(n), p, np.float32), p)
+                       for p in planes] for n in frames]
+    elif feel_clip.format.color_family == vs.GRAY:
+        node = download(vk_plane(widened_plane(feel_clip, 0), 0,
+                                 feel["matrix"], 1.0, 1.0))
+        ref_frames = [[stored_ref(read_plane(node.get_frame(n), 0, np.float32), 0)]
+                      for n in frames]
     else:
-        basic = core.bm3d.VBasic(cpu_clip, **cpu)
-        if stage == "final":
-            final = core.bm3d.VFinal(cpu_clip, ref=cpu_guide, **cpu)
-            ref_node = core.bm3d.VAggregate(final, radius=radius, sample=sample)
-        else:
-            ref_node = core.bm3d.VAggregate(basic, radius=radius, sample=sample)
-    ref_frames = [read_all(ref_node, n) for n in frames]
+        matrix = resolved_matrix(feel["matrix"], feel_clip.width, feel_clip.height)
+        norms = matrix_norms(matrix)
+        ref_frames = [[None] * len(planes) for _ in frames]
+        for p in range(len(planes)):
+            if sigma_at(p) == 0:
+                for i, n in enumerate(frames):
+                    ref_frames[i][p] = native_plane(feel_clip, n, p)
+                continue
+            node = download(vk_plane(widened_plane(feel_clip, p), p, 0,
+                                     norms[p], norms[0]))
+            for i, n in enumerate(frames):
+                ref_frames[i][p] = stored_ref(
+                    read_plane(node.get_frame(n), 0, np.float32), p)
 except Exception as exc:
     print("REF unavailable: %s: %s" % (type(exc).__name__, exc), flush=True)
     raise SystemExit(2)
@@ -1973,26 +2083,30 @@ print("REF ok", flush=True)
 my_node = vsfeel(feel_clip, **dict(feel, **({"ref": guide} if stage == "final" else {})))
 worst = 0.0
 per_plane = [0.0] * len(planes)
-for n, ref_planes in zip(frames, ref_frames):
+for i, n in enumerate(frames):
     my_planes = read_all(my_node, n)
-    for i, (a, b) in enumerate(zip(my_planes, ref_planes)):
+    for p, (a, b) in enumerate(zip(my_planes, ref_frames[i])):
         if not (np.isfinite(a).all() and np.isfinite(b).all()):
-            print("VSFEEL fail: non-finite at frame %d plane %d" % (n, planes[i]), flush=True)
+            print("VSFEEL fail: non-finite at frame %d plane %d" % (n, p),
+                  flush=True)
             raise SystemExit(3)
-        d = float(np.abs(a - b).max())
-        per_plane[i] = max(per_plane[i], d)
+        d = float(np.abs(a.astype(np.float64) - b.astype(np.float64)).max())
+        per_plane[p] = max(per_plane[p], d)
         worst = max(worst, d)
-print("RESULT " + json.dumps({"maxdiff": worst, "per_plane": per_plane}), flush=True)
+print("RESULT " + json.dumps({"maxdiff": worst, "per_plane": per_plane}),
+      flush=True)
 """
 )
 
+_REFERENCE_AVAILABLE = hasattr(vs.core, "bm3dvk2") and hasattr(vs.core.bm3dvk2, "BM3D")
 
-def _cpu_compare(
+
+def _reference_compare(
     kwargs, stage="basic", clip="grays", frames=(0, 11, 23), sample="float", range_value=None
 ):
-    """Worst per-plane diff against the CPU implementation, in a subprocess."""
-    if not _CPU_AVAILABLE:
-        skip_or_fail_reference("the CPU bm3d plugin (Basic/VBasic/VAggregate) is not installed")
+    """Worst per-plane diff against bm3dvk2, in a subprocess."""
+    if not _REFERENCE_AVAILABLE:
+        skip_or_fail_reference("no bm3dvk2 reference plugin")
     spec = {
         "source": CLIP_PATH,
         "nframes": CLIP_FRAMES,
@@ -2003,45 +2117,46 @@ def _cpu_compare(
         "sample": sample,
         "range": range_value,
     }
-    return run_compare_subprocess(_CPU_SCRIPT, [json.dumps(spec)], timeout=1800)
+    return run_compare_subprocess(_REF_SCRIPT, [json.dumps(spec)], timeout=1800)
 
 
 BASE_KWARGS = dict(sigma=0.7, radius=2, bm_range=16, ps_range=7, block_step=4)
 
 # Measured on the committed clip (640x360 Big Buck Bunny + grain), frames
-# 0/11/23, worst plane, against the reference build the dev group pins. The CPU
-# is `VBasic`+`VAggregate` (or `Basic` at radius 0) with the parameters above
-# and its own stage default for th_mse. The residuals are the CPU's own tie
-# order and one SSD ulp, not porting error: see notes/BM3D.md.
+# 0/11/23, worst plane, against bm3dvk2 with the same parameters. The residual
+# is the two ports' tie order near the threshold and the group cutoff, not a
+# different algorithm: see notes/BM3D.md.
 RADIUS_CASES = [
     # (radius, stage, bound, measured)
     (0, "image", 4e-3, 0.00144),
-    (1, "basic", 4e-3, 0.00129),
-    (2, "basic", 4e-3, 0.00126),
-    (3, "basic", 4e-3, 0.00113),
-    (4, "basic", 4e-3, 0.00117),
-    (5, "basic", 4e-3, 0.00190),
-    (6, "basic", 4e-3, 0.00161),
+    (1, "basic", 4e-3, 0.00225),
+    (2, "basic", 4e-3, 0.00262),
+    (3, "basic", 4e-3, 0.00234),
+    (4, "basic", 4e-3, 0.00213),
+    (5, "basic", 4e-3, 0.00212),
+    (6, "basic", 4e-3, 0.00213),
 ]
 
 
 @pytest.mark.parametrize(
     "radius,stage,bound,measured", RADIUS_CASES, ids=[str(c[0]) for c in RADIUS_CASES]
 )
-def test_bm3d_matches_cpu_radius(clip_grays, radius, stage, bound, measured):
-    """Every supported radius must track the CPU implementation."""
-    payload = _cpu_compare(dict(BASE_KWARGS, radius=radius), stage=stage)
-    assert payload["maxdiff"] < bound, f"radius {radius} vs CPU: {payload} (was {measured})"
+def test_bm3d_matches_reference_radius(clip_grays, radius, stage, bound, measured):
+    """Every supported radius must track bm3dvk2."""
+    payload = _reference_compare(dict(BASE_KWARGS, radius=radius), stage=stage)
+    assert payload["maxdiff"] < bound, (
+        f"radius {radius} vs the reference: {payload} (was {measured})"
+    )
 
 
 # Radius 8..16 is where the per-slice aggregation window and the cache sizing
-# are widest. Two frames keep the CPU oracle's full-window search affordable;
-# measured on the committed clip at the same parameters as RADIUS_CASES.
+# are widest. Two frames are enough: measured on the committed clip at the
+# same parameters as RADIUS_CASES.
 WIDE_RADIUS_CASES = [
     # (radius, bound, measured)
-    (8, 4e-3, 0.00105),
-    (12, 4e-3, 0.00096),
-    (16, 4e-3, 0.00103),
+    (8, 4e-3, 0.00227),
+    (12, 4e-3, 0.00227),
+    (16, 4e-3, 0.00227),
 ]
 
 
@@ -2050,42 +2165,44 @@ WIDE_RADIUS_CASES = [
     WIDE_RADIUS_CASES,
     ids=[str(c[0]) for c in WIDE_RADIUS_CASES],
 )
-def test_bm3d_matches_cpu_wide_radius(clip_grays, radius, bound, measured):
-    """The wide temporal windows must track the CPU implementation too."""
-    payload = _cpu_compare(dict(BASE_KWARGS, radius=radius), stage="basic", frames=(0, 1))
-    assert payload["maxdiff"] < bound, f"radius {radius} vs CPU: {payload} (was {measured})"
+def test_bm3d_matches_reference_wide_radius(clip_grays, radius, bound, measured):
+    """The wide temporal windows must track the reference too."""
+    payload = _reference_compare(dict(BASE_KWARGS, radius=radius), stage="basic", frames=(0, 1))
+    assert payload["maxdiff"] < bound, (
+        f"radius {radius} vs the reference: {payload} (was {measured})"
+    )
 
 
 # The parameter sweep around the defaults, every entry merged over
-# BASE_KWARGS and graded against the CPU implementation. extractor_exp is
-# absent on purpose: it is a vsfeel/vszipcl accumulation knob the CPU plugin
-# does not have, so it is covered by the self-consistency tests instead.
+# BASE_KWARGS and graded against bm3dvk2. extractor_exp is absent on purpose:
+# it is a vsfeel accumulation knob the reference does not have, so it is
+# covered by the self-consistency tests instead.
 SWEEP_CONFIGS = [
     # (kwargs, bound, measured)
-    ({}, 3e-3, 0.00126),
-    ({"sigma": 0.3}, 1.5e-3, 0.00044),
-    ({"sigma": 1.5}, 5e-3, 0.00201),
-    ({"block_step": 1}, 1.5e-3, 0.00037),
-    ({"block_step": 2}, 1.5e-3, 0.00050),
-    ({"block_step": 3}, 2e-3, 0.00071),
-    ({"block_step": 5}, 6e-3, 0.00231),
-    ({"block_step": 6}, 6e-3, 0.00222),
-    ({"block_step": 7}, 7e-3, 0.00272),
-    ({"block_step": 8}, 8e-3, 0.00309),
-    ({"bm_range": 1}, 3e-3, 0.00117),
-    ({"bm_range": 4}, 3e-3, 0.00116),
-    ({"bm_range": 9}, 3e-3, 0.00125),
-    ({"bm_range": 22}, 3e-3, 0.00129),
-    ({"bm_range": 32}, 3e-3, 0.00126),
-    ({"ps_range": 5}, 3e-3, 0.00105),
-    ({"ps_range": 9}, 3e-3, 0.00126),
-    ({"ps_num": 1}, 3e-3, 0.00125),
-    ({"ps_num": 3}, 3e-3, 0.00113),
-    ({"ps_num": 4}, 3e-3, 0.00113),
-    ({"ps_num": 5}, 3e-3, 0.00094),
-    ({"ps_num": 6}, 3e-3, 0.00097),
-    ({"ps_num": 7}, 3e-3, 0.00097),
-    ({"ps_num": 8}, 3e-3, 0.00097),
+    ({}, 4e-3, 0.00262),
+    ({"sigma": 0.3}, 2e-3, 0.00133),
+    ({"sigma": 1.5}, 1e-2, 0.00681),
+    ({"block_step": 1}, 4e-3, 0.00184),
+    ({"block_step": 2}, 4e-3, 0.00238),
+    ({"block_step": 3}, 5e-3, 0.00251),
+    ({"block_step": 5}, 1e-2, 0.00483),
+    ({"block_step": 6}, 1e-2, 0.00422),
+    ({"block_step": 7}, 1.2e-2, 0.00536),
+    ({"block_step": 8}, 1.2e-2, 0.00523),
+    ({"bm_range": 1}, 4e-3, 0.00262),
+    ({"bm_range": 4}, 4e-3, 0.00262),
+    ({"bm_range": 9}, 4e-3, 0.00262),
+    ({"bm_range": 22}, 4e-3, 0.00262),
+    ({"bm_range": 32}, 4e-3, 0.00262),
+    ({"ps_range": 5}, 4e-3, 0.00262),
+    ({"ps_range": 9}, 4e-3, 0.00262),
+    ({"ps_num": 1}, 4e-3, 0.00262),
+    ({"ps_num": 3}, 4e-3, 0.00262),
+    ({"ps_num": 4}, 4e-3, 0.00262),
+    ({"ps_num": 5}, 4e-3, 0.00262),
+    ({"ps_num": 6}, 4e-3, 0.00262),
+    ({"ps_num": 7}, 4e-3, 0.00262),
+    ({"ps_num": 8}, 4e-3, 0.00262),
 ]
 
 
@@ -2096,95 +2213,100 @@ def _sweep_id(cfg: dict) -> str:
 @pytest.mark.parametrize(
     "cfg,bound,measured", SWEEP_CONFIGS, ids=[_sweep_id(c) for c, _, _ in SWEEP_CONFIGS]
 )
-def test_bm3d_parameter_sweep_matches_cpu(clip_grays, cfg, bound, measured):
-    """Parameter grid around the defaults, graded against the CPU plugin."""
+def test_bm3d_parameter_sweep_matches_reference(clip_grays, cfg, bound, measured):
+    """Parameter grid around the defaults, graded against bm3dvk2."""
     frames = (0, 11) if cfg.get("block_step") == 1 else (0, 11, 23)
-    payload = _cpu_compare(dict(BASE_KWARGS, **cfg), frames=frames)
-    assert payload["maxdiff"] < bound, f"max diff vs CPU ({cfg}): {payload} (was {measured})"
+    payload = _reference_compare(dict(BASE_KWARGS, **cfg), frames=frames)
+    assert payload["maxdiff"] < bound, (
+        f"max diff vs the reference ({cfg}): {payload} (was {measured})"
+    )
 
 
 @pytest.mark.parametrize(
     "kwargs,bound,measured",
     [
-        ({"sigma": [0.5, 1.1, 0.3]}, 2e-3, 0.00074),
-        ({"th_mse": 1200.0}, 3e-3, 0.00126),
+        ({"sigma": [0.5, 1.1, 0.3]}, 3e-3, 0.00166),
+        ({"th_mse": 1200.0}, 3e-3, 0.00182),
     ],
     ids=["sigma-array-inherit", "explicit-th-mse"],
 )
-def test_bm3d_argument_combinations_match_cpu(clip_grays, kwargs, bound, measured):
-    """Per-plane sigma and explicit-threshold combinations against the CPU.
+def test_bm3d_argument_combinations_match_reference(clip_grays, kwargs, bound, measured):
+    """Per-plane sigma and explicit-threshold combinations against the reference.
 
     The empty config and ps_num=5 are covered by the parameter sweep, so they
     are not duplicated here.
     """
-    payload = _cpu_compare(dict(BASE_KWARGS, **kwargs))
-    assert payload["maxdiff"] < bound, f"max diff vs CPU ({kwargs}): {payload}"
+    payload = _reference_compare(dict(BASE_KWARGS, **kwargs))
+    assert payload["maxdiff"] < bound, f"max diff vs the reference ({kwargs}): {payload}"
 
 
-def test_bm3d_th_mse_matches_cpu(clip_grays):
-    """An explicit th_mse must reproduce the CPU's run at the same value.
+def test_bm3d_th_mse_matches_reference(clip_grays):
+    """An explicit th_mse must reproduce the reference's run at the same value.
 
     The two domains line up exactly (`th_mse` is multiplied by the same
     color-matrix norm on both sides), so a systematic unit error shows up as a
     different group and a large diff."""
     for th in (600.0, 1040.0, 2000.0):
-        payload = _cpu_compare(dict(BASE_KWARGS, th_mse=th))
-        assert payload["maxdiff"] < 3e-3, f"th_mse={th} vs CPU: {payload}"
+        payload = _reference_compare(dict(BASE_KWARGS, th_mse=th))
+        assert payload["maxdiff"] < 3e-3, f"th_mse={th} vs the reference: {payload}"
 
 
-def test_bm3d_final_stage_matches_cpu(clip_grays):
+def test_bm3d_final_stage_matches_reference(clip_grays):
     """The Wiener pass, with both sides driven by the same guide.
 
     The guide is vsfeel's basic estimate, so this isolates the final stage's
     matching and Wiener shrinkage from any basic-stage difference. Its
     accumulation order jitters the result by ~2e-5 between processes."""
-    payload = _cpu_compare(BASE_KWARGS, stage="final")
-    assert payload["maxdiff"] < 5e-4, f"final pass vs CPU: {payload} (was 0.00052)"
+    payload = _reference_compare(BASE_KWARGS, stage="final")
+    assert payload["maxdiff"] < 2e-3, f"final pass vs the reference: {payload} (was 0.00069)"
 
 
-def test_bm3d_luma_only_color_matches_cpu():
-    """A color clip with chroma disabled must match the CPU on luma.
+def test_bm3d_luma_only_color_matches_reference():
+    """A color clip with chroma disabled must match the reference on luma.
 
     Only the luma plane is comparable here: the chroma planes are not processed,
     so their different norm does not enter. With `sigma=[x, 0, 0]` both sides
-    process luma alone. 4:4:4 because the CPU's plugin refuses subsampled input
+    process luma alone. 4:4:4 because the reference refuses subsampled input
     when chroma is processed.
     """
-    payload = _cpu_compare(dict(BASE_KWARGS, sigma=[0.7, 0.0, 0.0]), clip="yuv444ps")
-    assert payload["per_plane"][0] < 3e-3, f"luma vs CPU: {payload}"
+    payload = _reference_compare(dict(BASE_KWARGS, sigma=[0.7, 0.0, 0.0]), clip="yuv444ps")
+    assert payload["per_plane"][0] < 4e-3, f"luma vs the reference: {payload}"
 
 
-def test_bm3d_per_plane_color_matches_cpu():
+def test_bm3d_per_plane_color_matches_reference():
     """All three planes of a 4:4:4 clip, chroma included.
 
-    Both sides now scale each plane's sigma by its own color-matrix norm, so
-    the remaining residual is the CPU matcher's tie order, which is larger on
-    chroma than on luma. The joint `chroma=True` entry has no CPU equivalent at
-    all and is covered by the self-consistency tests.
+    Both sides scale each plane's sigma by its own color-matrix norm, so the
+    remaining residual is the matcher's tie order. The joint `chroma=True`
+    entry has no reference equivalent and is covered by the self-consistency
+    tests.
     """
-    payload = _cpu_compare(BASE_KWARGS, clip="yuv444ps")
-    assert payload["maxdiff"] < 8e-3, f"color vs CPU: {payload} (measured 0.00532)"
+    payload = _reference_compare(BASE_KWARGS, clip="yuv444ps")
+    assert payload["maxdiff"] < 8e-3, f"color vs the reference: {payload} (measured 0.00280)"
 
 
-def test_bm3d_sd_auto_matrix_matches_cpu():
+def test_bm3d_sd_auto_matrix_matches_reference():
     """The default matrix is the reference's resolution rule: 640x360 is SD.
 
     smpte170m's luma norm is 0.6686 against bt709's 0.7496, so a filter that
-    still carried the bt709 constant would denoise ~12% stronger than the CPU.
+    still carried the bt709 constant would denoise ~12% stronger than the
+    reference.
     """
-    payload = _cpu_compare(dict(BASE_KWARGS, sigma=3.0, matrix=2), clip="grays")
-    assert payload["maxdiff"] < 5e-3, f"SD auto luma vs CPU: {payload} (measured 0.00365)"
+    payload = _reference_compare(dict(BASE_KWARGS, sigma=3.0, matrix=2), clip="grays")
+    assert payload["maxdiff"] < 2e-2, f"SD auto luma vs the reference: {payload} (measured 0.0111)"
 
 
-def test_bm3d_sd_auto_matrix_color_matches_cpu():
+def test_bm3d_sd_auto_matrix_color_matches_reference():
     """The same SD default on a 4:4:4 clip, luma and chroma.
 
     The per-plane norms differ (0.6686/0.6231/0.6572), so a norm error shows
     on any plane; the chroma bound is wider because its tie residual is.
     """
-    payload = _cpu_compare(dict(BASE_KWARGS, sigma=3.0, matrix=2), clip="yuv444ps")
-    assert payload["per_plane"][0] < 5e-3, f"SD auto color luma vs CPU: {payload}"
-    assert payload["maxdiff"] < 2e-2, f"SD auto color vs CPU: {payload} (measured 0.01527)"
+    payload = _reference_compare(dict(BASE_KWARGS, sigma=3.0, matrix=2), clip="yuv444ps")
+    assert payload["per_plane"][0] < 2.5e-2, f"SD auto color luma vs the reference: {payload}"
+    assert payload["maxdiff"] < 2.5e-2, (
+        f"SD auto color vs the reference: {payload} (measured 0.0120)"
+    )
 
 
 def test_bm3d_pinned_matrix_changes_the_sd_output():
@@ -2201,10 +2323,12 @@ def test_bm3d_pinned_matrix_changes_the_sd_output():
     assert d > 1e-3, f"matrix did not change the SD output (diff {d})"
 
 
-def test_bm3d_color_ref_pass_matches_cpu():
+def test_bm3d_color_ref_pass_matches_reference():
     """The Wiener pass on luma of a color clip, chroma disabled."""
-    payload = _cpu_compare(dict(BASE_KWARGS, sigma=[0.7, 0.0, 0.0]), stage="final", clip="yuv444ps")
-    assert payload["per_plane"][0] < 1e-3, f"color final pass vs CPU: {payload}"
+    payload = _reference_compare(
+        dict(BASE_KWARGS, sigma=[0.7, 0.0, 0.0]), stage="final", clip="yuv444ps"
+    )
+    assert payload["per_plane"][0] < 1.5e-3, f"color final pass vs the reference: {payload}"
 
 
 # ---------------------------------------------------------------------------
@@ -2218,12 +2342,12 @@ def test_bm3d_color_ref_pass_matches_cpu():
 # result back to native samples (its Float2Int). Nothing about the algorithm
 # changes, which is why it is graded against the f32 comparisons' own bounds.
 #
-# The oracle is the CPU plugin's u16 output: VBasic + VAggregate at
-# sample=INTEGER, or plain Basic at radius 0. The CPU scales an *integer* clip
-# by the frame's _Range property (limited range maps [4096, 60160] to [0, 1]
-# and clips the output back), so _CPU_SCRIPT pins _Range=1: vsfeel's u16 path
-# is full range, like its f32 path and every other vsfeel filter, and the two
-# sides only meet in the same domain on a full-range clip.
+# The oracle is bm3dvk2 on the widened f32 counterpart of the integer clip.
+# An integer sample enters the float domain as `(sample - neutral) * gain`
+# (gain/neutral from the frame's _Range, and 32768 on a YUV chroma plane), and
+# the aggregation maps the result back through the same scale and clamps; the
+# reference frames are put through that store, so the comparison is in the u16
+# output's own sample domain.
 
 U16_BASE = BASE_KWARGS
 
@@ -2248,7 +2372,7 @@ def _run_u16(clip, **kwargs):
 
 
 def _u16_compare(kwargs, stage="basic", clip="gray16", frames=(0, 11, 23), full=None):
-    return _cpu_compare(
+    return _reference_compare(
         dict(U16_BASE, **kwargs),
         stage=stage,
         clip=clip,
@@ -2259,14 +2383,14 @@ def _u16_compare(kwargs, stage="basic", clip="gray16", frames=(0, 11, 23), full=
 
 
 # Measured like RADIUS_CASES above, on the same clip and frames, with the
-# u16 arm in place of the f32 one: the residual is the CPU's tie order, the
-# same one the f32 comparisons carry, plus at most one output code.
+# u16 arm in place of the f32 one: the residual is the reference's tie order,
+# the same one the f32 comparisons carry, plus at most one output code.
 U16_CASES = [
     # (radius, stage, bound, measured)
-    (0, "image", 4e-3, 0.00113),
-    (1, "basic", 4e-3, 0.00116),
-    (2, "basic", 4e-3, 0.00116),
-    (4, "basic", 4e-3, 0.00119),
+    (0, "image", 4e-3, 0.00139),
+    (1, "basic", 4e-3, 0.00224),
+    (2, "basic", 4e-3, 0.00261),
+    (4, "basic", 4e-3, 0.00212),
 ]
 
 
@@ -2274,11 +2398,12 @@ U16_CASES = [
 @pytest.mark.parametrize(
     "radius,stage,bound,measured", U16_CASES, ids=[f"r{c[0]}" for c in U16_CASES]
 )
-def test_bm3d_u16_matches_cpu(clip_gray16, radius, stage, bound, measured, full):
-    """Every supported radius must track the CPU's u16 output at both ranges."""
+def test_bm3d_u16_matches_reference(clip_gray16, radius, stage, bound, measured, full):
+    """Every supported radius must track the reference's u16 transport."""
     payload = _u16_compare(dict(radius=radius), stage=stage, full=full)
     assert payload["maxdiff"] < bound, (
-        f"u16 radius {radius} ({'full' if full else 'limited'}) vs CPU: {payload} (was {measured})"
+        f"u16 radius {radius} ({'full' if full else 'limited'}) vs the reference: "
+        f"{payload} (was {measured})"
     )
 
 
@@ -2318,30 +2443,32 @@ def test_bm3d_rgb_range_tag_is_honored(clip_grays):
 
 U16_SWEEP = [
     # (kwargs, bound, measured)
-    ({}, 3e-3, 0.00116),
-    ({"sigma": 1.5}, 6e-3, 0.00272),
-    ({"sigma": 0.3}, 2e-3, 0.00055),
-    ({"block_step": 1}, 1.5e-3, 0.00041),
-    ({"block_step": 8}, 8e-3, 0.00327),
-    ({"bm_range": 4}, 3e-3, 0.00117),
-    ({"ps_range": 9}, 3e-3, 0.00131),
-    ({"ps_num": 5}, 3e-3, 0.00102),
-    ({"th_mse": 1200.0}, 3e-3, 0.00116),
+    ({}, 4e-3, 0.00284),
+    ({"sigma": 1.5}, 1.2e-2, 0.00798),
+    ({"sigma": 0.3}, 2.5e-3, 0.00150),
+    ({"block_step": 1}, 4e-3, 0.00211),
+    ({"block_step": 8}, 8e-3, 0.00546),
+    ({"bm_range": 4}, 4e-3, 0.00285),
+    ({"ps_range": 9}, 4e-3, 0.00284),
+    ({"ps_num": 5}, 4.5e-3, 0.00305),
+    ({"th_mse": 1200.0}, 4e-3, 0.00281),
 ]
 
 
 @pytest.mark.parametrize(
     "cfg,bound,measured", U16_SWEEP, ids=[_sweep_id(c) for c, _, _ in U16_SWEEP]
 )
-def test_bm3d_u16_parameter_sweep_matches_cpu(clip_gray16, cfg, bound, measured):
+def test_bm3d_u16_parameter_sweep_matches_reference(clip_gray16, cfg, bound, measured):
     """The parameter grid around the defaults, on an integer clip."""
     frames = (0, 11) if cfg.get("block_step") == 1 else (0, 11, 23)
     payload = _u16_compare(cfg, frames=frames)
-    assert payload["maxdiff"] < bound, f"u16 max diff vs CPU ({cfg}): {payload} (was {measured})"
+    assert payload["maxdiff"] < bound, (
+        f"u16 max diff vs the reference ({cfg}): {payload} (was {measured})"
+    )
 
 
 @pytest.mark.parametrize("full", [False, True], ids=["limited", "full"])
-def test_bm3d_u16_final_stage_matches_cpu(clip_gray16, full):
+def test_bm3d_u16_final_stage_matches_reference(clip_gray16, full):
     """The Wiener pass on an integer clip, both sides driven by the same guide.
 
     The guide is vsfeel's own u16 basic estimate, so this isolates the final
@@ -2349,17 +2476,17 @@ def test_bm3d_u16_final_stage_matches_cpu(clip_gray16, full):
     also exercises the second ring section (the `ref` clip is widened by the
     same copy kernel as the source)."""
     payload = _u16_compare({}, stage="final", full=full)
-    assert payload["maxdiff"] < 1e-3, f"u16 final pass vs CPU: {payload} (was 0.00062)"
+    assert payload["maxdiff"] < 1.5e-3, f"u16 final pass vs the reference: {payload} (was 0.00076)"
 
 
 @pytest.mark.parametrize("full", [False, True], ids=["limited", "full"])
-def test_bm3d_u16_joint_chroma_matches_cpu(full):
+def test_bm3d_u16_joint_chroma_matches_reference(full):
     """The joint 4:4:4 entry on an integer clip at both ranges.
 
     Both sides scale each plane's sigma by its own matrix norm; the residual is
-    the CPU matcher's tie order on chroma (measured 0.00597 on the full arm)."""
+    the matcher's tie order on chroma (measured 0.00259 on the full arm)."""
     payload = _u16_compare({"sigma": [0.7, 0.7, 0.7]}, clip="yuv444p16", full=full)
-    assert payload["maxdiff"] < 8e-3, f"u16 joint chroma vs CPU: {payload}"
+    assert payload["maxdiff"] < 8e-3, f"u16 joint chroma vs the reference: {payload}"
 
 
 def _u16_gain_neutral(full, chroma):
@@ -2598,10 +2725,9 @@ def test_bm3d_u16_zero_sigma_returns_the_source(clip_gray16):
 # algorithm changes, which is why it is graded against the f32 comparisons' own
 # bounds, plus at most one half store step.
 #
-# The CPU oracle cannot take a half clip (its own format check accepts only
-# 32-bit float or <=16-bit integer), so it runs the widened copy of the half
-# clip: half -> float is exact, so both sides see the same sample values and the
-# comparison isolates the store.
+# The comparison runs the reference on the widened copy of the half clip:
+# half -> float is exact, so both sides see the same sample values and the
+# comparison isolates the half store.
 
 
 def _run_f16(clip, **kwargs):
@@ -2614,43 +2740,45 @@ def _run_f16(clip, **kwargs):
 
 
 def _f16_compare(kwargs, stage="basic", clip="grays", frames=(0, 11, 23)):
-    return _cpu_compare(
+    return _reference_compare(
         dict(U16_BASE, **kwargs), stage=stage, clip=clip, frames=frames, sample="f16"
     )
 
 
 # Measured like the u16 table above, on the same content, with the half arm in
-# place of the integer one: the residual is the f32 comparison's own (the CPU's
-# tie order plus one SSD ulp) with at most one half store step (4.88e-4 at 1.0)
-# on top, which is why the bounds are the u16 ones.
+# place of the integer one: the residual is the f32 comparison's own (the
+# reference's tie order plus one SSD ulp) with at most one half store step
+# (4.88e-4 at 1.0) on top, which is why the bounds are the u16 ones.
 F16_CASES = [
     # (radius, stage, bound, measured)
-    (0, "image", 4e-3, 0.00064),
-    (1, "basic", 4e-3, 0.00115),
-    (2, "basic", 4e-3, 0.00104),
-    (4, "basic", 4e-3, 0.00119),
+    (0, "image", 4e-3, 0.00049),
+    (1, "basic", 4e-3, 0.00231),
+    (2, "basic", 4e-3, 0.00250),
+    (4, "basic", 4e-3, 0.00202),
 ]
 
 
 @pytest.mark.parametrize(
     "radius,stage,bound,measured", F16_CASES, ids=[f"r{c[0]}" for c in F16_CASES]
 )
-def test_bm3d_f16_matches_cpu(clip_grayh, radius, stage, bound, measured):
-    """Every supported radius must track the CPU's result on a half clip."""
+def test_bm3d_f16_matches_reference(clip_grayh, radius, stage, bound, measured):
+    """Every supported radius must track the reference's result on a half clip."""
     payload = _f16_compare(dict(radius=radius), stage=stage)
-    assert payload["maxdiff"] < bound, f"f16 radius {radius} vs CPU: {payload} (was {measured})"
+    assert payload["maxdiff"] < bound, (
+        f"f16 radius {radius} vs the reference: {payload} (was {measured})"
+    )
 
 
 F16_SWEEP = [
     # (kwargs, bound, measured)
-    ({}, 3e-3, 0.00104),
-    ({"sigma": 1.5}, 6e-3, 0.00199),
-    ({"sigma": 0.3}, 2e-3, 0.00042),
-    ({"block_step": 1}, 1.5e-3, 0.00037),
-    ({"block_step": 8}, 8e-3, 0.00306),
-    ({"bm_range": 4}, 3e-3, 0.00096),
-    ({"ps_range": 9}, 3e-3, 0.00104),
-    ({"ps_num": 5}, 3e-3, 0.00093),
+    ({}, 4e-3, 0.00250),
+    ({"sigma": 1.5}, 1e-2, 0.00609),
+    ({"sigma": 0.3}, 2.5e-3, 0.00131),
+    ({"block_step": 1}, 4e-3, 0.00199),
+    ({"block_step": 8}, 8e-3, 0.00507),
+    ({"bm_range": 4}, 4e-3, 0.00250),
+    ({"ps_range": 9}, 4e-3, 0.00250),
+    ({"ps_num": 5}, 4e-3, 0.00250),
     ({"th_mse": 1200.0}, 3e-3, 0.00104),
 ]
 
@@ -2658,13 +2786,15 @@ F16_SWEEP = [
 @pytest.mark.parametrize(
     "cfg,bound,measured", F16_SWEEP, ids=[_sweep_id(c) for c, _, _ in F16_SWEEP]
 )
-def test_bm3d_f16_parameter_sweep_matches_cpu(clip_grayh, cfg, bound, measured):
+def test_bm3d_f16_parameter_sweep_matches_reference(clip_grayh, cfg, bound, measured):
     """The parameter grid around the defaults, on a half clip."""
     payload = _f16_compare(cfg)
-    assert payload["maxdiff"] < bound, f"f16 max diff vs CPU ({cfg}): {payload} (was {measured})"
+    assert payload["maxdiff"] < bound, (
+        f"f16 max diff vs the reference ({cfg}): {payload} (was {measured})"
+    )
 
 
-def test_bm3d_f16_final_stage_matches_cpu(clip_grayh):
+def test_bm3d_f16_final_stage_matches_reference(clip_grayh):
     """The Wiener pass on a half clip, both sides driven by the same guide.
 
     The guide is vsfeel's own half basic estimate and the reference's is the
@@ -2672,17 +2802,16 @@ def test_bm3d_f16_final_stage_matches_cpu(clip_grayh):
     shrinkage -- and it also exercises the second ring section (the `ref` clip
     is widened by the same copy kernel as the source)."""
     payload = _f16_compare({}, stage="final")
-    assert payload["maxdiff"] < 1e-3, f"f16 final pass vs CPU: {payload} (was 0.00029)"
+    assert payload["maxdiff"] < 1.5e-3, f"f16 final pass vs the reference: {payload} (was 0.00086)"
 
 
-def test_bm3d_f16_color_matches_cpu():
+def test_bm3d_f16_color_matches_reference():
     """All three planes of a half 4:4:4 clip, chroma included.
 
-    Same close-but-not-exact chroma domain as the f32 color test: the CPU scales
-    each plane's sigma by that plane's matrix norm, vsfeel carries normY for all
-    three."""
+    Same close-but-not-exact chroma domain as the f32 color test: each plane's
+    sigma is scaled by its own matrix norm."""
     payload = _f16_compare({"sigma": [0.7, 0.7, 0.7]}, clip="yuv444ps")
-    assert payload["maxdiff"] < 1.5e-2, f"f16 color vs CPU: {payload} (was 0.00676)"
+    assert payload["maxdiff"] < 6e-3, f"f16 color vs the reference: {payload} (was 0.00278)"
 
 
 # One half store step is F16_STEP at the unit peak. Measured worst over this

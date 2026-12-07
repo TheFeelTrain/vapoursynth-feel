@@ -2,8 +2,8 @@
 
 The per-filter files mostly test explicit parameters; a reference default that
 drifts (or a vsfeel default that no longer matches it) would otherwise pass
-unnoticed. BM3D's defaults are checked against the CPU implementation, whose
-defaults are separate code.
+unnoticed. BM3D's defaults are the reference's documented values, which are
+separate code.
 """
 
 import numpy as np
