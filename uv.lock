@@ -1015,24 +1015,6 @@ wheels = [
 ]
 
 [[package]]
-name = "vapoursynth-bm3d"
-version = "11.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "vapoursynth" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/5b/16/6f1d0e05ceff921106281db6866d45e1b7eb284f078886e463ca9a1e6566/vapoursynth_bm3d-11.0.tar.gz", hash = "sha256:a1d02dd4bf7e2b5bfaa2b3c6744e5093b225e8562a39d183a6ba239554cd876c", size = 60630, upload-time = "2026-10-09T01:03:54.243Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/5f/92/66960313ac6b7f83cb2eabd274a656ef96efdcd02b628da4bd4c8ea50b32/vapoursynth_bm3d-11.0-py3-none-macosx_15_0_arm64.whl", hash = "sha256:6146554f0f48db38feaa90f0a59440d2af798e70146a4ffbb95bb3196b7c33b7", size = 470764, upload-time = "2026-10-09T01:03:41.596Z" },
-    { url = "https://files.pythonhosted.org/packages/fe/a9/1b88bb148acc96ed782e09fdabf83c2d3856e373ecff158d0a5cbc10e79b/vapoursynth_bm3d-11.0-py3-none-macosx_15_0_x86_64.whl", hash = "sha256:9f8358ab036b35309ddfe8e47da8469451ba70777c58cdbdd0013aca3f51abe6", size = 1399296, upload-time = "2026-10-09T01:03:43.444Z" },
-    { url = "https://files.pythonhosted.org/packages/ae/3b/a133a01bb4285fe7104e9da857e42fcdfc614e1a199acfc73e8028227bde/vapoursynth_bm3d-11.0-py3-none-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a05e986d193ef0de176b9374e72b1b1a8eae81e77efa13089e845c82823da3ad", size = 582763, upload-time = "2026-10-09T01:03:44.874Z" },
-    { url = "https://files.pythonhosted.org/packages/c4/a2/ad01aa899cd2b9b0324e49a5398aea028e6d9627954eb3dafea1be042330/vapoursynth_bm3d-11.0-py3-none-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:49d5e2fbc62e24336fcaf54fb29f6b96d9cdaae596dd532951ab274aebfe2275", size = 1080590, upload-time = "2026-10-09T01:03:47.674Z" },
-    { url = "https://files.pythonhosted.org/packages/41/af/8ed154fa67b40eaa3a1c77427967ddf3dbcbb2364fa900be68083dbb08e7/vapoursynth_bm3d-11.0-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:7cdd59ab5e56951247c45c169f1a14f84dba2f385fe76362626539baee49a170", size = 1857294, upload-time = "2026-10-09T01:03:49.534Z" },
-    { url = "https://files.pythonhosted.org/packages/80/d6/3ab372bf72fe810c3583617f17b99ece93dc207bf8482f4294d1c077b495/vapoursynth_bm3d-11.0-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:577a61b846ddb647764fb8251874b12511735e83d148fb569ce6fe58d5e4ca0e", size = 2046474, upload-time = "2026-10-09T01:03:51.433Z" },
-    { url = "https://files.pythonhosted.org/packages/20/a9/826785fb11e65e634800bf4dcf933d0cb70f1d7e8682861d404a34510210/vapoursynth_bm3d-11.0-py3-none-win_amd64.whl", hash = "sha256:d6b2223e2bf55df785d19fe1b347c59b6a7c78bd84cb328041ff52f2f10403a7", size = 2085561, upload-time = "2026-10-09T01:03:52.897Z" },
-]
-
-[[package]]
 name = "vapoursynth-bm3dvk"
 version = "1.0.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1177,7 +1159,6 @@ dev = [
     { name = "pytest-xdist" },
     { name = "vapoursynth" },
     { name = "vapoursynth-bestsource" },
-    { name = "vapoursynth-bm3d" },
     { name = "vapoursynth-bm3dvk" },
     { name = "vapoursynth-bm3dvk2" },
     { name = "vapoursynth-descale" },
@@ -1223,7 +1204,6 @@ dev = [
     { name = "pytest-xdist" },
     { name = "vapoursynth", specifier = ">=82" },
     { name = "vapoursynth-bestsource", specifier = ">=22" },
-    { name = "vapoursynth-bm3d", specifier = ">=11" },
     { name = "vapoursynth-bm3dvk", specifier = ">=1.0" },
     { name = "vapoursynth-bm3dvk2", specifier = ">=3.0" },
     { name = "vapoursynth-descale", specifier = ">=12" },

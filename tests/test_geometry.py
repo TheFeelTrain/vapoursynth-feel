@@ -9,7 +9,7 @@ grouping did not divide the width.
 
 The tests crop a 640-wide Gray clip to 630/638 px (the yuv420 variants also
 give half-width chroma rows) and compare the affected filters against the
-matching reference (vszipcl, eedi3vk2, nnedi3vk).  They also cover a
+matching reference (vszipcl, bm3dvk2, eedi3vk2, nnedi3vk).  They also cover a
 top/bottom crop.  The half-float GaussBlur case adds the second 2-byte sample
 type to the odd-pitch geometry.  EEDI3H and
 EEDI3AA have no exact external reference, so their oracle is the same plugin's
@@ -264,9 +264,8 @@ _BM3D_PARAMS = {
     "block_step": 4,
     "matrix": 1,
 }
-# The CPU oracle refuses a subsampled clip when chroma is processed, so the
-# YUV420 geometry case grades luma; chroma strides are covered by the other
-# filters' 4:2:0/4:2:2 rows.
+# bm3dvk2 takes one Gray clip, so the YUV420 geometry case grades luma; chroma
+# strides are covered by the other filters' 4:2:0/4:2:2 rows.
 _BM3D_YUV_PARAMS = dict(_BM3D_PARAMS, sigma=[0.7, 0.0])
 # Default pscrn (2) means P=4 pixels/thread, the grouping that under-covered.
 _NNEDI3_PARAMS = {"pscrn": 2}
@@ -386,9 +385,9 @@ for _w in WIDTHS:
     # Half chroma: the 315-sample chroma rows are 630 bytes, the second 2-byte
     # plane width in this matrix.
     _add("bilateral", 16, _w, 0, _BILATERAL_PARAMS, TOL_F16, "yuv420", half=1)
-    # BM3D on the half-width chroma layout: the CPU oracle refuses processed
-    # chroma on a subsampled clip and the unprocessed planes' GPU download path
-    # is not the subject here, so this grades luma only.
+    # BM3D on the half-width chroma layout: bm3dvk2 takes one Gray clip, so this
+    # grades luma only; the unprocessed planes' GPU download path is not the
+    # subject here.
     _add("bm3d", 32, _w, 0, _BM3D_YUV_PARAMS, TOL_BM3D, "yuv420", planes=[0])
 
 # 4:2:2 chroma is half-width and full-height, the one subsampling lattice with

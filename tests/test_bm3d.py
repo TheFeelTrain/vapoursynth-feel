@@ -1282,9 +1282,10 @@ def test_bm3d_rgb_is_denoised():
 def test_bm3d_rgb_matches_reference():
     """RGB pixels must match the reference's internal-OPP spatial path.
 
-    The reference converts RGB to OPP, filters and converts back, which is
-    exactly the domain bm3d_opp.comp reproduces; the measured residual is the
-    matcher's tie order (~0.006).
+    bm3d_opp.comp reproduces the reference's OPP conversion, but vsfeel filters
+    the three OPP planes in per-plane mode while the reference groups all three
+    on luma's blocks. That grouping difference, not only tie order, is why the
+    bound is 8e-3 (measured 0.0057).
     """
     payload = _reference_compare(dict(BASE_KWARGS, radius=0), stage="image", clip="rgbs")
     assert payload["maxdiff"] < 8e-3, f"RGB vs the reference: {payload} (measured 0.0057)"
@@ -1801,10 +1802,13 @@ def test_bm3d_group_dct_tables_are_a_scaled_dct_ii_pair():
 #
 # The filter is a port of mawen's CPU V-BM3D, and bm3dvk2 is HolyWu's Vulkan
 # port of that same implementation: it is the same matcher and the same
-# filtering conventions, run on the GPU.  Its tie order near `th_mse` and the
-# group cutoff can still keep a different one of several equally-distant blocks,
-# which is the residual class the CPU plugin itself has (its `std::partial_sort`
-# is unstable); that, not a different algorithm, is what the bounds measure.
+# filtering conventions, run on the GPU.  Two residuals remain: the tie order
+# near `th_mse` and the group cutoff (which can keep a different one of several
+# equally-distant blocks), and bm3dvk2's temporal border handling, which differs
+# from the CPU/vsfeel by up to ~2.6e-3 at the frame edge even where vsfeel is
+# within ~1.3e-3 of the CPU. Interior cases crop `BORDER` edge pixels so that
+# boundary residual cannot set their bound; the radius/depth tables and the
+# u16/RGB colour cases keep the full frame and cover it.
 #
 # bm3dvk2 only accepts Gray/RGB 16/32-bit float, so the script adapts:
 #   * YUV is split into one Gray clip per plane, with the CPU's per-plane matrix
@@ -1841,6 +1845,11 @@ frames = spec["frames"]
 stage = spec["stage"]
 u16_sample = spec.get("sample") == "u16"
 f16_sample = spec.get("sample") == "f16"
+# Pixels dropped from every edge of the comparison. bm3dvk2's temporal border
+# handling is a different residual from its interior tie order (see the block
+# comment above), so interior cases exclude it and the full-frame tables keep
+# the boundary covers.
+border = int(spec.get("border", 0))
 
 source = core.bs.VideoSource(spec["source"])
 if source.num_frames > spec["nframes"]:
@@ -1868,10 +1877,24 @@ if u16_sample and spec.get("range") is not None:
     # range instead of inheriting the clip's tag.
     clip = core.std.SetFrameProp(clip, prop="_Range", intval=int(spec["range"]))
 if f16_sample:
-    half_fmt = vs.GRAYH if clip.format.color_family == vs.GRAY else vs.YUV444PH
+    half_fmt = {vs.GRAY: vs.GRAYH, vs.RGB: vs.RGBH}.get(
+        clip.format.color_family, vs.YUV444PH)
     clip = core.resize.Point(clip, format=half_fmt)
 feel_clip = clip
 planes = list(range(feel_clip.format.num_planes))
+# The host's bm3d_full_range: a pinned case says so, otherwise the frame's
+# _Range (a missing tag is full on RGB and limited on Gray/YUV). Deriving it
+# here rather than defaulting to limited is what keeps the reference's
+# widening in the same domain as the filter under test.
+if u16_sample:
+    if spec.get("range") is not None:
+        u16_full = bool(spec["range"])
+    else:
+        tagged = feel_clip.get_frame(0).props.get("_Range")
+        u16_full = (feel_clip.format.color_family == vs.RGB
+                    if tagged is None else tagged != 0)
+else:
+    u16_full = False
 
 
 def read_all(node, n):
@@ -1897,7 +1920,7 @@ def native_plane(clip, n, p):
 
 def u16_range(p):
     # The copy kernel's gain and code neutral for one plane.
-    full = bool(spec["range"]) if spec.get("range") is not None else False
+    full = u16_full
     chroma = p > 0 and feel_clip.format.color_family != vs.RGB
     gain = 1.0 / (65535.0 if full else (57344.0 if chroma else 56064.0))
     neutral = 32768.0 if chroma else (0.0 if full else 4096.0)
@@ -2090,7 +2113,10 @@ for i, n in enumerate(frames):
             print("VSFEEL fail: non-finite at frame %d plane %d" % (n, p),
                   flush=True)
             raise SystemExit(3)
-        d = float(np.abs(a.astype(np.float64) - b.astype(np.float64)).max())
+        d = np.abs(a.astype(np.float64) - b.astype(np.float64))
+        if border:
+            d = d[border:-border, border:-border]
+        d = float(d.max())
         per_plane[p] = max(per_plane[p], d)
         worst = max(worst, d)
 print("RESULT " + json.dumps({"maxdiff": worst, "per_plane": per_plane}),
@@ -2102,7 +2128,13 @@ _REFERENCE_AVAILABLE = hasattr(vs.core, "bm3dvk2") and hasattr(vs.core.bm3dvk2, 
 
 
 def _reference_compare(
-    kwargs, stage="basic", clip="grays", frames=(0, 11, 23), sample="float", range_value=None
+    kwargs,
+    stage="basic",
+    clip="grays",
+    frames=(0, 11, 23),
+    sample="float",
+    range_value=None,
+    border=0,
 ):
     """Worst per-plane diff against bm3dvk2, in a subprocess."""
     if not _REFERENCE_AVAILABLE:
@@ -2116,16 +2148,22 @@ def _reference_compare(
         "stage": stage,
         "sample": sample,
         "range": range_value,
+        "border": border,
     }
     return run_compare_subprocess(_REF_SCRIPT, [json.dumps(spec)], timeout=1800)
 
 
 BASE_KWARGS = dict(sigma=0.7, radius=2, bm_range=16, ps_range=7, block_step=4)
 
+# Interior comparisons drop one block's worth of edge pixels: bm3dvk2's
+# temporal border handling differs from the CPU/vsfeel by up to ~2.6e-3 there,
+# which would otherwise set the bound for every configuration. The full-frame
+# radius/depth tables below keep the edge covered separately.
+BORDER = 8
+
 # Measured on the committed clip (640x360 Big Buck Bunny + grain), frames
-# 0/11/23, worst plane, against bm3dvk2 with the same parameters. The residual
-# is the two ports' tie order near the threshold and the group cutoff, not a
-# different algorithm: see notes/BM3D.md.
+# 0/11/23, worst plane, against bm3dvk2 with the same parameters. These tables
+# compare the full frame, so their bounds include the boundary band.
 RADIUS_CASES = [
     # (radius, stage, bound, measured)
     (0, "image", 4e-3, 0.00144),
@@ -2179,30 +2217,30 @@ def test_bm3d_matches_reference_wide_radius(clip_grays, radius, bound, measured)
 # covered by the self-consistency tests instead.
 SWEEP_CONFIGS = [
     # (kwargs, bound, measured)
-    ({}, 4e-3, 0.00262),
-    ({"sigma": 0.3}, 2e-3, 0.00133),
-    ({"sigma": 1.5}, 1e-2, 0.00681),
-    ({"block_step": 1}, 4e-3, 0.00184),
-    ({"block_step": 2}, 4e-3, 0.00238),
-    ({"block_step": 3}, 5e-3, 0.00251),
-    ({"block_step": 5}, 1e-2, 0.00483),
-    ({"block_step": 6}, 1e-2, 0.00422),
-    ({"block_step": 7}, 1.2e-2, 0.00536),
-    ({"block_step": 8}, 1.2e-2, 0.00523),
-    ({"bm_range": 1}, 4e-3, 0.00262),
-    ({"bm_range": 4}, 4e-3, 0.00262),
-    ({"bm_range": 9}, 4e-3, 0.00262),
-    ({"bm_range": 22}, 4e-3, 0.00262),
-    ({"bm_range": 32}, 4e-3, 0.00262),
-    ({"ps_range": 5}, 4e-3, 0.00262),
-    ({"ps_range": 9}, 4e-3, 0.00262),
-    ({"ps_num": 1}, 4e-3, 0.00262),
-    ({"ps_num": 3}, 4e-3, 0.00262),
-    ({"ps_num": 4}, 4e-3, 0.00262),
-    ({"ps_num": 5}, 4e-3, 0.00262),
-    ({"ps_num": 6}, 4e-3, 0.00262),
-    ({"ps_num": 7}, 4e-3, 0.00262),
-    ({"ps_num": 8}, 4e-3, 0.00262),
+    ({}, 2.5e-3, 0.00192),
+    ({"sigma": 0.3}, 1.1e-3, 0.00081),
+    ({"sigma": 1.5}, 8.5e-3, 0.00681),
+    ({"block_step": 1}, 1.4e-3, 0.00105),
+    ({"block_step": 2}, 1.7e-3, 0.00131),
+    ({"block_step": 3}, 3.1e-3, 0.00245),
+    ({"block_step": 5}, 6.1e-3, 0.00483),
+    ({"block_step": 6}, 5.3e-3, 0.00422),
+    ({"block_step": 7}, 6.7e-3, 0.00536),
+    ({"block_step": 8}, 6.6e-3, 0.00523),
+    ({"bm_range": 1}, 2.7e-3, 0.00210),
+    ({"bm_range": 4}, 2.7e-3, 0.00210),
+    ({"bm_range": 9}, 2.7e-3, 0.00209),
+    ({"bm_range": 22}, 2.5e-3, 0.00192),
+    ({"bm_range": 32}, 2.6e-3, 0.00206),
+    ({"ps_range": 5}, 2.5e-3, 0.00192),
+    ({"ps_range": 9}, 2.5e-3, 0.00192),
+    ({"ps_num": 1}, 3.1e-3, 0.00245),
+    ({"ps_num": 3}, 2.5e-3, 0.00196),
+    ({"ps_num": 4}, 2.5e-3, 0.00196),
+    ({"ps_num": 5}, 2.5e-3, 0.00196),
+    ({"ps_num": 6}, 2.5e-3, 0.00196),
+    ({"ps_num": 7}, 2.5e-3, 0.00196),
+    ({"ps_num": 8}, 2.5e-3, 0.00196),
 ]
 
 
@@ -2216,7 +2254,7 @@ def _sweep_id(cfg: dict) -> str:
 def test_bm3d_parameter_sweep_matches_reference(clip_grays, cfg, bound, measured):
     """Parameter grid around the defaults, graded against bm3dvk2."""
     frames = (0, 11) if cfg.get("block_step") == 1 else (0, 11, 23)
-    payload = _reference_compare(dict(BASE_KWARGS, **cfg), frames=frames)
+    payload = _reference_compare(dict(BASE_KWARGS, **cfg), frames=frames, border=BORDER)
     assert payload["maxdiff"] < bound, (
         f"max diff vs the reference ({cfg}): {payload} (was {measured})"
     )
@@ -2225,8 +2263,8 @@ def test_bm3d_parameter_sweep_matches_reference(clip_grays, cfg, bound, measured
 @pytest.mark.parametrize(
     "kwargs,bound,measured",
     [
-        ({"sigma": [0.5, 1.1, 0.3]}, 3e-3, 0.00166),
-        ({"th_mse": 1200.0}, 3e-3, 0.00182),
+        ({"sigma": [0.5, 1.1, 0.3]}, 2.1e-3, 0.00164),
+        ({"th_mse": 1200.0}, 2.3e-3, 0.00182),
     ],
     ids=["sigma-array-inherit", "explicit-th-mse"],
 )
@@ -2236,7 +2274,7 @@ def test_bm3d_argument_combinations_match_reference(clip_grays, kwargs, bound, m
     The empty config and ps_num=5 are covered by the parameter sweep, so they
     are not duplicated here.
     """
-    payload = _reference_compare(dict(BASE_KWARGS, **kwargs))
+    payload = _reference_compare(dict(BASE_KWARGS, **kwargs), border=BORDER)
     assert payload["maxdiff"] < bound, f"max diff vs the reference ({kwargs}): {payload}"
 
 
@@ -2247,7 +2285,7 @@ def test_bm3d_th_mse_matches_reference(clip_grays):
     color-matrix norm on both sides), so a systematic unit error shows up as a
     different group and a large diff."""
     for th in (600.0, 1040.0, 2000.0):
-        payload = _reference_compare(dict(BASE_KWARGS, th_mse=th))
+        payload = _reference_compare(dict(BASE_KWARGS, th_mse=th), border=BORDER)
         assert payload["maxdiff"] < 3e-3, f"th_mse={th} vs the reference: {payload}"
 
 
@@ -2257,8 +2295,8 @@ def test_bm3d_final_stage_matches_reference(clip_grays):
     The guide is vsfeel's basic estimate, so this isolates the final stage's
     matching and Wiener shrinkage from any basic-stage difference. Its
     accumulation order jitters the result by ~2e-5 between processes."""
-    payload = _reference_compare(BASE_KWARGS, stage="final")
-    assert payload["maxdiff"] < 2e-3, f"final pass vs the reference: {payload} (was 0.00069)"
+    payload = _reference_compare(BASE_KWARGS, stage="final", border=BORDER)
+    assert payload["maxdiff"] < 1e-3, f"final pass vs the reference: {payload} (was 0.00069)"
 
 
 def test_bm3d_luma_only_color_matches_reference():
@@ -2269,8 +2307,10 @@ def test_bm3d_luma_only_color_matches_reference():
     process luma alone. 4:4:4 because the reference refuses subsampled input
     when chroma is processed.
     """
-    payload = _reference_compare(dict(BASE_KWARGS, sigma=[0.7, 0.0, 0.0]), clip="yuv444ps")
-    assert payload["per_plane"][0] < 4e-3, f"luma vs the reference: {payload}"
+    payload = _reference_compare(
+        dict(BASE_KWARGS, sigma=[0.7, 0.0, 0.0]), clip="yuv444ps", border=BORDER
+    )
+    assert payload["per_plane"][0] < 2.9e-3, f"luma vs the reference: {payload}"
 
 
 def test_bm3d_per_plane_color_matches_reference():
@@ -2281,8 +2321,8 @@ def test_bm3d_per_plane_color_matches_reference():
     entry has no reference equivalent and is covered by the self-consistency
     tests.
     """
-    payload = _reference_compare(BASE_KWARGS, clip="yuv444ps")
-    assert payload["maxdiff"] < 8e-3, f"color vs the reference: {payload} (measured 0.00280)"
+    payload = _reference_compare(BASE_KWARGS, clip="yuv444ps", border=BORDER)
+    assert payload["maxdiff"] < 2.9e-3, f"color vs the reference: {payload} (measured 0.00227)"
 
 
 def test_bm3d_sd_auto_matrix_matches_reference():
@@ -2292,8 +2332,12 @@ def test_bm3d_sd_auto_matrix_matches_reference():
     still carried the bt709 constant would denoise ~12% stronger than the
     reference.
     """
-    payload = _reference_compare(dict(BASE_KWARGS, sigma=3.0, matrix=2), clip="grays")
-    assert payload["maxdiff"] < 2e-2, f"SD auto luma vs the reference: {payload} (measured 0.0111)"
+    payload = _reference_compare(
+        dict(BASE_KWARGS, sigma=3.0, matrix=2), clip="grays", border=BORDER
+    )
+    assert payload["maxdiff"] < 1.4e-2, (
+        f"SD auto luma vs the reference: {payload} (measured 0.0111)"
+    )
 
 
 def test_bm3d_sd_auto_matrix_color_matches_reference():
@@ -2302,9 +2346,11 @@ def test_bm3d_sd_auto_matrix_color_matches_reference():
     The per-plane norms differ (0.6686/0.6231/0.6572), so a norm error shows
     on any plane; the chroma bound is wider because its tie residual is.
     """
-    payload = _reference_compare(dict(BASE_KWARGS, sigma=3.0, matrix=2), clip="yuv444ps")
-    assert payload["per_plane"][0] < 2.5e-2, f"SD auto color luma vs the reference: {payload}"
-    assert payload["maxdiff"] < 2.5e-2, (
+    payload = _reference_compare(
+        dict(BASE_KWARGS, sigma=3.0, matrix=2), clip="yuv444ps", border=BORDER
+    )
+    assert payload["per_plane"][0] < 1.5e-2, f"SD auto color luma vs the reference: {payload}"
+    assert payload["maxdiff"] < 1.5e-2, (
         f"SD auto color vs the reference: {payload} (measured 0.0120)"
     )
 
@@ -2326,9 +2372,12 @@ def test_bm3d_pinned_matrix_changes_the_sd_output():
 def test_bm3d_color_ref_pass_matches_reference():
     """The Wiener pass on luma of a color clip, chroma disabled."""
     payload = _reference_compare(
-        dict(BASE_KWARGS, sigma=[0.7, 0.0, 0.0]), stage="final", clip="yuv444ps"
+        dict(BASE_KWARGS, sigma=[0.7, 0.0, 0.0]),
+        stage="final",
+        clip="yuv444ps",
+        border=BORDER,
     )
-    assert payload["per_plane"][0] < 1.5e-3, f"color final pass vs the reference: {payload}"
+    assert payload["per_plane"][0] < 1e-3, f"color final pass vs the reference: {payload}"
 
 
 # ---------------------------------------------------------------------------
@@ -2371,7 +2420,7 @@ def _run_u16(clip, **kwargs):
     return BM3D(clip, **_std_args(**kwargs))
 
 
-def _u16_compare(kwargs, stage="basic", clip="gray16", frames=(0, 11, 23), full=None):
+def _u16_compare(kwargs, stage="basic", clip="gray16", frames=(0, 11, 23), full=None, border=0):
     return _reference_compare(
         dict(U16_BASE, **kwargs),
         stage=stage,
@@ -2379,12 +2428,14 @@ def _u16_compare(kwargs, stage="basic", clip="gray16", frames=(0, 11, 23), full=
         frames=frames,
         sample="u16",
         range_value=None if full is None else int(full),
+        border=border,
     )
 
 
 # Measured like RADIUS_CASES above, on the same clip and frames, with the
 # u16 arm in place of the f32 one: the residual is the reference's tie order,
-# the same one the f32 comparisons carry, plus at most one output code.
+# the same one the f32 comparisons carry, plus at most one output code. These
+# cases compare the full frame; the sweep below crops BORDER.
 U16_CASES = [
     # (radius, stage, bound, measured)
     (0, "image", 4e-3, 0.00139),
@@ -2443,15 +2494,15 @@ def test_bm3d_rgb_range_tag_is_honored(clip_grays):
 
 U16_SWEEP = [
     # (kwargs, bound, measured)
-    ({}, 4e-3, 0.00284),
-    ({"sigma": 1.5}, 1.2e-2, 0.00798),
-    ({"sigma": 0.3}, 2.5e-3, 0.00150),
-    ({"block_step": 1}, 4e-3, 0.00211),
-    ({"block_step": 8}, 8e-3, 0.00546),
-    ({"bm_range": 4}, 4e-3, 0.00285),
-    ({"ps_range": 9}, 4e-3, 0.00284),
-    ({"ps_num": 5}, 4.5e-3, 0.00305),
-    ({"th_mse": 1200.0}, 4e-3, 0.00281),
+    ({}, 2.7e-3, 0.00214),
+    ({"sigma": 1.5}, 8.5e-3, 0.00681),
+    ({"sigma": 0.3}, 1.1e-3, 0.00081),
+    ({"block_step": 1}, 1.4e-3, 0.00105),
+    ({"block_step": 8}, 6.6e-3, 0.00523),
+    ({"bm_range": 4}, 2.7e-3, 0.00209),
+    ({"ps_range": 9}, 2.7e-3, 0.00214),
+    ({"ps_num": 5}, 2.7e-3, 0.00214),
+    ({"th_mse": 1200.0}, 2.3e-3, 0.00182),
 ]
 
 
@@ -2461,7 +2512,7 @@ U16_SWEEP = [
 def test_bm3d_u16_parameter_sweep_matches_reference(clip_gray16, cfg, bound, measured):
     """The parameter grid around the defaults, on an integer clip."""
     frames = (0, 11) if cfg.get("block_step") == 1 else (0, 11, 23)
-    payload = _u16_compare(cfg, frames=frames)
+    payload = _u16_compare(cfg, frames=frames, border=BORDER)
     assert payload["maxdiff"] < bound, (
         f"u16 max diff vs the reference ({cfg}): {payload} (was {measured})"
     )
@@ -2475,18 +2526,20 @@ def test_bm3d_u16_final_stage_matches_reference(clip_gray16, full):
     stage's matching and shrinkage from any basic-stage difference -- and it
     also exercises the second ring section (the `ref` clip is widened by the
     same copy kernel as the source)."""
-    payload = _u16_compare({}, stage="final", full=full)
-    assert payload["maxdiff"] < 1.5e-3, f"u16 final pass vs the reference: {payload} (was 0.00076)"
+    payload = _u16_compare({}, stage="final", full=full, border=BORDER)
+    assert payload["maxdiff"] < 1e-3, f"u16 final pass vs the reference: {payload} (was 0.00069)"
 
 
 @pytest.mark.parametrize("full", [False, True], ids=["limited", "full"])
-def test_bm3d_u16_joint_chroma_matches_reference(full):
-    """The joint 4:4:4 entry on an integer clip at both ranges.
+def test_bm3d_u16_color_matches_reference(full):
+    """All three planes of an integer 4:4:4 clip, in per-plane mode.
 
-    Both sides scale each plane's sigma by its own matrix norm; the residual is
-    the matcher's tie order on chroma (measured 0.00259 on the full arm)."""
+    bm3dvk2 takes one Gray clip, so it cannot express the joint `chroma=True`
+    entry; that mode is covered by the self-consistency tests. Both sides scale
+    each plane's sigma by its own matrix norm, and the residual is the matcher's
+    tie order (measured 0.00259 on the full arm)."""
     payload = _u16_compare({"sigma": [0.7, 0.7, 0.7]}, clip="yuv444p16", full=full)
-    assert payload["maxdiff"] < 8e-3, f"u16 joint chroma vs the reference: {payload}"
+    assert payload["maxdiff"] < 3.5e-3, f"u16 color vs the reference: {payload}"
 
 
 def _u16_gain_neutral(full, chroma):
@@ -2739,16 +2792,21 @@ def _run_f16(clip, **kwargs):
     return _run_u16(clip, **kwargs)
 
 
-def _f16_compare(kwargs, stage="basic", clip="grays", frames=(0, 11, 23)):
+def _f16_compare(kwargs, stage="basic", clip="grays", frames=(0, 11, 23), border=0):
     return _reference_compare(
-        dict(U16_BASE, **kwargs), stage=stage, clip=clip, frames=frames, sample="f16"
+        dict(U16_BASE, **kwargs),
+        stage=stage,
+        clip=clip,
+        frames=frames,
+        sample="f16",
+        border=border,
     )
 
 
 # Measured like the u16 table above, on the same content, with the half arm in
 # place of the integer one: the residual is the f32 comparison's own (the
 # reference's tie order plus one SSD ulp) with at most one half store step
-# (4.88e-4 at 1.0) on top, which is why the bounds are the u16 ones.
+# (4.88e-4 at 1.0) on top. These compare the full frame; the sweep crops BORDER.
 F16_CASES = [
     # (radius, stage, bound, measured)
     (0, "image", 4e-3, 0.00049),
@@ -2771,15 +2829,15 @@ def test_bm3d_f16_matches_reference(clip_grayh, radius, stage, bound, measured):
 
 F16_SWEEP = [
     # (kwargs, bound, measured)
-    ({}, 4e-3, 0.00250),
-    ({"sigma": 1.5}, 1e-2, 0.00609),
-    ({"sigma": 0.3}, 2.5e-3, 0.00131),
-    ({"block_step": 1}, 4e-3, 0.00199),
-    ({"block_step": 8}, 8e-3, 0.00507),
-    ({"bm_range": 4}, 4e-3, 0.00250),
-    ({"ps_range": 9}, 4e-3, 0.00250),
-    ({"ps_num": 5}, 4e-3, 0.00250),
-    ({"th_mse": 1200.0}, 3e-3, 0.00104),
+    ({}, 2.4e-3, 0.00191),
+    ({"sigma": 1.5}, 7.6e-3, 0.00609),
+    ({"sigma": 0.3}, 1.3e-3, 0.00098),
+    ({"block_step": 1}, 1.4e-3, 0.00107),
+    ({"block_step": 8}, 6.4e-3, 0.00507),
+    ({"bm_range": 4}, 2.7e-3, 0.00211),
+    ({"ps_range": 9}, 2.4e-3, 0.00191),
+    ({"ps_num": 5}, 2.6e-3, 0.00203),
+    ({"th_mse": 1200.0}, 2.2e-3, 0.00175),
 ]
 
 
@@ -2788,7 +2846,7 @@ F16_SWEEP = [
 )
 def test_bm3d_f16_parameter_sweep_matches_reference(clip_grayh, cfg, bound, measured):
     """The parameter grid around the defaults, on a half clip."""
-    payload = _f16_compare(cfg)
+    payload = _f16_compare(cfg, border=BORDER)
     assert payload["maxdiff"] < bound, (
         f"f16 max diff vs the reference ({cfg}): {payload} (was {measured})"
     )
@@ -2801,8 +2859,8 @@ def test_bm3d_f16_final_stage_matches_reference(clip_grayh):
     widened copy of it, so this isolates the final stage's matching and
     shrinkage -- and it also exercises the second ring section (the `ref` clip
     is widened by the same copy kernel as the source)."""
-    payload = _f16_compare({}, stage="final")
-    assert payload["maxdiff"] < 1.5e-3, f"f16 final pass vs the reference: {payload} (was 0.00086)"
+    payload = _f16_compare({}, stage="final", border=BORDER)
+    assert payload["maxdiff"] < 1.2e-3, f"f16 final pass vs the reference: {payload} (was 0.00086)"
 
 
 def test_bm3d_f16_color_matches_reference():
@@ -2810,8 +2868,8 @@ def test_bm3d_f16_color_matches_reference():
 
     Same close-but-not-exact chroma domain as the f32 color test: each plane's
     sigma is scaled by its own matrix norm."""
-    payload = _f16_compare({"sigma": [0.7, 0.7, 0.7]}, clip="yuv444ps")
-    assert payload["maxdiff"] < 6e-3, f"f16 color vs the reference: {payload} (was 0.00278)"
+    payload = _f16_compare({"sigma": [0.7, 0.7, 0.7]}, clip="yuv444ps", border=BORDER)
+    assert payload["maxdiff"] < 3e-3, f"f16 color vs the reference: {payload} (was 0.00235)"
 
 
 # One half store step is F16_STEP at the unit peak. Measured worst over this

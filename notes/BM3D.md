@@ -4,13 +4,13 @@
 output differs from any CUDA-matcher build. The oracle is `bm3dvk2`, HolyWu's
 Vulkan port of that same implementation; the CPU plugin is no longer used.
 
-- **Agreement: exact except the CPU's tie order.** Reference-only groups
-  (`th_mse=0`) agree to 2.4e-7. Over all 32400 reference blocks of frame 28885
-  (1080p, r=0, bm_range 9, step 8) both matchers take the same key multiset, in
-  the same order, with **zero** ranking differences; 2088 blocks differ only in
-  which equally-distant candidate libstdc++'s `partial_sort` kept, the kernel's
-  `(error, y, x)` order being stable. A stable-sort reference build lands 4.4x
-  closer on that frame (mean 5.15e-5 -> 1.18e-5), which prices the tie order.
+- **Agreement with the CPU source: exact except its tie order.** Reference-only
+  groups (`th_mse=0`) agree to 2.4e-7. Over all 32400 reference blocks of frame
+  28885 (1080p, r=0, bm_range 9, step 8) both matchers take the same key multiset,
+  with **zero** ranking differences; 2088 blocks differ only in which
+  equally-distant candidate libstdc++'s `partial_sort` kept, the kernel's
+  `(error, y, x)` order being stable. A stable-sort build lands 4.4x closer
+  there (mean 5.15e-5 -> 1.18e-5), which prices the tie order.
 - The SSD is the CPU's accumulation order but not its rounding: ACO fuses the
   multiply-adds where the SSE path rounds every product, so ~1/3 of candidates
   differ by 1 ulp.
@@ -58,8 +58,8 @@ dropping the caller's `depth()` node (see Performance).
 - The f16 arm is bit-for-bit the f32 arm up to that store: on the losslessly
   widened clip the measured worst against the f32 path is 2.85e-4 (one half
   step), 99.99% of pixels rounding identically, the rest differing only where the
-  aggregation's ~3e-8 jitter crosses a half tie. That equivalence plus the CPU
-  reference run on the widened clip (it refuses a half input) is the oracle.
+  aggregation's ~3e-8 jitter crosses a half tie. bm3dvk2 on the widened clip is
+  the f16 oracle (its half-precision path is not the store being isolated).
 - A u16 clip follows its frame's **`_Range`** like the CPU reference: full maps
   the whole code range, limited 219/224 with 4096 luma/RGB and 32768 chroma
   offsets; an f16 clip is already in the reference's float domain.

@@ -58,9 +58,9 @@ def test_bm3d_plugin_defaults_are_the_documented_values():
     """Omitting every argument must equal the documented defaults explicitly.
 
     The defaults are sigma 3, block_step 8, bm_range 9, radius 0, ps_num 2 and
-    ps_range 4. A CPU comparison at sigma 3 is dominated by block-matching tie
-    flips (measured up to 1e-2), so this pins the argument handling instead;
-    the CPU parity of each default is covered by the explicit sweeps.
+    ps_range 4. A reference comparison at sigma 3 is dominated by block-matching
+    tie flips (measured up to 1e-2), so this pins the argument handling instead;
+    the reference parity of each default is covered by the explicit sweeps.
     """
     src = source_clip()
     gray = vs.core.fmtc.bitdepth(
