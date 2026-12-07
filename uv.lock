@@ -1154,7 +1154,6 @@ jetpack = [
 dev = [
     { name = "hatchling" },
     { name = "numpy" },
-    { name = "packaging" },
     { name = "pytest" },
     { name = "pytest-xdist" },
     { name = "vapoursynth" },
@@ -1166,7 +1165,6 @@ dev = [
     { name = "vapoursynth-eedi3vk2" },
     { name = "vapoursynth-fmtconv" },
     { name = "vapoursynth-knlmeansvk" },
-    { name = "vapoursynth-nlm-hip" },
     { name = "vapoursynth-nnedi3vk" },
     { name = "vapoursynth-resize2" },
     { name = "vapoursynth-vszipcl" },
@@ -1183,7 +1181,6 @@ lint = [
 test = [
     { name = "hatchling" },
     { name = "numpy" },
-    { name = "packaging" },
     { name = "pytest" },
     { name = "pytest-xdist" },
 ]
@@ -1199,7 +1196,6 @@ provides-extras = ["jetpack"]
 dev = [
     { name = "hatchling", specifier = ">=1.29.0" },
     { name = "numpy" },
-    { name = "packaging" },
     { name = "pytest" },
     { name = "pytest-xdist" },
     { name = "vapoursynth", specifier = ">=82" },
@@ -1211,7 +1207,6 @@ dev = [
     { name = "vapoursynth-eedi3vk2", specifier = ">=1.0" },
     { name = "vapoursynth-fmtconv", specifier = ">=31", index = "https://jaded-encoding-thaumaturgy.github.io/vs-wheels/simple" },
     { name = "vapoursynth-knlmeansvk", specifier = ">=2.0" },
-    { name = "vapoursynth-nlm-hip", specifier = ">=4" },
     { name = "vapoursynth-nnedi3vk", specifier = ">=1.0" },
     { name = "vapoursynth-resize2", specifier = ">=0.4.2" },
     { name = "vapoursynth-vszipcl", git = "https://github.com/dnjulek/vapoursynth-zipcl?rev=2c1b97742bf4f086f0bd31d26ba630e834c661ed" },
@@ -1228,7 +1223,6 @@ lint = [
 test = [
     { name = "hatchling", specifier = ">=1.29.0" },
     { name = "numpy" },
-    { name = "packaging" },
     { name = "pytest" },
     { name = "pytest-xdist" },
 ]
@@ -1330,18 +1324,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/38/0c/a2666eaf78e10cf97d6a0707ba87e8d1a78044f3f31f88788836dfc6c87f/vapoursynth_mlrt_ov-17.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:7b3041abd1de06aeed49d0ece7e1e688b9c3ef2df3667b58f76b150b3466561c", size = 49133395, upload-time = "2026-09-14T16:19:11.638Z" },
     { url = "https://files.pythonhosted.org/packages/f1/24/ae7c8252b08e7807ef3e4da6fcab722aa607174a30daddc2b79b16e9d350/vapoursynth_mlrt_ov-17.0-py3-none-manylinux_2_35_aarch64.whl", hash = "sha256:aa04fb0d51ee279e5af8d429a3c4485f2f627f4dec41896161643d9acb204da1", size = 21570173, upload-time = "2026-09-14T16:19:14.812Z" },
     { url = "https://files.pythonhosted.org/packages/38/24/475bdf5d03907ea35670fe538f695d0b343587d5516caee5702a9b23d6ca/vapoursynth_mlrt_ov-17.0-py3-none-win_amd64.whl", hash = "sha256:abd0efba5ce0febb1a7d3b20d5003876c5963792c59d1f1ac87619d8325ba58f", size = 69443201, upload-time = "2026-09-14T16:19:19.243Z" },
-]
-
-[[package]]
-name = "vapoursynth-nlm-hip"
-version = "4"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "vapoursynth" },
-]
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/66/c1/c627df5ebd6d0c5ab8b79c1009435176179d34720d37372a85a32ecf3253/vapoursynth_nlm_hip-4-py3-none-manylinux_2_39_x86_64.whl", hash = "sha256:b8a3e7ae4892a06232892394b32346773096ce2df8da5e8a02fa63c4097b0a20", size = 15147902, upload-time = "2026-07-02T01:27:46.396Z" },
-    { url = "https://files.pythonhosted.org/packages/f0/fb/73af9903cfbea886ef4aec5a8e19b9fbf112abd0101ed5a51390bc463295/vapoursynth_nlm_hip-4-py3-none-win_amd64.whl", hash = "sha256:f1c2a27104b30d15a258b801119afb8609888ff6a6b08e405889d5d38337a608", size = 5851292, upload-time = "2026-07-02T01:27:49.58Z" },
 ]
 
 [[package]]

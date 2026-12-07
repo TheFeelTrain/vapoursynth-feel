@@ -205,8 +205,7 @@ plugin directory. The `dev` group requires `vapoursynth>=82` (the stable PyPI
 release) and supplies pytest/xdist, numpy, vsjetpack and the reference plugins
 the suite and the benchmark compare against (`vszipcl` from git plus `fmtconv`
 from JET's vs-wheels index, `eedi3vk2`, `nnedi3vk`, `bm3dvk`, `bm3dvk2`,
-`nlm_hip`, `knlmmeansvk`, `zsmooth`, `bestsource`, `edgemasks`, `resize2`,
-`descale`).
+`knlmmeansvk`, `zsmooth`, `bestsource`, `edgemasks`, `resize2`, `descale`).
 `uv sync --group lint` adds the pinned clang-format/clang-tidy/ruff. Never `pip install` into this tree, and never rely
 on a system plugin being visible. `tools/*.sh` and `uv run` pick the venv up on
 their own. One-time per venv, run `.venv/bin/vapoursynth config`: `vspipe`

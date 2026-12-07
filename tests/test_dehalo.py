@@ -1,9 +1,8 @@
 """Unit tests for ``vsfeel.feel_dehalo`` (the device-resident ``fine_dehalo``).
 
 The oracle is ``vsdehalo.fine_dehalo`` itself. For ``pre_ss`` both arms are
-given ``core.vsfeel.NNEDI3`` for the doubling (the reference's own ``znedi3``
-is not installed here), so the comparison grades the graph rather than the
-kernel. The bounds are the measured mean and interior figures; the full-frame
+given ``core.vsfeel.NNEDI3`` for the doubling, so the comparison grades the
+graph rather than the kernel. The bounds are the measured mean and interior figures; the full-frame
 maxima are the edge operator's border ring, which
 ``test_feel_dehalo_deviation_is_the_border_ring`` pins separately.
 

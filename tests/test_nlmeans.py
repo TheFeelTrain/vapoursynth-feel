@@ -229,9 +229,9 @@ REFERENCE_CASES = [
     {"d": 0, "h": 0.3},
     {"d": 0, "h": 6.0},
     # No wref=0 entry: the reference's own weighted average is degenerate there
-    # and it emits NaN (1533 samples on frame 0 at h=3.0, 53983 at h=1.2; nlm_hip
-    # agrees), so there is no oracle to compare against. vsfeel's finiteness and
-    # its centre-sample fallback are pinned by the wref0 tests below.
+    # and it emits NaN (1533 samples on frame 0 at h=3.0, 53983 at h=1.2), so
+    # there is no oracle to compare against. vsfeel's finiteness and its
+    # centre-sample fallback are pinned by the wref0 tests below.
 ]
 
 
@@ -554,9 +554,8 @@ def test_wref0_flushed_ring_returns_centre_sample(clip_grays, clip_gray16, clip_
     (wmode 0, measured: bit-exact from h <= 0.1) or truncates every weight to
     zero (wmode 1-3), so the total weight is 0 and the finish must fall back to
     the centre sample instead of evaluating 0/0. The reference cannot bound
-    this: vszipcl and nlm_hip both emit NaN in the same regime (1533 samples on
-    frame 0 at h=3.0, 53983 at h=1.2), which is why the oracle here is the
-    source clip.
+    this: vszipcl emits NaN in the same regime (1533 samples on frame 0 at
+    h=3.0, 53983 at h=1.2), which is why the oracle here is the source clip.
     """
     for clip, dt in (
         (clip_grays, np.float32),
