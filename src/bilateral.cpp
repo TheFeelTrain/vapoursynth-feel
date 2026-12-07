@@ -888,7 +888,7 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
         const bool pair_fits = cfg.shared && cfg.cols == 2 &&
                                (key.stride % 2 == 0) &&
                                (key.width % 2 == 0 || key.stride > key.width);
-        const bool pair_default = !(d->half && d->gpu->vendor_id != 0x10de);
+        const bool pair_default = !d->half || vsfeel_is_nvidia(*d->gpu);
         cfg.pair_store =
             pair_fits && env_flag_or("VSFEEL_BILAT_PAIR_STORE", pair_default);
         // Outside an explicit VSFEEL_BILAT_OSTAGE the coalesced store decides:

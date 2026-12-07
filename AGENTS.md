@@ -73,15 +73,27 @@ All filters share an inline (zero-overhead, C++20) plumbing layer in
 - **Input staging**: `gpu_stage_plane` records one `vkCmdCopyBuffer2` per input
   plane per frame into filter-owned device-local memory, and
   `gpu_stage_barrier` orders the copies before the first reader; bind the copy
-  instead of the core plane. It is on by default for NVIDIA and off elsewhere
-  (`VSFEEL_STAGE`): reading a core plane measured 1.2x-5.7x slower there, while
-  the copy costs up to 13.8% on an RX 7900 XTX. Record every copy before the
-  barrier.
+  instead of the core plane. The device table defaults it on for NVIDIA and off
+  elsewhere (`VSFEEL_STAGE`): reading a core plane measured 1.2x-5.7x slower
+  there, while the copy costs up to 13.8% on an RX 7900 XTX. Record every copy
+  before the barrier.
 - **Output staging**: `gpu_out_stage_begin` hands a plane-sized private buffer
   and `gpu_out_stage_commit` orders the consumer's stores, then bulk-copies it
   into the core plane. Use it only where the stores are not coalesced (it lost
   7% on coalesced `col2im` stores and won up to 76% on strided ones), and
-  commit after the last write. It defaults on for NVIDIA (`VSFEEL_OSTAGE`).
+  commit after the last write. The device table defaults it on for NVIDIA
+  (`VSFEEL_OSTAGE`).
+- **Device-specific data lives in one file**: `src/vsfeel_devices.h` holds the
+  policy table and the last-level-cache table. A policy row is one complete,
+  measured configuration per part family, matched on vendor, device range, and
+  the compiler it was measured with, so there is no overlay to merge; add a row
+  by copying the closest family, and a gate by adding a `Gates` field (named
+  with its environment variable), setting it in every row, and reading it in the
+  filter. The default row is the conservative set, not the RX 7900 XTX; the AMD
+  row carries the XTX baseline and matches only RADV. A filter asks
+  `vsfeel_gpu_gates()` and never tests a vendor or device id itself; a
+  vendor-wide correctness gate uses `vsfeel_is_nvidia()`, which is a compiler
+  property and not a tuning choice.
 - **Cross-frame caches stay possible without owning a submission**: the slot's
   ready flag is *submitted*, not a timeline value, and a full
   `vkCmdPipelineBarrier` at the start of the reader's first command buffer

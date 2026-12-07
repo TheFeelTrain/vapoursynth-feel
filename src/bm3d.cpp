@@ -3031,92 +3031,46 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     // atom_add_f CAS loop. VSFEEL_BM3D_CAS forces the CAS build.
     d->cas_atomics =
         env_flag("VSFEEL_BM3D_CAS") || !d->gpu->feat_atomic_float32_add;
-    // Codegen pair per compiler. The two choices differ in kind, and in each
-    // one the conservative side is the low-register-pressure side:
-    //   RADV/ACO   registers + fused   (measured: shared is 8-10% worse,
-    //                                   split -13%)
-    //   unmeasured shared + split      (the pair that cannot fail badly)
-    //
-    // Registers are only right if the compiler promotes the 64-value private
-    // patch array; where it does not, every SSD read per candidate becomes a
-    // memory access and the arm loses ~3x (RADV/ACO promotes it: 168 VGPRs,
-    // zero scratch). An unmeasured compiler therefore gets the shared patch.
-    //
-    // The split runs the search and the estimate as two dispatches, with the
-    // group handed over through a buffer that is already part of the VRAM ring
-    // budget. It *lowers* the search kernel's register pressure (120 -> 96
-    // VGPRs, 12 -> 16 waves/SIMD), so it costs 13% on RADV, the one compiler
-    // that was never occupancy-bound, and it measured 8.8% cheaper than the
-    // fused arm on a 4070. A compiler we have not measured is exactly where a
-    // tight register file would bite the fused arm, so the unmeasured default is
-    // the low-pressure one there too. driver_id names the compiler family, not
-    // the microarchitecture, so nothing here claims "Ada": RADV is the one
-    // measured family and everything else takes the safe pair.
-    // VSFEEL_BM3D_PATCH_LDS / VSFEEL_BM3D_SPLIT_KERNEL=0/1 override either.
-    //
-    // Blackwell is the second measured family and it inverts the patch choice:
-    // the register arm is +7.2% there (RTX 5060 Laptop, 1080p f32, ABBA n=12),
-    // against Ada's +8.8% for the shared one, so the arch decides and the
-    // driver family alone cannot.
-    // Ampere inverts the split the other way, and the whole estimation pair was
-    // re-measured there: fused is +4.6% (RTX 3080 Ti, 1080p f32, two interleaved
-    // 2x3 s rounds), the shared patch is +23%, and the launch width 32 (+0.2% at
-    // 64, +0.4% at 128, -68% at 256), so an Ampere part keeps the shared patch
-    // and gets the fused kernel. The arch is the gate because the fused arm's
-    // cost is a register-file property, not a compiler-family one.
+    // The estimation pair comes from the device table (src/vsfeel_devices.h).
+    // AMD on RADV, the measured compiler, keeps registers + fused (the shared
+    // patch is 8-10% worse there, the split 13%); Blackwell keeps the split but
+    // measured the register patch +7.2%; Ampere and Ada take the shared patch,
+    // the split, the LDS estimate and the four-row window item. A part or
+    // compiler with no row gets the conservative pair. The per-knob variables
+    // below override any row.
     const char * patch_lds_env = std::getenv("VSFEEL_BM3D_PATCH_LDS");
     const char * split_env = std::getenv("VSFEEL_BM3D_SPLIT_KERNEL");
-    const bool blackwell =
-        vsfeel_is_blackwell(d->gpu->vendor_id, d->gpu->device_id);
-    const bool ampere = vsfeel_is_ampere(d->gpu->vendor_id, d->gpu->device_id);
-    const bool ada = vsfeel_is_ada(d->gpu->vendor_id, d->gpu->device_id);
-    // Both NVIDIA parts that were measured (Ampere here, Ada reported) answer the
-    // same way: the split pair, the LDS estimate and the four-row window item.
-    const bool nv_pair = ampere || ada;
-    const bool patch_default = !blackwell;
-    d->patch_lds =
-        patch_lds_env && *patch_lds_env
-            ? env_flag("VSFEEL_BM3D_PATCH_LDS")
-            : (d->gpu->driver_id != VK_DRIVER_ID_MESA_RADV && patch_default);
-    // Split everywhere but RADV: with the LDS estimate the halves cost
-    // 1.03 + 0.40 ms against 1.70 fused on Ampere (1080p f32), and RADV measured
-    // the register/fused pair the other way round.
-    const bool split_default = d->gpu->driver_id != VK_DRIVER_ID_MESA_RADV;
+    const char * est_env = std::getenv("VSFEEL_BM3D_EST_LDS");
+    const char * m4_env = std::getenv("VSFEEL_BM3D_MATCH4");
+    const vsfeel_devices::Policy & dev_policy = vsfeel_gpu_policy(*d->gpu);
+    const vsfeel_devices::Gates & gates = dev_policy.gates;
+    d->patch_lds = patch_lds_env && *patch_lds_env
+                       ? env_flag("VSFEEL_BM3D_PATCH_LDS")
+                       : gates.bm3d_patch_lds;
     d->split_kernel = split_env && *split_env
                           ? env_flag("VSFEEL_BM3D_SPLIT_KERNEL")
-                          : split_default;
-    // The four-row window item is a measured Ampere win (search kernel 1.847 ->
-    // 1.696 ms at 1080p f32, +6.3% end to end) and needs the shared patch, so it
-    // rides that choice; the env forces it either way.
-    const char * est_env = std::getenv("VSFEEL_BM3D_EST_LDS");
-    // The LDS estimate is what makes the split the fast pair on Ampere (0.783 ->
-    // 0.403 ms) and is meaningless without it; the env forces either way.
+                          : gates.bm3d_split_kernel;
+    // Each child rides its parent's choice (the four-row window item needs the
+    // shared patch, the LDS estimate needs the split); the env forces it either
+    // way.
     d->est_lds = d->split_kernel &&
-        (est_env && *est_env ? env_flag("VSFEEL_BM3D_EST_LDS") : nv_pair);
-    const char * m4_env = std::getenv("VSFEEL_BM3D_MATCH4");
-    d->match_grp4 = d->patch_lds &&
-        (m4_env && *m4_env ? env_flag("VSFEEL_BM3D_MATCH4") : nv_pair);
+                 (est_env && *est_env ? env_flag("VSFEEL_BM3D_EST_LDS")
+                                      : gates.bm3d_est_lds);
+    d->match_grp4 =
+        d->patch_lds && (m4_env && *m4_env ? env_flag("VSFEEL_BM3D_MATCH4")
+                                           : gates.bm3d_match4);
     // The warp matcher needs the split search (its estimate half is still eight
     // lanes per group) and the shared patch (its walk reads cur_s), so a build
     // with either off keeps the group arm. Dev knob: off unless asked for.
     d->match_warp =
         env_flag("VSFEEL_BM3D_MATCH_WARP") && d->split_kernel && d->patch_lds;
-    // Both halves of the pair follow the same rule: the one measured compiler
-    // keeps its measured pair, everything else gets the conservative one.
-    const bool measured_driver = d->gpu->driver_id == VK_DRIVER_ID_MESA_RADV;
-    const char * patch_policy =
-        patch_lds_env && *patch_lds_env
-            ? "VSFEEL_BM3D_PATCH_LDS"
-            : (measured_driver ? "measured driver"
-                               : (blackwell ? "measured Blackwell"
-                                            : (nv_pair ? "measured Ampere/Ada"
-                                                      : "conservative default")));
+    // Name the source, not just the choice: a table row that silently changes a
+    // default is what a reader has to be able to tell from an env-forced arm.
+    const char * patch_policy = patch_lds_env && *patch_lds_env
+                                    ? "VSFEEL_BM3D_PATCH_LDS"
+                                    : dev_policy.name;
     const char * split_policy =
-        split_env && *split_env
-            ? "VSFEEL_BM3D_SPLIT_KERNEL"
-            : (measured_driver ? "measured driver"
-                               : (nv_pair ? "measured Ampere/Ada"
-                                          : "conservative default"));
+        split_env && *split_env ? "VSFEEL_BM3D_SPLIT_KERNEL" : dev_policy.name;
     // One launch shape for every pipeline of this instance: the split's
     // handoff and the per-plane grid are indexed by it.
     const auto subgroup = choose_subgroup(*d->gpu);
@@ -3150,7 +3104,7 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
         fprintf(stderr, "[bm3d] aggregation: %s\n",
                 d->cas_atomics ? "CAS loop (atom_add_f fallback)"
                                : "hardware buffer float atomics");
-        // Name the policy source, not just the choice: a driver rule that
+        // Name the policy source, not just the choice: a table row that
         // silently changes a default is exactly what a reader has to be able
         // to tell from an env-forced arm.
         fprintf(stderr, "[bm3d] estimation: %s (policy: %s, driver %u)\n",
@@ -3160,6 +3114,15 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
         fprintf(stderr, "[bm3d] reference patch: %s (policy: %s)\n",
                 d->patch_lds ? "shared memory" : "per-lane registers",
                 patch_policy);
+        fprintf(stderr, "[bm3d] match window: %s (policy: %s)\n",
+                d->match_grp4 ? "four-row item" : "per-candidate scan",
+                m4_env && *m4_env ? "VSFEEL_BM3D_MATCH4" : dev_policy.name);
+        if (d->split_kernel) {
+            fprintf(stderr, "[bm3d] estimate group: %s (policy: %s)\n",
+                    d->est_lds ? "shared memory" : "per-lane registers",
+                    est_env && *est_env ? "VSFEEL_BM3D_EST_LDS"
+                                        : dev_policy.name);
+        }
         fprintf(stderr, "[bm3d] workgroup: %u threads, %u groups\n",
                 d->workgroup, d->groups_per_wg);
         if (d->match_warp) {
@@ -3853,20 +3816,19 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
                                     : (one_plane ? bm3d_cas_1plane_spv_size
                                                  : bm3d_cas_spv_size);
                 } else {
-                    code = d->match_grp4
-                               ? (one_plane ? bm3d_lds_m4_1plane_spv
-                                            : bm3d_lds_m4_spv)
-                           : d->patch_lds
-                           ? (one_plane ? bm3d_lds_1plane_spv : bm3d_lds_spv)
-                           : (one_plane ? bm3d_1plane_spv : bm3d_spv);
-                    code_size = d->match_grp4
-                                    ? (one_plane ? bm3d_lds_m4_1plane_spv_size
-                                                 : bm3d_lds_m4_spv_size)
-                                : d->patch_lds
-                                    ? (one_plane ? bm3d_lds_1plane_spv_size
-                                                 : bm3d_lds_spv_size)
-                                    : (one_plane ? bm3d_1plane_spv_size
-                                                 : bm3d_spv_size);
+                    code =
+                        d->match_grp4 ? (one_plane ? bm3d_lds_m4_1plane_spv
+                                                   : bm3d_lds_m4_spv)
+                        : d->patch_lds
+                            ? (one_plane ? bm3d_lds_1plane_spv : bm3d_lds_spv)
+                            : (one_plane ? bm3d_1plane_spv : bm3d_spv);
+                    code_size =
+                        d->match_grp4 ? (one_plane ? bm3d_lds_m4_1plane_spv_size
+                                                   : bm3d_lds_m4_spv_size)
+                        : d->patch_lds ? (one_plane ? bm3d_lds_1plane_spv_size
+                                                    : bm3d_lds_spv_size)
+                                       : (one_plane ? bm3d_1plane_spv_size
+                                                    : bm3d_spv_size);
                 }
                 const auto result = create_bm3d_pipeline(
                     *d->gpu, *d, g, code, code_size, d->pipeline_layout,

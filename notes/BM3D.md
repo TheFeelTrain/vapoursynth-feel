@@ -38,28 +38,23 @@ medians of 3, default (resident GPU input, no output download):
 | vszipcl | 124 | |
 
 - **1.16x the faster reference**, but not on equal work: they always group eight
-  while the default threshold accepts ~80% of candidates and the top-eight
-  selection does the filtering. A repeat measured 1.07x, so read 1.1–1.2x; the
-  note and README tables are different sessions.
+  while the default threshold accepts ~80% of candidates. A repeat read 1.07x,
+  so read 1.1-1.2x; note and README are different sessions.
 - bm3dvk2 is the close one: its per-frame accumulators (this round's design)
   took it from 146 to ~1005; its fixed eight-member groups still filter less.
 
-u16 and f16 input are the same filter: every depth runs float arithmetic, a
-2-byte sample is widened once into the ring (integer by the reference's
-`Int2Float` gain and chroma neutral, half exactly), and the store returns to the
-native type, dropping the caller's `depth()` node (see Performance).
+u16 and f16 are the same filter: every depth runs float arithmetic, a 2-byte
+sample is widened once into the ring, and the store returns to the native type,
+dropping the caller's `depth()` node (see Performance).
 
 ## Implementation
 
-- Three kernels: `bm3d.comp` (match, group, transform; one workgroup of WG
-  threads = WG/8 independent 8-lane groups, one 8x8 block each), `bm3d_agg.comp`
-  (normalize: the box-summed per-block denominator) and `bm3d_copy.comp`, which
-  widens a 2-byte clip's planes into the ring as it copies them: an integer
-  sample by gain 1/65535 less the 32768 neutral on YUV chroma (the reference's
-  `Int2Float`), a half sample by an exact widening with neither. Only the store
-  is depth-specific (`-DIO_U16`/`-DIO_F16`/`-DIO_F32`): the u16 arm is the
-  reference's `Float2Int` with the clamp that keeps a weight sum a hair over 1.0
-  from wrapping, the f16 arm narrows with the SPIR-V default round-to-nearest.
+- Three kernels: `bm3d.comp` (match, group, transform; WG/8 independent 8-lane
+  groups per workgroup, one 8x8 block each), `bm3d_agg.comp` (the box-summed
+  normalize) and `bm3d_copy.comp`, which widens a 2-byte clip into the ring as
+  it copies: an integer sample by gain 1/65535 less the chroma neutral, a half
+  exactly. Only the store is depth-specific: u16 is the reference's `Float2Int`
+  with its clamp, f16 narrows round-to-nearest, f32 is exact.
 - The f16 arm is bit-for-bit the f32 arm up to that store: on the losslessly
   widened clip the measured worst against the f32 path is 2.85e-4 (one half
   step), 99.99% of pixels rounding identically, the rest differing only where the
@@ -88,12 +83,10 @@ native type, dropping the caller's `depth()` node (see Performance).
   seeds. Candidates are partitioned across lanes for a direct per-candidate SSD
   against the same fixed reference patch -- shifted-column reuse is invalid --
   and each subgroup merges its own top-K.
-- The merge makes the selection exactly the global top-K by `(error, y, x)` (a
-  dropped entry is below its lane's K-th, hence below the union's K-th), so it
-  is the **stable** top-K, which the CPU's `std::partial_sort` is not. It is a
-  three-round `subgroupShuffleXor` tournament over the lanes' heads: all eight
-  lanes walk it, so every lane ends up with identical copies and no LDS round
-  trip, head table or 64-entry scan is needed.
+- The merge makes the selection the global top-K by `(error, y, x)` (a dropped
+  entry is below its lane's K-th, hence below the union's), so it is **stable**,
+  which `partial_sort` is not: a three-round `subgroupShuffleXor` tournament
+  leaves identical copies in every lane, with no LDS round trip or head table.
 - Per-lane candidate lists are 8 deep in **registers**, one sorted list per lane
   (`pe`/`pxy`), updated by a single compare-exchange per slot. The prediction
   seeds (`s_x`/`s_y`, plus `s0_*` for the forward restart) live in shared memory
@@ -104,10 +97,12 @@ native type, dropping the caller's `depth()` node (see Performance).
 - The combined group list (`ge`/`gxy`/`gz`) is the one private array left whose
   index is not a compile-time constant (the tail sort's `b`, the insert's `pos`).
   It stays per-lane: a shared copy measured 2.6x slower on Ada (see Historical).
-- The codegen pair is keyed on compiler and arch: RADV keeps registers + fused
-  (8-10% and 13% better there); other compilers get the shared patch plus the
-  split, except Blackwell, where registers measured 7.2% better. Historical
-  has the numbers; `driver_id` names the compiler family, not an arch.
+- The estimation pair comes from the device table (`src/vsfeel_devices.h`). AMD
+  on RADV, the measured compiler, keeps registers + fused (8-10% and 13% better
+  there); Blackwell keeps the split with registers (+7.2%). Ampere and Ada take
+  the shared patch, the split, the LDS estimate and the four-row window item;
+  Turing and unlisted NVIDIA parts keep the conservative pair, and so does a
+  part or compiler no row matched (an AMD part on LLPC or AMDVLK, for example).
 - Each walk evaluates one candidate per iteration in place (skip the reference
   origin, SSD, threshold, insert) with scalar coordinates; the row wrap is a
   `while` because the 8-lane step can overshoot a window narrower than 8 (the
@@ -140,15 +135,13 @@ native type, dropping the caller's `depth()` node (see Performance).
   sum from a shared tile, and the numerator is divided by it. This halves the
   accumulation atomics (one numerator add per pixel, one denominator add per
   block instead of two per pixel) and removes the per-centre 2r+1 slice stack.
-- Temporal order is a cursor: process the next centre, scatter it, then
-  normalize every frame whose last contributor (`f + r`) is in. The pipeline is
-  one command buffer per request, not one submission per centre. A request the
-  cursor cannot reach (a seek, or a frame it has passed) is computed in a
-  private one-window ring with `focus` set, so the main ring keeps its state. A
-  seek that strands no reachable pending frame re-anchors the cursor just behind
-  itself (`next_ref = n+1-r`, cleared accumulator tags) so playback after it is
-  one pass; a reachable pending frame blocks that, which keeps vspipe's
-  out-of-order prefetch catching up through the cursor.
+- Temporal order is a cursor: scatter the next centre, then normalize every
+  frame whose last contributor (`f + r`) is in, in one command buffer per
+  request. A request the cursor cannot reach (a seek, or a frame it has passed)
+  uses a private one-window ring with `focus` set. A seek that strands no
+  reachable pending frame re-anchors the cursor just behind itself
+  (`next_ref = n+1-r`); a reachable one blocks that, so vspipe's out-of-order
+  prefetch catches up through the cursor.
 - The accumulator ring is `2*max_radius+1` slots (capped by the clip length),
   keyed by frame index; a slot is zeroed when first assigned and reused only
   after its frame retired. Every entry uses that floor, so a spatial plane
@@ -197,10 +190,10 @@ native type, dropping the caller's `depth()` node (see Performance).
 - **Per-frame accumulators: 868 -> 1022 fps (+18%).** The old path stored a
   `2r+1`-slice stack per centre and re-aggregated it with two atomics per pixel;
   the new one scatters into the target frame, adds the weight once per block and
-  normalizes with a box sum. Harness A/B (default, 1000 frames x3): slice 867.7,
+  normalizes with a box sum. Harness A/B (default, 1000 frames x3): 867.7,
   922.9 before the cursor was finished, 1022-1028 after the isolated ring removed
-  the restarts (median of five, 2%). Kernel table at 1022: blockMatch+filter
-  0.86 ms, normalize 0.044, convert 0.018, zero 0.011 for 1000 frames.
+  the restarts. Kernel table at 1022: blockMatch+filter 0.86 ms, normalize
+  0.044, convert 0.018, zero 0.011.
 - **A forward seek re-anchors the cursor: 249 -> 643 fps.** The isolated ring
   served the seek frame but left the cursor behind, so every later frame was
   still past `kMaxJump` and recomputed a full `2r+1`-centre window. The seek now
@@ -211,13 +204,11 @@ native type, dropping the caller's `depth()` node (see Performance).
   interleaved pairs: 720 without it, 643 with it (5 of 401 isolated, against
   108-137); default harness A/B 1162 against 1169.
 - **The candidate bookkeeping, not the SSD, was the cost.** A per-candidate
-  ablation ladder on the estimation kernel (fps, 1080p jpbd, harness config)
-  prices the pieces as: search ~29% of the frame, estimate/transform 8.7%,
-  aggregation ~13%, slot zero-fill ~2%. The load-bearing discovery is that every
-  piece of per-candidate code is if-converted: the warp pays the insert's ~80
-  instructions whenever *any* lane passes the gate, so per-lane gating buys
-  nothing. `gpu_busy_percent` is 100% through a default-config run (~10% during
-  the harness's cache preload, what a mistimed poll sees), so kernel work pays.
+  ablation ladder (fps, 1080p jpbd, harness config) prices the pieces as: search
+  ~29%, estimate/transform 8.7%, aggregation ~13%, zero-fill ~2%. Every
+  per-candidate piece is if-converted, so the warp pays the insert's ~80
+  instructions whenever any lane passes and per-lane gating buys nothing;
+  `gpu_busy_percent` is 100% through a default run, so kernel work pays.
 - The bookkeeping round (1000 frames x3): **845 -> 952 fps**. The ownership
   seeds went to registers (8 LDS loads drained with `lgkmcnt(0)` each), the
   merge became a shuffle tournament, the candidate lists left LDS, and
@@ -248,13 +239,12 @@ native type, dropping the caller's `depth()` node (see Performance).
   vs 1894), while BM3D's matcher is the opposite end.
 - Marginal cost per candidate per lane: 0.0032 ms (`bm_range`), 0.0030
   (`ps_range`), with a ~1.4-2.0 ms intercept at tiny windows.
-- **The estimation launch shape comes from the device, not a fixed warp.** It is
-  a specialization constant; `choose_workgroup` starts at two waves (64 threads
-  at subgroup 32) since a one-wave CTA can be capped by the CU's workgroup slots,
-  then clamps by invocations, subgroup budget and per-group LDS. Seeds and patch
-  use a subgroup barrier (no group reads another's). RDNA3 gains little (the
-  register file binds first): 64 against 32 threads +0.6% (805.2/800.7, ABBA,
-  jpbd, 1000x3), 64 against 128 +0.9%; `VSFEEL_BM3D_WORKGROUP` overrides.
+- **The estimation launch shape comes from the device, not a fixed warp.** The
+  specialization constant starts at two waves (64 threads at subgroup 32),
+  since a one-wave CTA can be capped by the CU's workgroup slots, then clamps by
+  invocations, subgroup budget and per-group LDS; seeds and patch use a subgroup
+  barrier. RDNA3 gains little (the register file binds first): 64 against 32
+  threads +0.6% (ABBA, jpbd, 1000x3), 128 +0.9%; `VSFEEL_BM3D_WORKGROUP` forces.
 - **LDS is a trap here.** Three attempts to move kernel-live data into shared
   memory each raised VGPRs 216 -> 240 and dropped occupancy 7 -> 6 waves/SIMD,
   losing 5-90%: the cost is dynamic LDS addressing, not traffic, so the wins came
@@ -263,6 +253,11 @@ native type, dropping the caller's `depth()` node (see Performance).
   879.1 fps) and the group arrays 5.8% (a serial chain of dynamic-index
   accesses) even though they cut VGPRs 192 -> 144 (8 -> 10 waves) and code
   118 -> 80 KB. On Ada the same move is worse (2.6x).
+- **The estimate group in LDS is the exception: it is what makes the split the
+  Ampere pair (+70% end to end).** Fused is 1.70 ms/frame against 1.03 + 0.40
+  split on a 3080 Ti (1080p f32, two interleaved 2x3 s rounds); the four-row
+  window item took the search 1.847 -> 1.696 ms. It is still a RADV loss, so the
+  arch row decides, not the vendor.
 - Color costs the planes: 4:2:0 is 1.5x the luma-only estimate/source footprint
   and 4:4:4/RGB 3x, all inside the same `maxStorageBufferRange` budget.
 - The multi-plane round did not move the luma path (NPLANES == 1: 6131 vs 6133
@@ -272,6 +267,13 @@ native type, dropping the caller's `depth()` node (see Performance).
 
 Chronological; each entry keeps the mechanism, not the story.
 
+- **2026-12-05 — Ampere and Ada take the split pair with the group in LDS.** The
+  fused arm is 1.70 ms/frame against 1.03 + 0.40 split on a 3080 Ti (1080p f32,
+  two interleaved 2x3 s rounds); the four-row window item took the search
+  1.847 -> 1.696 ms, and launch width 32 beat 64 by 0.2% and 128 by 0.4% (256
+  lost 68%). Ada reported the same, so `VSFEEL_BM3D_EST_LDS` and
+  `VSFEEL_BM3D_MATCH4` ride the arch row. The warp variant is the dead end
+  below.
 - **2026-12-05 — one 32-lane warp per block (`VSFEEL_BM3D_MATCH_WARP`) is a dead
   end (-33%).** The walk is instruction-bound, so the decomposition gains nothing,
   while the merge it forces is not amortised: one block merged 32-wide against
@@ -280,7 +282,7 @@ Chronological; each entry keeps the mechanism, not the story.
 - **2026-11-16 — the reference patch's home is an arch choice; Blackwell
   inverts it (+7.2%, 1080p f32).** Non-RADV took the shared patch from one Ada
   measurement; on GB206 per-lane registers are faster (**237.5 -> 254.5 fps**,
-  ABBA n=12), so `vsfeel_is_blackwell()` picks it and the banner names why.
+  ABBA n=12), so the Blackwell row picks it and the banner names why.
 - **2026-11-05 — the CAS retry bound counts the temporal centres.** The
   `-DNO_FLOAT_ATOMICS` loop bounded retries by spatial-only `8*cells^2`
   (13448 at bm_range=16/step 1), but `2*radius+1` centres scatter into one
@@ -388,43 +390,30 @@ Chronological; each entry keeps the mechanism, not the story.
   FMA per site as register pressure allows. `tests/bm3d_oracle.py` models the
   CPU's two roundings, so `precise` is the fix and `fma()` is not, and a future
   walk over the SSD has to pin its rounding rather than match the shipped arms.
-- **2026-10-10 — the matcher/filter split is the default off RADV, -13% on it.**
+- **2026-10-10 — the matcher/filter split defaults off RADV (-13% there).**
   `-DSPLIT_MATCH`/`-DSPLIT_FILTER` run the search and the estimate as two
-  dispatches with the group handed over through a buffer. The premise was measured
-  first: with the patch staged, the matcher alone is 96 VGPRs and 16 waves/SIMD
-  against the fused kernel's 120 and 12, and 42 KB of ISA against 109 KB. **The
-  two vendors split**: an Nvidia screen reads 285 default against ~310 split
-  (+8.8%, which is the 300 fps target met), and RADV ABBA A/B (800 frames x3,
-  n=12) is 950.5 fused against 824.9 split, -13.2%. RADV is not occupancy-bound
-  there and the extra waves buy nothing: with the estimate made a no-op the split
-  is *still* 3.3% slower (1057 against 1023), and the rest of the loss is the
-  estimate re-reading the group the fused kernel still had in registers.
-  Narrowing the handoff barrier from ALL_COMMANDS to compute->compute changes
-  nothing. It now follows the same driver rule as the reference patch
-  (`VSFEEL_BM3D_SPLIT_KERNEL=0/1` overrides); the full suite passes on both paths.
+  dispatches with the group handed over through a buffer. With the patch staged,
+  the matcher alone is 96 VGPRs and 16 waves/SIMD against 120 and 12, and 42 KB
+  of ISA against 109 KB. An Nvidia screen read 285 fused against ~310 split
+  (+8.8%); RADV ABBA (800 frames x3, n=12) read 950.5 against 824.9, -13.2%, and
+  with the estimate made a no-op the split is still 3.3% slower (1057 against
+  1023), because RADV re-reads the group the fused kernel kept in registers.
+  The handoff barrier narrowing changed nothing. (Superseded: the arch row in
+  `src/vsfeel_devices.h` decides the pair now; Ampere and Ada take the split.)
 - **2026-10-09 — force-unrolling the fixed-trip loops is a dead end; reverted.**
-  `[[unroll]]` does work, unlike `#pragma unroll`: it removes the `OpLoopMerge`,
-  and it takes the shipped SPIR-V from 132 loops and 25 runtime-indexed
-  `float[64]` locals to 36 loops and none, which is the codegen hazard it was
-  after. It buys nothing for that: RADV is 898.5 against 896.5 fps (ABBA, 800
-  frames x3, n=12, -0.2%, where ACO already unrolled) and a 3080 is 205-240
-  against its ~265, inside that card's spread. What it costs is build time: the
-  module grows 135 -> 576 KB per variant, the ACO ISA 107.7 -> 136.8 KB and
-  `libvsfeel.so` 21.5 -> 24.9 MB, and `glslc -O` over 4.3x the SPIR-V pushed the
-  wheel builds past their timeouts (that round also carried build serialization
-  and dropped `-O` on the bm3d variants, reverted with it). A private array a
-  backend will not promote is not enough reason to force the frontend to unroll.
+  `[[unroll]]`, unlike `#pragma unroll`, removes the `OpLoopMerge` (132 -> 36
+  loops, no runtime-indexed `float[64]` locals), but buys nothing: RADV is 898.5
+  against 896.5 fps (ABBA, 800 frames x3, n=12) and a 3080 is 205-240 against
+  its ~265. It costs build time (module 135 -> 576 KB per variant, ACO ISA 107.7
+  -> 136.8 KB, `libvsfeel.so` 21.5 -> 24.9 MB) and once pushed the wheel builds
+  past their timeouts. A private array a backend will not promote is not a
+  reason to force the frontend to unroll.
 - **2026-10-09 — the group list in shared memory is a 2.6x regression on Ada;
-  reverted.** The list's indices are the only runtime ones left, and the ptxas
-  model above stages the per-lane arrays in local memory, so the shared arm
-  looked free. It is not: on the 4070, with the patch already shared, moving the
-  group list to LDS takes that card's default arm from 232.9 to 90.4 fps. RADV is
-  indifferent to the group list itself (861 against 854 at `PATCH_LDS=1`), so the
-  cost is that backend's, not the access pattern's. A private array in local
-  memory is not by itself a reason to move a datum to shared memory; the model
-  proposed and the in-situ A/B disposed. The same report shows the `vec4`
-  register arm is a 16% regression on Ada against the `float cur[64]` it replaced
-  (193 against 229.7), which is latent while the shared arm is the Nvidia default.
+  reverted.** On the 4070, with the patch already shared, moving the runtime-
+  indexed group list to LDS took the default arm from 232.9 to 90.4 fps; RADV
+  was indifferent (861 against 854 at `PATCH_LDS=1`), so the cost is the
+  backend's, not the access pattern's. The same report read the `vec4` register
+  patch as a 16% Ada regression against `float cur[64]` (193 against 229.7).
 - **2026-10-09 — the shared patch got vector reads and the register arm stopped
   being an array.** The row-major shared copy makes a patch row 16-byte aligned,
   so its eight loads become two `ds_load_b64` (ISA-verified); the register arm
@@ -437,24 +426,17 @@ Chronological; each entry keeps the mechanism, not the story.
   the estimation kernel at 60 fps; one shared row per group took it to 200 (GRAYS
   1080p, r=2, bm_range 9, ps_range 4, block_step 8). The mechanism is codegen,
   not memory: the patch is a statically indexed private array, so the arm that
-  keeps it in registers is only available on a backend that promotes it, and the
-  gate is the driver id rather than the vendor.
-- **2026-10-08 — the Nvidia slowdown was struct staging in the search walk.** The
-  V-BM3D matcher's two walk loops stage state that Nvidia's backend will not
-  promote: the four candidate coordinates (`int c[4]` / `int r[4]`) and, worse,
-  `Window`/`Walk` structs crossing `make_window`/`walk_start`/`walk_step`, which
-  run once per candidate. `walk_step` now takes scalars and the window fields are
-  hoisted into scalars before the loop, so the per-candidate path never touches
-  a compound object (`Walk` locals 5 -> 0; the fast arm has none of either). The
-  op count had gone *down* (`insert_cand` beats `insertN`), so it was never work:
-  0dad9c8 127.3 fps against f36a6ef 1.22 fps, and 449.5 against 240.4 under
-  `VSFEEL_BM3D_NOSEARCH=1` (3080, GRAYS 1080p, r=2, bm_range 9, ps_range 4,
-  block_step 8): the search alone went 5.6 -> 815 ms/frame. Dead end first tried:
-  scalarising only the `c[4]`/`r[4]` arrays left the structs, and the explicit
-  4-wide call sites multiplied the inlined `Walk` copies 5 -> 11, taking the 4070
-  from 688 to 893 ms. The 7900XTX A/B is 969.2 against 951.1 fps (jpbd 1080p,
-  1000 frames, ABBA, n=12), which is only the no-regression check: ACO promotes
-  these there, so the fix's own validation has to come from the affected cards.
+  keeps it in registers is only available on a backend that promotes it; the
+  gate is the arch row now, not the driver id.
+- **2026-10-08 — the Nvidia slowdown was struct staging in the search walk.**
+  The two walk loops staged state Nvidia's backend will not promote: the
+  candidate coordinates (`int c[4]`/`int r[4]`) and `Window`/`Walk` structs
+  crossing `make_window`/`walk_start`/`walk_step` once per candidate. Taking
+  scalars and hoisting the window fields (`Walk` locals 5 -> 0) took the search
+  alone from 1.22 to 127.3 fps (3080, GRAYS 1080p, r=2, bm_range 9, ps_range 4,
+  block_step 8); scalarising only the arrays left the structs and the explicit
+  4-wide call sites multiplied the inlined copies 5 -> 11 (4070: 688 -> 893 ms).
+  The 7900XTX A/B (969.2 against 951.1 fps) is only the no-regression check.
 - **2026-10-08 — the RX 580 TDR watch is closed.** The card has no Vulkan 1.4
   on Windows, so nothing after the R80 port runs on it to verify against; the
   per-position estimation submissions stay as the bound.
@@ -678,12 +660,17 @@ All flags are `VSFEEL_BM3D_<FLAG>`, read through `vsfeel.h`'s helpers; `TRACE` a
 - `VSFEEL_BM3D_CAS=1` — force the CAS aggregation build (A/B only).
 - `VSFEEL_BM3D_OSTAGE=1` — write the aggregation through a private buffer and bulk-copy it, or store directly (default: off).
 - `VSFEEL_BM3D_PATCH_LDS=0/1` — force either reference-patch arm; unset follows
-  the measured compiler/arch rule. The banner names the arm and its source.
+  the device row (`src/vsfeel_devices.h`). The banner names the arm and its row.
 - `VSFEEL_BM3D_SPLIT_KERNEL=0/1` — force either estimation path; unset follows
-  the measured driver rule (split everywhere except RADV, where it is 13%
-  worse). Banner likewise.
-- `VSFEEL_LIMIT_DRIVER_ID`/`..._VENDOR_ID`/`..._DEVICE_ID` — tests only: report
-  that identity so one GPU stands on both sides of a rule (`3` is RADV).
+  the device row. Banner likewise.
+- `VSFEEL_BM3D_EST_LDS=0/1` — force the split filter's group into shared memory
+  or per-lane registers; unset follows the device row (on for Ampere/Ada).
+- `VSFEEL_BM3D_MATCH4=0/1` — force the four-row window item (needs the shared
+  patch) or the per-candidate scan; unset follows the device row.
+- `VSFEEL_BM3D_MATCH_WARP=1` — one 32-lane warp per block (the dead end under
+  Historical; A/B only, needs the split and the shared patch).
+- `VSFEEL_LIMIT_VENDOR_ID`/`..._DEVICE_ID`/`..._DRIVER_ID` — tests only: pin a
+  policy or cache row on any one machine.
 - `VSFEEL_BM3D_SUBGROUP=64` — force wave64 instead of the driver's default.
 - `VSFEEL_BM3D_WORKGROUP=<n>` — launch width, a multiple of 8.
 - `VSFEEL_BM3D_NOSEARCH=1` / `NOESTIMATE=1` — ablation knobs; NOSEARCH is the

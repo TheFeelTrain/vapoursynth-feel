@@ -830,139 +830,111 @@ def _policy_banner(env=None):
     return proc.stderr
 
 
-def test_bm3d_codegen_policy_is_named_and_conservative_by_default():
-    """Both halves of the codegen pair name their choice and their source.
+def test_bm3d_codegen_policy_comes_from_the_device_table():
+    """The row in src/vsfeel_devices.h picks every BM3D kernel arm.
 
-    The rule is a measured pair per compiler, and the two arms differ in kind:
-    the shared reference patch is what keeps a compiler that will not promote
-    the private array off a ~3x path, and the split estimation keeps the search
-    kernel's register pressure low (96 instead of 120 VGPRs), so a compiler
-    nobody has measured gets the low-pressure pair. RADV is the one measured
-    family and keeps registers + fused, which is 8-10% and 13% better there.
-    The banner is the only place the policy is visible, and
-    `VSFEEL_LIMIT_DRIVER_ID` is what lets one GPU stand on both sides of it.
+    The table is the only place a measured default lives: AMD on RADV runs the
+    RX 7900 XTX baseline (registers + fused), Blackwell keeps the split with the
+    register patch, Ampere and Ada take the shared patch, the split, the LDS
+    estimate and the four-row window item, and Turing plus unlisted NVIDIA
+    parts keep the conservative shared patch and split. A part running another
+    compiler matches no row and takes the conservative default. The banner
+    names the row, and the VSFEEL_LIMIT_* identity seam pins any row and
+    compiler on one machine.
     """
-    # Whatever this box is, the unforced default must be one of the rule
-    # outcomes, and the measured pair belongs to RADV only.
-    default = _policy_banner()
-    plan = re.search(r"\[bm3d\] estimation: (.+) \(policy: ([^,]+), driver (\d+)\)", default)
-    assert plan, default[-2000:]
-    choice, source, driver = plan.group(1), plan.group(2), int(plan.group(3))
-    if driver == 3:  # VK_DRIVER_ID_MESA_RADV
-        assert (choice, source) == ("fused match/estimate", "measured driver"), plan.group(0)
-        assert "reference patch: per-lane registers (policy: measured driver)" in default, default[
-            -2000:
-        ]
-    else:
-        # Ada and Blackwell keep the split; Ampere takes the fused kernel, so
-        # either outcome is legal here and the pinned cases below name both.
-        assert (choice, source) in (
-            ("match + filter split", "conservative default"),
-            ("match + filter split", "measured Ampere/Ada"),
-            ("fused match/estimate", "measured Ampere/Ada"),
-        ), plan.group(0)
-        patch_line = re.search(r"\[bm3d\] reference patch: (.+) \(policy: ([^)]+)\)", default)
-        assert patch_line, default[-2000:]
-        assert (patch_line.group(1), patch_line.group(2)) in (
-            ("per-lane registers", "measured Blackwell"),
-            ("shared memory", "conservative default"),
-            ("shared memory", "measured Ampere/Ada"),
-        ), patch_line.group(0)
 
-    # Both sides of the rule, deterministically.
-    radv = _policy_banner({"VSFEEL_LIMIT_DRIVER_ID": "3"})
-    assert "estimation: fused match/estimate (policy: measured driver, driver 3)" in radv, radv[
-        -2000:
-    ]
-    assert "reference patch: per-lane registers (policy: measured driver)" in radv, radv[-2000:]
-    # A non-RADV compiler on a non-Ampere part keeps the split. The arch has to
-    # be pinned as well as the driver: the split's default depends on both now.
-    # 0x2330 is Hopper: outside both the GA10x and the AD10x ranges.
-    other = _policy_banner({"VSFEEL_LIMIT_DRIVER_ID": "1", "VSFEEL_LIMIT_DEVICE_ID": "9008"})
-    assert "estimation: match + filter split (policy: conservative default, driver 1)" in other, (
-        other[-2000:]
-    )
-
-    # The arch rule, pinned from both sides with the identity seam: a non-RADV
-    # driver on a Blackwell part takes the register arm; on an Ada part it keeps
-    # the shared patch. Either the rule or its negation would pass a looser
-    # assertion, so both outcomes are named.
-    def _patch_line(stderr):
-        found = re.search(r"\[bm3d\] reference patch: (.+) \(policy: ([^)]+)\)", stderr)
+    def _knob(stderr, what):
+        found = re.search(rf"\[bm3d\] {what}: (.+) \(policy: ([^)]+)\)", stderr)
         assert found, stderr[-2000:]
         return found.group(1), found.group(2)
 
-    blackwell = _policy_banner(
-        {
-            "VSFEEL_LIMIT_DRIVER_ID": "1",
-            "VSFEEL_LIMIT_VENDOR_ID": "4318",
-            "VSFEEL_LIMIT_DEVICE_ID": "11349",
+    def _estimation(stderr):
+        found = re.search(r"\[bm3d\] estimation: (.+) \(policy: ([^,]+), driver (\d+)\)", stderr)
+        assert found, stderr[-2000:]
+        return found.group(1), found.group(2)
+
+    def _row(vendor, device, driver=None):
+        env = {
+            "VSFEEL_LIMIT_VENDOR_ID": str(vendor),
+            "VSFEEL_LIMIT_DEVICE_ID": str(device),
         }
+        if driver is not None:
+            env["VSFEEL_LIMIT_DRIVER_ID"] = str(driver)
+        return _policy_banner(env)
+
+    # AMD on RADV is the 7900 XTX baseline: fused estimation and the register
+    # patch, which RADV measured 13% and 8-10% better on. Driver 3 is RADV.
+    amd = _row(4098, 29772, 3)  # NAVI31, RX 7900 XTX
+    assert _estimation(amd) == ("fused match/estimate", "AMD RADV 7900 XTX baseline")
+    assert _knob(amd, "reference patch") == (
+        "per-lane registers",
+        "AMD RADV 7900 XTX baseline",
     )
-    assert _patch_line(blackwell) == ("per-lane registers", "measured Blackwell"), _patch_line(
-        blackwell
-    )
-    ada = _policy_banner(
-        {
-            "VSFEEL_LIMIT_DRIVER_ID": "1",
-            "VSFEEL_LIMIT_VENDOR_ID": "4318",
-            "VSFEEL_LIMIT_DEVICE_ID": "9860",
-        }
-    )
-    assert _patch_line(ada) == ("shared memory", "measured Ampere/Ada"), _patch_line(ada)
-    amd = _policy_banner(
-        {
-            "VSFEEL_LIMIT_DRIVER_ID": "1",
-            "VSFEEL_LIMIT_VENDOR_ID": "4098",
-            "VSFEEL_LIMIT_DEVICE_ID": "29772",
-        }
-    )
-    assert _patch_line(amd) == ("shared memory", "conservative default"), _patch_line(amd)
-    # Ampere keeps the shared patch but inverts the split: 0x2208 is GA102.
-    ampere = _policy_banner(
-        {
-            "VSFEEL_LIMIT_DRIVER_ID": "1",
-            "VSFEEL_LIMIT_VENDOR_ID": "4318",
-            "VSFEEL_LIMIT_DEVICE_ID": "8712",
-        }
-    )
-    assert "estimation: match + filter split (policy: measured Ampere/Ada, driver 1)" in ampere, (
-        ampere[-2000:]
-    )
-    assert _patch_line(ampere) == ("shared memory", "measured Ampere/Ada"), _patch_line(ampere)
-    # Ada takes the same pair: 0x2786 is an AD104 part.
-    ada = _policy_banner(
-        {
-            "VSFEEL_LIMIT_DRIVER_ID": "1",
-            "VSFEEL_LIMIT_VENDOR_ID": "4318",
-            "VSFEEL_LIMIT_DEVICE_ID": str(0x2786),
-        }
-    )
-    assert "estimation: match + filter split (policy: measured Ampere/Ada, driver 1)" in ada, (
-        ada[-2000:]
-    )
-    assert _patch_line(ada) == ("shared memory", "measured Ampere/Ada"), _patch_line(ada)
-    # Hopper's ID sits between the GA10x ranges, so it keeps the split.
-    hopper = _policy_banner(
-        {
-            "VSFEEL_LIMIT_DRIVER_ID": "1",
-            "VSFEEL_LIMIT_VENDOR_ID": "4318",
-            "VSFEEL_LIMIT_DEVICE_ID": "9008",
-        }
-    )
-    assert "estimation: match + filter split (policy: conservative default, driver 1)" in hopper, (
-        hopper[-2000:]
+    assert _knob(amd, "match window") == (
+        "per-candidate scan",
+        "AMD RADV 7900 XTX baseline",
     )
 
-    # Either half can still be forced, and the banner names the knob as the
-    # source rather than the rule.
+    # The same part on another AMD compiler (driver 1, proprietary) matches no
+    # row, because the AMD row's values were measured on RADV. It keeps the
+    # conservative pair rather than inheriting the XTX measurement.
+    amd_prop = _row(4098, 29772, 1)
+    assert _estimation(amd_prop) == ("match + filter split", "unmeasured")
+    assert _knob(amd_prop, "reference patch") == ("shared memory", "unmeasured")
+    assert _knob(amd_prop, "estimate group") == ("per-lane registers", "unmeasured")
+    assert _knob(amd_prop, "match window") == ("per-candidate scan", "unmeasured")
+
+    # Blackwell inverts the patch arm but keeps the split; its LDS estimate was
+    # not measured as a win there.
+    blackwell = _row(4318, 0x2C55)  # GB203
+    assert _estimation(blackwell) == ("match + filter split", "Blackwell")
+    assert _knob(blackwell, "reference patch") == ("per-lane registers", "Blackwell")
+    assert _knob(blackwell, "match window") == ("per-candidate scan", "Blackwell")
+    assert _knob(blackwell, "estimate group") == ("per-lane registers", "Blackwell")
+
+    # Ampere and Ada take the whole measured pair.
+    for name, device in (("Ampere", 0x2208), ("Ada", 0x2786)):
+        row = _row(4318, device)
+        assert _estimation(row) == ("match + filter split", name)
+        assert _knob(row, "reference patch") == ("shared memory", name)
+        assert _knob(row, "estimate group") == ("shared memory", name)
+        assert _knob(row, "match window") == ("four-row item", name)
+
+    # Turing and any unlisted NVIDIA part keep the conservative pair: 0x1e04 is
+    # TU102, 0x2330 is Hopper (between the GA10x ranges).
+    for name, device in (("Turing", 0x1E04), ("unlisted NVIDIA", 0x2330)):
+        row = _row(4318, device)
+        assert _estimation(row) == ("match + filter split", name)
+        assert _knob(row, "reference patch") == ("shared memory", name)
+        assert _knob(row, "estimate group") == ("per-lane registers", name)
+        assert _knob(row, "match window") == ("per-candidate scan", name)
+
+    # The unforced default is the row this box identifies as; the banner must
+    # name a real row either way.
+    default = _policy_banner()
+    source = _estimation(default)[1]
+    assert source in (
+        "unmeasured",
+        "AMD RADV 7900 XTX baseline",
+        "Blackwell",
+        "Ada",
+        "Ampere",
+        "Turing",
+        "unlisted NVIDIA",
+    )
+
+    # Every knob can still be forced, and the banner names the knob as the
+    # source rather than the table row.
     forced = _policy_banner({"VSFEEL_BM3D_SPLIT_KERNEL": "0", "VSFEEL_BM3D_PATCH_LDS": "0"})
-    assert "estimation: fused match/estimate (policy: VSFEEL_BM3D_SPLIT_KERNEL" in forced, forced[
-        -2000:
-    ]
-    assert "reference patch: per-lane registers (policy: VSFEEL_BM3D_PATCH_LDS)" in forced, forced[
-        -2000:
-    ]
+    assert _estimation(forced) == ("fused match/estimate", "VSFEEL_BM3D_SPLIT_KERNEL")
+    assert _knob(forced, "reference patch") == (
+        "per-lane registers",
+        "VSFEEL_BM3D_PATCH_LDS",
+    )
+    m4 = _policy_banner({"VSFEEL_BM3D_PATCH_LDS": "1", "VSFEEL_BM3D_MATCH4": "1"})
+    assert _knob(m4, "match window") == ("four-row item", "VSFEEL_BM3D_MATCH4")
+    est = _policy_banner({"VSFEEL_BM3D_SPLIT_KERNEL": "1", "VSFEEL_BM3D_EST_LDS": "1"})
+    assert _knob(est, "estimate group") == ("shared memory", "VSFEEL_BM3D_EST_LDS")
 
 
 def test_bm3d_rejects_an_unknown_matrix():

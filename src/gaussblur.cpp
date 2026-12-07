@@ -735,9 +735,9 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
     // kernel is the A/B arm (VSFEEL_GAUSS_HORIZ_LDS=0) and the fallback for a
     // plane whose tile the device's LDS cannot hold. The tile is an address
     // win on an RTX 5060 (+10.4% with output staging) and 7-8% slower on an
-    // RX 7900 XTX, so it follows the vendor that was measured.
-    const bool horiz_lds =
-        env_flag_or("VSFEEL_GAUSS_HORIZ_LDS", d->gpu->vendor_id == 0x10de);
+    // RX 7900 XTX, so it comes from the device policy (src/vsfeel_devices.h).
+    const bool horiz_lds = env_flag_or(
+        "VSFEEL_GAUSS_HORIZ_LDS", vsfeel_gpu_gates(*d->gpu).gauss_horiz_lds);
 
     // The plane geometry has to be the one the core's GPU frames carry, because
     // kernel addressing is STRIDE elements per row (see vsfeel_probe_strides).
@@ -1007,7 +1007,7 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
         // store's OpFConvert rounds to nearest even, so the output moves by up
         // to one half step against vszipcl. u16 and f32 pack identically.
         cfg.vector_store = !cfg.small && (cfg.stride & 7) == 0 &&
-                           !(d->half && d->gpu->vendor_id != 0x10de);
+                           (!d->half || vsfeel_is_nvidia(*d->gpu));
 
         // 64-bit: a width/height near INT32_MAX would otherwise overflow the
         // additions before the quotient widens, and a wrapped grid could pass

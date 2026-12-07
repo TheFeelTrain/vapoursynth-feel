@@ -1232,9 +1232,10 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
         env_flag_or("VSFEEL_NNEDI3_OSTAGE", vsfeel_ostage_default(*d->gpu));
     // The compact field halves the staged bytes but costs one copy region per
     // row: a measured NVIDIA win (270-280 -> 182-191 us at 1080p) and an RDNA3
-    // loss (18 -> 228 us), so gate it on the vendor, not the OS.
-    d->stage_field =
-        env_flag_or("VSFEEL_NNEDI3_STAGE_FIELD", d->gpu->vendor_id == 0x10de);
+    // loss (18 -> 228 us), so it comes from the device policy
+    // (src/vsfeel_devices.h), not the OS.
+    d->stage_field = env_flag_or("VSFEEL_NNEDI3_STAGE_FIELD",
+                                 vsfeel_gpu_gates(*d->gpu).nnedi3_stage_field);
 
     // The packed half predictor computes in half, which needs the optional
     // shaderFloat16 feature; a device without it keeps the storage-only f16
