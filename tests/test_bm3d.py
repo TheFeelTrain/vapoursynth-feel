@@ -833,10 +833,11 @@ def test_bm3d_codegen_policy_comes_from_the_device_table():
     The table is the only place a measured default lives: AMD on RADV runs the
     RX 7900 XTX baseline (registers + fused), Blackwell keeps the split with the
     register patch, Ampere and Ada take the shared patch, the split, the LDS
-    estimate and the four-row window item, and Turing plus unlisted NVIDIA
-    parts keep the conservative shared patch and split. A part running another
-    compiler matches no row and takes the conservative default. The banner
-    names the row, and the VSFEEL_LIMIT_* identity seam pins any row and
+    estimate and the four-row window item, Turing (measured on a 2080 Ti) takes
+    the register patch with the split and the LDS estimate, and an unlisted
+    NVIDIA part keeps the conservative shared patch and split. A part running
+    another compiler matches no row and takes the conservative default. The
+    banner names the row, and the VSFEEL_LIMIT_* identity seam pins any row and
     compiler on one machine.
     """
 
@@ -897,14 +898,21 @@ def test_bm3d_codegen_policy_comes_from_the_device_table():
         assert _knob(row, "estimate group") == ("shared memory", name)
         assert _knob(row, "match window") == ("four-row item", name)
 
-    # Turing and any unlisted NVIDIA part keep the conservative pair: 0x1e04 is
-    # TU102, 0x2330 is Hopper (between the GA10x ranges).
-    for name, device in (("Turing", 0x1E04), ("unlisted NVIDIA", 0x2330)):
-        row = _row(4318, device)
-        assert _estimation(row) == ("match + filter split", name)
-        assert _knob(row, "reference patch") == ("shared memory", name)
-        assert _knob(row, "estimate group") == ("per-lane registers", name)
-        assert _knob(row, "match window") == ("per-candidate scan", name)
+    # Turing (TU102, 0x1e04) was measured on a 2080 Ti: registers for the
+    # reference patch and LDS for the estimate group, the split kept. Hopper
+    # (0x2330, between the GA10x ranges) is unlisted and keeps the conservative
+    # pair.
+    turing = _row(4318, 0x1E04)
+    assert _estimation(turing) == ("match + filter split", "Turing")
+    assert _knob(turing, "reference patch") == ("per-lane registers", "Turing")
+    assert _knob(turing, "estimate group") == ("shared memory", "Turing")
+    assert _knob(turing, "match window") == ("per-candidate scan", "Turing")
+
+    unlisted = _row(4318, 0x2330)
+    assert _estimation(unlisted) == ("match + filter split", "unlisted NVIDIA")
+    assert _knob(unlisted, "reference patch") == ("shared memory", "unlisted NVIDIA")
+    assert _knob(unlisted, "estimate group") == ("per-lane registers", "unlisted NVIDIA")
+    assert _knob(unlisted, "match window") == ("per-candidate scan", "unlisted NVIDIA")
 
     # The unforced default is the row this box identifies as; the banner must
     # name a real row either way.

@@ -676,16 +676,19 @@ def _gauss_lds(sigma, env=None):
 
 
 def test_gaussblur_small_path_fits_the_guaranteed_workgroup_memory():
-    """The fused path's largest tile is 1 728 B, far under the 16 KiB floor.
+    """The fused path's largest tile is 1 680 B, far under the 16 KiB floor.
 
-    The tile is `VRT*BLK_Y*(BLK_X + 2*RAD)` floats and `RAD` is capped by
-    LARGE_THRESHOLD, so the bound follows the measured threshold: at radius 3
-    with the shipped 64x2 block the largest is 3*2*(64+6)*4 = 1 680 B. Pinned so
-    a change to either constant fails loudly (`gaussblur.cpp`'s static_assert
-    catches it at build time as well), and so the LDS number stays a way to tell
-    which path a config took.
+    The tile is `VRT*BLK_Y*(BLK_X + 2*RAD)` floats, so the bound follows the
+    crossover: at radius 3 with the shipped 64x2 block the largest is
+    3*2*(64+6)*4 = 1 680 B. The crossover is pinned here because it is a device
+    row value now (2 on Turing, 3 on the AMD baseline); this test is about the
+    tile geometry, not the row, and the pin is what makes its numbers say which
+    path a config took.
     """
-    floor = {"VSFEEL_LIMIT_SHARED_MEMORY": "16384"}  # the Vulkan minimum
+    floor = {  # the Vulkan minimum, and the compile-time crossover
+        "VSFEEL_LIMIT_SHARED_MEMORY": "16384",
+        "VSFEEL_GAUSS_THRESHOLD": "3",
+    }
     lds = [v for sigma in (0.5, 1.0, 1.2) for v in _gauss_lds(sigma, floor)]
     assert 1680 in lds, lds  # radius 3, the largest the small path asks for
     assert max(lds) <= 16384, lds  # and it fits the floor
@@ -699,6 +702,29 @@ def test_gaussblur_small_path_fits_the_guaranteed_workgroup_memory():
     assert len(two_pass) == 2 and two_pass[0] == 0, two_pass
     # BLK_Y * h_tile_stride(ksize 9) * 4; pinned so a tile-geometry edit fails.
     assert two_pass[1] == 5472, two_pass
+
+
+def test_gaussblur_fused_crossover_comes_from_the_device_table():
+    """Turing's fused path stops at radius 2; the AMD baseline keeps radius 3.
+
+    Measured on a 2080 Ti (TU102, 1080p u16, same-session ABBA n=12): fused
+    wins by 22% at sigma 0.5 and 11% at 1.0, and loses 9.8% at sigma 1.2
+    (radius 3), so the Turing row carries 2. The identity seam pins each row on
+    any machine, and the pipeline lines say which path a radius took: the fused
+    path makes one pipeline, the two-pass pair starts with a zero-LDS vertical
+    pass.
+    """
+    turing = {"VSFEEL_LIMIT_VENDOR_ID": "4318", "VSFEEL_LIMIT_DEVICE_ID": "7684"}
+    assert len(_gauss_lds(1.0, turing)) == 1  # radius 2: still fused
+    two_pass = _gauss_lds(1.2, turing)  # radius 3: the two-pass pair
+    assert len(two_pass) == 2 and two_pass[0] == 0, two_pass
+
+    amd = {
+        "VSFEEL_LIMIT_VENDOR_ID": "4098",
+        "VSFEEL_LIMIT_DEVICE_ID": "29772",
+        "VSFEEL_LIMIT_DRIVER_ID": "3",
+    }
+    assert len(_gauss_lds(1.2, amd)) == 1  # radius 3: fused
 
 
 # ---------------------------------------------------------------------------

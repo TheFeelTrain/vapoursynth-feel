@@ -98,11 +98,11 @@ dropping the caller's `depth()` node (see Performance).
   index is not a compile-time constant (the tail sort's `b`, the insert's `pos`).
   It stays per-lane: a shared copy measured 2.6x slower on Ada (see Historical).
 - The estimation pair comes from the device table (`src/vsfeel_devices.h`). AMD
-  on RADV, the measured compiler, keeps registers + fused (8-10% and 13% better
-  there); Blackwell keeps the split with registers (+7.2%). Ampere and Ada take
-  the shared patch, the split, the LDS estimate and the four-row window item;
-  Turing and unlisted NVIDIA parts keep the conservative pair, and so does a
-  part or compiler no row matched (an AMD part on LLPC or AMDVLK, for example).
+  on RADV keeps registers + fused (8-10% and 13% better there); Blackwell keeps
+  the split with registers (+7.2%). Ampere and Ada take the shared patch, the
+  split, the LDS estimate and the four-row window item; Turing (2080 Ti) keeps
+  the register patch (+11.1%) and takes the LDS estimate with the split. Parts
+  and compilers no row matched keep the conservative pair.
 - Each walk evaluates one candidate per iteration in place (skip the reference
   origin, SSD, threshold, insert) with scalar coordinates; the row wrap is a
   `while` because the 8-lane step can overshoot a window narrower than 8 (the
@@ -599,6 +599,12 @@ Chronological; each entry keeps the mechanism, not the story.
   x2), chosen for the 332 MiB it saves. **VRAM**: `src_ring = 4r + ns`,
   `res_cap = tw + ns + 2r`; 1080p r=2 ns=2 is 1107 MiB, 79% of it the shared
   estimate stack.
+- **2026-12-08 — Turing's row is measured, and it follows Ampere.** 2080 Ti
+  (TU102, 1080p u16, sigma 0.7, r=2, 3 s ABBA x3): the register patch beat the
+  shared one 216.75 vs 195.02 fps (+11.1%), the split beat fused 194.81 vs
+  182.95 (-6.1%), and the LDS estimate beat registers 260.44 vs 196.98
+  (+32.2%, measured with the shared patch still on); output staging was noise
+  (193.80 vs 195.22).
 
 ## Open work
 
@@ -609,13 +615,13 @@ Chronological; each entry keeps the mechanism, not the story.
   merged-row-interval enumeration would buy the duplicate candidates'
   predicated SSD, not the test; that has not been measured.
 - **The 2-byte copy and store are unvectorized and unmeasured.** `bm3d_copy`
-  converts one element per thread and `store_result` writes one element per
-  thread;
-  a 4-element copy (`uint64` in, `vec4` out) and a packed 8-byte store would cut
-  their instruction counts 4x. The store's catch is alignment (the pitch is only
-  guaranteed to be a multiple of the element size, so a packed store needs an
-  8-byte guard or a scalar tail), and the copy's ceiling is low, so measure
-  before writing either.
+  converts one element per thread and `store_result` writes one, so a 4-element
+  copy (`uint64` in, `vec4` out) and a packed 8-byte store would cut their
+  instruction counts 4x. The store's catch is alignment (a packed store needs an
+  8-byte guard or scalar tail) and the copy's ceiling is low; measure first.
+- **Re-grade Turing's estimate group in the shipped pair.** It was measured with
+  the shared patch still on; the register patch with the LDS estimate has never
+  been run on that part.
 
 ### Do not retry
 

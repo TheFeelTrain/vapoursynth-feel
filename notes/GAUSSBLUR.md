@@ -8,28 +8,29 @@ Design (current):
   (`std.GPUUpload`/`GPUDownload`); the filter owns its pipelines, one constant
   weights buffer and one exec pool — no per-stream staging, fences, queues or
   queue cap. The source plane is read in place, or from a per-frame private
-  device-local copy on NVIDIA (`gpu_stage_plane`, see Historical).
+  device-local copy on the parts whose row asks for it (NVIDIA, except Turing).
 - Three io variants — u16, f16, f32 — selected by the input format (half is
   `stFloat` + 16 bits). Half is a storage width, not a precision: the f16 path
   runs the f32 arithmetic, matches vszipcl's f16 output bit-exactly on the fused
   path (one half step on the two-pass path) and sits within one half ulp of the
   f32 one.
-- Two code paths, three kernels: fused small (radius ≤ 3) and two-pass
-  vertical/horizontal (larger). The split is the measured crossover, not a
-  guess: radius 3 (sigma 1.2) is 17% faster fused and radius 4 (sigma 1.4) 15%
-  slower, and every larger radius is further behind (sigma 5 was 6.2x). Each
-  pass carries its own workgroup shape and outputs per thread: the vertical pass
-  is 32x4 with 16 outputs per thread (a warp then reads one row of 32
-  consecutive elements, one full cache line, and its strided row loads amortize
-  over 16 outputs), the fused path is 64x2 with `VRT=3` (a warp covers half a
-  row, so the ±RAD halo is 1.09x the tile at radius 3 instead of 1.19x, and both
-  its LDS accesses are conflict-free), and the horizontal pass is 16x8 with 8
-  output columns per thread (a warp spanning two rows, where a wider per-lane
-  stride splits each load across more lines). That pass' output is one 16-byte
-  group per lane (uvec4 for u16/f16, two vec4 for f32) instead of 8 element
-  stores at an 8-element lane stride. On NVIDIA the horizontal pass also stages
-  its input span in LDS (skewed, 1-way banks, `VSFEEL_GAUSS_HORIZ_LDS`); the
-  output copy is taken only where a store is scattered (see Performance).
+- Two code paths, three kernels: fused small (radius ≤ the row's crossover, 3
+  or 2 on Turing) and two-pass vertical/horizontal (larger). The split is the
+  measured crossover, not a guess: radius 3 (sigma 1.2) is 17% faster fused and
+  radius 4 (sigma 1.4) 15% slower, and every larger radius is further behind
+  (sigma 5 was 6.2x). Each pass carries its own workgroup shape and outputs per
+  thread: the vertical pass is 32x4 with 16 outputs per thread (a warp then
+  reads one row of 32 consecutive elements, one full cache line, and its
+  strided row loads amortize over 16 outputs), the fused path is 64x2 with
+  `VRT=3` (a warp covers half a row, so the ±RAD halo is 1.09x the tile at
+  radius 3 instead of 1.19x, and both its LDS accesses are conflict-free), and
+  the horizontal pass is 16x8 with 8 output columns per thread (a warp spanning
+  two rows, where a wider per-lane stride splits each load across more lines).
+  That pass' output is one 16-byte group per lane (uvec4 for u16/f16, two vec4
+  for f32) instead of 8 element stores at an 8-element lane stride. On NVIDIA
+  the horizontal pass also stages its input span in LDS (skewed, 1-way banks,
+  `VSFEEL_GAUSS_HORIZ_LDS`); the output copy is taken only where a store is
+  scattered (see Performance).
 - Per-plane float scratch is one transient `createGPUBuffer` per frame (record
   stage: 10 µs/frame with it).
 - `WIDTH/HEIGHT/STRIDE/KLEN/RAD` plus the horizontal LDS switch, tile size and
@@ -236,6 +237,12 @@ sigma, frames and repeats (3-repeat medians, one session):
 
 ## Historical
 
+- **2026-12-08 — the crossover is a per-part value: radius 2 on Turing.** 2080
+  Ti (TU102, 1080p u16, 3 s ABBA x3, each path forced with
+  `VSFEEL_GAUSS_THRESHOLD`): fused won by 22.1% at sigma 0.5 and 11.2% at 1.0,
+  and lost 9.8% at sigma 1.2 (radius 3), so the Turing row carries 2 and sigma
+  1.2 stops taking the fused path there; the AMD baseline's 3 (radius 3 +17%)
+  is unchanged. The values live in `src/vsfeel_devices.h`.
 - **2026-11-29 — coalesced output stores let the copy go (+25.1% u16, RTX 5060).**
   With output staging forced on in both arms the horizontal pass' new 16-byte
   groups were +1.4% (f32, 1080p sigma=56) and a u16 tie, but with the copy
@@ -398,8 +405,12 @@ Pre-R80 rounds, superseded by the port but kept for their mechanisms:
   7-25% and 32x4 is noise, and `VRT=3` is still unswept. The f16 variants
   inherit those shapes unexamined.
 - **The fused path's LDS weight staging is moot** (it was priced as worth it at
-  KLEN 33-65): the measured crossover puts every radius above 4 on the two-pass
-  path, so the fused kernel never sees more than 9 taps.
+  KLEN 33-65): the crossover puts every radius above 3 (2 on Turing) on the
+  two-pass path, so the fused kernel never sees more than 9 taps.
+- **The crossover is measured on two parts only** (3 on the RX 7900 XTX, 2 on
+  TU102); every other row carries 3, which is the AMD measurement, not a value
+  those parts reported. A cheap sweep of sigma 1.0-1.4 on a third family would
+  tell whether 3 is right for it.
 - The two-pass path still re-reads its 8.3 MB float intermediate ~13x. Staging
   the horizontal pass' taps in shared memory is the untried structural cut
   (radius-sized tiles, so it needs a bounded variant plus a fallback); the
@@ -431,7 +442,7 @@ Pre-R80 rounds, superseded by the port but kept for their mechanisms:
   (pre-R80: 1408 resident fps vs 2239).
 - **The fused path at sigma=16.** 0.55x on an RTX 5060 against the split path:
   the fused halo grows with radius, and the threshold rule below covers it.
-- Do not raise `LARGE_THRESHOLD` above the measured 4. The fused path's halo
+- Do not raise the crossover above the measured 4. The fused path's halo
   grows as `(64+2R)/64` and its global traffic with it: radius 4 is 15% slower
   than two-pass, radius 5 33%, radius 15 6.2x, and radius 47 7x (Historical).
   The old 32 was never measured at the switch.
@@ -457,8 +468,8 @@ Pre-R80 rounds, superseded by the port but kept for their mechanisms:
   starts at the first traced frame (default 100, no skipped frames); `=0` turns
   the probe off, so frame 0 cannot be selected. The median is what to quote;
   gated on the queue family's timestamp bits.
-- `VSFEEL_GAUSS_THRESHOLD=<radius>` — overrides `LARGE_THRESHOLD` (3) for a
-  crossover sweep, clamped to 0..64; `=0` forces the two-pass path everywhere
+- `VSFEEL_GAUSS_THRESHOLD=<radius>` — overrides the row's crossover (3, or 2 on
+  Turing) for a sweep, clamped to 0..64; `=0` forces the two-pass path everywhere
   and `=64` the fused one. The fused tile is checked against the device's
   workgroup memory, so a value that cannot fit fails at creation.
 - `VSFEEL_DEBUG=1|2`, `VSFEEL_TRACE=1|2` — the shared error trace and trail

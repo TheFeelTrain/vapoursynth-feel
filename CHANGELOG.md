@@ -15,7 +15,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Deband skips planes that cannot change and is up to 4% faster with grain off or at 8 or more rounds
 - Repair is 9% faster, and 20% faster in mode 1, at 1080p u16
 - Repair is faster on NVIDIA GPUs
+- GaussBlur is up to 18% faster on NVIDIA Turing GPUs, and about 10% faster there at sigma 1.2
+- NLMeans is up to 5% faster on NVIDIA Turing GPUs
 - BM3D is up to 70% faster on Nvidia Ampere and Ada GPUs, taking it from 0.57x to 0.97x of bm3dvk2 at 1080p f32
+- BM3D is up to 32% faster on NVIDIA Turing GPUs
 
 ### Fixed
 

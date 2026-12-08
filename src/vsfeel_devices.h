@@ -15,7 +15,8 @@
 // Policy: one complete row per measured part family. A row is matched on
 // vendor, its device-id ranges, and the compiler (Vulkan driverID) its values
 // were measured with; 0 matches any compiler. There is no overlay and no merge:
-// a row lists every gate, so reading one row answers the whole question.
+// a row lists every gate and threshold, so reading one row answers the whole
+// question.
 // kFamilies holds the ranged rows, kVendors the range-less rows that cover a
 // whole vendor, and kDefault the conservative set for a part or compiler that
 // no row measured. A row naming a compiler beats an any-compiler row, and the
@@ -44,8 +45,10 @@ namespace vsfeel_devices {
 // VK_DRIVER_ID_MESA_RADV, named here because this header stays Vulkan-free.
 inline constexpr uint32_t kDriverRadv = 3;
 
-// A per-row boolean default. Numeric per-part facts (cache sizes) are the
-// separate table below; a gate only chooses between measured arms.
+// A per-row boolean default, and only that: a gate chooses between measured
+// arms. A numeric value that does the same is a Policy field beside it
+// (gauss_large_threshold); cache sizes are the separate table below, because
+// they are published figures rather than a measurement.
 struct Gates {
     // VSFEEL_STAGE / VSFEEL_<FILTER>_STAGE
     bool stage = false;
@@ -87,6 +90,11 @@ struct Policy {
     // terminator cannot collide with a range. Widen the array if a family ever
     // needs more than three spans.
     Range ranges[3] {};
+    // The largest kernel radius the fused GaussBlur path serves; a larger one
+    // runs the two-pass kernels. Measured per part, so it is a row value and
+    // not a constant: radius 3 on an RX 7900 XTX, radius 2 on a 2080 Ti.
+    // VSFEEL_GAUSS_THRESHOLD overrides it for a sweep. Creation-time only.
+    uint32_t gauss_large_threshold = 3;
     // The complete gate configuration for this part.
     Gates gates {};
 };
@@ -103,6 +111,7 @@ inline constexpr Policy kFamilies[] = {
         .vendor = 0x10de,
         .driver_id = 0,
         .ranges = { { 0x2b00, 0x2fff } },
+        .gauss_large_threshold = 3,
         .gates = {
             .stage = true,
             .ostage = true,
@@ -122,6 +131,7 @@ inline constexpr Policy kFamilies[] = {
         .vendor = 0x10de,
         .driver_id = 0,
         .ranges = { { 0x2600, 0x28ff } },
+        .gauss_large_threshold = 3,
         .gates = {
             .stage = true,
             .ostage = true,
@@ -145,6 +155,7 @@ inline constexpr Policy kFamilies[] = {
             { 0x2480, 0x24bf },
             { 0x2500, 0x25bf },
         },
+        .gauss_large_threshold = 3,
         .gates = {
             .stage = true,
             .ostage = true,
@@ -158,21 +169,26 @@ inline constexpr Policy kFamilies[] = {
         },
     },
     {
-        // TU10x and TU11x (GTX 16 / RTX 20). Unmeasured, so the conservative
-        // pair: shared patch and split, neither child.
+        // TU10x and TU11x (GTX 16 / RTX 20), measured on a 2080 Ti (TU102,
+        // 1080p u16): both staging copies lose (Gauss -18.3%, NLMeans -5.0%,
+        // NNEDI3 output -5.0%), so they are off and no longer vendor-wide.
+        // BM3D takes Ampere's pair (+11.1% registers, +32.2% LDS estimate,
+        // split kept) and the fused GaussBlur crossover is radius 2, not 3.
+        // notes/BM3D.md, notes/GAUSSBLUR.md.
         .name = "Turing",
         .vendor = 0x10de,
         .driver_id = 0,
         .ranges = { { 0x1e00, 0x1fff }, { 0x2180, 0x21ff } },
+        .gauss_large_threshold = 2,
         .gates = {
-            .stage = true,
-            .ostage = true,
+            .stage = false,
+            .ostage = false,
             .gauss_horiz_lds = true,
             .nlmeans_weight_preload = true,
             .nnedi3_stage_field = true,
-            .bm3d_patch_lds = true,
+            .bm3d_patch_lds = false,
             .bm3d_split_kernel = true,
-            .bm3d_est_lds = false,
+            .bm3d_est_lds = true,
             .bm3d_match4 = false,
         },
     },
@@ -188,6 +204,7 @@ inline constexpr Policy kVendors[] = {
         .name = "AMD RADV 7900 XTX baseline",
         .vendor = 0x1002,
         .driver_id = kDriverRadv,
+        .gauss_large_threshold = 3,
         .gates = {},
     },
     {
@@ -196,6 +213,7 @@ inline constexpr Policy kVendors[] = {
         .name = "unlisted NVIDIA",
         .vendor = 0x10de,
         .driver_id = 0,
+        .gauss_large_threshold = 3,
         .gates = {
             .stage = true,
             .ostage = true,
@@ -218,6 +236,7 @@ inline constexpr Policy kDefault {
     .vendor = 0,
     .driver_id = 0,
     .ranges = {},
+    .gauss_large_threshold = 3,
     .gates = {
         .stage = false,
         .ostage = false,
@@ -301,10 +320,10 @@ namespace detail {
 
 // The gates that are vendor-wide today: measured per vendor, not per part. A
 // row that needs a different value means the gate is no longer vendor-wide, so
-// take it out of this list in the same edit.
+// take it out of this list in the same edit. Turing is the reason `stage` and
+// `ostage` are gone: both lose there while the other NVIDIA rows keep them.
 constexpr bool same_vendor_wide(const Gates & a, const Gates & b) {
-    return a.stage == b.stage && a.ostage == b.ostage &&
-           a.gauss_horiz_lds == b.gauss_horiz_lds &&
+    return a.gauss_horiz_lds == b.gauss_horiz_lds &&
            a.nlmeans_weight_preload == b.nlmeans_weight_preload &&
            a.nnedi3_stage_field == b.nnedi3_stage_field &&
            a.bm3d_split_kernel == b.bm3d_split_kernel;
