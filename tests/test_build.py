@@ -1,11 +1,12 @@
-"""Build plumbing: plugin version reporting, the SPIR-V header generator, and
-the shipped build tools (the shader-limits checker, benchmark script
-generation, wheel staging)."""
+"""Build plumbing: plugin version reporting, the SPIR-V header generator, the
+half-rounding patcher, and the shipped build tools (the shader-limits checker,
+benchmark script generation, wheel staging)."""
 
 import importlib.util
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -16,6 +17,7 @@ import vapoursynth as vs
 
 ROOT = Path(__file__).resolve().parents[1]
 GENERATOR = ROOT / "src" / "gen_spirv_header.py"
+RTE_HALF = ROOT / "src" / "spirv_rte_half.py"
 BENCHMARK = ROOT / "tools" / "benchmark.py"
 SHADER_LIMITS = ROOT / "tools" / "shader_limits.py"
 LINT_STUB = ROOT / "tools" / "lint_stub.py"
@@ -727,3 +729,134 @@ def test_hatch_stages_exactly_this_platforms_library(tmp_path):
     # Nothing staged at all is an error too.
     with pytest.raises(RuntimeError):
         hb.find_staged_library(tmp_path / "empty", "linux")
+
+
+# --- the half-rounding patcher ------------------------------------------------
+
+SPIRV_MAGIC = 0x07230203
+OP_CAPABILITY = 17
+OP_MEMORY_MODEL = 14
+OP_ENTRY_POINT = 15
+OP_EXECUTION_MODE = 16
+OP_TYPE_FLOAT = 22
+OP_F_CONVERT = 115
+CAPABILITY_ROUNDING_MODE_RTE = 4467
+EXECUTION_MODE_ROUNDING_MODE_RTE = 4462
+
+
+def spv_instruction(opcode, *operands):
+    return [((len(operands) + 1) << 16) | opcode, *operands]
+
+
+def spv_module(*instructions):
+    """A header plus hand-built instructions: the patcher reads no semantics."""
+    words = [SPIRV_MAGIC, 0x00010600, 0, 64, 0]
+    for instruction in instructions:
+        words.extend(instruction)
+    return struct.pack(f"<{len(words)}I", *words)
+
+
+def half_module(*, capability=False, execution_mode=False, narrowing=True):
+    """A module whose single f32 <-> f16 OpFConvert either narrows or widens."""
+    instructions = [spv_instruction(OP_CAPABILITY, 1)]  # Shader
+    if capability:
+        instructions.append(spv_instruction(OP_CAPABILITY, CAPABILITY_ROUNDING_MODE_RTE))
+    instructions += [
+        spv_instruction(OP_MEMORY_MODEL, 0, 1),  # Logical, GLSL450
+        # GLCompute, entry point %4, name "main".
+        spv_instruction(OP_ENTRY_POINT, 5, 4, 0x6E69616D, 0),
+    ]
+    if execution_mode:
+        instructions.append(
+            spv_instruction(OP_EXECUTION_MODE, 4, EXECUTION_MODE_ROUNDING_MODE_RTE, 16)
+        )
+    instructions += [
+        spv_instruction(OP_TYPE_FLOAT, 1, 16),
+        spv_instruction(OP_TYPE_FLOAT, 2, 32),
+        spv_instruction(OP_F_CONVERT, 1 if narrowing else 2, 3, 2 if narrowing else 1),
+    ]
+    return spv_module(*instructions)
+
+
+def spv_instructions(data):
+    words = list(struct.unpack(f"<{len(data) // 4}I", data))
+    offset = 5
+    while offset < len(words):
+        count = words[offset] >> 16
+        yield words[offset] & 0xFFFF, words[offset + 1 : offset + count]
+        offset += count
+
+
+def write_module(tmp_path, data):
+    spv = tmp_path / "module.spv"
+    spv.write_bytes(data)
+    return spv
+
+
+def run_rte_half(spv):
+    return subprocess.run([sys.executable, str(RTE_HALF), str(spv)], capture_output=True, text=True)
+
+
+def test_rte_half_declares_the_mode_on_a_narrowing_module(tmp_path):
+    """The capability belongs before OpMemoryModel, the mode after OpEntryPoint."""
+    spv = write_module(tmp_path, half_module())
+    proc = run_rte_half(spv)
+    assert proc.returncode == 0, proc.stderr
+
+    parsed = list(spv_instructions(spv.read_bytes()))
+    opcodes = [opcode for opcode, _ in parsed]
+    capabilities = [ops[0] for opcode, ops in parsed if opcode == OP_CAPABILITY]
+    assert capabilities == [1, CAPABILITY_ROUNDING_MODE_RTE]
+    assert opcodes.index(OP_CAPABILITY) < opcodes.index(OP_MEMORY_MODEL)
+    modes = [ops for opcode, ops in parsed if opcode == OP_EXECUTION_MODE]
+    assert modes == [[4, EXECUTION_MODE_ROUNDING_MODE_RTE, 16]]
+    assert opcodes.index(OP_ENTRY_POINT) < opcodes.index(OP_EXECUTION_MODE)
+
+
+def test_rte_half_leaves_a_widening_module_byte_identical(tmp_path):
+    """No f32 -> f16 conversion means there is no rounding to declare."""
+    data = half_module(narrowing=False)
+    spv = write_module(tmp_path, data)
+    proc = run_rte_half(spv)
+    assert proc.returncode == 0, proc.stderr
+    assert spv.read_bytes() == data
+
+
+def test_rte_half_is_idempotent(tmp_path):
+    """A second run must not add a second capability or mode."""
+    spv = write_module(tmp_path, half_module())
+    assert run_rte_half(spv).returncode == 0
+    once = spv.read_bytes()
+    assert run_rte_half(spv).returncode == 0
+    assert spv.read_bytes() == once
+
+
+def test_rte_half_leaves_a_declared_module_byte_identical(tmp_path):
+    """Both declarations already present leaves nothing to add, so no rewrite."""
+    data = half_module(capability=True, execution_mode=True)
+    spv = write_module(tmp_path, data)
+    assert run_rte_half(spv).returncode == 0
+    assert spv.read_bytes() == data
+
+
+def test_rte_half_adds_a_missing_execution_mode(tmp_path):
+    """A capability declared without its mode is completed, not skipped."""
+    spv = write_module(tmp_path, half_module(capability=True))
+    assert run_rte_half(spv).returncode == 0
+    modes = [
+        ops for opcode, ops in spv_instructions(spv.read_bytes()) if opcode == OP_EXECUTION_MODE
+    ]
+    assert modes == [[4, EXECUTION_MODE_ROUNDING_MODE_RTE, 16]]
+
+
+def test_rte_half_without_arguments_prints_usage():
+    proc = subprocess.run([sys.executable, str(RTE_HALF)], capture_output=True, text=True)
+    assert proc.returncode == 2
+    assert "usage:" in proc.stderr
+
+
+def test_rte_half_rejects_a_non_spirv_module(tmp_path):
+    spv = write_module(tmp_path, b"\x00" * 20)
+    proc = run_rte_half(spv)
+    assert proc.returncode != 0
+    assert "not a SPIR-V module" in proc.stderr

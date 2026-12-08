@@ -480,6 +480,12 @@ variant. So a new fast-path variant means: an `#if` block in the `.comp`, one
 entry in that component's `VK_*_VARIANTS` table, and a module/pipeline pair in
 the filter's creation function — nothing else.
 
+Every module that narrows to half also carries `OpExecutionMode RoundingModeRTE
+16` (`src/spirv_rte_half.py`): an undecorated `OpFConvert` is driver-defined,
+NVIDIA lowers it toward zero while the references round to nearest even, and the
+capability is only valid on a device that reports
+`shaderRoundingModeRTEFloat16`; every target part does.
+
 Every variant rule also depends on a generated `<out>.spv.flags` stamp holding
 the complete `glslc` command (compiler path and version, target environment,
 fixed and variant flags, source). Ninja would rebuild on a command change by
@@ -551,8 +557,9 @@ not a defect. Six gates:
 - **cppcheck** — over the same database; the one tool whose version is not
   pinned, so its findings can differ between a developer's box and CI.
 - **ruff** — `ruff check` and `ruff format --check` over `vsfeel/`, `tools/`,
-  `.github/scripts/`, `hatch_build.py`, `src/gen_spirv_header.py` and `tests/`
-  (see `[tool.ruff.lint]` in `pyproject.toml` for the curated check set).
+  `.github/scripts/`, `hatch_build.py`, `src/gen_spirv_header.py`,
+  `src/spirv_rte_half.py` and `tests/` (see `[tool.ruff.lint]` in
+  `pyproject.toml` for the curated check set).
 - **notes** — `tools/notes_check.py` over `notes/*.md`, against
   `notes/AGENTS.md`: the fixed parts and their order, both line budgets, the
   file index, report IDs. It reads no build directory, so it also runs on a

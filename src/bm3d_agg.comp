@@ -86,8 +86,8 @@ float den_at(int x, int y) { return acc[num_at(x, y) + PE]; }
 // 0.5, floor, ceil)`, with a chroma plane carrying the 32768 neutral the copy
 // kernel removed. That clip is not optional -- the weight sums num/den can land
 // an ulp above 1.0, and a bare mask-and-truncate would wrap that to 0. The
-// float arms store the value as-is (a half element narrows with the SPIR-V
-// default round-to-nearest-even and no saturation).
+// float arms store the value as-is (a half element narrows to nearest even,
+// declared in src/spirv_rte_half.py, with no saturation).
 void store_result(int x, int y, float v) {
     const int o = y * STRIDE + x;
 #if defined(IO_U16)

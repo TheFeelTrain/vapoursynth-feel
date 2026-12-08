@@ -29,9 +29,9 @@ Design (current):
   gather. `use_shared_memory=0` still selects the plain kernel.
 - Three io variants — u16, f16, f32 — selected by the input format (half is
   `stFloat` + 16 bits). A half element is a storage width, not a precision: the
-  f16 path runs the f32 tile and arithmetic, widens exactly on load and narrows
-  once on store (OpFConvert, round to nearest even), so its output is the f32
-  output rounded once and sits within one half step of vszipcl's f16 output.
+  f16 path runs the f32 tile and arithmetic, widens exactly on load and
+  narrows once on store (OpFConvert, round to nearest even), so its output is
+  the f32 output rounded once and within one half step of vszipcl's f16 output.
 - Three whole-buffer bindings per dispatch (src, dst, guide); without a guide the
   source stands in on binding 2 and `HAS_REF=0` means the shader never reads it.
 - Guide (`ref`): optional; same format, dimensions and frame count as `clip`.
@@ -132,8 +132,8 @@ session noise, not a regression.
   reference clamps identically); `sigma_spatial`/`sigma_color` reject NaN/inf.
 - u16 rounding is `uint(v*PEAK + 0.5) & 0xFFFF`, matching the reference's
   round-half-away inside the 1-LSB test tolerance. f16 rounding is
-  `float16_t(v)` — an OpFConvert, round to nearest even with no saturation, the
-  reference's `vstore_half_rte` — and half->float widening is exact, so the
+  `float16_t(v)` — an OpFConvert, round to nearest even with no saturation,
+  the reference's `vstore_half_rte` — and half->float widening is exact, so the
   f16 path adds no arithmetic precision loss of its own.
 
 ## Performance

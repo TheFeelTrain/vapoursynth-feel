@@ -60,7 +60,8 @@ vertical result to the sample type before the horizontal pass; a single-pass
 float accumulate differs from it by 1 code on ~0.2% of pixels. `store_mid`
 therefore rounds half away from zero for u16, which is what resize2's integer
 output does rather than the `roundEven` the other filters use, and narrows a
-half with `OpFConvert`'s round-to-nearest-even for f16. The scratch is the
+half with `OpFConvert`'s round-to-nearest-even for f16 (declared in
+`src/spirv_rte_half.py`). The scratch is the
 frame's own sample type at every depth: the f16 path loads half, keeps every
 accumulator f32, and narrows once per pass, so it is the f32 arithmetic with the
 reference's own storage rounding.

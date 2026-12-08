@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Deband no longer turns a finite half-float sample into infinity
 - Deband and Repair no longer reject per-plane values for planes the clip does not have
+- Half-float output now rounds to nearest even on NVIDIA GPUs, which previously truncated it a half step low
 
 ## [v1.5.1] - 2026-12-03
 

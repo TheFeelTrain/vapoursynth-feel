@@ -314,6 +314,17 @@ is gone, so only their ratios transfer.
   shared tile carries a ±RAD column halo, so the vertical phase covers
   `(BLK_X + 2*RAD)/BLK_X` = 6.9x the columns at that radius.
 
+- **2026-12-08 — an undecorated half conversion is driver-defined, and
+  NVIDIA truncates it.** Every f16 comparison missed by one half step on a
+  2080 Ti (1 half ulp on ~50% of samples, all of them low) while the f32 arms
+  were bit-identical, and the store's `OpFConvert` was the only difference.
+  NVIDIA lowers it toward zero and RADV to nearest even, so the rounding is now
+  declared instead of assumed: `src/spirv_rte_half.py` stamps
+  `OpExecutionMode RoundingModeRTE 16` on every module that narrows to half
+  (the decoration is only legal on an `OpStore` object, which packed stores are
+  not). It is valid only on a device that reports `shaderRoundingModeRTEFloat16`;
+  every target part does. No shader arithmetic changes.
+
 ### 2026-10-12 — per-pass block shapes and outputs per thread
 
 The vertical pass moved to 32x4 with 16 outputs per thread and the horizontal

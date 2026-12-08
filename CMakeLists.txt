@@ -569,16 +569,23 @@ function(add_spv_variant out source defs)
     set(spv "${VK_SPV_DIR}/${out}.spv")
     set(stamp "${VK_SPV_DIR}/${out}.spv.flags")
     set(command
-        "${VK_GLSLC} ${VK_GLSLC_VERSION} -O -Werror --target-env=${VK_SPV_ENV} -fshader-stage=compute ${flags} -o ${spv} ${source}")
+        "${VK_GLSLC} ${VK_GLSLC_VERSION} -O -Werror --target-env=${VK_SPV_ENV} -fshader-stage=compute ${flags} -o ${spv} ${source} | ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/src/spirv_rte_half.py ${spv}")
     file(GENERATE OUTPUT "${stamp}" CONTENT "${command}\n")
 
     # -Werror: every variant is warning-free today, so a glslang warning is a
     # real signal rather than noise to scroll past.
+    #
+    # The post-step declares RoundingModeRTE 16 for the entry point of every
+    # module that narrows to half: glslang emits a bare OpFConvert, which NVIDIA
+    # lowers to a truncating conversion, and half output must round like the
+    # references.
     add_custom_command(
         OUTPUT "${spv}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${VK_SPV_DIR}"
         COMMAND "${VK_GLSLC}" -O -Werror --target-env=${VK_SPV_ENV} -fshader-stage=compute ${flags} -o "${spv}" "${source}"
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/src/spirv_rte_half.py" "${spv}"
         DEPENDS "${source}" "${stamp}" "${VK_GLSLC}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/spirv_rte_half.py"
         VERBATIM)
     set(VK_SPV_OUTPUTS ${VK_SPV_OUTPUTS} "${spv}" PARENT_SCOPE)
 

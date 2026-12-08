@@ -160,7 +160,7 @@ float loadPad(int row, int col) {
 void storeDst(int r, int x, float v) {
     const int idx = (2 * r + (1 - pc.parity)) * pc.dst_stride + x;
 #if defined(IO_F32) || defined(IO_F16)
-    // OpFConvert narrows with the SPIR-V default round-to-nearest-even and no
+    // OpFConvert narrows with the declared round-to-nearest-even and no
     // saturation (the reference's storePix for a float format is a plain cast)
     dstBuf[idx] = IO_TYPE(v);
 #else

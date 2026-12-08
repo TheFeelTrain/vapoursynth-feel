@@ -189,8 +189,8 @@ VTYPE to_vtype(float v) {
 #if defined(IO_F32)
     return v;
 #elif defined(IO_F16)
-    // OpFConvert narrows with the SPIR-V default round-to-nearest-even and no
-    // saturation, i.e. the reference's vstore_half_rte
+    // OpFConvert narrows with round-to-nearest-even (declared by
+    // src/spirv_rte_half.py) and no saturation, i.e. vstore_half_rte
     return float16_t(v);
 #else
     // Reference: convert_ushort_sat_rte(v * 65535). Clamp before narrowing so

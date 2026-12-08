@@ -26,8 +26,9 @@
  * (`notes/BILATERAL.md`).
  *
  * A half element is a storage width, not a precision: it widens exactly on
- * load and narrows once on store (OpFConvert, the SPIR-V default round to
- * nearest even, i.e. vszipcl's vstore_half_rte), while the LDS tile and the
+ * load and narrows once on store (OpFConvert, round to nearest even because
+ * src/spirv_rte_half.py declares it, i.e. vszipcl's vstore_half_rte), while
+ * the LDS tile and the
  * tap arithmetic stay f32. Half LDS, half arithmetic and a half accumulator
  * were all measured slower on this code shape (`notes/BILATERAL.md`).
  *
@@ -116,8 +117,8 @@ void store_value(int idx, float v) {
 #if defined(IO_F32)
     dst[idx] = v;
 #elif defined(IO_F16)
-    // OpFConvert narrows with the SPIR-V default round-to-nearest-even and no
-    // saturation, i.e. the reference's vstore_half_rte
+    // OpFConvert narrows with round-to-nearest-even (declared by
+    // src/spirv_rte_half.py) and no saturation, i.e. vstore_half_rte
     dst[idx] = float16_t(v);
 #else
     // glslc -O chokes on a direct float->uint16_t convert (OpUConvert); go
@@ -137,7 +138,7 @@ void store_pair(int idx, float v0, float v1) {
 #elif defined(IO_F16)
     // RADV rounds OpPackHalf2x16 toward zero where the scalar store's
     // OpFConvert rounds to nearest even, so the host sets PAIR_STORE to 0 for
-    // half off NVIDIA; there the two agree bit for bit.
+    // half off NVIDIA; the RTE declaration makes both agree there.
     dst_pair32[idx >> 1] = packHalf2x16(vec2(v0, v1));
 #else
     dst_pair32[idx >> 1] = (uint(v0 * PEAK + 0.5f) & 0xFFFFu) |

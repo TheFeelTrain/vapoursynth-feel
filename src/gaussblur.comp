@@ -27,7 +27,8 @@
  * -DIO_U16 / -DIO_F16 / -DIO_F32. The u16 and f16 paths use native uint16_t /
  * float16_t SSBO elements (the device enables storageBuffer16BitAccess), so
  * loads are plain coalesced element accesses; a half element widens and
- * narrows with an OpFConvert, which needs no shaderFloat16 feature. Stores are
+ * narrows with an OpFConvert (src/spirv_rte_half.py declares the module's
+ * round-to-nearest-even), which needs no shaderFloat16 feature. Stores are
  * element stores except in the horizontal pass, whose eight-output-per-lane
  * geometry needs the packed 16-byte form to stay coalesced.
  *
@@ -124,8 +125,8 @@ void store_value(int idx, float v) {
 #if defined(IO_F32)
     dst[pc.dst_base + idx] = v;
 #elif defined(IO_F16)
-    // OpFConvert narrows with the SPIR-V default round-to-nearest-even and no
-    // saturation, i.e. the reference's vstore_half_rte
+    // OpFConvert narrows with round-to-nearest-even (declared by
+    // src/spirv_rte_half.py) and no saturation, i.e. vstore_half_rte
     dst[pc.dst_base + idx] = float16_t(v);
 #else
     // glslc -O chokes on a direct float->uint16_t convert (OpUConvert); go
@@ -164,7 +165,7 @@ void store_row_packed(int row, int x0, float vals[R]) {
 #elif defined(IO_F16)
     // Two packed dwords. RADV's OpPackHalf2x16 rounds toward zero where the
     // scalar store's OpFConvert rounds to nearest even, so the host takes this
-    // path on NVIDIA only, where the two agree bit for bit.
+    // path on NVIDIA only, where the RTE declaration makes both agree.
     const int base = elem >> 3;                        // uvec4 index
     dst_vec16[base] = uvec4(packHalf2x16(vec2(vals[0], vals[1])),
                             packHalf2x16(vec2(vals[2], vals[3])),
