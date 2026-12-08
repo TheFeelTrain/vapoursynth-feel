@@ -127,10 +127,108 @@ ADAPTIVE_SPREAD_PCT = 3.0
 # the clip is a loop over the cached frames, so this is metadata only: it just
 # has to outlast the timed window at even a very high fps.
 TIME_RUN_FRAMES = 4_000_000
-# AA real-clip runs cache the 2x luma AND the 2x mask; cap them by bytes, not
-# frames (H8). The budget is exclusive of VapourSynth's own 48 GB frame cache,
-# which is additive: 6 GiB keeps the pair well under the incident point.
-AA_CACHE_MB = 6144
+# Both cache budgets default to a quarter of the card's VRAM. AA real-clip runs
+# cache the 2x luma AND the 2x mask, and this budget is exclusive of
+# VapourSynth's own frame cache, which is additive.
+FALLBACK_CACHE_MB = 6144
+
+_DEFAULT_CACHE_MB: int | None = None
+
+
+def _device_vram_bytes() -> int | None:
+    """The active Vulkan device's largest device-local heap, in bytes.
+
+    Probed in a child process so the harness never holds a Vulkan device next
+    to the arms it times.
+    """
+    probe = "import vapoursynth as vs\nprint(vs.core.vulkan_device_info['device_memory'])\n"
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", probe],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        return int(result.stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        return None
+
+
+def default_cache_mb() -> int:
+    """A quarter of the device's VRAM in MiB: the default cache budget.
+
+    A driver reports the heap a little under the card's nominal capacity (24
+    GiB reads as 23.98 GiB), so the quarter is rounded to the nearest GiB and
+    a 24 GiB card still gets 6144 MiB. Falls back to 6144 when the device
+    cannot be queried.
+    """
+    global _DEFAULT_CACHE_MB
+    if _DEFAULT_CACHE_MB is None:
+        vram = _device_vram_bytes()
+        if vram:
+            gib = max(1, round(vram / (1 << 30)))
+            _DEFAULT_CACHE_MB = gib * 1024 // 4
+        else:
+            _DEFAULT_CACHE_MB = FALLBACK_CACHE_MB
+    return _DEFAULT_CACHE_MB
+
+
+def _total_ram_bytes() -> int | None:
+    """Physical memory the OS reports, in bytes."""
+    try:
+        return int(os.sysconf("SC_PHYS_PAGES")) * int(os.sysconf("SC_PAGE_SIZE"))
+    except (AttributeError, OSError, ValueError):
+        pass
+    if sys.platform == "win32":
+        import ctypes
+
+        class _MemoryStatusEx(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = _MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(status)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return int(status.ullTotalPhys)
+    return None
+
+
+# The host pool was a flat 48 GiB: generous on purpose, since shrinking it
+# re-runs the decode/mask chain and collapses every plugin. The cap keeps the
+# tuned value, while the fraction keeps a 16 or 32 GiB machine off it.
+HOST_CACHE_CAP_MB = 48 * 1024
+
+
+def default_host_cache_mb() -> int:
+    """Three quarters of system RAM in MiB, capped at 48 GiB.
+
+    The OS reports a little under the installed capacity (a 64 GiB box reads
+    as 62.4 GiB), so the result is rounded up to the next even GiB; that puts
+    a 64 GiB machine back at the flat 48 GiB the benchmark was tuned on.
+    Falls back to the cap when RAM cannot be read.
+    """
+    ram = _total_ram_bytes()
+    if not ram:
+        return HOST_CACHE_CAP_MB
+    mib = ram * 3 // 4 // (1 << 20)
+    return min(HOST_CACHE_CAP_MB, -(-mib // 2048) * 2048)
+
+
+DEFAULT_HOST_CACHE_MB = default_host_cache_mb()
 
 
 def _cgroup_cpu_quota() -> float | None:
@@ -198,7 +296,7 @@ def make_vpy(
     gpu_cache: bool = True,
     gpu_cache_mb: int | None = None,
     scale: float = 1.0,
-    vs_cache_mb: int = 1024 * 48,
+    vs_cache_mb: int = DEFAULT_HOST_CACHE_MB,
     gpu_limit_mb: int | None = None,
     threads: int = 0,
     synth_pin: int = 64,
@@ -433,7 +531,7 @@ def make_aa_vpy(
     download_inputs: bool = False,
     upscale: bool = True,
     scale: float = 1.0,
-    vs_cache_mb: int = 1024 * 48,
+    vs_cache_mb: int = DEFAULT_HOST_CACHE_MB,
     gpu_limit_mb: int | None = None,
     threads: int = 0,
 ) -> str:
@@ -1828,7 +1926,7 @@ def bench(
     no_download: bool = True,
     scale: float = 1.0,
     seconds: float = DEFAULT_SECONDS,
-    vs_cache_mb: int = 1024 * 48,
+    vs_cache_mb: int = DEFAULT_HOST_CACHE_MB,
     gpu_limit_mb: int | None = None,
     threads: int = 0,
     synth_pin: int = 64,
@@ -1871,7 +1969,7 @@ def bench_aa(
     upscale: bool = True,
     scale: float = 1.0,
     seconds: float = DEFAULT_SECONDS,
-    vs_cache_mb: int = 1024 * 48,
+    vs_cache_mb: int = DEFAULT_HOST_CACHE_MB,
     gpu_limit_mb: int | None = None,
     threads: int = 0,
 ) -> Timing | None:
@@ -2854,6 +2952,7 @@ def check_fresh(install_so: Path | None, build_so: Path | None) -> None:
 
 
 def parse_args() -> argparse.Namespace:
+    cache_mb = default_cache_mb()
     parser = argparse.ArgumentParser(
         description="Benchmark vsfeel filters against the reference implementations."
     )
@@ -2944,16 +3043,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--gpu-cache-mb",
         type=int,
-        default=6144,
+        default=cache_mb,
         help="cache byte budget: VRAM for the device-resident cached frames, "
         "RAM with --cpu-cache; the cached span is capped to what fits "
-        "(default: 6144)",
+        f"(default: a quarter of the card's VRAM, {cache_mb} MiB)",
     )
     parser.add_argument(
         "--vs-cache-mb",
         type=int,
-        default=1024 * 48,
-        help="core.max_cache_size for the timed script, in MB (default: 49152). "
+        default=DEFAULT_HOST_CACHE_MB,
+        help="core.max_cache_size for the timed script, in MB (default: three "
+        f"quarters of RAM, capped at 48 GiB; {DEFAULT_HOST_CACHE_MB} here). "
         "This is the host pool; it also throttles the core's staging admission, "
         "so it moves GPU-filter fps even though it does not bound VRAM",
     )
@@ -3074,9 +3174,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--aa-cache-mb",
         type=int,
-        default=AA_CACHE_MB,
+        default=cache_mb,
         help="byte budget for the EEDI3 AA Python cache, in MiB "
-        f"(default: {AA_CACHE_MB}); this budget is in addition "
+        f"(default: a quarter of the card's VRAM, {cache_mb} MiB); "
+        "this budget is in addition "
         "to VapourSynth's own frame cache; 0 disables the cap",
     )
     parser.add_argument(

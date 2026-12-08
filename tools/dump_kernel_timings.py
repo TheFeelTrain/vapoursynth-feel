@@ -108,10 +108,10 @@ def _base_ns(args: argparse.Namespace) -> argparse.Namespace:
         no_download=True,
         clip=str(args.clip),
         scale=1.0,
-        vs_cache_mb=1024 * 48,
+        vs_cache_mb=B.DEFAULT_HOST_CACHE_MB,
         gpu_limit_mb=None,
-        aa_cache_mb=B.AA_CACHE_MB,
-        gpu_cache_mb=6144,
+        aa_cache_mb=B.default_cache_mb(),
+        gpu_cache_mb=B.default_cache_mb(),
     )
 
 

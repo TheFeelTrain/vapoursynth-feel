@@ -350,11 +350,13 @@ runs it. Plugins are described separately in `PLUGINS`.
   script and uploaded once to VRAM, so the timed window starts at the first
   output frame and timing measures filter throughput on real content without
   the BestSource decode bottleneck. `--cpu-cache` keeps them in RAM instead,
-  and `--gpu-cache-mb` bounds whichever cache holds them. Frames loop for as
-  long as the run needs, so temporal filters see a seam every N frames — fine
-  for throughput, not for output inspection.
-- `--vs-cache-mb` pins `core.max_cache_size` (default 49152) and
-  `--gpu-limit-mb` pins `core.max_vram_cache_size` (default: the core's own).
+  and `--gpu-cache-mb` (default: a quarter of the card's VRAM) bounds whichever
+  cache holds them. Frames loop for as long as the run needs, so temporal
+  filters see a seam every N frames — fine for throughput, not for output
+  inspection.
+- `--vs-cache-mb` pins `core.max_cache_size` (default: three quarters of RAM,
+  capped at 48 GiB) and `--gpu-limit-mb` pins `core.max_vram_cache_size`
+  (default: the core's own).
   `--verbose` makes the harness forward each generated script's
   `[bench] vram budget=... limit=... host_cache=...` line; quote it with any
   ratio, because the regime moves a filter by tens of percent on a small card,

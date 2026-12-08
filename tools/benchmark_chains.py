@@ -128,8 +128,8 @@ def _make_chain_vpy(
     cache_conv: str,
     cached_inputs: tuple[tuple[str, str], ...],
     cache_frames: int,
-    cache_mb: int = 6144,
-    vs_cache_mb: int = 1024 * 48,
+    cache_mb: int | None = None,
+    vs_cache_mb: int = B.DEFAULT_HOST_CACHE_MB,
 ) -> str:
     """CPU-fed cached vpy: real frames in RAM, decoded before timing.
 
@@ -139,6 +139,8 @@ def _make_chain_vpy(
     vspipe evaluates the script, before its progress reports start, so the
     window measures the chain only. `extra`/`chain` run per timed frame.
     """
+    if cache_mb is None:
+        cache_mb = B.default_cache_mb()
     frames = B.TIME_RUN_FRAMES
     divisor = 1 + len(cached_inputs)  # the RAM budget covers every cached node
     serve = ""
