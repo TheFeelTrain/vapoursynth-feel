@@ -237,12 +237,16 @@ sigma, frames and repeats (3-repeat medians, one session):
 
 ## Historical
 
-- **2026-12-08 — the crossover is a per-part value: radius 2 on Turing.** 2080
-  Ti (TU102, 1080p u16, 3 s ABBA x3, each path forced with
+- **2026-12-08 — Turing's row is measured: crossover 2, and no output copy.**
+  2080 Ti (TU102, 1080p u16, 3 s ABBA x3, each path forced with
   `VSFEEL_GAUSS_THRESHOLD`): fused won by 22.1% at sigma 0.5 and 11.2% at 1.0,
   and lost 9.8% at sigma 1.2 (radius 3), so the Turing row carries 2 and sigma
   1.2 stops taking the fused path there; the AMD baseline's 3 (radius 3 +17%)
-  is unchanged. The values live in `src/vsfeel_devices.h`.
+  is unchanged. The values live in `src/vsfeel_devices.h`. The fused path was
+  also graded against a forced copy there (`VSFEEL_GAUSS_OSTAGE=1` vs 0, sigma
+  1.0, same session): direct won by 27.0% (14 346.8 vs 18 216.8 fps, per-run
+  spread ≤2.6%), so `ostage=false` is right for this part and no per-filter
+  `gauss_ostage` gate earns its place.
 - **2026-11-29 — coalesced output stores let the copy go (+25.1% u16, RTX 5060).**
   With output staging forced on in both arms the horizontal pass' new 16-byte
   groups were +1.4% (f32, 1080p sigma=56) and a u16 tie, but with the copy
@@ -455,7 +459,7 @@ Pre-R80 rounds, superseded by the port but kept for their mechanisms:
   exceed the frame time and `acquire` dominates; read it as the host/GPU split,
   not as an absolute per-frame cost. Record+submit is ~23 µs per call.
 - `VSFEEL_GAUSS_STAGE=1|0` — stage the source plane per frame, or read it in
-  place (default: NVIDIA; `VSFEEL_STAGE` sets the default for every filter).
+  place (default: the device row; `VSFEEL_STAGE` sets it for every filter).
 - `VSFEEL_GAUSS_OSTAGE=1|0` — force the output through a private copy (`1`), or
   never take it (`0`). Default: NVIDIA, and then only where a store is scattered
   (the fused path and the 16-byte-group horizontal store write the plane

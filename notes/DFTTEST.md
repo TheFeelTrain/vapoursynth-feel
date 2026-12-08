@@ -537,7 +537,7 @@ The pre-R80 design and every round that shaped it, kept for the mechanisms:
 - `VSFEEL_DFTTEST_TIMING=1` — per-frame host stage averages
   (`acquire`/`record`/`submit`).
 - `VSFEEL_DFT_STAGE=1|0` — stage the temporal source planes, or read them in
-  place (default: NVIDIA; `VSFEEL_STAGE` sets the default for every filter).
+  place (default: the device row; `VSFEEL_STAGE` sets it for every filter).
 - `VSFEEL_DFT_STAGECACHE=1|0` — take (`1`) or refuse (`0`) the persistent
   staged-source ring; `0` is the per-frame copies the ring replaced.
 - `VSFEEL_DFTTEST_TRACE=1` — one line per submitted frame, plus the ring/stripe

@@ -682,9 +682,9 @@ passes). All bit-identical to the previous build unless stated.
   spec constants per geometry.
 - `VSFEEL_EEDI3_TIMING` — per-frame host stage split (acquire/alloc/record/submit).
 - `VSFEEL_EEDI3_STAGE=1|0` - stage the clip, sclip and mask planes, or read
-  them in place (default: NVIDIA, EEDI3H excepted; `VSFEEL_STAGE` for all).
+  them in place (default: the device row, EEDI3H excepted; `VSFEEL_STAGE`).
 - `VSFEEL_EEDI3_OSTAGE=1|0` - publish the output through a private copy, or
-  write the plane directly (default: NVIDIA, EEDI3H and EEDI3AA only).
+  write the plane directly (default: the device row, EEDI3H and EEDI3AA only).
 - `VSFEEL_EEDI3_SYNC` — additionally wait each submission out and report its wall time
   (serializes the pipeline; for GPU-time measurements at depth 1).
 - `VSFEEL_EEDI3_NOCLEAR` — EEDI3AA's frame path only: skip the per-submission

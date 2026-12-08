@@ -60,12 +60,12 @@ not copy.
 
 No output staging: the stores are already coalesced into the destination plane,
 and `gpu_out_stage_commit` adds a full plane copy that lost 7% on coalesced
-stores. The inputs are staged per frame by default on NVIDIA
+stores. The inputs are staged per frame by default where the row asks
 (`VSFEEL_REPAIR_STAGE`, see `vsfeel_stage_default`), because a core frame plane
 is allocated host-visible-preferred and reading one in place measured 1.2x-5.7x
 slower there across seven filters. The copy costs 36% here (1080p u16, mode 3,
 cache-resident inputs: 43.2k → 27.4k fps on the RX 7900 XTX), so the default
-follows the vendor; Repair's own NVIDIA number is unmeasured, and the switch
+follows the row; Repair's own NVIDIA number is unmeasured, and the switch
 exists so it can be graded on an NVIDIA box.
 
 ## Performance
@@ -134,5 +134,5 @@ The workgroup is the 32x8 floor shape and only the rank is specialized.
 
 - `VSFEEL_DEBUG=1` prints `[repair] depth=... planes=... kernels=...` and one
   line per processed plane with its geometry, centre flag and rank.
-- `VSFEEL_REPAIR_STAGE=0|1` forces the per-frame input copy (default: on for
-  NVIDIA, see `vsfeel_stage_default`).
+- `VSFEEL_REPAIR_STAGE=0|1` forces the per-frame input copy (default: the
+  device row, see `vsfeel_stage_default`).

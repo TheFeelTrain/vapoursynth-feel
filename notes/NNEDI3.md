@@ -183,6 +183,11 @@ use the ratios, not the absolute fps.
 
 ## Historical
 
+- **2026-12-08 — Turing inverts the output copy: direct is 3.5% faster.** 2080 Ti
+  (TU102, 1080p u16, `field=3` defaults, 3 s ABBA x3, `VSFEEL_NNEDI3_STAGE=0` in
+  both arms): the direct write measured 2054.2 against 1984.7 fps, rounds
+  +3.55/+3.49/+3.48% and per-run spread ≤0.9%, so the Turing row publishes
+  straight into the core plane.
 - **2026-11-23 — the staged input is a compact field on NVIDIA (copy 32% cheaper,
   bit-exact).** A one-field read touches every second source row, so the copy
   stages only those rows into a `rows`-row buffer and `FIELD_STAGED` (spec
@@ -480,7 +485,8 @@ upload; host kept-lines pre-`take` — now `ENTRY_KEEP`.
 - **Publishing straight into the core output plane** (`VSFEEL_NNEDI3_OSTAGE=0`).
   **169 against 646 fps** on an RTX 5060 (1080p, `--filter nnedi3` defaults):
   the predictor's scattered stores into a core plane are far more expensive than
-  a private buffer plus one bulk copy, so the staged output stays.
+  a private buffer plus one bulk copy, so the staged output stays. Turing
+  inverts it (direct +3.5%, Historical), so its row turns the copy off.
 - **Reading the source plane in place** (`VSFEEL_NNEDI3_STAGE=0`). **135.9 against
   595.3 fps** on an RTX 5060: a per-frame shader read of a core plane is several
   times slower than a filter-owned copy, and the predictor's gather is what pays
@@ -515,9 +521,9 @@ the global switches in `src/vsfeel.h`.
 | `VSFEEL_NNEDI3_PRED16=0` | force the storage-only f16 kernels instead of the packed half predictor (default on where the device has `shaderFloat16`) |
 | `VSFEEL_NNEDI3_TILE=<auto\|packed\|pxp8\|n4\|n4m\|n4s>` | force the predictor module for a sweep; the banner's `tile=`/`lds=` is what it chose. A window or a tile/PXP pair that disagrees is a creation error |
 | `VSFEEL_NNEDI3_PXP=<4\|8>` | force the tile-internal pixel block; it is baked into the module's shared stride, so `8` excludes the `n4*` modules and `4` excludes `pxp8` |
-| `VSFEEL_NNEDI3_STAGE=1\|0` | stage the source plane per frame, or read it in place (default: NVIDIA; `VSFEEL_STAGE` sets the default for every filter) |
-| `VSFEEL_NNEDI3_STAGE_FIELD=1\|0` | stage only the field's rows (compact), or the whole plane (default: NVIDIA; needs `STAGE`) |
-| `VSFEEL_NNEDI3_OSTAGE=1\|0` | publish the output through a private copy, or write the plane directly (default: NVIDIA) |
+| `VSFEEL_NNEDI3_STAGE=1\|0` | stage the source plane per frame, or read it in place (default: the device row; `VSFEEL_STAGE` sets it for every filter) |
+| `VSFEEL_NNEDI3_STAGE_FIELD=1\|0` | stage only the field's rows (compact), or the whole plane (default: the device row; needs `STAGE`) |
+| `VSFEEL_NNEDI3_OSTAGE=1\|0` | publish the output through a private copy, or write the plane directly (default: the device row) |
 | `VSFEEL_DEBUG=1\|2` | device banner and full error trail; level 2 also enables the probe traces |
 | `VSFEEL_TRACE=1\|2` | first 50 / every trace line (the banner is also printed) |
 

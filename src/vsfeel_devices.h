@@ -170,11 +170,11 @@ inline constexpr Policy kFamilies[] = {
     },
     {
         // TU10x and TU11x (GTX 16 / RTX 20), measured on a 2080 Ti (TU102,
-        // 1080p u16): both staging copies lose (Gauss -18.3%, NLMeans -5.0%,
-        // NNEDI3 output -5.0%), so they are off and no longer vendor-wide.
-        // BM3D takes Ampere's pair (+11.1% registers, +32.2% LDS estimate,
-        // split kept) and the fused GaussBlur crossover is radius 2, not 3.
-        // notes/BM3D.md, notes/GAUSSBLUR.md.
+        // 1080p u16): every staging copy measured a loss (Gauss -18.3% in and
+        // -27.0% out, NLMeans -5.0%, NNEDI3 -3.5%, Bilateral -1.9%), so both
+        // gates are off and no longer vendor-wide. BM3D takes Ampere's pair
+        // (+11.1% registers, +38.5% LDS estimate) and the fused GaussBlur
+        // crossover is radius 2. notes/BM3D.md, notes/GAUSSBLUR.md.
         .name = "Turing",
         .vendor = 0x10de,
         .driver_id = 0,

@@ -650,7 +650,7 @@ manually widened clip (u16 limited and full range with and without `rclip`) to
 - `VSFEEL_WNNM_NOCACHE=1` - no per-centre match cache: one record per fold per
   frame (the fallback path, and the A/B arm for the cache).
 - `VSFEEL_WNNM_STAGE=1|0` - stage the window's planes per frame, or read them
-  in place (default: NVIDIA; `VSFEEL_STAGE` sets the default for every filter).
+  in place (default: the device row; `VSFEEL_STAGE` sets it for every filter).
 - `VSFEEL_WNNM_STAGECACHE=1|0` - re-copy only window slots that fell out of the ring, or re-stage every plane per frame (default: on where staging is on).
 - `VSFEEL_WNNM_NORING=1` - forces the match-ring allocation to fail, so the
   per-frame fallback runs through the same teardown as a real out-of-memory.

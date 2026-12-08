@@ -487,9 +487,9 @@ the shared core's knobs plus its own `..._NOCLEAR`/`..._POISON`.
   design.
 - `..._TIMING=1` — per-frame host stage split (acquire/alloc/record/submit).
 - `..._STAGE=1|0` — stage the clip, sclip and mask planes per batch, or read
-  them in place (default: NVIDIA; see `notes/EEDI3.md`).
+  them in place (default: the device row; see `notes/EEDI3.md`).
 - `..._OSTAGE=1|0` — publish the output through a private copy, or write the
-  plane directly (default: NVIDIA).
+  plane directly (default: the device row).
 - `..._SYNC=1` — additionally wait each submission out and report its wall time.
 - `..._TRACE=1` — one-shot creation banner: VRAM accounting, per-plane region
   layout.

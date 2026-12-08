@@ -266,10 +266,10 @@ one backward branch), a regime of its own.
   at 2 rounds, -4% at 3, and negative at 5-8: at 4 rounds the tap footprint
   (about 43 KiB per block at radius 16) sits just past the 32 KiB L1, which is
   where a private copy pays for itself. The mechanism is inferred from the
-  footprint, not proven. The default is still the vendor rule (on for NVIDIA,
-  off elsewhere), and nobody has measured it for this filter on NVIDIA; after
-  that it should be on only where it wins. Tiling has no reuse to exploit (the
-  four taps are random), so it is not indicated.
+  footprint, not proven. The default is still the device row (on for most NVIDIA
+  parts, off elsewhere), and nobody has measured it for this filter on NVIDIA;
+  after that it should be on only where it wins. Tiling has no reuse to exploit
+  (the four taps are random), so it is not indicated.
 - **Workgroup shape** is 32x8, the invocation floor. A 4-round sweep found 64x4
   4.5% slower and 16x8 neutral; wave32 was 8% slower. A shape that matches the
   gather footprint (the 4-round tile exceeds 32 KiB of L1) could still matter,
@@ -292,7 +292,7 @@ one backward branch), a regime of its own.
 ## Debug env vars
 
 - `VSFEEL_DEBAND_STAGE=1|0` — force the per-frame input staging copy on or off
-  (default: the vendor rule, on for NVIDIA and off elsewhere). On the 7900 XTX it
+  (default: the device row, on for most NVIDIA parts). On the 7900 XTX it
   is worth +19% at 4 rounds and loses at every other count measured, so set it
   only for a 4-round workload.
 - `VSFEEL_DEBUG=1` — prints the creation banner: per plane its rank, geometry,

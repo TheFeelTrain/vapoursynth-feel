@@ -511,7 +511,7 @@ Flags are `VSFEEL_NLMEANS_<FLAG>`.
   address table, the sweep tables and the cache the round target came from.
 - `VSFEEL_NLMEANS_RING_TARGET=<MiB>` — override the round target (default: the tuned 96 MiB, capped by the cache table; a table miss gets the tuned plan).
 - `VSFEEL_NLMEANS_STAGE=1|0` — stage the window's planes per frame, or read
-  them in place (default: NVIDIA; `VSFEEL_STAGE` sets the default for every
+  them in place (default: the device row; `VSFEEL_STAGE` sets it for every
   filter).
 - `VSFEEL_NLMEANS_WINCACHE=1|0` — compose only the layers the window ring does
   not already hold, or rebuild the whole window every frame (the A/B arm, and

@@ -604,7 +604,10 @@ Chronological; each entry keeps the mechanism, not the story.
   shared one 216.75 vs 195.02 fps (+11.1%), the split beat fused 194.81 vs
   182.95 (-6.1%), and the LDS estimate beat registers 260.44 vs 196.98
   (+32.2%, measured with the shared patch still on); output staging was noise
-  (193.80 vs 195.22).
+  (193.80 vs 195.22). The shipped pair was then re-graded on its own (same
+  config, `VSFEEL_BM3D_PATCH_LDS=0` in both arms, 0.0-2.2% spread): the LDS
+  estimate beat registers 298.84 vs 215.70 fps (+38.5%), so the register patch
+  widens the LDS gain instead of absorbing it.
 
 ## Open work
 
@@ -619,9 +622,6 @@ Chronological; each entry keeps the mechanism, not the story.
   copy (`uint64` in, `vec4` out) and a packed 8-byte store would cut their
   instruction counts 4x. The store's catch is alignment (a packed store needs an
   8-byte guard or scalar tail) and the copy's ceiling is low; measure first.
-- **Re-grade Turing's estimate group in the shipped pair.** It was measured with
-  the shared patch still on; the register patch with the LDS estimate has never
-  been run on that part.
 
 ### Do not retry
 

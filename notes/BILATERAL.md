@@ -251,6 +251,10 @@ Benchmark call: `MANGOHUD=0 uv run tools/benchmark.py --filter bilateral
 
 ## Historical
 
+- **2026-12-08 — Turing does not need the input copy (+1.9% without it).** 2080 Ti
+  (TU102, 1080p u16, sigma 3.0/0.02, 3 s ABBA x3): the in-place read measured
+  1324.9 against 1299.7 fps, rounds +1.7/+1.3/+1.8%. Below the 3% bar, but the
+  same sign as GaussBlur and NLMeans, so the Turing row stages no input.
 - **2026-11-29 — a coalesced pair store lets the output copy go (+25.9% u16,
   RTX 5060).** The pair was two element stores at a 4-byte lane stride, half
   filling every sector; one packed dword (u16/f16) or `vec2` (f32) per lane made
@@ -502,7 +506,7 @@ SDMA and the port reaches parity without any core change.
 - `VSFEEL_BILAT_TIMING=1` — per-frame host stage `[bilat-timing]` averages
   (acquire/record/submit/total) at instance destruction.
 - `VSFEEL_BILAT_STAGE=1|0` — stage the source and guide planes per frame, or
-  read them in place (default: NVIDIA; `VSFEEL_STAGE` sets the default for
+  read them in place (default: the device row; `VSFEEL_STAGE` sets it for
   every filter). See Historical for the vendor gate.
 - `VSFEEL_BILAT_OSTAGE=1|0` — force the output through a private copy (`1`), or
   never take it (`0`). Default: NVIDIA, and then only for a plane whose stores

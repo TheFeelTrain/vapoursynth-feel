@@ -231,9 +231,9 @@ Lessons from porting DFTTest and NLMeans that go beyond the method above:
   rule a mechanism *out*, never to pick a winner.
 - **Price an input read before pricing a kernel.** A core frame plane measured
   1.2x-5.7x slower to read than a private copy on an RTX 5060, while the copy
-  cost 1.7-13.8% on an RX 7900 XTX, so `gpu_stage_plane` defaults on for NVIDIA
-  only. Gate a device workaround on the row in `src/vsfeel_devices.h` and the
-  compiler it names, never the OS.
+  cost 1.7-13.8% on an RX 7900 XTX, so `gpu_stage_plane` follows the device row.
+  Gate a device workaround on the row in `src/vsfeel_devices.h` and the compiler
+  it names, never the OS.
 - **Minimize bytes moved, then minimize copies — and count reads per source
   byte, not just copies.** Transfer buffers in the narrowest
   exactly-representable type and widen on load (native u16 pad instead of f32
