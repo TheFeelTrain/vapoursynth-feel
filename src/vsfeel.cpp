@@ -781,6 +781,65 @@ GPUDevice::~GPUDevice() {
     pipeline_cache_lock = nullptr;
 }
 
+// ---------------------------------------------------------------------------
+// The device policy entry point
+// ---------------------------------------------------------------------------
+
+namespace vsfeel_devices {
+
+// The matched row's profile with every shared VSFEEL_* override folded in. Each
+// filter's own VSFEEL_<FILTER>_* switch is layered on top of this by the filter,
+// so a value here is always "the row, unless one shared switch moved it".
+// Called at creation only, where reading the environment is free.
+ResolvedDevice resolve_device(uint32_t vendor, uint32_t device,
+                              uint32_t driver) {
+    const Device & row = device_for(vendor, device, driver);
+    ResolvedDevice resolved;
+    resolved.name = row.name;
+    resolved.profile = *row.profile;
+    Profile & profile = resolved.profile;
+    Gates & gates = profile.gates;
+
+    gates.stage = env_flag_or("VSFEEL_STAGE", gates.stage);
+    // VSFEEL_OSTAGE falls back to VSFEEL_STAGE, so one switch still decides
+    // both where a caller does not separate them.
+    gates.ostage =
+        env_flag_or("VSFEEL_OSTAGE", env_flag_or("VSFEEL_STAGE", gates.ostage));
+    gates.gauss_horiz_lds =
+        env_flag_or("VSFEEL_GAUSS_HORIZ_LDS", gates.gauss_horiz_lds);
+    gates.nlmeans_weight_preload = env_flag_or("VSFEEL_NLMEANS_WEIGHT_PRELOAD",
+                                               gates.nlmeans_weight_preload);
+    gates.nnedi3_stage_field =
+        env_flag_or("VSFEEL_NNEDI3_STAGE_FIELD", gates.nnedi3_stage_field);
+
+    // The BM3D knobs read an empty value as unset, so a stray
+    // `export VSFEEL_BM3D_EST_LDS=` leaves the row's measurement alone instead
+    // of forcing the other arm.
+    const auto knob = [](const char * env, bool row_value) {
+        const char * v = std::getenv(env);
+        return (v && *v) ? env_flag(env) : row_value;
+    };
+    gates.bm3d_patch_lds = knob("VSFEEL_BM3D_PATCH_LDS", gates.bm3d_patch_lds);
+    gates.bm3d_split_kernel =
+        knob("VSFEEL_BM3D_SPLIT_KERNEL", gates.bm3d_split_kernel);
+    // Each child rides its parent (the four-row window item needs the shared
+    // patch, the LDS estimate needs the split), the same rule the filter's
+    // creation applies to its own workgroup choice.
+    gates.bm3d_est_lds = gates.bm3d_split_kernel &&
+                         knob("VSFEEL_BM3D_EST_LDS", gates.bm3d_est_lds);
+    gates.bm3d_match4 =
+        gates.bm3d_patch_lds && knob("VSFEEL_BM3D_MATCH4", gates.bm3d_match4);
+
+    // A crossover is a radius, so a negative override is not one; a filter
+    // clamps the result to what its own kernels can hold.
+    profile.gauss_large_threshold = static_cast<uint32_t>(
+        std::max(0, env_int("VSFEEL_GAUSS_THRESHOLD",
+                            static_cast<int>(profile.gauss_large_threshold))));
+    return resolved;
+}
+
+} // namespace vsfeel_devices
+
 std::variant<std::shared_ptr<GPUDevice>, std::string>
 get_gpu_device(VSCore * core, const VSAPI * vsapi) {
 

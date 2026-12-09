@@ -3036,29 +3036,15 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     // patch is 8-10% worse there, the split 13%); Blackwell keeps the split but
     // measured the register patch +7.2%; Ampere and Ada take the shared patch,
     // the split, the LDS estimate and the four-row window item. A part or
-    // compiler with no row gets the conservative pair. The per-knob variables
-    // below override any row.
-    const char * patch_lds_env = std::getenv("VSFEEL_BM3D_PATCH_LDS");
-    const char * split_env = std::getenv("VSFEEL_BM3D_SPLIT_KERNEL");
-    const char * est_env = std::getenv("VSFEEL_BM3D_EST_LDS");
-    const char * m4_env = std::getenv("VSFEEL_BM3D_MATCH4");
-    const vsfeel_devices::Device & device_row = vsfeel_gpu_device(*d->gpu);
-    const vsfeel_devices::Gates & gates = device_row.profile->gates;
-    d->patch_lds = patch_lds_env && *patch_lds_env
-                       ? env_flag("VSFEEL_BM3D_PATCH_LDS")
-                       : gates.bm3d_patch_lds;
-    d->split_kernel = split_env && *split_env
-                          ? env_flag("VSFEEL_BM3D_SPLIT_KERNEL")
-                          : gates.bm3d_split_kernel;
-    // Each child rides its parent's choice (the four-row window item needs the
-    // shared patch, the LDS estimate needs the split); the env forces it either
-    // way.
-    d->est_lds = d->split_kernel &&
-                 (est_env && *est_env ? env_flag("VSFEEL_BM3D_EST_LDS")
-                                      : gates.bm3d_est_lds);
-    d->match_grp4 =
-        d->patch_lds && (m4_env && *m4_env ? env_flag("VSFEEL_BM3D_MATCH4")
-                                           : gates.bm3d_match4);
+    // compiler with no row gets the conservative pair. The resolver has already
+    // applied the VSFEEL_BM3D_* knobs, with each child riding its parent.
+    const vsfeel_devices::ResolvedDevice device =
+        vsfeel_resolve_device(*d->gpu);
+    const vsfeel_devices::Gates & gates = device.profile.gates;
+    d->patch_lds = gates.bm3d_patch_lds;
+    d->split_kernel = gates.bm3d_split_kernel;
+    d->est_lds = gates.bm3d_est_lds;
+    d->match_grp4 = gates.bm3d_match4;
     // The warp matcher needs the split search (its estimate half is still eight
     // lanes per group) and the shared patch (its walk reads cur_s), so a build
     // with either off keeps the group arm. Dev knob: off unless asked for.
@@ -3066,11 +3052,12 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
         env_flag("VSFEEL_BM3D_MATCH_WARP") && d->split_kernel && d->patch_lds;
     // Name the source, not just the choice: a table row that silently changes a
     // default is what a reader has to be able to tell from an env-forced arm.
-    const char * patch_policy = patch_lds_env && *patch_lds_env
+    const char * patch_policy = vsfeel_gate_override("VSFEEL_BM3D_PATCH_LDS")
                                     ? "VSFEEL_BM3D_PATCH_LDS"
-                                    : device_row.name;
-    const char * split_policy =
-        split_env && *split_env ? "VSFEEL_BM3D_SPLIT_KERNEL" : device_row.name;
+                                    : device.name;
+    const char * split_policy = vsfeel_gate_override("VSFEEL_BM3D_SPLIT_KERNEL")
+                                    ? "VSFEEL_BM3D_SPLIT_KERNEL"
+                                    : device.name;
     // One launch shape for every pipeline of this instance: the split's
     // handoff and the per-plane grid are indexed by it.
     const auto subgroup = choose_subgroup(*d->gpu);
@@ -3116,12 +3103,15 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
                 patch_policy);
         fprintf(stderr, "[bm3d] match window: %s (policy: %s)\n",
                 d->match_grp4 ? "four-row item" : "per-candidate scan",
-                m4_env && *m4_env ? "VSFEEL_BM3D_MATCH4" : device_row.name);
+                vsfeel_gate_override("VSFEEL_BM3D_MATCH4")
+                    ? "VSFEEL_BM3D_MATCH4"
+                    : device.name);
         if (d->split_kernel) {
             fprintf(stderr, "[bm3d] estimate group: %s (policy: %s)\n",
                     d->est_lds ? "shared memory" : "per-lane registers",
-                    est_env && *est_env ? "VSFEEL_BM3D_EST_LDS"
-                                        : device_row.name);
+                    vsfeel_gate_override("VSFEEL_BM3D_EST_LDS")
+                        ? "VSFEEL_BM3D_EST_LDS"
+                        : device.name);
         }
         fprintf(stderr, "[bm3d] workgroup: %u threads, %u groups\n",
                 d->workgroup, d->groups_per_wg);

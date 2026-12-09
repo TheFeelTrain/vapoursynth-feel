@@ -93,9 +93,11 @@ All filters share an inline (zero-overhead, C++20) plumbing layer in
   adding a `Gates` field (named with its environment variable), setting it in
   every profile, and reading it in the filter. The default is the conservative
   profile, not the RX 7900 XTX; the AMD row carries the XTX baseline and
-  matches only RADV. A filter asks `vsfeel_gpu_gates()` and never tests a
-  vendor or device id itself; a vendor-wide correctness gate uses
-  `vsfeel_is_nvidia()`, which is a compiler property and not a tuning choice.
+  matches only RADV. A filter asks `vsfeel_resolve_device()` for its row's
+  profile with the `VSFEEL_*` overrides applied, and never reads a policy gate
+  from the environment or tests a vendor or device id itself; a vendor-wide
+  correctness gate uses `vsfeel_is_nvidia()`, which is a compiler property and
+  not a tuning choice.
 - **Cross-frame caches stay possible without owning a submission**: the slot's
   ready flag is *submitted*, not a timeline value, and a full
   `vkCmdPipelineBarrier` at the start of the reader's first command buffer

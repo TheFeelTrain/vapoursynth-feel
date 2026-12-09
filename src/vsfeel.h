@@ -1062,28 +1062,24 @@ inline VkDeviceSize vsfeel_gpu_llc_bytes(uint32_t vendor_id,
     return vsfeel_cache_sizes::bytes(vendor_id, device_id);
 }
 
-// The device row this part matches in src/vsfeel_devices.h, with the identity
-// seam applied. A row is matched on vendor, device range, and the compiler its
-// profile was measured with.
-inline const vsfeel_devices::Device & vsfeel_gpu_device(const GPUDevice & gpu) {
-    return vsfeel_devices::device_for(
+// The device row this part matches in src/vsfeel_devices.h, by value, with the
+// identity seam and every VSFEEL_* gate override applied. This is the one door
+// to the policy table: a filter copies what it needs at creation and never
+// reads a policy gate from the environment.
+inline vsfeel_devices::ResolvedDevice
+vsfeel_resolve_device(const GPUDevice & gpu) {
+    return vsfeel_devices::resolve_device(
         vsfeel_limit_u32("VSFEEL_LIMIT_VENDOR_ID", gpu.vendor_id),
         vsfeel_limit_u32("VSFEEL_LIMIT_DEVICE_ID", gpu.device_id),
         vsfeel_limit_u32("VSFEEL_LIMIT_DRIVER_ID", gpu.driver_id));
 }
 
-// The complete tuning the matched row selects: the per-part numeric values and
-// the gate set.
-inline const vsfeel_devices::Profile &
-vsfeel_gpu_profile(const GPUDevice & gpu) {
-    return *vsfeel_gpu_device(gpu).profile;
-}
-
-// The gates for this part, straight from its profile: every field is the
-// profile's value, so a filter reads one default and never tests a vendor or
-// device id.
-inline const vsfeel_devices::Gates & vsfeel_gpu_gates(const GPUDevice & gpu) {
-    return vsfeel_gpu_profile(gpu).gates;
+// Whether a gate override was given a value, so a creation banner can name the
+// variable rather than the table row. The value itself comes from
+// vsfeel_resolve_device(), which applies the same rule.
+inline bool vsfeel_gate_override(const char * env) {
+    const char * v = std::getenv(env);
+    return v && *v;
 }
 
 // Whether the part is NVIDIA, where the 16-byte half store packs with the same
@@ -1300,20 +1296,18 @@ inline std::string gpu_stage_field(const GPUDevice & g, VSCore * core,
 // Whether a filter stages its input by default. The copy is 1.2x-5.7x faster
 // where the input read was the tax (seven filters on an RTX 5060, 1080p16) and
 // up to 13.8% slower on the RX 7900 XTX, so the default follows the device
-// table rather than the platform. VSFEEL_STAGE=1|0 sets the default for every
-// filter at once, and each filter keeps its own VSFEEL_<FILTER>_STAGE switch.
+// table rather than the platform. Each filter keeps its own
+// VSFEEL_<FILTER>_STAGE switch on top; VSFEEL_STAGE sets the default for every
+// filter at once and is already folded in here.
 inline bool vsfeel_stage_default(const GPUDevice & gpu) {
-    return env_flag_or("VSFEEL_STAGE", vsfeel_gpu_gates(gpu).stage);
+    return vsfeel_resolve_device(gpu).profile.gates.stage;
 }
 
-// Output staging's default: its own switch, falling back to the input switch so
-// one env rule still decides both. Separate because a caller A/B'ing an
-// input-staging hypothesis must not move the write side too.
+// Output staging's default: the same override chain, where VSFEEL_OSTAGE falls
+// back to VSFEEL_STAGE so one switch still decides both. Separate because a
+// caller A/B'ing an input-staging hypothesis must not move the write side too.
 inline bool vsfeel_ostage_default(const GPUDevice & gpu) {
-    if (std::getenv("VSFEEL_OSTAGE")) {
-        return env_flag("VSFEEL_OSTAGE");
-    }
-    return env_flag_or("VSFEEL_STAGE", vsfeel_gpu_gates(gpu).ostage);
+    return vsfeel_resolve_device(gpu).profile.gates.ostage;
 }
 
 // Whether the write side was asked for explicitly, by this filter's knob or by

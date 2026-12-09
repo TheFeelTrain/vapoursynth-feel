@@ -732,17 +732,20 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
         d->gpu = std::get<std::shared_ptr<GPUDevice>>(result);
     }
 
-    d->stage = env_flag_or("VSFEEL_GAUSS_STAGE", vsfeel_stage_default(*d->gpu));
-    d->ostage =
-        env_flag_or("VSFEEL_GAUSS_OSTAGE", vsfeel_ostage_default(*d->gpu));
+    // This part's tuning, with the shared VSFEEL_* overrides applied; each
+    // knob below is this filter's own switch layered on top.
+    const vsfeel_devices::ResolvedDevice device =
+        vsfeel_resolve_device(*d->gpu);
+
+    d->stage = env_flag_or("VSFEEL_GAUSS_STAGE", device.profile.gates.stage);
+    d->ostage = env_flag_or("VSFEEL_GAUSS_OSTAGE", device.profile.gates.ostage);
     d->ostage_forced = vsfeel_ostage_forced("VSFEEL_GAUSS_OSTAGE");
     // Stage the horizontal pass' input span in workgroup memory; the untiled
     // kernel is the A/B arm (VSFEEL_GAUSS_HORIZ_LDS=0) and the fallback for a
     // plane whose tile the device's LDS cannot hold. The tile is an address
     // win on an RTX 5060 (+10.4% with output staging) and 7-8% slower on an
     // RX 7900 XTX, so it comes from the device policy (src/vsfeel_devices.h).
-    const bool horiz_lds = env_flag_or(
-        "VSFEEL_GAUSS_HORIZ_LDS", vsfeel_gpu_gates(*d->gpu).gauss_horiz_lds);
+    const bool horiz_lds = device.profile.gates.gauss_horiz_lds;
 
     // The plane geometry has to be the one the core's GPU frames carry, because
     // kernel addressing is STRIDE elements per row (see vsfeel_probe_strides).
@@ -847,14 +850,11 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
             16384,
         "the fused small path must fit the guaranteed workgroup memory");
     // The crossover is what decides fused vs two-pass for every radius at or
-    // below it, so a sweep has to be able to move it without patching: the
-    // knob may only lower it or raise it into the range where the fused tile
-    // still fits this device (gpu_create_pipeline is the final check).
+    // below it. The profile carries the measured value and the resolver has
+    // already applied VSFEEL_GAUSS_THRESHOLD; the clamp is the fused tile's
+    // own bound, which the device check below then confirms.
     const int large_threshold = std::clamp(
-        env_int("VSFEEL_GAUSS_THRESHOLD",
-                static_cast<int>(
-                    vsfeel_gpu_profile(*d->gpu).gauss_large_threshold)),
-        0, 64);
+        static_cast<int>(device.profile.gauss_large_threshold), 0, 64);
     std::array<bool, 3> cfg_small {};
     for (int ci = 0; ci < n_cfg; ++ci) {
         cfg_small[ci] =
