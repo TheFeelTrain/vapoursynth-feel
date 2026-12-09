@@ -68,11 +68,12 @@ constexpr int LARGE_R_H = 8;  // horizontal outputs per thread
 // radius 3 (sigma 1.2: fused 32 051 vs 27 435 fps) and radius 4 (sigma 1.4:
 // fused 26 875 vs 30 969), so 4 and up run two-pass. The old 32 was never
 // measured at the switch and put sigma 2-10 on the slower path by up to 65%.
-// A device row may carry its own crossover (Turing measured 2); this constant
-// is the value every unmeasured row carries.
+// A profile may carry its own crossover (Turing measured 2); this constant is
+// the value the unmeasured profile carries.
 constexpr int LARGE_THRESHOLD = 3;
-static_assert(vsfeel_devices::kDefault.gauss_large_threshold == LARGE_THRESHOLD,
-              "the unmeasured row must carry the compile-time crossover");
+static_assert(vsfeel_devices::kUnmeasured.gauss_large_threshold ==
+                  LARGE_THRESHOLD,
+              "the unmeasured profile must carry the compile-time crossover");
 
 // VSFEEL_GAUSS_GPUTRACE=<first frame> (default 100) with
 // VSFEEL_GAUSS_GPUTRACE_RANGE=<count> (default 40): each traced frame's
@@ -850,9 +851,9 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
     // knob may only lower it or raise it into the range where the fused tile
     // still fits this device (gpu_create_pipeline is the final check).
     const int large_threshold = std::clamp(
-        env_int(
-            "VSFEEL_GAUSS_THRESHOLD",
-            static_cast<int>(vsfeel_gpu_policy(*d->gpu).gauss_large_threshold)),
+        env_int("VSFEEL_GAUSS_THRESHOLD",
+                static_cast<int>(
+                    vsfeel_gpu_profile(*d->gpu).gauss_large_threshold)),
         0, 64);
     std::array<bool, 3> cfg_small {};
     for (int ci = 0; ci < n_cfg; ++ci) {

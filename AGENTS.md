@@ -83,17 +83,19 @@ All filters share an inline (zero-overhead, C++20) plumbing layer in
   7% on coalesced `col2im` stores and won up to 76% on strided ones), and
   commit after the last write. The device table defaults it on for most NVIDIA
   parts (`VSFEEL_OSTAGE`).
-- **Device-specific data lives in one file**: `src/vsfeel_devices.h` holds the
-  policy table and the last-level-cache table. A policy row is one complete,
-  measured configuration per part family, matched on vendor, device range, and
-  the compiler it was measured with, so there is no overlay to merge; add a row
-  by copying the closest family, and a gate by adding a `Gates` field (named
-  with its environment variable), setting it in every row, and reading it in the
-  filter. The default row is the conservative set, not the RX 7900 XTX; the AMD
-  row carries the XTX baseline and matches only RADV. A filter asks
-  `vsfeel_gpu_gates()` and never tests a vendor or device id itself; a
-  vendor-wide correctness gate uses `vsfeel_is_nvidia()`, which is a compiler
-  property and not a tuning choice.
+- **Device data lives in two data headers**: `src/vsfeel_devices.h` matches a
+  (vendor, device, compiler) to a named, complete tuning profile;
+  `src/vsfeel_cache_sizes.h` is the exact-device last-level cache catalogue. A
+  profile lists every gate and the per-part values, and rows point at one, so
+  shared measurements are visible (Ada, Ampere and the rest of Blackwell share
+  a profile; the 5060 has its own) and there is no overlay to merge. Add a
+  family by adding a row and pointing it at the closest profile, and a gate by
+  adding a `Gates` field (named with its environment variable), setting it in
+  every profile, and reading it in the filter. The default is the conservative
+  profile, not the RX 7900 XTX; the AMD row carries the XTX baseline and
+  matches only RADV. A filter asks `vsfeel_gpu_gates()` and never tests a
+  vendor or device id itself; a vendor-wide correctness gate uses
+  `vsfeel_is_nvidia()`, which is a compiler property and not a tuning choice.
 - **Cross-frame caches stay possible without owning a submission**: the slot's
   ready flag is *submitted*, not a timeline value, and a full
   `vkCmdPipelineBarrier` at the start of the reader's first command buffer

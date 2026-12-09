@@ -8,14 +8,15 @@ Design (current):
   (`std.GPUUpload`/`GPUDownload`); the filter owns its pipelines, one constant
   weights buffer and one exec pool — no per-stream staging, fences, queues or
   queue cap. The source plane is read in place, or from a per-frame private
-  device-local copy on the parts whose row asks for it (NVIDIA, except Turing).
+  device-local copy on the parts whose profile asks for it (NVIDIA, except
+  Turing).
 - Three io variants — u16, f16, f32 — selected by the input format (half is
   `stFloat` + 16 bits). Half is a storage width, not a precision: the f16 path
   runs the f32 arithmetic, matches vszipcl's f16 output bit-exactly on the fused
   path (one half step on the two-pass path) and sits within one half ulp of the
   f32 one.
-- Two code paths, three kernels: fused small (radius ≤ the row's crossover, 3
-  or 2 on Turing) and two-pass vertical/horizontal (larger). The split is the
+- Two code paths, three kernels: fused small (radius ≤ the profile's crossover,
+  3 or 2 on Turing) and two-pass vertical/horizontal (larger). The split is the
   measured crossover, not a guess: radius 3 (sigma 1.2) is 17% faster fused and
   radius 4 (sigma 1.4) 15% slower, and every larger radius is further behind
   (sigma 5 was 6.2x). Each pass carries its own workgroup shape and outputs per
@@ -240,9 +241,9 @@ sigma, frames and repeats (3-repeat medians, one session):
 - **2026-12-08 — Turing's row is measured: crossover 2, and no output copy.**
   2080 Ti (TU102, 1080p u16, 3 s ABBA x3, each path forced with
   `VSFEEL_GAUSS_THRESHOLD`): fused won by 22.1% at sigma 0.5 and 11.2% at 1.0,
-  and lost 9.8% at sigma 1.2 (radius 3), so the Turing row carries 2 and sigma
-  1.2 stops taking the fused path there; the AMD baseline's 3 (radius 3 +17%)
-  is unchanged. The values live in `src/vsfeel_devices.h`. The fused path was
+  and lost 9.8% at sigma 1.2 (radius 3), so the Turing profile carries 2 and
+  sigma 1.2 stops taking the fused path there; the AMD baseline's 3 (radius 3
+  +17%) is unchanged. The values live in `src/vsfeel_devices.h`. The fused path was
   also graded against a forced copy there (`VSFEEL_GAUSS_OSTAGE=1` vs 0, sigma
   1.0, same session): direct won by 27.0% (14 346.8 vs 18 216.8 fps, per-run
   spread ≤2.6%), so `ostage=false` is right for this part and no per-filter
@@ -459,7 +460,7 @@ Pre-R80 rounds, superseded by the port but kept for their mechanisms:
   exceed the frame time and `acquire` dominates; read it as the host/GPU split,
   not as an absolute per-frame cost. Record+submit is ~23 µs per call.
 - `VSFEEL_GAUSS_STAGE=1|0` — stage the source plane per frame, or read it in
-  place (default: the device row; `VSFEEL_STAGE` sets it for every filter).
+  place (default: the matched profile; `VSFEEL_STAGE` sets it for every filter).
 - `VSFEEL_GAUSS_OSTAGE=1|0` — force the output through a private copy (`1`), or
   never take it (`0`). Default: NVIDIA, and then only where a store is scattered
   (the fused path and the 16-byte-group horizontal store write the plane
@@ -472,9 +473,9 @@ Pre-R80 rounds, superseded by the port but kept for their mechanisms:
   starts at the first traced frame (default 100, no skipped frames); `=0` turns
   the probe off, so frame 0 cannot be selected. The median is what to quote;
   gated on the queue family's timestamp bits.
-- `VSFEEL_GAUSS_THRESHOLD=<radius>` — overrides the row's crossover (3, or 2 on
-  Turing) for a sweep, clamped to 0..64; `=0` forces the two-pass path everywhere
-  and `=64` the fused one. The fused tile is checked against the device's
-  workgroup memory, so a value that cannot fit fails at creation.
+- `VSFEEL_GAUSS_THRESHOLD=<radius>` — overrides the profile's crossover (3, or
+  2 on Turing) for a sweep, clamped to 0..64; `=0` forces the two-pass path
+  everywhere and `=64` the fused one. The fused tile is checked against the
+  device's workgroup memory, so a value that cannot fit fails at creation.
 - `VSFEEL_DEBUG=1|2`, `VSFEEL_TRACE=1|2` — the shared error trace and trail
   (`acquire`/`record`/`submit` marks are recorded in the frame path).

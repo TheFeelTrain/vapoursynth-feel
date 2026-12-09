@@ -831,13 +831,14 @@ def test_bm3d_codegen_policy_comes_from_the_device_table():
     """The row in src/vsfeel_devices.h picks every BM3D kernel arm.
 
     The table is the only place a measured default lives: AMD on RADV runs the
-    RX 7900 XTX baseline (registers + fused), Blackwell keeps the split with the
-    register patch, Ampere and Ada take the shared patch, the split, the LDS
-    estimate and the four-row window item, Turing (measured on a 2080 Ti) takes
-    the register patch with the split and the LDS estimate, and an unlisted
-    NVIDIA part keeps the conservative shared patch and split. A part running
-    another compiler matches no row and takes the conservative default. The
-    banner names the row, and the VSFEEL_LIMIT_* identity seam pins any row and
+    RX 7900 XTX baseline (registers + fused), Ada, Ampere and the rest of
+    Blackwell share the shared patch, the split, the LDS estimate and the
+    four-row window item, the 5060 (GB206) keeps the register patch with the
+    split and neither child, Turing (measured on a 2080 Ti) takes the register
+    patch with the split and the LDS estimate, and an unlisted NVIDIA part
+    keeps the conservative shared patch and split. A part running another
+    compiler matches no row and takes the conservative default. The banner
+    names the row, and the VSFEEL_LIMIT_* identity seam pins any row and
     compiler on one machine.
     """
 
@@ -882,13 +883,22 @@ def test_bm3d_codegen_policy_comes_from_the_device_table():
     assert _knob(amd_prop, "estimate group") == ("per-lane registers", "unmeasured")
     assert _knob(amd_prop, "match window") == ("per-candidate scan", "unmeasured")
 
-    # Blackwell inverts the patch arm but keeps the split; its LDS estimate was
-    # not measured as a win there.
+    # Blackwell was re-graded to the Ada/Ampere profile: the shared patch, the
+    # split, the LDS estimate and the four-row window item.
     blackwell = _row(4318, 0x2C55)  # GB203
     assert _estimation(blackwell) == ("match + filter split", "Blackwell")
-    assert _knob(blackwell, "reference patch") == ("per-lane registers", "Blackwell")
-    assert _knob(blackwell, "match window") == ("per-candidate scan", "Blackwell")
-    assert _knob(blackwell, "estimate group") == ("per-lane registers", "Blackwell")
+    assert _knob(blackwell, "reference patch") == ("shared memory", "Blackwell")
+    assert _knob(blackwell, "match window") == ("four-row item", "Blackwell")
+    assert _knob(blackwell, "estimate group") == ("shared memory", "Blackwell")
+
+    # The GB206 5060 ids keep the measured register patch with the split and
+    # neither child: 0x2d05 is the desktop 5060, 0x2d19 the 5060 Laptop.
+    for device in (0x2D05, 0x2D19):
+        row = _row(4318, device)
+        assert _estimation(row) == ("match + filter split", "RTX 5060")
+        assert _knob(row, "reference patch") == ("per-lane registers", "RTX 5060")
+        assert _knob(row, "estimate group") == ("per-lane registers", "RTX 5060")
+        assert _knob(row, "match window") == ("per-candidate scan", "RTX 5060")
 
     # Ampere and Ada take the whole measured pair.
     for name, device in (("Ampere", 0x2208), ("Ada", 0x2786)):
@@ -925,6 +935,7 @@ def test_bm3d_codegen_policy_comes_from_the_device_table():
         "Ada",
         "Ampere",
         "Turing",
+        "RTX 5060",
         "unlisted NVIDIA",
     )
 

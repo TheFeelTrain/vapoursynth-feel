@@ -3042,8 +3042,8 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     const char * split_env = std::getenv("VSFEEL_BM3D_SPLIT_KERNEL");
     const char * est_env = std::getenv("VSFEEL_BM3D_EST_LDS");
     const char * m4_env = std::getenv("VSFEEL_BM3D_MATCH4");
-    const vsfeel_devices::Policy & dev_policy = vsfeel_gpu_policy(*d->gpu);
-    const vsfeel_devices::Gates & gates = dev_policy.gates;
+    const vsfeel_devices::Device & device_row = vsfeel_gpu_device(*d->gpu);
+    const vsfeel_devices::Gates & gates = device_row.profile->gates;
     d->patch_lds = patch_lds_env && *patch_lds_env
                        ? env_flag("VSFEEL_BM3D_PATCH_LDS")
                        : gates.bm3d_patch_lds;
@@ -3068,9 +3068,9 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     // default is what a reader has to be able to tell from an env-forced arm.
     const char * patch_policy = patch_lds_env && *patch_lds_env
                                     ? "VSFEEL_BM3D_PATCH_LDS"
-                                    : dev_policy.name;
+                                    : device_row.name;
     const char * split_policy =
-        split_env && *split_env ? "VSFEEL_BM3D_SPLIT_KERNEL" : dev_policy.name;
+        split_env && *split_env ? "VSFEEL_BM3D_SPLIT_KERNEL" : device_row.name;
     // One launch shape for every pipeline of this instance: the split's
     // handoff and the per-plane grid are indexed by it.
     const auto subgroup = choose_subgroup(*d->gpu);
@@ -3116,12 +3116,12 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
                 patch_policy);
         fprintf(stderr, "[bm3d] match window: %s (policy: %s)\n",
                 d->match_grp4 ? "four-row item" : "per-candidate scan",
-                m4_env && *m4_env ? "VSFEEL_BM3D_MATCH4" : dev_policy.name);
+                m4_env && *m4_env ? "VSFEEL_BM3D_MATCH4" : device_row.name);
         if (d->split_kernel) {
             fprintf(stderr, "[bm3d] estimate group: %s (policy: %s)\n",
                     d->est_lds ? "shared memory" : "per-lane registers",
                     est_env && *est_env ? "VSFEEL_BM3D_EST_LDS"
-                                        : dev_policy.name);
+                                        : device_row.name);
         }
         fprintf(stderr, "[bm3d] workgroup: %u threads, %u groups\n",
                 d->workgroup, d->groups_per_wg);

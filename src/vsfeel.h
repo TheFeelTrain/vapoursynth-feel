@@ -34,6 +34,7 @@
 #include <VSHelper4.h>
 #include <VSVulkan4.h>
 
+#include "vsfeel_cache_sizes.h"
 #include "vsfeel_devices.h"
 
 using namespace std::string_literals;
@@ -1042,39 +1043,47 @@ inline CacheClaim::~CacheClaim() {
 }
 
 // The identity seam: VSFEEL_LIMIT_VENDOR_ID / VSFEEL_LIMIT_DEVICE_ID /
-// VSFEEL_LIMIT_DRIVER_ID force what the per-part tables in
-// src/vsfeel_devices.h see, so any row can be pinned on any one machine.
-// Nothing else moves: no capability is affected.
+// VSFEEL_LIMIT_DRIVER_ID force what the per-part tables see, so any policy row
+// or cache row can be pinned on any one machine. Nothing else moves: no
+// capability is affected.
 inline uint32_t vsfeel_limit_u32(const char * env, uint32_t value) {
     const int forced = env_int(env, static_cast<int>(value));
     return forced < 0 ? value : static_cast<uint32_t>(forced);
 }
 
 // A part's last-level cache size in bytes, or 0 when the PCI ids are not in
-// the table (src/vsfeel_devices.h). The identity seam is applied here, so the
-// unknown-part path can be pinned on any one machine. Creation-time only.
+// the catalogue (src/vsfeel_cache_sizes.h). The identity seam is applied here,
+// so the unknown-part path can be pinned on any one machine. Creation-time
+// only.
 inline VkDeviceSize vsfeel_gpu_llc_bytes(uint32_t vendor_id,
                                          uint32_t device_id) {
     vendor_id = vsfeel_limit_u32("VSFEEL_LIMIT_VENDOR_ID", vendor_id);
     device_id = vsfeel_limit_u32("VSFEEL_LIMIT_DEVICE_ID", device_id);
-    return vsfeel_devices::cache_bytes(vendor_id, device_id);
+    return vsfeel_cache_sizes::bytes(vendor_id, device_id);
 }
 
-// The policy row this part matches in src/vsfeel_devices.h, with the identity
+// The device row this part matches in src/vsfeel_devices.h, with the identity
 // seam applied. A row is matched on vendor, device range, and the compiler its
-// values were measured with; its gates are complete, so this is the row's
-// configuration and never a merge over a vendor default.
-inline const vsfeel_devices::Policy & vsfeel_gpu_policy(const GPUDevice & gpu) {
-    return vsfeel_devices::policy_for(
+// profile was measured with.
+inline const vsfeel_devices::Device & vsfeel_gpu_device(const GPUDevice & gpu) {
+    return vsfeel_devices::device_for(
         vsfeel_limit_u32("VSFEEL_LIMIT_VENDOR_ID", gpu.vendor_id),
         vsfeel_limit_u32("VSFEEL_LIMIT_DEVICE_ID", gpu.device_id),
         vsfeel_limit_u32("VSFEEL_LIMIT_DRIVER_ID", gpu.driver_id));
 }
 
-// The gates for this part, straight from its row: every field is the row's
-// value, so a filter reads one default and never tests a vendor or device id.
+// The complete tuning the matched row selects: the per-part numeric values and
+// the gate set.
+inline const vsfeel_devices::Profile &
+vsfeel_gpu_profile(const GPUDevice & gpu) {
+    return *vsfeel_gpu_device(gpu).profile;
+}
+
+// The gates for this part, straight from its profile: every field is the
+// profile's value, so a filter reads one default and never tests a vendor or
+// device id.
 inline const vsfeel_devices::Gates & vsfeel_gpu_gates(const GPUDevice & gpu) {
-    return vsfeel_gpu_policy(gpu).gates;
+    return vsfeel_gpu_profile(gpu).gates;
 }
 
 // Whether the part is NVIDIA, where the 16-byte half store packs with the same

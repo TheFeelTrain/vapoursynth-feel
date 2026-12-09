@@ -680,9 +680,9 @@ def test_gaussblur_small_path_fits_the_guaranteed_workgroup_memory():
 
     The tile is `VRT*BLK_Y*(BLK_X + 2*RAD)` floats, so the bound follows the
     crossover: at radius 3 with the shipped 64x2 block the largest is
-    3*2*(64+6)*4 = 1 680 B. The crossover is pinned here because it is a device
-    row value now (2 on Turing, 3 on the AMD baseline); this test is about the
-    tile geometry, not the row, and the pin is what makes its numbers say which
+    3*2*(64+6)*4 = 1 680 B. The crossover is pinned here because it is a profile
+    value now (2 on Turing, 3 on the AMD baseline); this test is about the tile
+    geometry, not the profile, and the pin is what makes its numbers say which
     path a config took.
     """
     floor = {  # the Vulkan minimum, and the compile-time crossover
@@ -709,10 +709,10 @@ def test_gaussblur_fused_crossover_comes_from_the_device_table():
 
     Measured on a 2080 Ti (TU102, 1080p u16, same-session ABBA n=12): fused
     wins by 22% at sigma 0.5 and 11% at 1.0, and loses 9.8% at sigma 1.2
-    (radius 3), so the Turing row carries 2. The identity seam pins each row on
-    any machine, and the pipeline lines say which path a radius took: the fused
-    path makes one pipeline, the two-pass pair starts with a zero-LDS vertical
-    pass.
+    (radius 3), so the Turing profile carries 2. The identity seam pins each
+    row on any machine, and the pipeline lines say which path a radius took:
+    the fused path makes one pipeline, the two-pass pair starts with a zero-LDS
+    vertical pass.
     """
     turing = {"VSFEEL_LIMIT_VENDOR_ID": "4318", "VSFEEL_LIMIT_DEVICE_ID": "7684"}
     assert len(_gauss_lds(1.0, turing)) == 1  # radius 2: still fused

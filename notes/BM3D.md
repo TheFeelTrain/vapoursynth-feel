@@ -98,9 +98,10 @@ dropping the caller's `depth()` node (see Performance).
   index is not a compile-time constant (the tail sort's `b`, the insert's `pos`).
   It stays per-lane: a shared copy measured 2.6x slower on Ada (see Historical).
 - The estimation pair comes from the device table (`src/vsfeel_devices.h`). AMD
-  on RADV keeps registers + fused (8-10% and 13% better there); Blackwell keeps
-  the split with registers (+7.2%). Ampere and Ada take the shared patch, the
-  split, the LDS estimate and the four-row window item; Turing (2080 Ti) keeps
+  on RADV keeps registers + fused (8-10% and 13% better there). Ada, Ampere and
+  the rest of Blackwell share the shared patch, the split, the LDS estimate and
+  the four-row window item; the 5060 (GB206) keeps the register patch with the
+  split and neither child (+7.2%, 237.5 -> 254.5 fps); Turing (2080 Ti) keeps
   the register patch (+11.1%) and takes the LDS estimate with the split. Parts
   and compilers no row matched keep the conservative pair.
 - Each walk evaluates one candidate per iteration in place (skip the reference
@@ -608,6 +609,11 @@ Chronological; each entry keeps the mechanism, not the story.
   config, `VSFEEL_BM3D_PATCH_LDS=0` in both arms, 0.0-2.2% spread): the LDS
   estimate beat registers 298.84 vs 215.70 fps (+38.5%), so the register patch
   widens the LDS gain instead of absorbing it.
+- **2026-12-09 — the 5060 keeps the GB206 patch arm; the 5090 follows Ada.**
+  The 5090 (GB202) measured the Ada-like pair; the 5060 Laptop (GB206, 0x2d19)
+  had measured the opposite (register patch +7.2%, 237.5 -> 254.5 fps, 1080p
+  f32, ABBA n=12), so its ids get their own row. The rest of GB20x keeps Ada,
+  including the unmeasured GB205/GB207 and GB206 RTX PRO 2000 ids.
 
 ## Open work
 
@@ -666,13 +672,14 @@ All flags are `VSFEEL_BM3D_<FLAG>`, read through `vsfeel.h`'s helpers; `TRACE` a
 - `VSFEEL_BM3D_CAS=1` — force the CAS aggregation build (A/B only).
 - `VSFEEL_BM3D_OSTAGE=1` — write the aggregation through a private buffer and bulk-copy it, or store directly (default: off).
 - `VSFEEL_BM3D_PATCH_LDS=0/1` — force either reference-patch arm; unset follows
-  the device row (`src/vsfeel_devices.h`). The banner names the arm and its row.
+  the matched profile (`src/vsfeel_devices.h`). The banner names the arm and
+  its row.
 - `VSFEEL_BM3D_SPLIT_KERNEL=0/1` — force either estimation path; unset follows
-  the device row. Banner likewise.
+  the matched profile. Banner likewise.
 - `VSFEEL_BM3D_EST_LDS=0/1` — force the split filter's group into shared memory
-  or per-lane registers; unset follows the device row (on for Ampere/Ada).
+  or per-lane registers; unset follows the matched profile.
 - `VSFEEL_BM3D_MATCH4=0/1` — force the four-row window item (needs the shared
-  patch) or the per-candidate scan; unset follows the device row.
+  patch) or the per-candidate scan; unset follows the matched profile.
 - `VSFEEL_BM3D_MATCH_WARP=1` — one 32-lane warp per block (the dead end under
   Historical; A/B only, needs the split and the shared patch).
 - `VSFEEL_LIMIT_VENDOR_ID`/`..._DEVICE_ID`/`..._DRIVER_ID` — tests only: pin a
