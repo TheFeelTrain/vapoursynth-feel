@@ -104,9 +104,7 @@ struct Policy {
 // overlap.
 inline constexpr Policy kFamilies[] = {
     {
-        // GB20x (RTX 50). The register patch measured +7.2% here (GB206,
-        // 1080p f32), the opposite of Ada; the split still wins. History:
-        // notes/BM3D.md.
+        // GB20x (RTX 50).
         .name = "Blackwell",
         .vendor = 0x10de,
         .driver_id = 0,
@@ -118,10 +116,10 @@ inline constexpr Policy kFamilies[] = {
             .gauss_horiz_lds = true,
             .nlmeans_weight_preload = true,
             .nnedi3_stage_field = true,
-            .bm3d_patch_lds = false,
+            .bm3d_patch_lds = true,
             .bm3d_split_kernel = true,
-            .bm3d_est_lds = false,
-            .bm3d_match4 = false,
+            .bm3d_est_lds = true,
+            .bm3d_match4 = true,
         },
     },
     {
