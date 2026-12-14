@@ -119,7 +119,7 @@ void store_dst(int idx, float v) {
 // Workgroup shape, chosen at creation: 32x8 puts one output row per warp, so
 // the vertical pass' tap count cannot diverge across a warp and each row reads
 // one contiguous sector. 16x8 is the fallback for a device at the Vulkan
-// 128-invocation floor. Both entries are compiled per shape (see CMakeLists).
+// 128-invocation floor. Both entries are compiled per shape (see variants.cmake).
 #ifndef BLK_X
 #define BLK_X 16
 #endif

@@ -58,8 +58,8 @@
 #ifndef VRT
 #define VRT 3
 #endif
-// Workgroup shape and outputs per thread, set per entry by the VK_GAUSS_VARIANTS
-// table in CMakeLists.txt (defaults here are for a standalone glslc). The passes
+// Workgroup shape and outputs per thread, set per entry by the Gaussian entry
+// table in variants.cmake (defaults here are for a standalone glslc). The passes
 // want different ones: the vertical pass reads one column per thread, so a warp
 // spanning two rows splits every load across two cache lines and wants 32 lanes
 // on one row plus more outputs to amortize its strided loads; the horizontal pass

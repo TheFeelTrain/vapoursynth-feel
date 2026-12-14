@@ -61,7 +61,7 @@ constexpr int SGSIZE = 32;
 constexpr int BT_TILE = 32;
 
 // Compile-time max plane width for the shared-memory (LDS) vcheck variant. The
-// single source is EEDI3_MAXW in CMakeLists.txt, which passes -DMAXW to the
+// single source is EEDI3_MAXW in variants.cmake, which passes -DMAXW to the
 // vcheck_lds shader rule and -DEEDI3_MAXW_LDS here; wider planes fall back to
 // the global-read vcheck.
 #ifndef EEDI3_MAXW_LDS

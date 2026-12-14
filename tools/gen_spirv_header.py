@@ -4,9 +4,10 @@
 Usage: gen_spirv_header.py --out <header> [--hash-out <header>] <spv files...>
 
 Symbol names are derived from the input filenames, so adding a shader
-variant only requires adding its glslc rule to CMakeLists.txt (which
-appends to VK_SPV_OUTPUTS, passed through as the input list here) —
-this script never needs editing for new variants.
+variant only requires adding its glslc rule to the filter's variants.cmake
+(which appends to VK_VARIANTS; CMake turns each entry into a rule that
+adds to VK_SPV_OUTPUTS, passed through as the input list here) — this
+script never needs editing for new variants.
 
 Mapping: <stem>.spv -> <stem>_spv / <stem>_spv_size, where <stem> is the
 basename without extension with '-' replaced by '_'. The header order is

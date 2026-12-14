@@ -461,29 +461,30 @@ whitelist) and the Windows DLL need no import library. The plugin builds with
 
 The SPIR-V shaders are compiled at build time and embedded into a generated C++
 header (`spirv_binaries.h`) via `tools/gen_spirv_header.py`. Adding a shader
-variant is one line in the owning component's `VK_*_VARIANTS` table in
-`CMakeLists.txt` — an `"<out>|<source>|<defs>"` entry naming the output, the
-`.comp` file and every `-D`; `--target-env=vulkan1.4` is not in the table because
-every variant uses it (the R80 core's device baseline). `add_spv_variant()`
-turns each entry into the `glslc` rule and collects the outputs into
-`VK_SPV_OUTPUTS`, which is generated, not edited by hand. The header script
-(`--out <header> [--hash-out <header>] <spv...>`) derives symbol names from the
-filenames (`<stem>.spv` → `<stem>_spv` / `<stem>_spv_size`), so it never needs
-editing for new variants. `--hash-out` writes `spirv_hash.h`: the whole-build
-hash plus one content hash per filter family (the leading alphanumeric run of a
-variant's output name), which names the runtime pipeline cache files.
+variant is one line in the component's `variants.cmake`, beside its kernels — an
+`"<out>|<source>|<defs>"` entry naming the output, the `.comp` file (with
+`${CMAKE_CURRENT_LIST_DIR}`) and every `-D`; `--target-env=vulkan1.4` is not in
+the table because every variant uses it (the R80 core's device baseline).
+`add_spv_variant()` turns each entry into the `glslc` rule and collects the
+outputs into `VK_SPV_OUTPUTS`, which is generated, not edited by hand. The
+header script (`--out <header> [--hash-out <header>] <spv...>`) derives symbol
+names from the filenames (`<stem>.spv` → `<stem>_spv` / `<stem>_spv_size`), so
+it never needs editing for new variants. `--hash-out` writes `spirv_hash.h`:
+the whole-build hash plus one content hash per filter family (the leading
+alphanumeric run of a variant's output name), which names the runtime pipeline
+cache files.
 
 ### How the shader pipeline fits together
 
 Each `src/filters/*/*.comp` file holds several entry points selected by `-D`
-defines (e.g. `-DENTRY_FUSED -DRADIUS=1 -DIO_U16`); a CMake `foreach` loop
-compiles one `.spv` per variant-table entry into `build/vk_spv/`, and
-`gen_spirv_header.py` packs them all into `spirv_binaries.h` as `uint32_t`
-arrays. The C++ side picks the arrays it needs (usually per bit depth / radius
-at filter creation) and creates one `VkShaderModule` + `VkPipeline` per
-variant. So a new fast-path variant means: an `#if` block in the `.comp`, one
-entry in that component's `VK_*_VARIANTS` table, and a module/pipeline pair in
-the filter's creation function — nothing else.
+defines (e.g. `-DENTRY_FUSED -DRADIUS=1 -DIO_U16`); the `variants.cmake` beside
+it lists one entry per variant. A CMake `foreach` loop compiles one `.spv` per
+entry into `build/vk_spv/`, and `gen_spirv_header.py` packs them all into
+`spirv_binaries.h` as `uint32_t` arrays. The C++ side picks the arrays it needs
+(usually per bit depth / radius at filter creation) and creates one
+`VkShaderModule` + `VkPipeline` per variant. So a new fast-path variant means:
+an `#if` block in the `.comp`, one entry in that filter's `variants.cmake`, and
+a module/pipeline pair in the filter's creation function — nothing else.
 
 Every module that narrows to half also carries `OpExecutionMode RoundingModeRTE
 16` (`tools/spirv_rte_half.py`): an undecorated `OpFConvert` is driver-defined,
