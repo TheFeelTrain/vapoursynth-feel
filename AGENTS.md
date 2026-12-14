@@ -58,10 +58,10 @@ specialization constants) and the porting discipline (MVP first, bit-exact
 oracles, ablation ladders, benchmark hygiene, keeping `notes/<filter>.md`
 current).
 
-## Shared plumbing (src/vsfeel.h)
+## Shared plumbing (src/core/vsfeel.h)
 
 All filters share an inline (zero-overhead, C++20) plumbing layer in
-`src/vsfeel.h`. New filters must build on it — do not re-invent this wheel:
+`src/core/vsfeel.h`. New filters must build on it — do not re-invent this wheel:
 
 - **Record through the exec pool**: one command buffer per output frame from
   `gpuExecAcquire` / `gpuExecCommandBuffer`, declare inputs with
@@ -83,26 +83,27 @@ All filters share an inline (zero-overhead, C++20) plumbing layer in
   7% on coalesced `col2im` stores and won up to 76% on strided ones), and
   commit after the last write. The device table defaults it on for most NVIDIA
   parts (`VSFEEL_OSTAGE`).
-- **Device data lives in two data headers**: `src/vsfeel_devices.h` matches a
-  (vendor, device, compiler) to a named, complete tuning profile;
-  `src/vsfeel_cache_sizes.h` is the exact-device last-level cache catalogue. A
-  profile lists every gate and the per-part values, and rows point at one, so
-  shared measurements are visible (Ada, Ampere and the rest of Blackwell share
-  a profile; the 5060 has its own) and there is no overlay to merge. Add a
-  family by adding a row and pointing it at the closest profile, and a gate by
-  adding a `Gates` field (named with its environment variable), setting it in
-  every profile, and reading it in the filter. The default is the conservative
-  profile, not the RX 7900 XTX; the AMD row carries the XTX baseline and
-  matches only RADV. A filter asks `vsfeel_resolve_device()` for its row's
-  profile with the `VSFEEL_*` overrides applied, and never reads a policy gate
-  from the environment or tests a vendor or device id itself; a vendor-wide
-  correctness gate uses `vsfeel_is_nvidia()`, which is a compiler property and
-  not a tuning choice.
+- **Device data lives in two data headers**: `src/core/vsfeel_devices.h`
+  matches a (vendor, device, compiler) to a named, complete tuning profile;
+  `src/core/vsfeel_cache_sizes.h` is the exact-device last-level cache
+  catalogue. A profile lists every gate and the per-part values, and rows point
+  at one, so shared measurements are visible (Ada, Ampere and the rest of
+  Blackwell share a profile; the 5060 has its own) and there is no overlay to
+  merge. Add a family by adding a row and pointing it at the closest profile,
+  and a gate by adding a `Gates` field (named with its environment variable),
+  setting it in every profile, and reading it in the filter. The default is the
+  conservative profile, not the RX 7900 XTX; the AMD row carries the XTX
+  baseline and matches only RADV. A filter asks `vsfeel_resolve_device()` for
+  its row's profile with the `VSFEEL_*` overrides applied, and never reads a
+  policy gate from the environment or tests a vendor or device id itself; a
+  vendor-wide correctness gate uses `vsfeel_is_nvidia()`, which is a compiler
+  property and not a tuning choice.
 - **Cross-frame caches stay possible without owning a submission**: the slot's
   ready flag is *submitted*, not a timeline value, and a full
   `vkCmdPipelineBarrier` at the start of the reader's first command buffer
-  supplies the dependency. Never signal or hand-roll the pool's timeline; the
-  worked mechanism is `src/bm3d.cpp`'s cross-frame ordering comment.
+  supplies the dependency. Never signal or hand-roll the pool's timeline;
+  `src/filters/bm3d/bm3d.cpp`'s cross-frame ordering comment is the worked
+  mechanism.
 - **Persistent caches claim capacity, and give it back under pressure**: an
   optional cache (BM3D's finished-frame cache, WNNM's centre/estimate rings and
   f32 source ring, DFTTest's staged-source ring) takes `vsfeel_cache_claim` and
@@ -121,9 +122,9 @@ All filters share an inline (zero-overhead, C++20) plumbing layer in
   the poll interval.
 - **Debug flags** go through `vsfeel_debug_flag` / `vsfeel_debug_trace` /
   `vsfeel_debug_probe`, never `env_flag` directly, with one env name per filter.
-  The levels, what each helper prints and what `VSFEEL_DEBUG=1|2` turns on are in
-  the `Debug switches` block of `src/vsfeel.h`; a level-2 run is instrumented, so
-  never benchmark it.
+  The levels, what each helper prints and what `VSFEEL_DEBUG=1|2` turns on are
+  in the `Debug switches` block of `src/core/vsfeel.h`; a level-2 run is
+  instrumented, so never benchmark it.
 - **Gate a GPU-timing probe on `GPUDevice::timestamp_valid_bits`** (via
   `vsfeel_probe_timestamps`): a timestamp write on a queue family reporting 0 is
   invalid usage, and a driver that takes one anyway can hang the engine (a
@@ -261,7 +262,7 @@ they go stale as soon as tests are added.
 `tools/test_changed.sh` reads `git diff` plus staged and untracked files, maps
 `src/<filter>.*` to `tests/test_<filter>.py` (plus the BM3D matcher and the
 EEDI3 variants), and runs only those files. It escalates to `--all` for shared
-plumbing (`src/vsfeel.h`, `src/vsfeel.cpp`, `tests/conftest.py`,
+plumbing (`src/core/vsfeel.h`, `src/core/vsfeel.cpp`, `tests/conftest.py`,
 `CMakeLists.txt`, the environment and build files) or an unrecognised path;
 `--list` prints the selection without running it.
 
@@ -459,7 +460,7 @@ whitelist) and the Windows DLL need no import library. The plugin builds with
 `-fvisibility=hidden` and exports only `VapourSynthPluginInit2`.
 
 The SPIR-V shaders are compiled at build time and embedded into a generated C++
-header (`spirv_binaries.h`) via `src/gen_spirv_header.py`. Adding a shader
+header (`spirv_binaries.h`) via `tools/gen_spirv_header.py`. Adding a shader
 variant is one line in the owning component's `VK_*_VARIANTS` table in
 `CMakeLists.txt` — an `"<out>|<source>|<defs>"` entry naming the output, the
 `.comp` file and every `-D`; `--target-env=vulkan1.4` is not in the table because
@@ -474,9 +475,9 @@ variant's output name), which names the runtime pipeline cache files.
 
 ### How the shader pipeline fits together
 
-Each `src/*.comp` file holds several entry points selected by `-D` defines
-(e.g. `-DENTRY_FUSED -DRADIUS=1 -DIO_U16`); a CMake `foreach` loop compiles
-one `.spv` per variant-table entry into `build/vk_spv/`, and
+Each `src/filters/*/*.comp` file holds several entry points selected by `-D`
+defines (e.g. `-DENTRY_FUSED -DRADIUS=1 -DIO_U16`); a CMake `foreach` loop
+compiles one `.spv` per variant-table entry into `build/vk_spv/`, and
 `gen_spirv_header.py` packs them all into `spirv_binaries.h` as `uint32_t`
 arrays. The C++ side picks the arrays it needs (usually per bit depth / radius
 at filter creation) and creates one `VkShaderModule` + `VkPipeline` per
@@ -485,7 +486,7 @@ entry in that component's `VK_*_VARIANTS` table, and a module/pipeline pair in
 the filter's creation function — nothing else.
 
 Every module that narrows to half also carries `OpExecutionMode RoundingModeRTE
-16` (`src/spirv_rte_half.py`): an undecorated `OpFConvert` is driver-defined,
+16` (`tools/spirv_rte_half.py`): an undecorated `OpFConvert` is driver-defined,
 NVIDIA lowers it toward zero while the references round to nearest even, and the
 capability is only valid on a device that reports
 `shaderRoundingModeRTEFloat16`; every target part does.
@@ -551,8 +552,8 @@ still differ. `lint.sh` prints each gate's version so that difference is visible
 in the log; a finding that reproduces on neither box is a version difference,
 not a defect. Six gates:
 
-- **format** — `clang-format --dry-run --Werror` over `src/*.cpp` and `src/*.h`
-  (`.clang-format`); `tools/lint.sh --fix` rewrites in place.
+- **format** — `clang-format --dry-run --Werror` over `src/**/*.cpp` and
+  `src/**/*.h` (`.clang-format`); `tools/lint.sh --fix` rewrites in place.
 - **shaders** — the build's `shader-validate` target: every variant is compiled
   with `glslc -Werror` and each emitted module is checked with `spirv-val`
   against `vulkan1.4`. A shader that compiles but is not valid SPIR-V fails the
@@ -561,8 +562,8 @@ not a defect. Six gates:
 - **cppcheck** — over the same database; the one tool whose version is not
   pinned, so its findings can differ between a developer's box and CI.
 - **ruff** — `ruff check` and `ruff format --check` over `vsfeel/`, `tools/`,
-  `.github/scripts/`, `hatch_build.py`, `src/gen_spirv_header.py`,
-  `src/spirv_rte_half.py` and `tests/` (see `[tool.ruff.lint]` in
+  `.github/scripts/`, `hatch_build.py`, `tools/gen_spirv_header.py`,
+  `tools/spirv_rte_half.py` and `tests/` (see `[tool.ruff.lint]` in
   `pyproject.toml` for the curated check set).
 - **notes** — `tools/notes_check.py` over `notes/*.md`, against
   `notes/AGENTS.md`: the fixed parts and their order, both line budgets, the

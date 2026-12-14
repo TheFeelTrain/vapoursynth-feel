@@ -1,6 +1,6 @@
 # GaussBlur — notes
 
-Status: **shipped on the R80 GPU API.** Verified against `src/gaussblur.{cpp,comp}`
+Status: **shipped on the R80 GPU API.** Verified against `src/filters/gaussblur/gaussblur.{cpp,comp}`
 and `tools/benchmark.py`. Target GPU: RX 7900 XTX (RDNA3, gfx1100), RADV, ReBAR.
 
 Design (current):
@@ -85,7 +85,7 @@ sigma, frames and repeats (3-repeat medians, one session):
 
 ## Implementation
 
-`src/gaussblur.cpp` + `src/gaussblur.comp`.
+`src/filters/gaussblur/gaussblur.cpp` + `src/filters/gaussblur/gaussblur.comp`.
 
 - Frame path (`gauss_gpu_frame`): take the source, make the output frame
   (`newGPUVideoFrame` when every plane is processed, `newVideoFrame2` sharing
@@ -243,7 +243,7 @@ sigma, frames and repeats (3-repeat medians, one session):
   `VSFEEL_GAUSS_THRESHOLD`): fused won by 22.1% at sigma 0.5 and 11.2% at 1.0,
   and lost 9.8% at sigma 1.2 (radius 3), so the Turing profile carries 2 and
   sigma 1.2 stops taking the fused path there; the AMD baseline's 3 (radius 3
-  +17%) is unchanged. The values live in `src/vsfeel_devices.h`. The fused path was
+  +17%) is unchanged. The values live in `src/core/vsfeel_devices.h`. The fused path was
   also graded against a forced copy there (`VSFEEL_GAUSS_OSTAGE=1` vs 0, sigma
   1.0, same session): direct won by 27.0% (14 346.8 vs 18 216.8 fps, per-run
   spread ≤2.6%), so `ostage=false` is right for this part and no per-filter
@@ -331,7 +331,7 @@ is gone, so only their ratios transfer.
   2080 Ti (1 half ulp on ~50% of samples, all of them low) while the f32 arms
   were bit-identical, and the store's `OpFConvert` was the only difference.
   NVIDIA lowers it toward zero and RADV to nearest even, so the rounding is now
-  declared instead of assumed: `src/spirv_rte_half.py` stamps
+  declared instead of assumed: `tools/spirv_rte_half.py` stamps
   `OpExecutionMode RoundingModeRTE 16` on every module that narrows to half
   (the decoration is only legal on an `OpStore` object, which packed stores are
   not). It is valid only on a device that reports `shaderRoundingModeRTEFloat16`;

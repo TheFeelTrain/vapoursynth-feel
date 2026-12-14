@@ -2,7 +2,7 @@
 
 Status: **shipped on the R80 GPU API**. Port of libplacebo's
 `pl_shader_deband` as `vs-placebo` applies it, verified against
-`src/deband.{cpp,comp}`, `tools/benchmark.py` and `tests/test_deband.py`. Target
+`src/filters/deband/deband.{cpp,comp}`, `tools/benchmark.py` and `tests/test_deband.py`. Target
 GPU: RX 7900 XTX (RDNA3, gfx1100), RADV. The kernel is gather-bound (see
 Performance).
 

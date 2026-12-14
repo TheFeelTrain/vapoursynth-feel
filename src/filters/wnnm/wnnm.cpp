@@ -37,13 +37,13 @@ namespace {
 // temporal mode reaches 4*radius+1 of them, more than the 32 push descriptors
 // a dispatch may bind, so the layers travel as a host-written address table.
 //
-// One workgroup owns one reference block of the step lattice (src/wnnm.comp).
+// One workgroup owns one reference block of the step lattice (wnnm.comp).
 // The per-frame scratch is the (num, den) accumulator, the group patch matrix,
 // and (temporal) the per-group search-location list.
 
 constexpr int kMaxRadius = 15;
-constexpr int kMaxList = 64; // group_size cap (KMAXL in src/wnnm.comp)
-// ps_num sizes the fused matcher's list arrays (KMAXL in src/wnnm.comp), so it
+constexpr int kMaxList = 64; // group_size cap (KMAXL in wnnm.comp)
+// ps_num sizes the fused matcher's list arrays (KMAXL in wnnm.comp), so it
 // stops where they do; the reference allows 256.
 constexpr int kMaxPsNum = 64;
 // Search-radius cap: the window is clamped to the plane anyway, and this keeps
@@ -58,7 +58,7 @@ constexpr int kGroupThreads = 32;
 // Floats of split-estimate scratch per group: the Gram matrix (64), the
 // per-pixel mean (M floats when residual strips it, otherwise the reserved
 // 64) and the aggregation weight (1), rounded to 8. Must match MAT_WEIGHT in
-// src/wnnm.comp.
+// wnnm.comp.
 static int split_stride(int m, bool residual) {
     const int mean = residual ? m : 64;
     return (64 + mean + 1 + 7) & ~7;
@@ -343,7 +343,7 @@ struct GPUWNNM {
 // Pipeline creation
 // ---------------------------------------------------------------------------
 
-// Finish aggregation tile, matching FIN_TILE_W/H in src/wnnm.comp: 16x8 pixels
+// Finish aggregation tile, matching FIN_TILE_W/H in wnnm.comp: 16x8 pixels
 // per workgroup, 128 threads. The finish variant is compiled per block-size
 // class (-DBSMAX) so the common 8x8 block does not pay a 64x64 block's shared
 // window; the class is picked from block_size here and in the shader variant.
@@ -2546,7 +2546,7 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         }
         if (d->split_match && pl.radius == 0 && !d->skip_match) {
             // The distance kernel stages its search window: 1024 floats for
-            // any window up to 32x32 (see WIN_MAX in src/wnnm.comp).
+            // any window up to 32x32 (see WIN_MAX in wnnm.comp).
             const GpuWorkgroup wg { .x = kWorkgroup, .shared_bytes = 4096 };
             auto r = gpu_create_pipeline(
                 *d->gpu, variant.dist, variant.dist_size, d->pipeline_layout,

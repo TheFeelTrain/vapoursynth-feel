@@ -27,7 +27,7 @@
  *
  * A half element is a storage width, not a precision: it widens exactly on
  * load and narrows once on store (OpFConvert, round to nearest even because
- * src/spirv_rte_half.py declares it, i.e. vszipcl's vstore_half_rte), while
+ * tools/spirv_rte_half.py declares it, i.e. vszipcl's vstore_half_rte), while
  * the LDS tile and the
  * tap arithmetic stay f32. Half LDS, half arithmetic and a half accumulator
  * were all measured slower on this code shape (`notes/BILATERAL.md`).
@@ -118,7 +118,7 @@ void store_value(int idx, float v) {
     dst[idx] = v;
 #elif defined(IO_F16)
     // OpFConvert narrows with round-to-nearest-even (declared by
-    // src/spirv_rte_half.py) and no saturation, i.e. vstore_half_rte
+    // tools/spirv_rte_half.py) and no saturation, i.e. vstore_half_rte
     dst[idx] = float16_t(v);
 #else
     // glslc -O chokes on a direct float->uint16_t convert (OpUConvert); go

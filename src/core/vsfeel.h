@@ -1052,7 +1052,7 @@ inline uint32_t vsfeel_limit_u32(const char * env, uint32_t value) {
 }
 
 // A part's last-level cache size in bytes, or 0 when the PCI ids are not in
-// the catalogue (src/vsfeel_cache_sizes.h). The identity seam is applied here,
+// the catalogue (vsfeel_cache_sizes.h). The identity seam is applied here,
 // so the unknown-part path can be pinned on any one machine. Creation-time
 // only.
 inline VkDeviceSize vsfeel_gpu_llc_bytes(uint32_t vendor_id,
@@ -1062,7 +1062,7 @@ inline VkDeviceSize vsfeel_gpu_llc_bytes(uint32_t vendor_id,
     return vsfeel_cache_sizes::bytes(vendor_id, device_id);
 }
 
-// The device row this part matches in src/vsfeel_devices.h, by value, with the
+// The device row this part matches in vsfeel_devices.h, by value, with the
 // identity seam and every VSFEEL_* gate override applied. This is the one door
 // to the policy table: a filter copies what it needs at creation and never
 // reads a policy gate from the environment.
@@ -1613,7 +1613,8 @@ inline void gpu_push_constants(const GPUDevice & g, VkCommandBuffer cmd,
 // A whole-queue barrier: everything already submitted on the compute queue
 // finishes its writes before this command buffer's copies or dispatches start.
 // That is the cross-submission handoff a persistent cache ring needs (the slot's
-// ready flag is "submitted", not a timeline value; see src/bm3d.cpp).
+// ready flag is "submitted", not a timeline value; see the cross-frame ordering
+// comment in src/filters/bm3d/bm3d.cpp).
 inline void gpu_queue_barrier(const GPUDevice & g, VkCommandBuffer cmd) {
     VkMemoryBarrier2 mb {};
     mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;

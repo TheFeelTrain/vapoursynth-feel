@@ -365,7 +365,7 @@ struct BM3DData {
     // Stage the group's reference patch in shared memory instead of 64 registers
     // per lane: a backend that promotes the array cannot afford the LDS traffic,
     // one that leaves it in scratch cannot afford the reads. See the driver rule
-    // in BM3DCreate and src/bm3d.comp.
+    // in BM3DCreate and bm3d.comp.
     bool patch_lds {};
     // chroma=True: one joint entry over the clip's three 4:4:4 planes, whose
     // groups come from luma (the references' "chroma" mode).
@@ -420,12 +420,12 @@ struct BM3DData {
     // plus 16 words of members per block) and the flag that selects it.
     bool split_kernel {};
     // Four vertically adjacent candidates per lane step (the GR4_ROW shape in
-    // src/bm3d.comp); only the shared-patch arm builds it.
+    // bm3d.comp); only the shared-patch arm builds it.
     bool match_grp4 {};
     // The split filter's group uses shared memory instead of per-lane registers.
     bool est_lds {};
     // One 32-lane warp per reference block (the MATCH_WARP build in
-    // src/bm3d.comp): the window's items are dealt over all 32 lanes and the
+    // bm3d.comp): the window's items are dealt over all 32 lanes and the
     // per-lane lists merge 32-wide. Needs the split search and the shared patch.
     bool match_warp {};
     GpuBuffer matches {};
@@ -3031,13 +3031,14 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     // atom_add_f CAS loop. VSFEEL_BM3D_CAS forces the CAS build.
     d->cas_atomics =
         env_flag("VSFEEL_BM3D_CAS") || !d->gpu->feat_atomic_float32_add;
-    // The estimation pair comes from the device table (src/vsfeel_devices.h).
-    // AMD on RADV, the measured compiler, keeps registers + fused (the shared
-    // patch is 8-10% worse there, the split 13%); Blackwell keeps the split but
-    // measured the register patch +7.2%; Ampere and Ada take the shared patch,
-    // the split, the LDS estimate and the four-row window item. A part or
-    // compiler with no row gets the conservative pair. The resolver has already
-    // applied the VSFEEL_BM3D_* knobs, with each child riding its parent.
+    // The estimation pair comes from the device table
+    // (src/core/vsfeel_devices.h). AMD on RADV, the measured compiler, keeps
+    // registers + fused (the shared patch is 8-10% worse there, the split 13%);
+    // Blackwell keeps the split but measured the register patch +7.2%; Ampere
+    // and Ada take the shared patch, the split, the LDS estimate and the
+    // four-row window item. A part or compiler with no row gets the
+    // conservative pair. The resolver has already applied the VSFEEL_BM3D_*
+    // knobs, with each child riding its parent.
     const vsfeel_devices::ResolvedDevice device =
         vsfeel_resolve_device(*d->gpu);
     const vsfeel_devices::Gates & gates = device.profile.gates;
@@ -3305,7 +3306,7 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     }
     d->max_tw = 2 * d->max_radius + 1;
 
-    // The CAS fallback (src/bm3d.comp) bounds its compare-exchange loop with a
+    // The CAS fallback (bm3d.comp) bounds its compare-exchange loop with a
     // 32-bit counter. In temporal mode one accumulator element is written by
     // 2*radius+1 centres, each scattering 8 patches from every reference block
     // whose window reaches it, so the exact bound is
@@ -3732,7 +3733,7 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
             // the NPLANES spec constant still costs a backend that will not
             // hoist the body out of it about 2x), and the arm the driver rule
             // picked decides whether the reference patch is staged. See
-            // src/bm3d.comp for both.
+            // bm3d.comp for both.
             const bool one_plane = g.n_planes == 1;
             if (d->split_kernel) {
                 // The search half stages the patch but has no estimate stack;

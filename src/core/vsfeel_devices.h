@@ -29,7 +29,7 @@
 // range, the last row is the catch-all, and the static_asserts at the bottom
 // route a set of known parts exactly as measured.
 //
-// A filter asks vsfeel_resolve_device() (src/vsfeel.h) for its row's profile
+// A filter asks vsfeel_resolve_device() (vsfeel.h) for its row's profile
 // with the VSFEEL_* overrides applied, copies the values it needs at creation,
 // and never reads a policy gate from the environment or tests a vendor or
 // device id itself.
@@ -43,7 +43,7 @@
 // whose rounding differs from the reference keys on the compiler, not on a
 // measurement (vsfeel_is_nvidia in vsfeel.h).
 //
-// The exact-device cache catalogue is src/vsfeel_cache_sizes.h: hardware data,
+// The exact-device cache catalogue is vsfeel_cache_sizes.h: hardware data,
 // not measured tuning, keyed by exact PCI id.
 
 namespace vsfeel_devices {

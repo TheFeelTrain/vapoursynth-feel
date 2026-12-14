@@ -744,7 +744,8 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
     // kernel is the A/B arm (VSFEEL_GAUSS_HORIZ_LDS=0) and the fallback for a
     // plane whose tile the device's LDS cannot hold. The tile is an address
     // win on an RTX 5060 (+10.4% with output staging) and 7-8% slower on an
-    // RX 7900 XTX, so it comes from the device policy (src/vsfeel_devices.h).
+    // RX 7900 XTX, so it comes from the device policy
+    // (src/core/vsfeel_devices.h).
     const bool horiz_lds = device.profile.gates.gauss_horiz_lds;
 
     // The plane geometry has to be the one the core's GPU frames carry, because

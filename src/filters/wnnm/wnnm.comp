@@ -1196,7 +1196,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
 // Per-group scratch: the Gram matrix at [0,64), the per-pixel mean at
 // [64,64+M) when residual strips it, then the aggregation weight (at 64+M, or
 // 128 with the reserved 64-float slot when it does not). The host sizes
-// PMAT_STRIDE from the same expression (split_stride in src/wnnm.cpp).
+// PMAT_STRIDE from the same expression (split_stride in wnnm.cpp).
 #define MAT_MEAN 64
 #define MAT_WEIGHT (RESIDUAL != 0 ? (64 + M) : 128)
 

@@ -19,7 +19,7 @@ Agreement measured on the real-content clip (640x360, interp rows only):
 * f32 (GRAYS): the same surface is bit-exact too. The window sums are
   re-summed in the reference's k order and the cost/relax/vcheck/cubic float
   expressions carry the reference's `precise` qualifiers (see
-  src/eedi3.comp); without them an FMA contraction is an ulp off and flips
+  src/filters/eedi3/eedi3.comp); without them an FMA contraction is an ulp off and flips
   near-tie DP argmins, which on real content was worth up to 4.9e-2 on a few
   pixels. The one exception is alpha=beta=0.5 (remainingWeight 0, so the blend
   is pure): a few pixels per frame land 1..18 ulp out (5.36e-7 max).
@@ -1441,7 +1441,7 @@ def test_eedi3_creates_the_hpfill_pipeline_only_for_hp():
 # to half, so these are bit-equality assertions, not tolerances.
 #
 # The AA merge is the one place that needs the chain's per-frame half rounding
-# explicitly (see the half_rne comment in src/eedi3.comp); EEDI3/EEDI3H do not.
+# explicitly (see the half_rne comment in src/filters/eedi3/eedi3.comp); EEDI3/EEDI3H do not.
 
 
 def _half_parity(clip, kwargs, frames=(0, 11, 23)):

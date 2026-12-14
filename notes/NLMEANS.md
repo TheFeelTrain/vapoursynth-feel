@@ -1,7 +1,7 @@
 # NLMeans — notes
 
 Status: **shipped on the R80 GPU API.** Verified against
-`src/nlmeans.{cpp,comp}`, `CMakeLists.txt` and `tools/benchmark.py`.
+`src/filters/nlmeans/nlmeans.{cpp,comp}`, `CMakeLists.txt` and `tools/benchmark.py`.
 
 - `clip:vnode:gpu` in, `ffGPUOutput` out: the core owns every transfer and the
   filter records one submission per output frame into one exec pool. No slot
@@ -71,7 +71,7 @@ io depth (default: resident GPU input, no download, same config, medians of 3):
 
 ## Implementation
 
-### Frame path (`nlmeans_gpu_frame`, `src/nlmeans.cpp`)
+### Frame path (`nlmeans_gpu_frame`, `src/filters/nlmeans/nlmeans.cpp`)
 
 - `arInitial` requests layers `clamp(n-d+l)` for `l` in `[0, 2d]`;
   `arAllFramesReady` re-requests them (the core dedups the clamped repeats),
@@ -114,7 +114,7 @@ io depth (default: resident GPU input, no download, same config, medians of 3):
 - `num_streams`/`device_id` stay registered so existing scripts load; both are
   never read (see the banner).
 
-### Kernels (`src/nlmeans.comp`)
+### Kernels (`src/filters/nlmeans/nlmeans.comp`)
 
 - `ENTRY_COMPOSE`: one thread per padded tile element; `PAD`/`PSTRIDE` margins
   write 0, the interior loads the core's plane through the address table
@@ -326,7 +326,7 @@ also in `tests/test_geometry.py`'s cropped-width matrix and in
   never bites on a real card: a 32 MiB-cache part still planned a 96 MiB live
   set and re-read the ring from DRAM, the exact failure round sizing exists to
   fix. It now goes through `vsfeel_llc_budget` (the PCI-ID cache table in
-  `src/vsfeel.h`, the same one DFTTest's stripe ring uses): the tuned 96 MiB
+  `src/core/vsfeel.h`, the same one DFTTest's stripe ring uses): the tuned 96 MiB
   capped by the cache, floored at 32, then `VSFEEL_NLMEANS_RING_TARGET` (MiB)
   and the VRAM `/16` allowance on top, with the cache printed in the banner. On
   the target nothing moves (cache 96 MiB -> target 96, batch 3 at 1080p u16
@@ -368,7 +368,7 @@ The pre-R80 design and every round that shaped it, kept for the mechanisms:
   1065.9 → 1083.4 (`--download`) fps against the pre-fix benchmark harness
   (`notes/METHOD.md`); the same-session deltas it carried (−0.2%, +1.6%) stand.
   The banner's table replaces the absolute numbers.
-- **R80 port** (`src/nlmeans.cpp` 1818 → 1295 lines). Deleted: the slot pool
+- **R80 port** (`src/filters/nlmeans/nlmeans.cpp` 1818 → 1295 lines). Deleted: the slot pool
   (`CacheSlot`, `res_token` holders, `writer_token`/`writer_count`,
   `cache_cv`, the all-or-nothing acquire), host compose into per-stream staging,
   the ReBAR staging option (`VSFEEL_NLMEANS_HD`), per-stream

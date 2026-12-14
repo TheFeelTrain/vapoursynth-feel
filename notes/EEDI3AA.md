@@ -1,6 +1,6 @@
 # EEDI3AA — notes
 
-Status: **shipped** — `core.vsfeel.EEDI3AA` (`Eedi3AaCreate`, `src/eedi3.cpp`), on the shared
+Status: **shipped** — `core.vsfeel.EEDI3AA` (`Eedi3AaCreate`, `src/filters/eedi3/eedi3.cpp`), on the shared
 `EEDI3`/`EEDI3H` argument string: the exact `based_aa` chain
 `Merge(H(Merge(V(x))))` in **one plugin call, one submit**, both 50/50 merges
 folded into the kernels. Runs on the R80 GPU API (`vnode:gpu` in/out, one exec
@@ -64,11 +64,11 @@ Measured, not assumed — do not re-derive from intuition.
 - `ENTRY_ASSEMBLEV` is the vertical merge (one dispatch per plane) and
   `ENTRY_COMPOSE` carries `comp_fuse` 1/2: sub-pass 0 parks its plane in the
   device-local `o0` region, sub-pass 1 reads it back and averages —
-  `ENTRY_ASSEMBLEV`/`ENTRY_COMPOSE` in `src/eedi3.comp`, the `comp_fuse` arms in
+  `ENTRY_ASSEMBLEV`/`ENTRY_COMPOSE` in `src/filters/eedi3/eedi3.comp`, the `comp_fuse` arms in
   the compose entry point.
 - `record_pass(d, cmd, jobs, njobs, phase)` over `PassPhase`
   `kPrep`/`kHp`/`kRow`/`kVcheck`/`kTail`; one `Eedi3Job` per frame per sub-pass
-  (`Eedi3Job`/`PassPhase`/`record_pass`, `src/eedi3.cpp`).
+  (`Eedi3Job`/`PassPhase`/`record_pass`, `src/filters/eedi3/eedi3.cpp`).
 - `Eedi3AaGetFrame`: one exec context and one CB for the whole batch. Four
   sub-pass groups run in order — vertical v0, vertical v1 (`kAssembleV`),
   horizontal h0, horizontal h1 (`kCompose`) — each `kPrep` → barrier → (`kHp` →
@@ -273,7 +273,7 @@ reference chain:
   f32; 161 fps against f32's 125 (+28%) at the scoreboard config. The first cut
   was not exact because the compiler folded the merge's per-frame half rounding
   into an f16 FMA (one half ulp, amplified to ~2% of pixels by the horizontal
-  DP); `half_rne` in `src/eedi3.comp` fixed it. See `notes/EEDI3.md`'s f16
+  DP); `half_rne` in `src/filters/eedi3/eedi3.comp` fixed it. See `notes/EEDI3.md`'s f16
   section and its Historical entry.
 
 - **2026-10-12 — banner re-measured; the previous table is void.** Its absolute
@@ -285,7 +285,7 @@ reference chain:
 - **2026-10-02 — the `oracle_f32[case4-*]` failures were the EEDI3 core, not
   the AA chain.** They measured 0.002 against the 1e-6 oracle because the fused
   chain's f32 EEDI3 sub-passes lost DP argmins to missing `precise` qualifiers
-  and incremental window sums; both are fixed in `src/eedi3.comp` and the case
+  and incremental window sums; both are fixed in `src/filters/eedi3/eedi3.comp` and the case
   is back at 0. The premise (which pixels the distinct sclip leaves alone) was
   never content-specific.
 
@@ -330,7 +330,7 @@ under-reported every stage 10x).
   `p.vcheck_lds = !p.vcheck_para && want_lds && d->have_lds && key.width <= MAXW_LDS`,
   and `VPARA` defaults to 6, so `vcheck_para` is true and the LDS ping-pong is
   off. `VSFEEL_EEDI3_VCLDS=1` together with `VSFEEL_EEDI3_VPARA=0` selects it;
-  `MAXW_LDS` (`src/eedi3.cpp`, from `-DEEDI3_MAXW_LDS`) is a **column count**,
+  `MAXW_LDS` (`src/filters/eedi3/eedi3.cpp`, from `-DEEDI3_MAXW_LDS`) is a **column count**,
   not bytes (3840 ≤ 4096). `ENTRY_VCHECK` otherwise uses the global-read
   (empty-row-skipping) form, and the two horizontal planes are 50/50-merged
   inside `ENTRY_COMPOSE` in VRAM (vcheck 0 falls back). Together, round 6:
@@ -414,7 +414,7 @@ under-reported every stage 10x).
   EEDI3's invalidate per fence wait. No perf change; no-op here (133/133 with a
   forced-`coherent=false` build, zero VUIDs).
 - **2026-09-25 — the per-submission scratch is cleared before any pass runs**
-  (`src/eedi3.cpp`), so a pass reading a region it never wrote in that submission
+  (`src/filters/eedi3/eedi3.cpp`), so a pass reading a region it never wrote in that submission
   gets 0, the benign value for every flag in it, instead of recycled pool
   contents. Measured inert on healthy frames (no pixel changes); `..._NOCLEAR=1`
   restores the old behaviour. No perf change.

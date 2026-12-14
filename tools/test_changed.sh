@@ -7,13 +7,14 @@
 # the whole suite. Run tools/test.sh --all once before hand-off.
 #
 # The mapping is deliberately conservative. A change to shared plumbing
-# (src/vsfeel.h, src/vsfeel.cpp, tests/conftest.py, CMakeLists.txt, the
-# environment or build files) has no narrow test set, so it runs the full gate.
+# (src/core/, tests/conftest.py, CMakeLists.txt, the environment or build files)
+# has no narrow test set, so it runs the full gate. A filter's directory maps
+# to its own test file, so the same edit is cheap either way.
 # An unrecognised path does the same rather than silently testing nothing.
 #
 # Usage: tools/test_changed.sh [--list] [--path PATH ...] [--all]
 #        tools/test_changed.sh --list             show the selection
-#        tools/test_changed.sh --path src/bm3d.cpp --list
+#        tools/test_changed.sh --path src/filters/bm3d/bm3d.cpp --list
 #        tools/test_changed.sh --all              bypass the map, run the gate
 #
 # By default the changes are `git diff` plus staged and untracked files.
@@ -101,39 +102,26 @@ for path in "${paths[@]}"; do
             add_shared "$path" ;;
         tests/bm3d_oracle.py)
             add_test tests/test_bm3d_matcher.py ;;
-        src/*)
-            base=${path#src/}
-            case $base in
-                vsfeel.cpp|vsfeel.h)
-                    add_shared "$path" ;;
-                gen_spirv_header.py|config.h.in)
-                    add_test tests/test_build.py ;;
-                bm3d*)
+        src/core/config.h.in)
+            add_test tests/test_build.py ;;
+        src/core/*)
+            add_shared "$path" ;;
+        src/filters/*)
+            filter=${path#src/filters/}
+            filter=${filter%%/*}
+            case $filter in
+                bm3d)
                     add_test tests/test_bm3d.py
                     add_test tests/test_bm3d_matcher.py ;;
-                bilateral*)
-                    add_test tests/test_bilateral.py ;;
-                box*)
-                    add_test tests/test_box.py ;;
-                deband*)
-                    add_test tests/test_deband.py ;;
-                dfttest*)
-                    add_test tests/test_dfttest.py ;;
-                eedi3*)
+                eedi3)
                     add_test tests/test_eedi3.py
                     add_test tests/test_eedi3aa.py
                     add_test tests/test_eedi3h.py ;;
-                gaussblur*)
-                    add_test tests/test_gaussblur.py ;;
-                nlmeans*)
-                    add_test tests/test_nlmeans.py ;;
-                nnedi3*)
-                    add_test tests/test_nnedi3.py ;;
-                wnnm*)
-                    add_test tests/test_wnnm.py ;;
                 *)
-                    unknown_reason=${unknown_reason:-$path} ;;
+                    add_test "tests/test_${filter}.py" ;;
             esac ;;
+        src/*)
+            add_shared "$path" ;;
         tools/*|hatch_build.py|.github/*)
             add_test tests/test_build.py ;;
         pyproject.toml|uv.lock|.python-version|CMakeLists.txt)

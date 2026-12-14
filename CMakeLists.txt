@@ -145,6 +145,11 @@ endif()
 message(STATUS "vapoursynth-feel commit ${VSFEEL_COMMIT}")
 
 # Helpers
+# Source roots: src/core is the shared plumbing, one directory per filter under
+# src/filters, and tools/ holds the scripts the build itself invokes.
+set(VSFEEL_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
+set(VSFEEL_TOOLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tools")
+
 function(configure_common target)
     # CXX_STANDARD + REQUIRED, not just the cxx_std_20 feature: a compiler whose
     # default already satisfies the feature (GCC 16 defaults to C++20) leaves
@@ -199,79 +204,80 @@ set(VK_BILATERAL_VARIANTS)
 foreach(io IN LISTS VK_BILATERAL_IO_TYPES)
     string(TOUPPER "${io}" io_define)
     list(APPEND VK_BILATERAL_VARIANTS
-        "bilateral_shared_${io}|bilateral_shared.comp|-DIO_${io_define} -DCOLS2"
-        "bilateral_shared_${io}_x1|bilateral_shared.comp|-DIO_${io_define}"
+        "bilateral_shared_${io}|filters/bilateral/bilateral_shared.comp|-DIO_${io_define} -DCOLS2"
+        "bilateral_shared_${io}_x1|filters/bilateral/bilateral_shared.comp|-DIO_${io_define}"
         # The clipped-border pair: the same tiles, but a group whose window
         # leaves the plane gathers the reference's clipped window instead, so a
         # plane the reference filters plain can still run this kernel.
-        "bilateral_shared_${io}_clip|bilateral_shared.comp|-DIO_${io_define} -DCOLS2 -DCLIP_BORDERS"
-        "bilateral_shared_${io}_clip_x1|bilateral_shared.comp|-DIO_${io_define} -DCLIP_BORDERS"
-        "bilateral_plain_${io}|bilateral_plain.comp|-DIO_${io_define}")
+        "bilateral_shared_${io}_clip|filters/bilateral/bilateral_shared.comp|-DIO_${io_define} -DCOLS2 -DCLIP_BORDERS"
+        "bilateral_shared_${io}_clip_x1|filters/bilateral/bilateral_shared.comp|-DIO_${io_define} -DCLIP_BORDERS"
+        "bilateral_plain_${io}|filters/bilateral/bilateral_plain.comp|-DIO_${io_define}")
 endforeach()
 
 # BM3D: an estimation kernel (float ring and float estimate stacks at every
 # input depth, so no io variant), an aggregation kernel per destination sample
 # type (u16, f16, f32), a copy-and-widen kernel per 2-byte input type, and a
 # _cas estimation variant with the accumulation on atomicCompSwap for devices
-# without buffer float atomics; see src/bm3d.comp.
+# without buffer float atomics; see src/filters/bm3d/bm3d.comp.
 set(VK_BM3D_VARIANTS
-    "bm3d|bm3d.comp|"
-    "bm3d_1plane|bm3d.comp|-DONE_PLANE"
-    "bm3d_lds|bm3d.comp|-DPATCH_LDS"
-    "bm3d_lds_1plane|bm3d.comp|-DPATCH_LDS -DONE_PLANE"
-    "bm3d_cas|bm3d.comp|-DNO_FLOAT_ATOMICS"
-    "bm3d_cas_1plane|bm3d.comp|-DNO_FLOAT_ATOMICS -DONE_PLANE"
-    "bm3d_cas_lds|bm3d.comp|-DNO_FLOAT_ATOMICS -DPATCH_LDS"
-    "bm3d_cas_lds_1plane|bm3d.comp|-DNO_FLOAT_ATOMICS -DPATCH_LDS -DONE_PLANE"
+    "bm3d|filters/bm3d/bm3d.comp|"
+    "bm3d_1plane|filters/bm3d/bm3d.comp|-DONE_PLANE"
+    "bm3d_lds|filters/bm3d/bm3d.comp|-DPATCH_LDS"
+    "bm3d_lds_1plane|filters/bm3d/bm3d.comp|-DPATCH_LDS -DONE_PLANE"
+    "bm3d_cas|filters/bm3d/bm3d.comp|-DNO_FLOAT_ATOMICS"
+    "bm3d_cas_1plane|filters/bm3d/bm3d.comp|-DNO_FLOAT_ATOMICS -DONE_PLANE"
+    "bm3d_cas_lds|filters/bm3d/bm3d.comp|-DNO_FLOAT_ATOMICS -DPATCH_LDS"
+    "bm3d_cas_lds_1plane|filters/bm3d/bm3d.comp|-DNO_FLOAT_ATOMICS -DPATCH_LDS -DONE_PLANE"
     # The match/filter split (VSFEEL_BM3D_SPLIT_KERNEL): the search half writes
     # each group to a buffer and the filter half reads it. The matcher needs
     # neither ONE_PLANE nor the atomics arm (it touches no estimate stack) and
     # the filter needs no PATCH_LDS (it reads no reference patch), so the pair
     # costs six variants rather than sixteen.
-    "bm3d_match|bm3d.comp|-DSPLIT_MATCH"
-    "bm3d_match_lds|bm3d.comp|-DSPLIT_MATCH -DPATCH_LDS"
-    # The four-candidate window shape (GR4_ROW in src/bm3d.comp) needs the shared
-    # reference patch, so it costs one variant per arm rather than a flag.
-    "bm3d_match_lds_m4|bm3d.comp|-DSPLIT_MATCH -DPATCH_LDS -DMATCH_GRP4"
+    "bm3d_match|filters/bm3d/bm3d.comp|-DSPLIT_MATCH"
+    "bm3d_match_lds|filters/bm3d/bm3d.comp|-DSPLIT_MATCH -DPATCH_LDS"
+    # The four-candidate window shape (GR4_ROW in src/filters/bm3d/bm3d.comp)
+    # needs the shared reference patch, so it costs one variant per arm rather
+    # than a flag.
+    "bm3d_match_lds_m4|filters/bm3d/bm3d.comp|-DSPLIT_MATCH -DPATCH_LDS -DMATCH_GRP4"
     # The warp-per-block search (VSFEEL_BM3D_MATCH_WARP): one 32-lane warp per
     # reference block. Only the split search build has it, because the estimate
     # half is still eight lanes per group.
-    "bm3d_match_lds_w|bm3d.comp|-DSPLIT_MATCH -DPATCH_LDS -DMATCH_WARP"
-    "bm3d_lds_m4|bm3d.comp|-DPATCH_LDS -DMATCH_GRP4"
-    "bm3d_lds_m4_1plane|bm3d.comp|-DPATCH_LDS -DMATCH_GRP4 -DONE_PLANE"
-    "bm3d_filter|bm3d.comp|-DSPLIT_FILTER"
-    "bm3d_filter_1plane|bm3d.comp|-DSPLIT_FILTER -DONE_PLANE"
+    "bm3d_match_lds_w|filters/bm3d/bm3d.comp|-DSPLIT_MATCH -DPATCH_LDS -DMATCH_WARP"
+    "bm3d_lds_m4|filters/bm3d/bm3d.comp|-DPATCH_LDS -DMATCH_GRP4"
+    "bm3d_lds_m4_1plane|filters/bm3d/bm3d.comp|-DPATCH_LDS -DMATCH_GRP4 -DONE_PLANE"
+    "bm3d_filter|filters/bm3d/bm3d.comp|-DSPLIT_FILTER"
+    "bm3d_filter_1plane|filters/bm3d/bm3d.comp|-DSPLIT_FILTER -DONE_PLANE"
     # The estimate group staged in shared memory (VSFEEL_BM3D_EST_LDS).
-    "bm3d_filter_lds|bm3d.comp|-DSPLIT_FILTER -DEST_LDS"
-    "bm3d_filter_lds_1plane|bm3d.comp|-DSPLIT_FILTER -DEST_LDS -DONE_PLANE"
+    "bm3d_filter_lds|filters/bm3d/bm3d.comp|-DSPLIT_FILTER -DEST_LDS"
+    "bm3d_filter_lds_1plane|filters/bm3d/bm3d.comp|-DSPLIT_FILTER -DEST_LDS -DONE_PLANE"
     # Without a Wiener guide the reference group is dead weight, and dropping it
     # halves the group's shared memory (6 -> 12 CTAs per SM): the basic stage
     # always takes this one.
-    "bm3d_filter_lds_nw|bm3d.comp|-DSPLIT_FILTER -DEST_LDS -DEST_NO_WIENER"
-    "bm3d_filter_lds_nw_1plane|bm3d.comp|-DSPLIT_FILTER -DEST_LDS -DEST_NO_WIENER -DONE_PLANE"
-    "bm3d_filter_cas|bm3d.comp|-DSPLIT_FILTER -DNO_FLOAT_ATOMICS"
-    "bm3d_filter_cas_1plane|bm3d.comp|-DSPLIT_FILTER -DNO_FLOAT_ATOMICS -DONE_PLANE"
-    "bm3d_agg_f32|bm3d_agg.comp|-DIO_F32"
-    "bm3d_agg_u16|bm3d_agg.comp|-DIO_U16"
-    "bm3d_agg_f16|bm3d_agg.comp|-DIO_F16"
-    "bm3d_copy_u16|bm3d_copy.comp|-DIO_U16"
-    "bm3d_copy_f16|bm3d_copy.comp|-DIO_F16"
+    "bm3d_filter_lds_nw|filters/bm3d/bm3d.comp|-DSPLIT_FILTER -DEST_LDS -DEST_NO_WIENER"
+    "bm3d_filter_lds_nw_1plane|filters/bm3d/bm3d.comp|-DSPLIT_FILTER -DEST_LDS -DEST_NO_WIENER -DONE_PLANE"
+    "bm3d_filter_cas|filters/bm3d/bm3d.comp|-DSPLIT_FILTER -DNO_FLOAT_ATOMICS"
+    "bm3d_filter_cas_1plane|filters/bm3d/bm3d.comp|-DSPLIT_FILTER -DNO_FLOAT_ATOMICS -DONE_PLANE"
+    "bm3d_agg_f32|filters/bm3d/bm3d_agg.comp|-DIO_F32"
+    "bm3d_agg_u16|filters/bm3d/bm3d_agg.comp|-DIO_U16"
+    "bm3d_agg_f16|filters/bm3d/bm3d_agg.comp|-DIO_F16"
+    "bm3d_copy_u16|filters/bm3d/bm3d_copy.comp|-DIO_U16"
+    "bm3d_copy_f16|filters/bm3d/bm3d_copy.comp|-DIO_F16"
     # RGB is filtered in mawen's opponent space, like the references: the input
     # conversion writes one OPP plane into the ring, the output one writes an
     # RGB plane from the three normalized OPP planes.
-    "bm3d_opp_in_u16|bm3d_opp.comp|-DENTRY_RGB2OPP -DIO_U16"
-    "bm3d_opp_in_f16|bm3d_opp.comp|-DENTRY_RGB2OPP -DIO_F16"
-    "bm3d_opp_in_f32|bm3d_opp.comp|-DENTRY_RGB2OPP -DIO_F32"
-    "bm3d_opp_out_u16|bm3d_opp.comp|-DENTRY_OPP2RGB -DIO_U16"
-    "bm3d_opp_out_f16|bm3d_opp.comp|-DENTRY_OPP2RGB -DIO_F16"
-    "bm3d_opp_out_f32|bm3d_opp.comp|-DENTRY_OPP2RGB -DIO_F32")
+    "bm3d_opp_in_u16|filters/bm3d/bm3d_opp.comp|-DENTRY_RGB2OPP -DIO_U16"
+    "bm3d_opp_in_f16|filters/bm3d/bm3d_opp.comp|-DENTRY_RGB2OPP -DIO_F16"
+    "bm3d_opp_in_f32|filters/bm3d/bm3d_opp.comp|-DENTRY_RGB2OPP -DIO_F32"
+    "bm3d_opp_out_u16|filters/bm3d/bm3d_opp.comp|-DENTRY_OPP2RGB -DIO_U16"
+    "bm3d_opp_out_f16|filters/bm3d/bm3d_opp.comp|-DENTRY_OPP2RGB -DIO_F16"
+    "bm3d_opp_out_f32|filters/bm3d/bm3d_opp.comp|-DENTRY_OPP2RGB -DIO_F32")
 
 # GaussBlur: one kernel with three entry points (fused small path + the two
 # large-path passes), per io variant (u16, f16, f32). Each pass carries its
 # own workgroup shape and outputs per thread, so those are per-entry defines
 # here rather than one set for all three; the numbers behind them are in
 # notes/GAUSSBLUR.md, and tools/shader_limits.py --check compares the compiled
-# local size against the host launch in src/gaussblur.cpp.
+# local size against the host launch in src/filters/gaussblur/gaussblur.cpp.
 set(VK_GAUSS_ENTRIES gauss vert horiz)
 # The fused path's block and output rows per thread live here so the shader's
 # -D values and the host's launch/tile math (VSFEEL_GAUSS_BLK_X/_BLK_Y/_VRT)
@@ -294,7 +300,7 @@ foreach(io IN LISTS VK_GAUSS_IO_TYPES)
         list(GET VK_GAUSS_ENTRIES ${entry_i} entry)
         list(GET VK_GAUSS_ENTRY_DEFS ${entry_i} entry_def)
         list(APPEND VK_GAUSS_VARIANTS
-            "gaussblur_${io}_${entry}|gaussblur.comp|-DIO_${io_define} ${entry_def}")
+            "gaussblur_${io}_${entry}|filters/gaussblur/gaussblur.comp|-DIO_${io_define} ${entry_def}")
     endforeach()
 endforeach()
 
@@ -314,8 +320,8 @@ foreach(io IN LISTS VK_BOX_IO_TYPES)
         list(GET VK_BOX_ENTRIES ${entry_i} entry)
         list(GET VK_BOX_ENTRY_DEFS ${entry_i} entry_def)
         list(APPEND VK_BOX_VARIANTS
-            "box_${io}_${entry}|box.comp|-DIO_${io_define} ${entry_def} -DBLK_X=16 -DBLK_Y=8"
-            "box_${io}_${entry}_w64|box.comp|-DIO_${io_define} ${entry_def} -DBLK_X=64 -DBLK_Y=4")
+            "box_${io}_${entry}|filters/box/box.comp|-DIO_${io_define} ${entry_def} -DBLK_X=16 -DBLK_Y=8"
+            "box_${io}_${entry}_w64|filters/box/box.comp|-DIO_${io_define} ${entry_def} -DBLK_X=64 -DBLK_Y=4")
     endforeach()
 endforeach()
 
@@ -334,15 +340,15 @@ set(VK_DFT_VARIANTS)
 foreach(io IN LISTS VK_DFT_IO_TYPES)
     string(TOUPPER "${io}" io_define)
     list(APPEND VK_DFT_VARIANTS
-        "dfttest_${io}_col2im|dfttest.comp|-DIO_${io_define} -DENTRY_COL2IM"
+        "dfttest_${io}_col2im|filters/dfttest/dfttest.comp|-DIO_${io_define} -DENTRY_COL2IM"
         # The specialized col2im: BLOCK_STEP as a constant instead of the push
         # value. Measured 6-13% at block_step 8..16 and a 3.5% loss at 4, so the
         # host picks this one only when the step is 8 or more.
-        "dfttest_${io}_col2im_cbs|dfttest.comp|-DIO_${io_define} -DENTRY_COL2IM -DBLOCK_STEP_CONST")
+        "dfttest_${io}_col2im_cbs|filters/dfttest/dfttest.comp|-DIO_${io_define} -DENTRY_COL2IM -DBLOCK_STEP_CONST")
     foreach(radius RANGE 0 3)
         list(APPEND VK_DFT_VARIANTS
-            "dfttest_${io}_pad_r${radius}|dfttest.comp|-DIO_${io_define} -DENTRY_PAD -DRADIUS=${radius}"
-            "dfttest_${io}_fused_r${radius}|dfttest.comp|-DIO_${io_define} -DENTRY_FUSED -DRADIUS=${radius}")
+            "dfttest_${io}_pad_r${radius}|filters/dfttest/dfttest.comp|-DIO_${io_define} -DENTRY_PAD -DRADIUS=${radius}"
+            "dfttest_${io}_fused_r${radius}|filters/dfttest/dfttest.comp|-DIO_${io_define} -DENTRY_FUSED -DRADIUS=${radius}")
     endforeach()
 endforeach()
 
@@ -362,25 +368,26 @@ foreach(io IN LISTS VK_NLM_IO_TYPES)
         list(GET VK_NLM_ENTRIES ${entry_i} entry)
         list(GET VK_NLM_ENTRY_DEFS ${entry_i} entry_def)
         list(APPEND VK_NLM_VARIANTS
-            "nlmeans_${io}_${entry}|nlmeans.comp|-DIO_${io_define} ${entry_def}")
+            "nlmeans_${io}_${entry}|filters/nlmeans/nlmeans.comp|-DIO_${io_define} ${entry_def}")
         # Two-pixels-per-thread accumulation kernel (ENTRY_ACC only).
         if(entry STREQUAL "acc")
             list(APPEND VK_NLM_VARIANTS
-                "nlmeans_${io}_px2_acc|nlmeans.comp|-DIO_${io_define} ${entry_def} -DPAIR_X2")
+                "nlmeans_${io}_px2_acc|filters/nlmeans/nlmeans.comp|-DIO_${io_define} ${entry_def} -DPAIR_X2")
         endif()
     endforeach()
 endforeach()
-# Interleaved UV pair tiles: 16-bit io only (see src/nlmeans.comp NLM_PAIR).
+# Interleaved UV pair tiles: 16-bit io only (see the NLM_PAIR block in
+# src/filters/nlmeans/nlmeans.comp).
 foreach(io IN ITEMS u16 f16)
     string(TOUPPER "${io}" io_define)
     foreach(entry_i RANGE 0 2)
         list(GET VK_NLM_ENTRIES ${entry_i} entry)
         list(GET VK_NLM_ENTRY_DEFS ${entry_i} entry_def)
         list(APPEND VK_NLM_VARIANTS
-            "nlmeans_${io}_pair_${entry}|nlmeans.comp|-DIO_${io_define} -DNLM_PAIR ${entry_def}")
+            "nlmeans_${io}_pair_${entry}|filters/nlmeans/nlmeans.comp|-DIO_${io_define} -DNLM_PAIR ${entry_def}")
         if(entry STREQUAL "acc")
             list(APPEND VK_NLM_VARIANTS
-                "nlmeans_${io}_pair_px2_acc|nlmeans.comp|-DIO_${io_define} -DNLM_PAIR ${entry_def} -DPAIR_X2")
+                "nlmeans_${io}_pair_px2_acc|filters/nlmeans/nlmeans.comp|-DIO_${io_define} -DNLM_PAIR ${entry_def} -DPAIR_X2")
         endif()
     endforeach()
 endforeach()
@@ -401,25 +408,25 @@ set(VK_EEDI3_VARIANTS)
 foreach(io IN LISTS VK_EEDI3_IO_TYPES)
     string(TOUPPER "${io}" io_define)
     list(APPEND VK_EEDI3_VARIANTS
-        "eedi3_${io}_row|eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_ROW"
-        "eedi3_${io}_vcheck|eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_VCHECK"
-        "eedi3_${io}_vcheck_lds|eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_VCHECK -DVCHECK_LDS=1"
-        "eedi3_${io}_vcheck_para|eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_VCHECK -DVCHECK_PARA=1"
-        "eedi3_${io}_vcheck_para_j1|eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_VCHECK -DVCHECK_PARA=2"
-        "eedi3_${io}_vcheck_para_j2|eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_VCHECK -DVCHECK_PARA=3"
-        "eedi3_${io}_vcheck_para_j3|eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_VCHECK -DVCHECK_PARA=4"
-        "eedi3_${io}_vcheck_para_j4|eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_VCHECK -DVCHECK_PARA=5"
-        "eedi3_${io}_vcheck_para_j5|eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_VCHECK -DVCHECK_PARA=6"
+        "eedi3_${io}_row|filters/eedi3/eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_ROW"
+        "eedi3_${io}_vcheck|filters/eedi3/eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_VCHECK"
+        "eedi3_${io}_vcheck_lds|filters/eedi3/eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_VCHECK -DVCHECK_LDS=1"
+        "eedi3_${io}_vcheck_para|filters/eedi3/eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_VCHECK -DVCHECK_PARA=1"
+        "eedi3_${io}_vcheck_para_j1|filters/eedi3/eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_VCHECK -DVCHECK_PARA=2"
+        "eedi3_${io}_vcheck_para_j2|filters/eedi3/eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_VCHECK -DVCHECK_PARA=3"
+        "eedi3_${io}_vcheck_para_j3|filters/eedi3/eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_VCHECK -DVCHECK_PARA=4"
+        "eedi3_${io}_vcheck_para_j4|filters/eedi3/eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_VCHECK -DVCHECK_PARA=5"
+        "eedi3_${io}_vcheck_para_j5|filters/eedi3/eedi3.comp|-DIO_${io_define} -DPROBE=${EEDI3_PROBE} -DMAXW=${EEDI3_MAXW} -DENTRY_VCHECK -DVCHECK_PARA=6"
         # upload kernels: mirror-pad builder + hp's half-pel precompute +
         # empty-row vcheck copy and the assemble/transpose passes (plain 1D
         # kernels, fixed local size, no subgroup ops).
-        "eedi3_${io}_pad|eedi3.comp|-DIO_${io_define} -DENTRY_PAD"
-        "eedi3_${io}_hpfill|eedi3.comp|-DIO_${io_define} -DENTRY_HPFILL"
-        "eedi3_${io}_vcopy|eedi3.comp|-DIO_${io_define} -DENTRY_VCOPY"
-        "eedi3_${io}_blit|eedi3.comp|-DIO_${io_define} -DENTRY_BLIT"
-        "eedi3_${io}_xpose|eedi3.comp|-DIO_${io_define} -DENTRY_XPOSE"
-        "eedi3_${io}_compose|eedi3.comp|-DIO_${io_define} -DENTRY_COMPOSE"
-        "eedi3_${io}_assemblev|eedi3.comp|-DIO_${io_define} -DENTRY_ASSEMBLEV")
+        "eedi3_${io}_pad|filters/eedi3/eedi3.comp|-DIO_${io_define} -DENTRY_PAD"
+        "eedi3_${io}_hpfill|filters/eedi3/eedi3.comp|-DIO_${io_define} -DENTRY_HPFILL"
+        "eedi3_${io}_vcopy|filters/eedi3/eedi3.comp|-DIO_${io_define} -DENTRY_VCOPY"
+        "eedi3_${io}_blit|filters/eedi3/eedi3.comp|-DIO_${io_define} -DENTRY_BLIT"
+        "eedi3_${io}_xpose|filters/eedi3/eedi3.comp|-DIO_${io_define} -DENTRY_XPOSE"
+        "eedi3_${io}_compose|filters/eedi3/eedi3.comp|-DIO_${io_define} -DENTRY_COMPOSE"
+        "eedi3_${io}_assemblev|filters/eedi3/eedi3.comp|-DIO_${io_define} -DENTRY_ASSEMBLEV")
 endforeach()
 
 # EEDI3 mask preparation: one variant per mask element format (the mask plane is
@@ -428,16 +435,16 @@ endforeach()
 # predicate matrix ENTRY_MASKPACK writes). These do not depend on the io depth.
 foreach(mbits IN ITEMS 8 16 32)
     list(APPEND VK_EEDI3_VARIANTS
-        "eedi3_maskpack_${mbits}|eedi3.comp|-DENTRY_MASKPACK -DMASK_BITS=${mbits}"
-        "eedi3_maskdilate_${mbits}_raw|eedi3.comp|-DENTRY_MASKDILATE -DMASK_BITS=${mbits} -DMASK_TRANS=0"
-        "eedi3_maskdilate_${mbits}_tr|eedi3.comp|-DENTRY_MASKDILATE -DMASK_BITS=${mbits} -DMASK_TRANS=1")
+        "eedi3_maskpack_${mbits}|filters/eedi3/eedi3.comp|-DENTRY_MASKPACK -DMASK_BITS=${mbits}"
+        "eedi3_maskdilate_${mbits}_raw|filters/eedi3/eedi3.comp|-DENTRY_MASKDILATE -DMASK_BITS=${mbits} -DMASK_TRANS=0"
+        "eedi3_maskdilate_${mbits}_tr|filters/eedi3/eedi3.comp|-DENTRY_MASKDILATE -DMASK_BITS=${mbits} -DMASK_TRANS=1")
 endforeach()
 # A half mask is a float mask: the same nonzero predicate as f32, read from a
 # native float16_t element so no conversion node is inserted.
 list(APPEND VK_EEDI3_VARIANTS
-    "eedi3_maskpack_f16|eedi3.comp|-DENTRY_MASKPACK -DMASK_HALF=1"
-    "eedi3_maskdilate_f16_raw|eedi3.comp|-DENTRY_MASKDILATE -DMASK_HALF=1 -DMASK_TRANS=0"
-    "eedi3_maskdilate_f16_tr|eedi3.comp|-DENTRY_MASKDILATE -DMASK_HALF=1 -DMASK_TRANS=1")
+    "eedi3_maskpack_f16|filters/eedi3/eedi3.comp|-DENTRY_MASKPACK -DMASK_HALF=1"
+    "eedi3_maskdilate_f16_raw|filters/eedi3/eedi3.comp|-DENTRY_MASKDILATE -DMASK_HALF=1 -DMASK_TRANS=0"
+    "eedi3_maskdilate_f16_tr|filters/eedi3/eedi3.comp|-DENTRY_MASKDILATE -DMASK_HALF=1 -DMASK_TRANS=1")
 
 # NNEDI3: prescreener + cooperative predictor + the kept-row writer. Three
 # predictor variants for the shipped PXP selection: PXP=8 needs a 256-vec4
@@ -453,20 +460,20 @@ set(VK_NNEDI3_VARIANTS)
 foreach(io IN LISTS VK_NNEDI3_IO_TYPES)
     string(TOUPPER "${io}" io_define)
     list(APPEND VK_NNEDI3_VARIANTS
-        "nnedi3_${io}_prescreen|nnedi3.comp|-DIO_${io_define} -DENTRY_PRESCREEN"
-        "nnedi3_${io}_predict|nnedi3.comp|-DIO_${io_define} -DENTRY_PREDICT -DSHSTRIDE=256u"
-        "nnedi3_${io}_predict_n4|nnedi3.comp|-DIO_${io_define} -DENTRY_PREDICT -DPXP=4 -DSHSTRIDE=288u"
-        "nnedi3_${io}_predict_n4m|nnedi3.comp|-DIO_${io_define} -DENTRY_PREDICT -DPXP=4 -DSHSTRIDE=192u"
-        "nnedi3_${io}_predict_n4s|nnedi3.comp|-DIO_${io_define} -DENTRY_PREDICT -DPXP=4 -DSHSTRIDE=64u"
-        "nnedi3_${io}_keep|nnedi3.comp|-DIO_${io_define} -DENTRY_KEEP")
+        "nnedi3_${io}_prescreen|filters/nnedi3/nnedi3.comp|-DIO_${io_define} -DENTRY_PRESCREEN"
+        "nnedi3_${io}_predict|filters/nnedi3/nnedi3.comp|-DIO_${io_define} -DENTRY_PREDICT -DSHSTRIDE=256u"
+        "nnedi3_${io}_predict_n4|filters/nnedi3/nnedi3.comp|-DIO_${io_define} -DENTRY_PREDICT -DPXP=4 -DSHSTRIDE=288u"
+        "nnedi3_${io}_predict_n4m|filters/nnedi3/nnedi3.comp|-DIO_${io_define} -DENTRY_PREDICT -DPXP=4 -DSHSTRIDE=192u"
+        "nnedi3_${io}_predict_n4s|filters/nnedi3/nnedi3.comp|-DIO_${io_define} -DENTRY_PREDICT -DPXP=4 -DSHSTRIDE=64u"
+        "nnedi3_${io}_keep|filters/nnedi3/nnedi3.comp|-DIO_${io_define} -DENTRY_KEEP")
 endforeach()
 # The packed half predictor (needs shaderFloat16, chosen at creation when the
 # device reports it): one predict module at PXP=4 and the matching prescreen,
 # whose indirect group size is the predictor's 4 pixels per subgroup. Its
 # f16vec4 tile is 4 x 288 x 8 B = 9 KiB, which covers every network.
 list(APPEND VK_NNEDI3_VARIANTS
-    "nnedi3_f16_prescreen16|nnedi3.comp|-DIO_F16 -DPRED16=1 -DENTRY_PRESCREEN"
-    "nnedi3_f16_predict16|nnedi3.comp|-DIO_F16 -DPRED16=1 -DENTRY_PREDICT -DSHSTRIDE=288u")
+    "nnedi3_f16_prescreen16|filters/nnedi3/nnedi3.comp|-DIO_F16 -DPRED16=1 -DENTRY_PRESCREEN"
+    "nnedi3_f16_predict16|filters/nnedi3/nnedi3.comp|-DIO_F16 -DPRED16=1 -DENTRY_PREDICT -DSHSTRIDE=288u")
 
 # WNNM: one group kernel per LDS eigen-workspace size (q = min(bs^2, gs) picks
 # 8/16/32), per eigen precision (f64 as the reference, f32 for devices without
@@ -480,39 +487,40 @@ set(VK_WNNM_QMAX 8 16 32)
 set(VK_WNNM_VARIANTS)
 foreach(qmax IN LISTS VK_WNNM_QMAX)
     list(APPEND VK_WNNM_VARIANTS
-        "wnnm_group_q${qmax}_wg32|wnnm.comp|-DENTRY_GROUP -DQMAX=${qmax} -DWG=32"
-        "wnnm_group_q${qmax}_wg32_cas|wnnm.comp|-DENTRY_GROUP -DQMAX=${qmax} -DWG=32 -DNO_FLOAT_ATOMICS"
-        "wnnm_group_q${qmax}_wg64|wnnm.comp|-DENTRY_GROUP -DQMAX=${qmax} -DWG=64 -DTFULL=64"
-        "wnnm_group_q${qmax}_wg64_cas|wnnm.comp|-DENTRY_GROUP -DQMAX=${qmax} -DWG=64 -DTFULL=64 -DNO_FLOAT_ATOMICS")
+        "wnnm_group_q${qmax}_wg32|filters/wnnm/wnnm.comp|-DENTRY_GROUP -DQMAX=${qmax} -DWG=32"
+        "wnnm_group_q${qmax}_wg32_cas|filters/wnnm/wnnm.comp|-DENTRY_GROUP -DQMAX=${qmax} -DWG=32 -DNO_FLOAT_ATOMICS"
+        "wnnm_group_q${qmax}_wg64|filters/wnnm/wnnm.comp|-DENTRY_GROUP -DQMAX=${qmax} -DWG=64 -DTFULL=64"
+        "wnnm_group_q${qmax}_wg64_cas|filters/wnnm/wnnm.comp|-DENTRY_GROUP -DQMAX=${qmax} -DWG=64 -DTFULL=64 -DNO_FLOAT_ATOMICS")
 endforeach()
 # The finish kernel sums the BS x BS block window around each pixel from a
 # shared window sized for the largest block this variant accepts (-DBSMAX); the
-# host picks the class from block_size (finish_bsmax in src/wnnm.cpp), so the
-# common 8x8 block keeps the small window. The finish store is the only
+# host picks the class from block_size (finish_bsmax in
+# src/filters/wnnm/wnnm.cpp), so the common 8x8 block keeps the small window.
+# The finish store is the only
 # depth-specific kernel: -DIO_U16/-DIO_F16 store the clip's sample type, and
 # the copy kernel widens a 2-byte plane into the f32 conversion ring.
 set(VK_WNNM_BSMAX 8 16 32 64)
 foreach(bsmax IN LISTS VK_WNNM_BSMAX)
     list(APPEND VK_WNNM_VARIANTS
-        "wnnm_finish${bsmax}|wnnm.comp|-DENTRY_FINISH -DBSMAX=${bsmax}"
-        "wnnm_finish${bsmax}_u16|wnnm.comp|-DENTRY_FINISH -DIO_U16 -DBSMAX=${bsmax}"
-        "wnnm_finish${bsmax}_f16|wnnm.comp|-DENTRY_FINISH -DIO_F16 -DBSMAX=${bsmax}")
+        "wnnm_finish${bsmax}|filters/wnnm/wnnm.comp|-DENTRY_FINISH -DBSMAX=${bsmax}"
+        "wnnm_finish${bsmax}_u16|filters/wnnm/wnnm.comp|-DENTRY_FINISH -DIO_U16 -DBSMAX=${bsmax}"
+        "wnnm_finish${bsmax}_f16|filters/wnnm/wnnm.comp|-DENTRY_FINISH -DIO_F16 -DBSMAX=${bsmax}")
 endforeach()
 list(APPEND VK_WNNM_VARIANTS
     # The temporal matcher: the fused kernel up to the selection, which it
     # publishes for the split estimate instead of estimating inline.
-    "wnnm_group_q8_mo|wnnm.comp|-DENTRY_GROUP -DQMAX=8 -DMATCH_ONLY -DWG=32"
-    "wnnm_group_q8_mo64|wnnm.comp|-DENTRY_GROUP -DQMAX=8 -DMATCH_ONLY -DWG=64 -DTFULL=64"
+    "wnnm_group_q8_mo|filters/wnnm/wnnm.comp|-DENTRY_GROUP -DQMAX=8 -DMATCH_ONLY -DWG=32"
+    "wnnm_group_q8_mo64|filters/wnnm/wnnm.comp|-DENTRY_GROUP -DQMAX=8 -DMATCH_ONLY -DWG=64 -DTFULL=64"
     # The split estimate (radius 0, group_size <= 8): Gram, eigen step, scatter.
-    "wnnm_gram|wnnm.comp|-DENTRY_GRAM -DQMAX=8 -DWG=128"
-    "wnnm_solve|wnnm.comp|-DENTRY_SOLVE -DQMAX=8 -DWG=256"
-    "wnnm_apply|wnnm.comp|-DENTRY_APPLY -DQMAX=8 -DWG=128"
-    "wnnm_apply_cas|wnnm.comp|-DENTRY_APPLY -DQMAX=8 -DWG=128 -DNO_FLOAT_ATOMICS"
+    "wnnm_gram|filters/wnnm/wnnm.comp|-DENTRY_GRAM -DQMAX=8 -DWG=128"
+    "wnnm_solve|filters/wnnm/wnnm.comp|-DENTRY_SOLVE -DQMAX=8 -DWG=256"
+    "wnnm_apply|filters/wnnm/wnnm.comp|-DENTRY_APPLY -DQMAX=8 -DWG=128"
+    "wnnm_apply_cas|filters/wnnm/wnnm.comp|-DENTRY_APPLY -DQMAX=8 -DWG=128 -DNO_FLOAT_ATOMICS"
     # The split matching (radius 0): every candidate's SSD, then the selection.
-    "wnnm_dist|wnnm.comp|-DENTRY_DIST -DQMAX=8"
-    "wnnm_select|wnnm.comp|-DENTRY_SELECT -DQMAX=8"
-    "wnnm_copy_u16|wnnm_copy.comp|-DIO_U16"
-    "wnnm_copy_f16|wnnm_copy.comp|-DIO_F16")
+    "wnnm_dist|filters/wnnm/wnnm.comp|-DENTRY_DIST -DQMAX=8"
+    "wnnm_select|filters/wnnm/wnnm.comp|-DENTRY_SELECT -DQMAX=8"
+    "wnnm_copy_u16|filters/wnnm/wnnm_copy.comp|-DIO_U16"
+    "wnnm_copy_f16|filters/wnnm/wnnm_copy.comp|-DIO_F16")
 
 # Repair: one module per element type and per neighbourhood shape (with and
 # without the centre cell). The rank is a specialization constant, so the four
@@ -522,8 +530,8 @@ set(VK_REPAIR_VARIANTS)
 foreach(io IN LISTS VK_REPAIR_IO_TYPES)
     string(TOUPPER "${io}" io_define)
     list(APPEND VK_REPAIR_VARIANTS
-        "repair_${io}|repair.comp|-DIO_${io_define} -DINCLUDE_CENTER"
-        "repair_${io}_nocenter|repair.comp|-DIO_${io_define}")
+        "repair_${io}|filters/repair/repair.comp|-DIO_${io_define} -DINCLUDE_CENTER"
+        "repair_${io}_nocenter|filters/repair/repair.comp|-DIO_${io_define}")
 endforeach()
 
 # Deband: one kernel per io variant. The round count and the grain switch are
@@ -535,7 +543,7 @@ set(VK_DEBAND_VARIANTS)
 foreach(io IN LISTS VK_DEBAND_IO_TYPES)
     string(TOUPPER "${io}" io_define)
     list(APPEND VK_DEBAND_VARIANTS
-        "deband_${io}|deband.comp|-DIO_${io_define}")
+        "deband_${io}|filters/deband/deband.comp|-DIO_${io_define}")
 endforeach()
 
 set(VK_VARIANTS
@@ -569,7 +577,7 @@ function(add_spv_variant out source defs)
     set(spv "${VK_SPV_DIR}/${out}.spv")
     set(stamp "${VK_SPV_DIR}/${out}.spv.flags")
     set(command
-        "${VK_GLSLC} ${VK_GLSLC_VERSION} -O -Werror --target-env=${VK_SPV_ENV} -fshader-stage=compute ${flags} -o ${spv} ${source} | ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/src/spirv_rte_half.py ${spv}")
+        "${VK_GLSLC} ${VK_GLSLC_VERSION} -O -Werror --target-env=${VK_SPV_ENV} -fshader-stage=compute ${flags} -o ${spv} ${source} | ${Python3_EXECUTABLE} ${VSFEEL_TOOLS_DIR}/spirv_rte_half.py ${spv}")
     file(GENERATE OUTPUT "${stamp}" CONTENT "${command}\n")
 
     # -Werror: every variant is warning-free today, so a glslang warning is a
@@ -583,9 +591,9 @@ function(add_spv_variant out source defs)
         OUTPUT "${spv}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${VK_SPV_DIR}"
         COMMAND "${VK_GLSLC}" -O -Werror --target-env=${VK_SPV_ENV} -fshader-stage=compute ${flags} -o "${spv}" "${source}"
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/src/spirv_rte_half.py" "${spv}"
+        COMMAND "${Python3_EXECUTABLE}" "${VSFEEL_TOOLS_DIR}/spirv_rte_half.py" "${spv}"
         DEPENDS "${source}" "${stamp}" "${VK_GLSLC}"
-                "${CMAKE_CURRENT_SOURCE_DIR}/src/spirv_rte_half.py"
+                "${VSFEEL_TOOLS_DIR}/spirv_rte_half.py"
         VERBATIM)
     set(VK_SPV_OUTPUTS ${VK_SPV_OUTPUTS} "${spv}" PARENT_SCOPE)
 
@@ -618,10 +626,10 @@ if(VK_GLSLC)
         list(GET variant_fields 0 out)
         list(GET variant_fields 1 source)
         list(SUBLIST variant_fields 2 -1 defs)
-        if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/${source}")
+        if(NOT EXISTS "${VSFEEL_SRC_DIR}/${source}")
             message(FATAL_ERROR "shader variant ${out}: missing src/${source}")
         endif()
-        add_spv_variant("${out}" "${CMAKE_CURRENT_SOURCE_DIR}/src/${source}" "${defs}")
+        add_spv_variant("${out}" "${VSFEEL_SRC_DIR}/${source}" "${defs}")
     endforeach()
 
     # Part of the default build, so an invalid module cannot be compiled, linked
@@ -657,13 +665,13 @@ set(VK_SPV_HEADER_STAMP "${VK_SPV_HEADER}.args")
 file(GENERATE OUTPUT "${VK_SPV_HEADER_STAMP}" CONTENT "${VK_SPV_OUTPUTS}\n")
 add_custom_command(
     OUTPUT "${VK_SPV_HEADER}" "${VK_SPV_HASH}"
-    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/src/gen_spirv_header.py"
+    COMMAND ${Python3_EXECUTABLE} "${VSFEEL_TOOLS_DIR}/gen_spirv_header.py"
             --out "${VK_SPV_HEADER}"
             --hash-out "${VK_SPV_HASH}"
             ${VK_SPV_OUTPUTS}
     DEPENDS ${VK_SPV_HEADER_DEPS}
             "${VK_SPV_HEADER_STAMP}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/src/gen_spirv_header.py"
+            "${VSFEEL_TOOLS_DIR}/gen_spirv_header.py"
     VERBATIM)
 set_source_files_properties("${VK_SPV_HEADER}" "${VK_SPV_HASH}"
     PROPERTIES GENERATED TRUE)
@@ -677,7 +685,7 @@ set_source_files_properties("${VK_SPV_HEADER}" "${VK_SPV_HASH}"
 # macOS, and it is the assembler of the target toolchain, so the object's
 # architecture follows the build without an objcopy target name to keep in step.
 if(WIN32)
-    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/nnedi3_weights.bin"
+    configure_file("${VSFEEL_SRC_DIR}/filters/nnedi3/nnedi3_weights.bin"
                    "${CMAKE_CURRENT_BINARY_DIR}/nnedi3_weights.bin" COPYONLY)
     # Bare filename: the resource compiler runs with the build dir as its CWD.
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/nnedi3_weights.rc"
@@ -685,7 +693,7 @@ if(WIN32)
     set(VSFEEL_WEIGHTS_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/nnedi3_weights.rc")
 else()
     enable_language(ASM)
-    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/nnedi3_weights.bin"
+    configure_file("${VSFEEL_SRC_DIR}/filters/nnedi3/nnedi3_weights.bin"
                    "${CMAKE_CURRENT_BINARY_DIR}/nnedi3_weights.bin" COPYONLY)
     # The labels spell the C symbols nnedi3.cpp declares: Mach-O prefixes a
     # leading underscore, ELF does not. .private_extern / .hidden keep the
@@ -712,24 +720,24 @@ else()
     # system has to be told the dependency explicitly.
     set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/nnedi3_weights.S"
         PROPERTIES GENERATED TRUE
-                   OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/nnedi3_weights.bin")
+                   OBJECT_DEPENDS "${VSFEEL_SRC_DIR}/filters/nnedi3/nnedi3_weights.bin")
     set(VSFEEL_WEIGHTS_SOURCE "${CMAKE_CURRENT_BINARY_DIR}/nnedi3_weights.S")
 endif()
 
 # Plugin
 add_library(vsfeel SHARED
-    src/vsfeel.cpp
-    src/bilateral.cpp
-    src/bm3d.cpp
-    src/box.cpp
-    src/deband.cpp
-    src/gaussblur.cpp
-    src/dfttest.cpp
-    src/nlmeans.cpp
-    src/wnnm.cpp
-    src/eedi3.cpp
-    src/nnedi3.cpp
-    src/repair.cpp
+    src/core/vsfeel.cpp
+    src/filters/bilateral/bilateral.cpp
+    src/filters/bm3d/bm3d.cpp
+    src/filters/box/box.cpp
+    src/filters/deband/deband.cpp
+    src/filters/gaussblur/gaussblur.cpp
+    src/filters/dfttest/dfttest.cpp
+    src/filters/nlmeans/nlmeans.cpp
+    src/filters/wnnm/wnnm.cpp
+    src/filters/eedi3/eedi3.cpp
+    src/filters/nnedi3/nnedi3.cpp
+    src/filters/repair/repair.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/spirv_binaries.h"
     "${CMAKE_CURRENT_BINARY_DIR}/spirv_hash.h"
     ${VSFEEL_WEIGHTS_SOURCE})
@@ -812,10 +820,14 @@ if(WIN32 AND NOT MSVC)
     target_link_options(vsfeel PRIVATE -Wl,--undefined=__mingw_fe_dfl_env)
 endif()
 target_link_libraries(vsfeel PRIVATE Vulkan::Headers)
-target_include_directories(vsfeel PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+# The filters reach the shared plumbing and device data with a bare
+# #include "vsfeel.h", so the core directory is the include root.
+target_include_directories(vsfeel PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/core")
 
 # Config header
-configure_file(src/config.h.in config.h)
+configure_file(src/core/config.h.in config.h)
 include_directories(${CMAKE_CURRENT_BINARY_DIR})
 
 # VapourSynth discovery & installation

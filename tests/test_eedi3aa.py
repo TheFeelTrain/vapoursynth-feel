@@ -491,7 +491,7 @@ def test_eedi3aa_is_pure_plugin_extension(clip_gray16):
 # the chain bit-exactly: the vertical sub-pass outputs are rounded to half
 # where the chain's EEDI3 frames are, the horizontal sub-passes merge with the
 # chain's per-half-frame rounding (see the half_rne comment in
-# src/eedi3.comp), and the intermediate v is a native half plane. The f32
+# src/filters/eedi3/eedi3.comp), and the intermediate v is a native half plane. The f32
 # oracle tolerance therefore becomes an exact assertion at f16, and the half
 # mask/sclip forms are read natively.
 

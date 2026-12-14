@@ -88,7 +88,7 @@ session noise, not a regression.
 
 ## Implementation
 
-`src/bilateral.cpp` + `src/bilateral_shared.comp` / `src/bilateral_plain.comp`.
+`src/filters/bilateral/bilateral.cpp` + `src/filters/bilateral/bilateral_shared.comp` / `src/filters/bilateral/bilateral_plain.comp`.
 
 - Per plane at creation: `BilateralPlaneConfig{width, height, block_x,
   block_y, cols, shared, pipeline, grid_x, grid_y}`; identical plane configs

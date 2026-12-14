@@ -16,8 +16,8 @@ import pytest
 import vapoursynth as vs
 
 ROOT = Path(__file__).resolve().parents[1]
-GENERATOR = ROOT / "src" / "gen_spirv_header.py"
-RTE_HALF = ROOT / "src" / "spirv_rte_half.py"
+GENERATOR = ROOT / "tools" / "gen_spirv_header.py"
+RTE_HALF = ROOT / "tools" / "spirv_rte_half.py"
 BENCHMARK = ROOT / "tools" / "benchmark.py"
 SHADER_LIMITS = ROOT / "tools" / "shader_limits.py"
 LINT_STUB = ROOT / "tools" / "lint_stub.py"

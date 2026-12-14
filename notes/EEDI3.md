@@ -116,7 +116,7 @@ and three gradient sums give `d0..d3`, paired per mode (mode 2 int `(d+d+1)/2`,
 else float /2), then `a=min(max(mdiff0*rcpVthresh0, mdiff1*rcpVthresh1,
 max((vthresh2-|dirc|)*rcpVthresh2, 0)), 1)` and `tline=(1-a)*dstp[x]+a*cint`;
 u16 stores round half-up into `vout`, floats unclamped, then memcpy to dst. The
-tap expressions themselves are `ENTRY_VCHECK` in `src/eedi3.comp`.
+tap expressions themselves are `ENTRY_VCHECK` in `src/filters/eedi3/eedi3.comp`.
 
 **Serial vs parallel.** The contract above is the serial walk
 (`VSFEEL_EEDI3_VPARA=0`), where `dst2p` is the already-vchecked previous row. The
@@ -151,12 +151,12 @@ Accuracy drift at jpbd frame 100 (1920x1080, field=1, interp rows only): vszipcl
   count, any Gray depth (8/16/f32/f16 native, 10/12-bit converted via
   `SetFrameProps(_Range=1)` + Point); `sclip` must match the **output** info
   (doubled frames/axis under field/dh) and is read only when vcheck>0; `cost3`
-  picks the s1/s2 search windows with the s0 fallbacks (`src/eedi3.comp`).
+  picks the s1/s2 search windows with the s0 fallbacks (`src/filters/eedi3/eedi3.comp`).
 - `eedi3m` DP/backtrack: `z=(double)ppT[mdis+v] + (double)(gamma*|u-v|)` capped
   `FLT_MAX*0.9` on the f32 store; `fpath[x]=pbackt[tpitch*x+mdis+fpath[x+1]]`
   (column x's pbackt written during column x+1's DP); `copyMask` = per interp line
   last-scan dilation, `minmdis=min(W,mdis)`. vsfeel: MARGIN_H=12, MARGIN_V=4,
-  BT_TILE=32, `RING_CAP=7` — `src/eedi3.comp`.
+  BT_TILE=32, `RING_CAP=7` — `src/filters/eedi3/eedi3.comp`.
 
 ## Performance
 

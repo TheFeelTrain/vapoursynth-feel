@@ -11,7 +11,7 @@ are measured rather than assumed:
   per-parameter bounds below are set from.
 * The reference's UNORM16 render target converts an f32 result to codes with one
   more bit of precision than the shader has (see ``unorm_tie_up`` in
-  src/deband.comp). The store reproduces that exactly, including the round-to-
+  src/filters/deband/deband.comp). The store reproduces that exactly, including the round-to-
   even rule an exact midpoint follows: with exact loads the two-round grain-off
   row produced ties whose reference value was always the even one, and it now
   differs only where a tap flips. The grain-off pipeline therefore pays for an

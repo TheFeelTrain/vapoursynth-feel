@@ -1422,7 +1422,8 @@ void store_sample(int sample_idx, float v) {
     dst16[sample_idx] = uint16_t(uint(x) & ELEM_MASK);
 #elif defined(IO_F16)
     // OpFConvert narrows to half with round-to-nearest-even (declared in
-    // src/spirv_rte_half.py), the same rounding a half clip stores with; no clamp
+    // tools/spirv_rte_half.py), the same rounding a half clip stores with; no
+    // clamp is applied here.
     dst16[sample_idx] = float16_t(v / SCALE);
 #else
     dst_raw[sample_idx] = floatBitsToUint(v / SCALE);

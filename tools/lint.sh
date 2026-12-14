@@ -8,15 +8,14 @@
 #   tools/lint.sh format tidy      only the named gates
 #
 # Gates:
-#   format    clang-format over src/*.cpp src/*.h, per .clang-format
+#   format    clang-format over src/**/*.{cpp,h}, per .clang-format
 #   shaders   glslc -Werror + spirv-val, through the build's shader-validate
 #             target, then tools/shader_limits.py --check against the host's
 #             GpuWorkgroup literals
 #   tidy      clang-tidy over the compile database, per .clang-tidy
 #   cppcheck  cppcheck over the compile database
 #   ruff      ruff check + ruff format --check over vsfeel/ tools/
-#             .github/scripts hatch_build.py src/gen_spirv_header.py
-#             src/spirv_rte_half.py tests/
+#             .github/scripts hatch_build.py tests/
 #   notes     tools/notes_check.py over notes/*.md, per notes/AGENTS.md
 #
 # shaders/tidy/cppcheck need a configured build directory (they read the compile
@@ -149,7 +148,10 @@ needs_view() {
 
 gate_format() {
     have "$clang_format" || { skip "$clang_format"; return 2; }
-    local files=("$root_dir"/src/*.cpp "$root_dir"/src/*.h)
+    # src/ is src/core plus one directory per filter, so the gates recurse: a
+    # flat glob would expand to nothing and silently cover no file at all.
+    local -a files
+    mapfile -t files < <(find "$root_dir/src" -type f \( -name '*.cpp' -o -name '*.h' \) | sort)
     if [ "$fix" -eq 1 ]; then
         "$clang_format" -i "${files[@]}" || return 1
     else
@@ -188,7 +190,8 @@ gate_tidy() {
         printf "    the analysers' stub header could not be built\n" >&2
         return 1
     fi
-    local files=("$root_dir"/src/*.cpp)
+    local -a files
+    mapfile -t files < <(find "$root_dir/src" -type f -name '*.cpp' | sort)
     local -a tidy
     # run-clang-tidy.py ships with the pinned clang-tidy wheel; -clang-tidy-binary
     # pins it to the same binary the version banner named, instead of letting the
@@ -241,8 +244,7 @@ gate_ruff() {
     # ruff format's job, checked below against [tool.ruff] line-length, the
     # same way clang-format gates the C++ side.
     local files=("$root_dir"/vsfeel "$root_dir"/tools "$root_dir"/.github/scripts
-        "$root_dir"/hatch_build.py "$root_dir"/src/gen_spirv_header.py
-        "$root_dir"/src/spirv_rte_half.py "$root_dir"/tests)
+        "$root_dir"/hatch_build.py "$root_dir"/tests)
     if [ "$fix" -eq 1 ]; then
         "$ruff" check --fix --quiet "${files[@]}" || true
         "$ruff" format --quiet "${files[@]}" || true

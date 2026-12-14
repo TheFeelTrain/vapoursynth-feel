@@ -1066,7 +1066,8 @@ static void VS_CC NLMeansCreate(const VSMap * in, VSMap * out,
     d->stage =
         env_flag_or("VSFEEL_NLMEANS_STAGE", vsfeel_stage_default(*d->gpu));
     // Phase 3's register preload is a measured NVIDIA win and an RDNA3 loss,
-    // so it comes from the device policy (src/vsfeel_devices.h), not the OS.
+    // so it comes from the device policy (src/core/vsfeel_devices.h) rather
+    // than the OS.
     d->weight_preload =
         vsfeel_resolve_device(*d->gpu).profile.gates.nlmeans_weight_preload;
     // The pair tile packs the two chroma channels into one 32-bit element, so

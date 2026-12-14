@@ -32,7 +32,7 @@ conservative; three single-window runs, not graded medians.
 
 ## Implementation
 
-`src/repair.cpp` and `src/repair.comp`. The kernel loads the reference's 3x3
+`src/filters/repair/repair.cpp` and `src/filters/repair/repair.comp`. The kernel loads the reference's 3x3
 neighbourhood into registers and clamps the clip's own sample between the rank
 pair: modes 1 and 11 need only the two extremes, so they compile to a min/max
 tree (the reference's own form), and the other six ranks sort with Batcher's

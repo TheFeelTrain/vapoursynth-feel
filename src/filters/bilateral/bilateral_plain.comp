@@ -72,7 +72,7 @@ void store_value(int idx, float v) {
     dst[idx] = v;
 #elif defined(IO_F16)
     // OpFConvert narrows with round-to-nearest-even (declared by
-    // src/spirv_rte_half.py) and no saturation, i.e. vstore_half_rte
+    // tools/spirv_rte_half.py) and no saturation, i.e. vstore_half_rte
     dst[idx] = float16_t(v);
 #else
     // glslc -O chokes on a direct float->uint16_t convert (OpUConvert); go

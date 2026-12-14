@@ -97,7 +97,7 @@ dropping the caller's `depth()` node (see Performance).
 - The combined group list (`ge`/`gxy`/`gz`) is the one private array left whose
   index is not a compile-time constant (the tail sort's `b`, the insert's `pos`).
   It stays per-lane: a shared copy measured 2.6x slower on Ada (see Historical).
-- The estimation pair comes from the device table (`src/vsfeel_devices.h`). AMD
+- The estimation pair comes from the device table (`src/core/vsfeel_devices.h`). AMD
   on RADV keeps registers + fused (8-10% and 13% better there). Ada, Ampere and
   the rest of Blackwell share the shared patch, the split, the LDS estimate and
   the four-row window item; the 5060 (GB206) keeps the register patch with the
@@ -400,7 +400,7 @@ Chronological; each entry keeps the mechanism, not the story.
   with the estimate made a no-op the split is still 3.3% slower (1057 against
   1023), because RADV re-reads the group the fused kernel kept in registers.
   The handoff barrier narrowing changed nothing. (Superseded: the arch row in
-  `src/vsfeel_devices.h` decides the pair now; Ampere and Ada take the split.)
+  `src/core/vsfeel_devices.h` decides the pair now; Ampere and Ada take the split.)
 - **2026-10-09 — force-unrolling the fixed-trip loops is a dead end; reverted.**
   `[[unroll]]`, unlike `#pragma unroll`, removes the `OpLoopMerge` (132 -> 36
   loops, no runtime-indexed `float[64]` locals), but buys nothing: RADV is 898.5
@@ -493,7 +493,7 @@ Chronological; each entry keeps the mechanism, not the story.
 - **2026-10-03 — the walk unroll was a mis-read, and 1-wide is the shape that
   ships.** Unrolling looked like a win against baselines that had drifted
   between builds (an ABBA whose arm order tracked a monotonic drift, and later
-  an A/B arm that `git show HEAD:src/bm3d.comp` had quietly turned into a copy
+  an A/B arm that `git show HEAD:src/filters/bm3d/bm3d.comp` had quietly turned into a copy
   of the optimized kernel once the work was committed). Re-measured with the
   unroll as the *only* difference and the arms fine-interleaved in one binary:
   1-wide 168 VGPRs/9 waves beats 2-wide 192/8 by 1.6% and 4-wide 192/8 by 2.7%.
@@ -672,7 +672,7 @@ All flags are `VSFEEL_BM3D_<FLAG>`, read through `vsfeel.h`'s helpers; `TRACE` a
 - `VSFEEL_BM3D_CAS=1` — force the CAS aggregation build (A/B only).
 - `VSFEEL_BM3D_OSTAGE=1` — write the aggregation through a private buffer and bulk-copy it, or store directly (default: off).
 - `VSFEEL_BM3D_PATCH_LDS=0/1` — force either reference-patch arm; unset follows
-  the matched profile (`src/vsfeel_devices.h`). The banner names the arm and
+  the matched profile (`src/core/vsfeel_devices.h`). The banner names the arm and
   its row.
 - `VSFEEL_BM3D_SPLIT_KERNEL=0/1` — force either estimation path; unset follows
   the matched profile. Banner likewise.

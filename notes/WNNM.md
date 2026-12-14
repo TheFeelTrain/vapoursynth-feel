@@ -40,7 +40,7 @@ The port is f32 end to end; there is no f64 path any more.
 
 ## Implementation
 
-- `src/wnnm.cpp` (host) + `src/wnnm.comp`: one shader module with
+- `src/filters/wnnm/wnnm.cpp` (host) + `src/filters/wnnm/wnnm.comp`: one shader module with
   `-DENTRY_GROUP/…` variants selected by `-D`. f32 internally; the reference is
   f32-only and a u16/f16 clip is widened at the edge (banner). One workgroup per
   reference block on a `step` lattice; the block

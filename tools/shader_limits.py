@@ -550,10 +550,17 @@ def source_expectations(src_dir):
     import os
 
     found = {}
-    for name in sorted(os.listdir(src_dir)):
-        if not name.endswith(".cpp"):
-            continue
-        text = strip_comments(open(os.path.join(src_dir, name)).read())
+    # src/ holds the shared core plus one directory per filter, so the call
+    # sites are found by walking it; a flat listing would miss every file.
+    paths = sorted(
+        os.path.join(root, name)
+        for root, _dirs, names in os.walk(src_dir)
+        for name in names
+        if name.endswith(".cpp")
+    )
+    for path in paths:
+        name = os.path.relpath(path, src_dir)
+        text = strip_comments(open(path).read())
         consts = constants(text)
         idents = ident_stems(text)
         decls = workgroup_declarations(text)
@@ -640,7 +647,7 @@ def check(src_dir, modules, embedded, verbose=False):
             if stem in RUNTIME_SELECTED:
                 dependent.add(stem)
             else:
-                unchecked.append((stem, "not referenced from any src/*.cpp call site"))
+                unchecked.append((stem, "not referenced from any src/**/*.cpp call site"))
             continue
         host = None
         for _file, wg in sites:
@@ -788,7 +795,7 @@ def main():
                 )
     if args.check:
         if not printed:
-            print("checking %d modules against %s/*.cpp" % (len(modules), args.src))
+            print("checking %d modules against %s/**/*.cpp" % (len(modules), args.src))
         return check(args.src, modules, embedded, args.verbose)
     return 0
 

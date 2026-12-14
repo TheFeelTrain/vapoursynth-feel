@@ -45,7 +45,7 @@ what `vsfeel.vsaa.feel_aa` does (see `notes/EEDI3AA.md`).
 
 ## Implementation
 
-`src/box.cpp` and `src/box.comp`. Which passes run is per plane: both scales
+`src/filters/box/box.cpp` and `src/filters/box/box.comp`. Which passes run is per plane: both scales
 both axes (vertical into a transient per-frame scratch from `gpu_frame_buffer`,
 in the frame's own sample type, then horizontal out of it into the output
 plane, with a barrier between), only the vertical when the width is unchanged
@@ -61,7 +61,7 @@ float accumulate differs from it by 1 code on ~0.2% of pixels. `store_mid`
 therefore rounds half away from zero for u16, which is what resize2's integer
 output does rather than the `roundEven` the other filters use, and narrows a
 half with `OpFConvert`'s round-to-nearest-even for f16 (declared in
-`src/spirv_rte_half.py`). The scratch is the
+`tools/spirv_rte_half.py`). The scratch is the
 frame's own sample type at every depth: the f16 path loads half, keeps every
 accumulator f32, and narrows once per pass, so it is the f32 arithmetic with the
 reference's own storage rounding.

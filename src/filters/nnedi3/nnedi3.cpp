@@ -46,7 +46,7 @@ using namespace std::string_literals;
 // command buffer whose synchronization travels as the producer pairs the exec
 // pool publishes.
 //
-// Per plane (src/nnedi3.comp):
+// Per plane (nnedi3.comp):
 //   ENTRY_KEEP      kept rows straight into the output plane
 //   ENTRY_PRESCREEN cubic taps + prescreener decision, compacts rejected
 //                   pixel indices and maintains the indirect grid size
@@ -439,7 +439,7 @@ struct Nnedi3Data {
     int peak {}, elem_bytes {};
     bool half {}; // stFloat + 16 bits: a 2-byte element that is a float
     // f16 input on a device with shaderFloat16: the predictor runs the packed
-    // half GEMV (see src/nnedi3.comp). VSFEEL_NNEDI3_PRED16=0 opts out.
+    // half GEMV (see nnedi3.comp). VSFEEL_NNEDI3_PRED16=0 opts out.
     bool pred16 {};
     int xdim {}, ydim {}, nns {};
     bool process[3] { true, true, true };
@@ -890,7 +890,7 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
         }
 
         // All seven bindings re-pushed per dispatch; the scratch slots stand
-        // in where this entry statically reads nothing (see src/nnedi3.comp).
+        // in where this entry statically reads nothing (see nnedi3.comp).
         const VkBuffer buffers[7] { src_buffer,
                                     dst_buffer,
                                     d->ps.buffer,
@@ -1233,7 +1233,7 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     // The compact field halves the staged bytes but costs one copy region per
     // row: a measured NVIDIA win (270-280 -> 182-191 us at 1080p) and an RDNA3
     // loss (18 -> 228 us), so it comes from the device policy
-    // (src/vsfeel_devices.h), not the OS.
+    // (src/core/vsfeel_devices.h), not the OS.
     d->stage_field =
         vsfeel_resolve_device(*d->gpu).profile.gates.nnedi3_stage_field;
 

@@ -1,6 +1,6 @@
 # DFTTest — notes
 
-Status: **shipped on the R80 GPU API.** Verified against `src/dfttest.{cpp,comp}`.
+Status: **shipped on the R80 GPU API.** Verified against `src/filters/dfttest/dfttest.{cpp,comp}`.
 Target GPU: RX 7900 XTX (RDNA3, gfx1100), Mesa 26.2 RADV.
 
 - `clip:vnode:gpu` in, `ffGPUOutput` out: the core owns every transfer and the
@@ -51,7 +51,7 @@ IO depth, jpbd 1080p, 3000 frames, medians of 3, one session
 
 ## Implementation
 
-### Frame path (`dft_gpu_frame`, `src/dfttest.cpp`)
+### Frame path (`dft_gpu_frame`, `src/filters/dfttest/dfttest.cpp`)
 
 - `arInitial` requests the `2*radius+1` source frames; `arAllFramesReady` takes
   them, makes the output frame (`newGPUVideoFrame` when every plane is
@@ -125,7 +125,7 @@ IO depth, jpbd 1080p, 3000 frames, medians of 3, one session
 - `vn <= stripe_rows` is one stripe and behaves like a full-frame layout, so
   small frames pay neither the extra dispatches nor the barriers.
 
-### Kernels (`src/dfttest.comp`)
+### Kernels (`src/filters/dfttest/dfttest.comp`)
 
 - `ENTRY_PAD` writes every temporal slice of the padded plane in one dispatch:
   each invocation folds its (x, y) once with `n-1 - abs(n-1 - abs(v))` and
@@ -168,7 +168,7 @@ IO depth, jpbd 1080p, 3000 frames, medians of 3, one session
   pad and fused are per radius because pad's slice count and fused's temporal
   unroll are both compile-time.
 
-### f16 IO (`IO_F16`, `src/dfttest.comp`)
+### f16 IO (`IO_F16`, `src/filters/dfttest/dfttest.comp`)
 
 - The pad plane stages native `float16_t` (2 bytes, half the padded bytes) and
   the fused kernel widens it. Widening a half is exact and the `*255` domain
@@ -428,7 +428,7 @@ The pre-R80 design and every round that shaped it, kept for the mechanisms:
   selection) it still matched gfx1100 to 3.7e-9 (one ulp), because a software
   backend implements the subgroup-scoped barrier as a workgroup one; on hardware
   with real 8-lane subgroups the same selection is a race, so the requirement is
-  now enforced at creation. `src/vsfeel.h` also gained the two checks the request
+  now enforced at creation. `src/core/vsfeel.h` also gained the two checks the request
   was missing: size control actually enabled, and subgroups per workgroup within
   `maxComputeWorkgroupSubgroups`.
 - **Non-finite window vs `fsum`** — mode 4 (`swin`/`twin` 4) overflows its

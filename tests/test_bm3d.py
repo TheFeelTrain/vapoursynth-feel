@@ -828,7 +828,7 @@ def _policy_banner(env=None):
 
 
 def test_bm3d_codegen_policy_comes_from_the_device_table():
-    """The row in src/vsfeel_devices.h picks every BM3D kernel arm.
+    """The row in src/core/vsfeel_devices.h picks every BM3D kernel arm.
 
     The table is the only place a measured default lives: AMD on RADV runs the
     RX 7900 XTX baseline (registers + fused), Ada, Ampere and the rest of
@@ -1800,7 +1800,9 @@ def test_bm3d_group_dct_tables_are_a_scaled_dct_ii_pair():
     """The generated length-N tables must be a scaled DCT-II with
     A^T A = 2N I and an inverse that is exactly A's transpose: the filtering
     sigma and the 1/(512N) normalization are derived from that gain."""
-    source = (Path(__file__).resolve().parents[1] / "src" / "bm3d.comp").read_text()
+    source = (
+        Path(__file__).resolve().parents[1] / "src" / "filters" / "bm3d" / "bm3d.comp"
+    ).read_text()
     fwd = _parse_dct(source, "group_dct_fwd_n")
     inv = _parse_dct(source, "group_dct_inv_n")
     assert sorted(fwd) == list(range(1, 8))

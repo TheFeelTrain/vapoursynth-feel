@@ -110,12 +110,12 @@ use the ratios, not the absolute fps.
   so the f16 comparisons carry `F16_PACKED_MAX` and u16/f32 (bit-exact with
   `coopvec=0`) remain the oracles. The storage-only path is within **4.5e-4**
   (one half step) of the f32 path.
-- Weights `src/nnedi3_weights.bin`, 13,574,928 B, md5
+- Weights `src/filters/nnedi3/nnedi3_weights.bin`, 13,574,928 B, md5
   `5c97e25c4a7277d06d3e3851373f1065`.
 
 ## Implementation
 
-`src/nnedi3.cpp` + `src/nnedi3.comp`.
+`src/filters/nnedi3/nnedi3.cpp` + `src/filters/nnedi3/nnedi3.comp`.
 
 - Frame path (`Nnedi3GetFrame`): source frame → output frame
   (`newGPUVideoFrame`, or `newVideoFrame2` sharing unprocessed planes —
@@ -309,8 +309,8 @@ figures are void as current-filter numbers (same marker as
   the first build), then the interleaved A/B above; the `--download` row and
   the bare-transfer control are what localized the delta to the core's
   `GPUDownload` rather than the filter.
-- The port also deleted the legacy shared layer from `src/vsfeel.h`/
-  `src/vsfeel.cpp` with NNEDI3 as its last user: `VK_Device`/`get_device`,
+- The port also deleted the legacy shared layer from `src/core/vsfeel.h`/
+  `src/core/vsfeel.cpp` with NNEDI3 as its last user: `VK_Device`/`get_device`,
   `volkInitialize`, the legacy pipeline-cache path, `allocate_memory`,
   `copy_*`/`mapped_range` helpers, `retire_instance`, `submit_with_fence`,
   `submit_timeline`, `destroy_common`, `rebar_available`,
@@ -392,7 +392,7 @@ upload; host kept-lines pre-`take` — now `ENTRY_KEEP`.
   back-to-back dispatches order nothing. Prescreen→predict needs
   SHADER_WRITE → SHADER_READ *and* INDIRECT_COMMAND_READ; the indirect-struct
   fill needs TRANSFER → COMPUTE (both ship as the two `VkMemoryBarrier2`
-  helpers in `src/nnedi3.cpp`).
+  helpers in `src/filters/nnedi3/nnedi3.cpp`).
 - **YUV multi-plane: shader and host push layouts must change atomically.**
   Chroma corrupted when the host's per-plane `ind_elem` outgrew the shader's
   globals — a 4→5-word mismatch compiled and passed GRAY (single plane →
@@ -511,8 +511,8 @@ upload; host kept-lines pre-`take` — now `ENTRY_KEEP`.
 
 ## Debug env vars
 
-The filter knobs are in `src/nnedi3.cpp`; `VSFEEL_DEBUG`/`VSFEEL_TRACE` are
-the global switches in `src/vsfeel.h`.
+The filter knobs are in `src/filters/nnedi3/nnedi3.cpp`; `VSFEEL_DEBUG`/`VSFEEL_TRACE` are
+the global switches in `src/core/vsfeel.h`.
 
 | env | what it does |
 |---|---|

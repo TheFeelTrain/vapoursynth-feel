@@ -39,7 +39,7 @@ using namespace std::string_literals;
 // into the output frame's own memory. One command buffer per output frame,
 // submitted through the exec pool that also carries the frames' producer pairs.
 //
-// Kernels per plane (entry points in src/eedi3.comp):
+// Kernels per plane (entry points in eedi3.comp):
 //   ENTRY_MASKDILATE mask predicate + copyMask dilation -> packed u32 rows
 //   ENTRY_MASKPACK   horizontal only: transpose the predicate bit matrix
 //   ENTRY_XPOSE      horizontal only: kept columns -> packed R'/B'

@@ -27,7 +27,7 @@
  * -DIO_U16 / -DIO_F16 / -DIO_F32. The u16 and f16 paths use native uint16_t /
  * float16_t SSBO elements (the device enables storageBuffer16BitAccess), so
  * loads are plain coalesced element accesses; a half element widens and
- * narrows with an OpFConvert (src/spirv_rte_half.py declares the module's
+ * narrows with an OpFConvert (tools/spirv_rte_half.py declares the module's
  * round-to-nearest-even), which needs no shaderFloat16 feature. Stores are
  * element stores except in the horizontal pass, whose eight-output-per-lane
  * geometry needs the packed 16-byte form to stay coalesced.
@@ -126,7 +126,7 @@ void store_value(int idx, float v) {
     dst[pc.dst_base + idx] = v;
 #elif defined(IO_F16)
     // OpFConvert narrows with round-to-nearest-even (declared by
-    // src/spirv_rte_half.py) and no saturation, i.e. vstore_half_rte
+    // tools/spirv_rte_half.py) and no saturation, i.e. vstore_half_rte
     dst[pc.dst_base + idx] = float16_t(v);
 #else
     // glslc -O chokes on a direct float->uint16_t convert (OpUConvert); go
@@ -431,7 +431,7 @@ void main() {
 #endif
 // Block span (BLK_X*R outputs plus the kernel's halo) and its skewed stride,
 // from the KLEN spec constant: the host's shared_bytes mirrors this formula
-// (h_tile_bytes in src/gaussblur.cpp), so the two can only drift together.
+// (h_tile_bytes in gaussblur.cpp), so the two can only drift together.
 #define HORIZ_TSPAN (BLK_X * R + KLEN - 1)
 #define HORIZ_TSTRIDE ((HORIZ_TSPAN + (HORIZ_TSPAN >> 2)) | 1)
 #define HORIZ_SKEW(c) ((c) + ((c) >> 2))
