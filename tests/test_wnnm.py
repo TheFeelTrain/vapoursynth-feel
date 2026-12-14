@@ -332,24 +332,27 @@ def test_temporal_per_plane_matches_vszip():
 # (SELF_TOL) is the only difference allowed between the two.
 
 PER_PLANE_RADIUS_CASES = [
-    pytest.param([3, 2, 3], [2, 0, 1], id="mixed-spatial-temporal"),
-    pytest.param([3, 3, 3], [0, 3, 2], id="luma-spatial"),
-    pytest.param([3, 2], [1, 2, 0], id="last-plane-spatial"),
-    pytest.param([3, 0, 5], [2, 3, 0], id="unprocessed-plane"),
+    pytest.param([3, 2, 3], [2, 0, 1], {}, id="mixed-spatial-temporal"),
+    pytest.param([3, 3, 3], [0, 3, 2], {}, id="luma-spatial"),
+    pytest.param([3, 2], [1, 2, 0], {}, id="last-plane-spatial"),
+    pytest.param([3, 0, 5], [2, 3, 0], {}, id="unprocessed-plane"),
+    # A wide group splits its temporal planes' matcher off but still estimates a
+    # spatial plane in the fused kernel, so the two dispatch shapes share a frame.
+    pytest.param([3, 3, 3], [1, 0, 2], {"group_size": 16}, id="wide-group"),
 ]
 
 
-@pytest.mark.parametrize(("sigma", "radius"), PER_PLANE_RADIUS_CASES)
-def test_per_plane_radius_matches_scalar_runs(clip_yuv420ps, sigma, radius):
+@pytest.mark.parametrize(("sigma", "radius", "extra"), PER_PLANE_RADIUS_CASES)
+def test_per_plane_radius_matches_scalar_runs(clip_yuv420ps, sigma, radius, extra):
     """Each plane must equal a single-plane run at that plane's radius."""
     src = vs.core.std.Crop(clip_yuv420ps, left=64, top=48)
-    out = WNNM(src, sigma=sigma, radius=radius)
+    out = WNNM(src, sigma=sigma, radius=radius, **extra)
     for p in range(3):
         # A short list repeats its last entry, as sigma does.
         s = sigma[min(p, len(sigma) - 1)]
         r = radius[min(p, len(radius) - 1)]
         gray = vs.core.std.ShufflePlanes(src, p, vs.GRAY)
-        ref = WNNM(gray, sigma=s, radius=r)
+        ref = WNNM(gray, sigma=s, radius=r, **extra)
         for n in (0, 11, 23):
             a, b = plane(out.get_frame(n), p), plane(ref.get_frame(n), 0)
             worst = float(np.abs(a - b).max())
@@ -667,6 +670,25 @@ def test_estimate_cache_matches_nocache(clip_grays, monkeypatch):
     plain = WNNM(clip_grays, sigma=3, radius=1)
     worst = max_diff(cached, plain, frames=(0, 1, 2))
     assert worst < SELF_TOL, f"cached vs recomputed {worst:.3e}"
+
+
+@pytest.mark.parametrize("env", [None, {"VSFEEL_WNNM_NOCACHE": "1"}], ids=["cache", "nocache"])
+def test_wide_group_temporal_reads_its_cached_record(env, clip_grays, monkeypatch):
+    """A group too wide for the split solver caches the matcher and reads the
+    record from the fused estimate.
+
+    The record carries each match's layer in the centre's own window, which the
+    consumer rebases onto its own table, so a record published by a neighbouring
+    frame must reproduce the fused kernel's inline search for that centre.
+    """
+    for key, value in (env or {}).items():
+        monkeypatch.setenv(key, value)
+    params = dict(sigma=3, radius=2, group_size=16, block_size=6, block_step=3)
+    cached = WNNM(clip_grays, **params)
+    monkeypatch.setenv("VSFEEL_WNNM_NOSPLIT", "1")
+    fused = WNNM(clip_grays, **params)
+    worst = max_diff(cached, fused, frames=(0, 1, 2))
+    assert worst < SELF_TOL, f"cached record vs the fused search {worst:.3e}"
 
 
 def test_ring_allocation_failure_matches_nocache(clip_grays, monkeypatch):

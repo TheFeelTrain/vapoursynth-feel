@@ -260,9 +260,9 @@ CASTS = re.compile(r"static_cast<[^>]*>|\([a-z0-9_]+\)|(?<=[0-9])[uUlL]+\b")
 IDENT = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 MEMBER = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*->\s*([A-Za-z_][A-Za-z0-9_]*)")
 
-# WNNM picks its kernels and workgroup at runtime (pick_variant), so the
-# module -> call-site edge is a struct field the resolver cannot follow. These
-# are checked for size and reported dependent; every other unattributable module
+# WNNM picks its kernels and workgroup at runtime (pick_group/pick_aux), so the
+# module -> call-site edge is a table the resolver cannot follow. These are
+# checked for size and reported dependent; every other unattributable module
 # fails --check, so a new call shape cannot hide behind a silent count.
 RUNTIME_SELECTED = frozenset(
     {
@@ -287,20 +287,32 @@ RUNTIME_SELECTED = frozenset(
         "wnnm_group_q8_mo64",
         "wnnm_group_q8_wg32",
         "wnnm_group_q8_wg32_cas",
+        "wnnm_group_q8_wg32_nm",
+        "wnnm_group_q8_wg32_nm_cas",
         "wnnm_group_q8_wg64",
         "wnnm_group_q8_wg64_cas",
+        "wnnm_group_q8_wg64_nm",
+        "wnnm_group_q8_wg64_nm_cas",
         "wnnm_group_q16",
         "wnnm_group_q16_cas",
         "wnnm_group_q16_wg32",
         "wnnm_group_q16_wg32_cas",
+        "wnnm_group_q16_wg32_nm",
+        "wnnm_group_q16_wg32_nm_cas",
         "wnnm_group_q16_wg64",
         "wnnm_group_q16_wg64_cas",
+        "wnnm_group_q16_wg64_nm",
+        "wnnm_group_q16_wg64_nm_cas",
         "wnnm_group_q32",
         "wnnm_group_q32_cas",
         "wnnm_group_q32_wg32",
         "wnnm_group_q32_wg32_cas",
+        "wnnm_group_q32_wg32_nm",
+        "wnnm_group_q32_wg32_nm_cas",
         "wnnm_group_q32_wg64",
         "wnnm_group_q32_wg64_cas",
+        "wnnm_group_q32_wg64_nm",
+        "wnnm_group_q32_wg64_nm_cas",
         "wnnm_select",
     }
 )

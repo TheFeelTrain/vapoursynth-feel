@@ -11,8 +11,14 @@ foreach(qmax IN LISTS VK_WNNM_QMAX)
     list(APPEND VK_VARIANTS
         "wnnm_group_q${qmax}_wg32|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_GROUP -DQMAX=${qmax} -DWG=32"
         "wnnm_group_q${qmax}_wg32_cas|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_GROUP -DQMAX=${qmax} -DWG=32 -DNO_FLOAT_ATOMICS"
+        # A group too wide for the split estimate still reads its matches from
+        # the per-centre record (NOMATCH), so the matcher can be cached for it.
+        "wnnm_group_q${qmax}_wg32_nm|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_GROUP -DQMAX=${qmax} -DNOMATCH -DWG=32"
+        "wnnm_group_q${qmax}_wg32_nm_cas|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_GROUP -DQMAX=${qmax} -DNOMATCH -DWG=32 -DNO_FLOAT_ATOMICS"
         "wnnm_group_q${qmax}_wg64|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_GROUP -DQMAX=${qmax} -DWG=64 -DTFULL=64"
-        "wnnm_group_q${qmax}_wg64_cas|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_GROUP -DQMAX=${qmax} -DWG=64 -DTFULL=64 -DNO_FLOAT_ATOMICS")
+        "wnnm_group_q${qmax}_wg64_cas|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_GROUP -DQMAX=${qmax} -DWG=64 -DTFULL=64 -DNO_FLOAT_ATOMICS"
+        "wnnm_group_q${qmax}_wg64_nm|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_GROUP -DQMAX=${qmax} -DNOMATCH -DWG=64 -DTFULL=64"
+        "wnnm_group_q${qmax}_wg64_nm_cas|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_GROUP -DQMAX=${qmax} -DNOMATCH -DWG=64 -DTFULL=64 -DNO_FLOAT_ATOMICS")
 endforeach()
 # The finish kernel sums the BS x BS block window around each pixel from a
 # shared window sized for the largest block this variant accepts (-DBSMAX); the

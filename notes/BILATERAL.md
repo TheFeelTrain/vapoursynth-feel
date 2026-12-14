@@ -80,11 +80,9 @@ session noise, not a regression.
 - The two-column kernel lifted every compute-bound row by ~15–16% (u16 2343 →
   2690, f16 2346 → 2693, f32 2326 → 2662, compute-only). The reference rows are
   unchanged, so the ratios moved with it (u16 3.22x → 3.79x).
-- Compute-only the three depths tie: the kernel is `exp2`-bound and the tile and
-  arithmetic stay f32, so the io width buys nothing there. It shows only where
-  the output is downloaded (f32 CPU cache 1481 against f16 2661 — the download
-  is twice the bytes), and the transfer-carrying modes are within ~1% of
-  compute-only for u16/f16, i.e. the transfers overlap the kernel.
+- Compute-only the three depths tie (the kernel is `exp2`-bound and the tile and
+  arithmetic stay f32, so the io width buys nothing); only the downloaded f32
+  row pays, on twice the transfer bytes.
 
 ## Implementation
 
@@ -194,20 +192,11 @@ session noise, not a regression.
   readback slot by a GPU copy, then a host memcpy (4 slots, `vscore.cpp:1870`;
   slot memory at `vsvulkanframe.cpp:141-145`). At 1080p u16 that copy is 4.1 MB
   ≈ 0.10–0.16 ms: the measured pre-opt-in gap was 0.606 vs 0.507 ms.
-- **The kernel is not the regression — it is ISA-identical.** `RADV_DEBUG=shaderstats`
-  (R=9, u16, pipeline cache off): new 3101 instructions / 14700 B code / 192
-  VGPR / 0 spill; pre-R80 3102 / 14708 / 192 / 0. `glslc -O` output is 315 vs 321
-  SPIR-V lines. The shader rewrite (three whole-buffer bindings, no push
-  constants) did not move the machine code.
 - **The filter, not the transfer, is the frame.** A bare
-  `GPUUpload→GPUDownload` round trip of one 1080p plane measures 264 µs
-  (3786 fps) against Bilateral's 372 µs (2690 fps) and the transfer-carrying
-  modes land within ~1% of compute-only for u16/f16: the transfers overlap the
-  kernel and the output download is not on the critical path for a 2-byte
-  sample. At f32 the download is twice the bytes and stops overlapping
-  (CPU cache 1481 against 2662 compute-only). The earlier reading (a 414 µs
-  round trip with "only ~0.10 ms exposed") was measuring the harness's own
-  per-frame cost (`notes/METHOD.md`), not the core's.
+  `GPUUpload→GPUDownload` of one 1080p plane is 264 µs (3786 fps) against
+  Bilateral's 372, and the transfer-carrying modes land within ~1% of
+  compute-only for u16/f16, so the transfers overlap the kernel; at f32 the
+  download doubles and stops overlapping (1481 against 2662 compute-only).
 - Host split (`VSFEEL_BILAT_TIMING=1`, 3000 frames): acquire 19.1 / record 5.8 /
   submit 59.0 µs per frame — the host is nowhere near the wall.
 - The port wins exactly where a resident chain is involved: fed a GPU clip the
@@ -332,6 +321,12 @@ mechanism `notes/BM3D.md` records for its −4% port, with the difference that
 Bilateral is light enough for the download to dominate. The pre-R80 numbers in
 this file's older rounds are therefore void — do not quote them as the current
 filter.
+
+The port did not move the machine code: `RADV_DEBUG=shaderstats` (R=9, u16,
+pipeline cache off) read 3101 instructions / 14 700 B code / 192 VGPR / 0 spill
+against the pre-R80 kernel's 3102 / 14 708 / 192 / 0, and `glslc -O` emitted
+315 SPIR-V lines against 321. Three whole-buffer bindings and no push constants
+did not cost anything.
 
 ### 2026-09-21 — the gap was a driver opt-in, not a second queue
 
@@ -471,6 +466,16 @@ SDMA and the port reaches parity without any core change.
   factor); measured **-4.9%** on an RTX 5060 (u16 1080p, 737.2 vs 701.1 fps,
   ABBA n=20), and f32 broke the 1e-6 bound before the split was limited to
   u16/f16. The integer chain it saves is cheaper than the second MUFU.
+- **A range-weight table indexed by the code difference (u16).** Correct to 1
+  code but **2.66x slower** (u16 1080p, sigma 3.0/0.02, ABBA n=8: 2620.3 →
+  983.5 fps). One row per column offset carried that column's spatial factor and
+  the row factor was one `exp2` per row, so a tap was `d = |code - centre|`, one
+  load, one fma. The load is a random 4-byte access, and 16-bit content spreads
+  a window's differences over hundreds of codes (median 257, p90 4900), so a
+  wave's 32 lanes touch ~32 sectors: ~10 cycles per wave-load against the SFU's
+  2. The ceiling is real (deleting the chain and fixing the index: 14758 fps),
+  but no per-tap index is uniform and the table (8730 entries per row) does not
+  fit LDS beside the tile.
 - **Hoisting the spatial term out of the tap loop.** `(cy*cy + k2)*ss` cannot be
   split by the compiler (it is not exact), and splitting it by hand measured
   -1.3% at R=9 and +1.3% at R=24 while moving the output by 1.8e-7; the extra

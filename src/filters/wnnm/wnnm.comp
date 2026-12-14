@@ -64,6 +64,14 @@
 #else
 #define TOPCAP KMAXL
 #endif
+// A record-reading estimate covers every fold in one dispatch (each fold reads
+// its centre's published record), so it never takes the cached matcher's
+// per-centre dispatch shape.
+#if defined(NOMATCH)
+#define PER_FOLD_DISPATCH 0
+#else
+#define PER_FOLD_DISPATCH CACHE
+#endif
 
 layout(local_size_x = WG) in;
 
@@ -830,8 +838,29 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
     const int loc_base = LOCS_BASE + int(wg) * LOCS_CAP;
 #endif
 
+#if defined(NOMATCH)
+    // This arm starts at the estimate: another kernel already matched (see
+    // ENTRY_DIST/ENTRY_SELECT for a spatial plane, and ENTRY_GROUP's MATCH_ONLY
+    // arm for a cached centre). A record out of the match cache also carries
+    // each match's layer, which the scatter compares against this fold's slab.
+    {
+        if (tid == 0) {
+            const uint slot = CACHE != 0
+                                  ? uint(centre_of(fold)) & uint(RING - 1)
+                                  : uint(fold);
+            const uint base = uint(MATCH_BASE) +
+                              (slot * uint(NG) + uint(wg)) * uint(1 + 2 * GS);
+            const int cnt = int(matches[base]);
+            top_n = min(cnt, GS);
+            for (int i = 0; i < top_n; ++i) {
+                top_xy[i] = matches[base + uint(1 + 2 * i)];
+                top_t[i] = RADIUS != 0 ? int(matches[base + uint(2 + 2 * i)]) : 0;
+            }
+        }
+        barrier();
+    }
+#else
     PlaneRef refc = addr.img[ADDR_BASE + layer_base + RADIUS];
-
     // The group kernel runs at WG threads per reference block, which is fewer
     // than the block's pixels, so the centre block takes a loop.
     for (int i = tid; i < M; i += WG) {
@@ -845,23 +874,6 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
     const int cx = wright - wleft + 1;
     const int area = (wbottom - wtop + 1) * cx;
     const int kk = max(GS, PS_NUM);
-
-#if defined(NOMATCH)
-    {
-        // The distance and selection kernels already ran (see ENTRY_DIST /
-        // ENTRY_SELECT): load this group's selected matches.
-        if (tid == 0) {
-            const uint base = uint(MATCH_BASE) + uint(wg) * uint(1 + 2 * GS);
-            const int cnt = int(matches[base]);
-            top_n = min(cnt, GS);
-            for (int i = 0; i < top_n; ++i) {
-                top_xy[i] = matches[base + uint(1 + 2 * i)];
-                top_t[i] = 0;
-            }
-        }
-        barrier();
-    }
-#else
     {
         if (tid == 0) {
             fr_n = 0;
@@ -971,18 +983,18 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
     const int n = top_n;
     if (TRACE != 0 && tid == 0) {
         const int tb = TRBASE + (int(wg) * (2 * RADIUS + 1) + fold) * 28;
+#if !defined(NOMATCH)
+        // A record-reading arm has no distances: the match kernel owns the
+        // count, the location count and the selected group's errors.
         trace[tb + 0] = uint(n);
-#if defined(NOMATCH)
-        trace[tb + 3] = 0u;
-#else
         trace[tb + 3] = RADIUS != 0 ? uint(loc_n) : 0u;
-#endif
         for (int j = 0; j < 8; ++j) {
             trace[tb + 4 + j * 3 + 0] =
                 j < n ? floatBitsToUint(top_e[j]) : 0u;
             trace[tb + 4 + j * 3 + 1] = j < n ? top_xy[j] : 0u;
             trace[tb + 4 + j * 3 + 2] = j < n ? uint(top_t[j]) : 0u;
         }
+#endif
     }
 
     // Patch matrix: column i is the source pmat of match i, column-major.
@@ -1940,7 +1952,7 @@ void main() {
     const int y = min(gy * STEP, TEMP_R);
     if (RADIUS == 0) {
         run_group(wg, x, y, 0, 0, 0);
-    } else if (CACHE != 0) {
+    } else if (PER_FOLD_DISPATCH != 0) {
         // The cache computes one centre per dispatch, named by the push
         // constant; every other fold of this frame reads a record an earlier
         // frame already published.
