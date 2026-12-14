@@ -72,8 +72,26 @@ def test_gauss_blur_runs_via_jetpack(clip_grays):
 
 
 def test_bm3d_runs_via_jetpack(clip_grays):
+    """The wrapper hands the plugin the chain vsdenoise builds for itself.
+
+    vs-jetpack 3 reads ``backend.function``, so a lost or reordered profile
+    argument still runs but denoises differently. Build the basic and final
+    calls from the profile's own args and compare.
+    """
+    from vsdenoise.blockmatch import _clean_keywords
+
     out = cpu_node(bm3d(clip_grays, 0.7, tr=2, profile=bm3d.Profile.FAST, backend=_backend()))
-    assert np.isfinite(frame_to_ndarray(out.get_frame(0))).all()
+    got = frame_to_ndarray(out.get_frame(0))
+
+    def direct(params, ref=None):
+        args = _clean_keywords(params, vs.core.vsfeel.BM3D) | {"chroma": 0}
+        return vs.core.vsfeel.BM3D(clip_grays, ref, [0.7, 0.7, 0.7], **args)
+
+    basic = direct(bm3d.Profile.FAST.basic_args(2))
+    final = direct(bm3d.Profile.FAST.final_args(2), ref=basic)
+    want = frame_to_ndarray(cpu_node(final).get_frame(0))
+    assert np.abs(got - want).max() < 1e-5, "the wrapper ran different BM3D arguments"
+    assert np.abs(got - frame_to_ndarray(clip_grays.get_frame(0))).max() > 1e-4
 
 
 def test_dfttest_runs_via_jetpack(clip_grays):
@@ -377,14 +395,14 @@ def test_bm3d_wrapper_keeps_chroma_off_an_older_plugin():
     """
     clip = object()
     old = _StubBM3D(declares_chroma=False)
-    wrapped = _FeelBM3DPlugin(old).BM3Dv2
+    wrapped = _FeelBM3DPlugin(old).BM3D
     wrapped(clip, sigma=0.7)
     wrapped(clip, sigma=0.7, chroma=True)
     assert old.calls == [{"sigma": 0.7}, {"sigma": 0.7}]
     assert "chroma" in inspect.signature(wrapped).parameters
 
     new = _StubBM3D(declares_chroma=True)
-    wrapped = _FeelBM3DPlugin(new).BM3Dv2
+    wrapped = _FeelBM3DPlugin(new).BM3D
     wrapped(clip, sigma=0.7)
     wrapped(clip, sigma=0.7, chroma=True)
     assert new.calls == [{"sigma": 0.7, "chroma": 0}, {"sigma": 0.7, "chroma": 1}]
@@ -452,8 +470,8 @@ def test_bm3d_backend_survives_an_environment_reload():
     ``core.vsfeel.BM3D`` Function, which kept the destroyed core alive, so the
     next ``bm3d(...)`` through the wrapper raised "Use of invalidated Core (the
     environment has been destroyed)". ``vsdenoise`` reaches the function through
-    ``backend.plugin.BM3Dv2`` on every call, so this has to resolve against the
-    live core.
+    ``backend.function`` on every call, so this has to resolve against the live
+    core.
     """
     repo = os.path.dirname(os.path.dirname(os.path.abspath(vsfeel.__file__)))
     proc = subprocess.run(

@@ -38,9 +38,9 @@ def _drop_unsupported(func: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
 class _FeelBM3DPlugin:
     """Pretend to be the ``core.vsfeel`` plugin for vs-jetpack.
 
-    Exposes the filter under vs-jetpack's name, ``BM3Dv2``, while the filter
-    itself is ``core.vsfeel.BM3D``. The wrapper accepts the extra args other
-    BM3D plugins take and drops what the build does not declare.
+    Exposes ``core.vsfeel.BM3D`` under the name vs-jetpack looks up. The
+    wrapper accepts the extra args other BM3D plugins take and drops what the
+    build does not declare.
     """
 
     def __init__(self, func: Any = None) -> None:
@@ -53,12 +53,12 @@ class _FeelBM3DPlugin:
 
         import vapoursynth as vs
 
-        # Looked up on the live core each time, never saved. See `BM3Dv2`.
+        # Looked up on the live core each time, never saved. See `BM3D`.
         return vs.core.vsfeel.BM3D
 
     @property
-    def BM3Dv2(self) -> Any:
-        """vs-jetpack's name for ``core.vsfeel.BM3D``, built on the live core.
+    def BM3D(self) -> Any:
+        """``core.vsfeel.BM3D``, built on the live core.
 
         A fresh wrapper on each access, since the ``Backend`` object outlives
         the VapourSynth setup. After a vsview reload the old core is gone, so
@@ -75,16 +75,21 @@ class _FeelBM3DPlugin:
             chroma = inspect.Parameter("chroma", inspect.Parameter.KEYWORD_ONLY, default=False)
             sig = native.replace(parameters=[*native.parameters.values(), chroma])
 
-        def bm3d_v2(*args: Any, **kwargs: Any) -> vs.VideoNode:
-            # vsdenoise passes chroma twice, so drop it here before it errors.
+        def bm3d_call(*args: Any, **kwargs: Any) -> vs.VideoNode:
+            # vsdenoise derives chroma from the clip and a caller may pass it
+            # too, so pop it before re-adding the single forwarded value.
             chroma_value = kwargs.pop("chroma", False)
             forwarded = _drop_unsupported(func, kwargs)
             if declares_chroma:
                 forwarded["chroma"] = int(bool(chroma_value))
             return func(*args, **forwarded)
 
-        bm3d_v2.__signature__ = sig  # type: ignore[attr-defined]
-        return bm3d_v2
+        bm3d_call.__signature__ = sig  # type: ignore[attr-defined]
+        return bm3d_call
+
+    # vs-jetpack 2 looked the function up under this name; 3 calls
+    # `backend.function` instead. Kept for Python 3.12, which cannot install 3.
+    BM3Dv2 = BM3D
 
 
 class FeelBackend:
@@ -206,11 +211,22 @@ class FeelBackend:
     def plugin(self) -> _FeelBM3DPlugin:
         """Plugin lookup for wrappers that find the function themselves.
 
-        Used by ``vsdenoise.bm3d`` through ``backend.plugin.BM3Dv2``.
+        vs-jetpack 2 reads ``plugin.BM3Dv2`` here. vs-jetpack 3 reads
+        ``function`` instead.
         """
         if self._plugin is None:
             self._plugin = _FeelBM3DPlugin()
         return self._plugin
+
+    @property
+    def function(self) -> Any:
+        """The BM3D entry point ``vsdenoise.bm3d`` calls directly.
+
+        vs-jetpack 3 reads ``backend.function`` and drives it as
+        ``function(clip, ref, sigma, **args)``; the wrapper here drops the
+        args the installed build does not declare.
+        """
+        return self.plugin.BM3D
 
     def __init__(self) -> None:
         self._plugin: _FeelBM3DPlugin | None = None
