@@ -269,7 +269,7 @@ shared int rect_s[GROUPS][2][4][4];
 // ones. The 72-float group stride keeps every row 16-byte aligned and puts the
 // four groups on banks 0/8/16/24 for both the fill and the reads. See the load
 // in main().
-shared float cur_s[GROUPS][72];
+shared vec4 cur_v[GROUPS][18];
 #endif
 
 // The seeds and the patch are private to one 8-lane group, and every group
@@ -685,8 +685,15 @@ float reduce_group8(float x) {
         a3 = a3 + d7 * d7;                                                 \
     } while (false)
 
+#if defined(PATCH_LDS)
+#define CUR(K, I) cur_v[group][(I) * 2 + ((K) >> 2)][(K) & 3]
+#define CUR_V(H, I) cur_v[group][(I) * 2 + (H)]
+#elif defined(MATCH_GRP4)
+#define CUR(K, I) cur_patch[(I) * 2 + ((K) >> 2)][(K) & 3]
+#define CUR_V(H, I) cur_patch[(I) * 2 + (H)]
+#endif
+
 #ifdef PATCH_LDS
-#define CUR(K, I) cur_s[group][(I) * 8 + (K)]
 #define SSD_AT(BASE, CX, CY, OUT)                                          \
     do {                                                                   \
         float a0 = 0.0f;                                                   \
@@ -757,14 +764,16 @@ float reduce_group8(float x) {
 #define GR4_ADD(K, R, W0, W1, W2, W3, W4, W5, W6, W7)                      \
     {                                                                      \
         const int jj = (R) - (K);                                           \
-        const float q0 = CUR(0, jj) - (W0);                                 \
-        const float q1 = CUR(1, jj) - (W1);                                 \
-        const float q2 = CUR(2, jj) - (W2);                                 \
-        const float q3 = CUR(3, jj) - (W3);                                 \
-        const float q4 = CUR(4, jj) - (W4);                                 \
-        const float q5 = CUR(5, jj) - (W5);                                 \
-        const float q6 = CUR(6, jj) - (W6);                                 \
-        const float q7 = CUR(7, jj) - (W7);                                 \
+        const vec4 pr0 = CUR_V(0, jj);                                      \
+        const vec4 pr1 = CUR_V(1, jj);                                      \
+        const float q0 = pr0.x - (W0);                                      \
+        const float q1 = pr0.y - (W1);                                      \
+        const float q2 = pr0.z - (W2);                                      \
+        const float q3 = pr0.w - (W3);                                      \
+        const float q4 = pr1.x - (W4);                                      \
+        const float q5 = pr1.y - (W5);                                      \
+        const float q6 = pr1.z - (W6);                                      \
+        const float q7 = pr1.w - (W7);                                      \
         g0_##K = g0_##K + q0 * q0;                                          \
         g1_##K = g1_##K + q1 * q1;                                          \
         g2_##K = g2_##K + q2 * q2;                                          \
@@ -777,7 +786,7 @@ float reduce_group8(float x) {
 #define GR4_A(K, R) GR4_ADD(K, R, w0, w1, w2, w3, w4, w5, w6, w7)
 #define GR4_ROW(R, ADDS)                                                   \
     {                                                                      \
-        const int wb = anchor_pc + min(mcy0 + (R), HEIGHT - 1) * STRIDE + mcx; \
+        const int wb = anchor_pc + (mcy0 + (R)) * STRIDE + mcx;            \
         const float w0 = src[wb + 0];                                       \
         const float w1 = src[wb + 1];                                       \
         const float w2 = src[wb + 2];                                       \
@@ -788,9 +797,9 @@ float reduce_group8(float x) {
         const float w7 = src[wb + 7];                                       \
         ADDS                                                               \
     }
-// Rows past the clipped window's bottom still accumulate (their loads clamp in
-// bounds) and are dropped by `keep`, which is cheaper than breaking a row loop
-// the whole warp shares.
+// Rows past the clipped window's bottom still accumulate (the source ring has
+// tail padding) and are dropped by `keep`, cheaper than breaking a shared row
+// loop.
 #define GR4_EMIT(K)                                                        \
     {                                                                      \
         const int cyk = mcy0 + (K);                                         \
@@ -809,14 +818,16 @@ float reduce_group8(float x) {
 #define GR3_ADD(K, R, W0, W1, W2, W3, W4, W5, W6, W7)                      \
     {                                                                      \
         const int jj = (R) - (K);                                           \
-        const float q0 = CUR(0, jj) - (W0);                                 \
-        const float q1 = CUR(1, jj) - (W1);                                 \
-        const float q2 = CUR(2, jj) - (W2);                                 \
-        const float q3 = CUR(3, jj) - (W3);                                 \
-        const float q4 = CUR(4, jj) - (W4);                                 \
-        const float q5 = CUR(5, jj) - (W5);                                 \
-        const float q6 = CUR(6, jj) - (W6);                                 \
-        const float q7 = CUR(7, jj) - (W7);                                 \
+        const vec4 pr0 = CUR_V(0, jj);                                      \
+        const vec4 pr1 = CUR_V(1, jj);                                      \
+        const float q0 = pr0.x - (W0);                                      \
+        const float q1 = pr0.y - (W1);                                      \
+        const float q2 = pr0.z - (W2);                                      \
+        const float q3 = pr0.w - (W3);                                      \
+        const float q4 = pr1.x - (W4);                                      \
+        const float q5 = pr1.y - (W5);                                      \
+        const float q6 = pr1.z - (W6);                                      \
+        const float q7 = pr1.w - (W7);                                      \
         g0_##K = g0_##K + q0 * q0;                                          \
         g1_##K = g1_##K + q1 * q1;                                          \
         g2_##K = g2_##K + q2 * q2;                                          \
@@ -829,7 +840,7 @@ float reduce_group8(float x) {
 #define GR3_A(K, R) GR3_ADD(K, R, w0, w1, w2, w3, w4, w5, w6, w7)
 #define GR3_ROW(R, BASE, ADDS)                                             \
     {                                                                      \
-        const int wb = (BASE) + min(mcy0 + (R), HEIGHT - 1) * STRIDE + mcx; \
+        const int wb = (BASE) + (mcy0 + (R)) * STRIDE + mcx;               \
         const float w0 = src[wb + 0];                                       \
         const float w1 = src[wb + 1];                                       \
         const float w2 = src[wb + 2];                                       \
@@ -859,14 +870,16 @@ float reduce_group8(float x) {
 #define GR5_ADD(K, R, W0, W1, W2, W3, W4, W5, W6, W7)                      \
     {                                                                      \
         const int jj = (R) - (K);                                           \
-        const float q0 = CUR(0, jj) - (W0);                                 \
-        const float q1 = CUR(1, jj) - (W1);                                 \
-        const float q2 = CUR(2, jj) - (W2);                                 \
-        const float q3 = CUR(3, jj) - (W3);                                 \
-        const float q4 = CUR(4, jj) - (W4);                                 \
-        const float q5 = CUR(5, jj) - (W5);                                 \
-        const float q6 = CUR(6, jj) - (W6);                                 \
-        const float q7 = CUR(7, jj) - (W7);                                 \
+        const vec4 pr0 = CUR_V(0, jj);                                      \
+        const vec4 pr1 = CUR_V(1, jj);                                      \
+        const float q0 = pr0.x - (W0);                                      \
+        const float q1 = pr0.y - (W1);                                      \
+        const float q2 = pr0.z - (W2);                                      \
+        const float q3 = pr0.w - (W3);                                      \
+        const float q4 = pr1.x - (W4);                                      \
+        const float q5 = pr1.y - (W5);                                      \
+        const float q6 = pr1.z - (W6);                                      \
+        const float q7 = pr1.w - (W7);                                      \
         g0_##K = g0_##K + q0 * q0;                                          \
         g1_##K = g1_##K + q1 * q1;                                          \
         g2_##K = g2_##K + q2 * q2;                                          \
@@ -879,7 +892,7 @@ float reduce_group8(float x) {
 #define GR5_A(K, R) GR5_ADD(K, R, w0, w1, w2, w3, w4, w5, w6, w7)
 #define GR5_ROW(R, BASE, ADDS)                                             \
     {                                                                      \
-        const int wb = (BASE) + min(mcy0 + (R), HEIGHT - 1) * STRIDE + mcx; \
+        const int wb = (BASE) + (mcy0 + (R)) * STRIDE + mcx;               \
         const float w0 = src[wb + 0];                                       \
         const float w1 = src[wb + 1];                                       \
         const float w2 = src[wb + 2];                                       \
@@ -912,14 +925,16 @@ float reduce_group8(float x) {
 #define GW_ADD(K, R, W0, W1, W2, W3, W4, W5, W6, W7)                       \
     {                                                                      \
         const int jj = (R) - (K);                                          \
-        const float q0 = CUR(0, jj) - (W0);                                \
-        const float q1 = CUR(1, jj) - (W1);                                \
-        const float q2 = CUR(2, jj) - (W2);                                \
-        const float q3 = CUR(3, jj) - (W3);                                \
-        const float q4 = CUR(4, jj) - (W4);                                \
-        const float q5 = CUR(5, jj) - (W5);                                \
-        const float q6 = CUR(6, jj) - (W6);                                \
-        const float q7 = CUR(7, jj) - (W7);                                \
+        const vec4 pr0 = CUR_V(0, jj);                                     \
+        const vec4 pr1 = CUR_V(1, jj);                                     \
+        const float q0 = pr0.x - (W0);                                     \
+        const float q1 = pr0.y - (W1);                                     \
+        const float q2 = pr0.z - (W2);                                     \
+        const float q3 = pr0.w - (W3);                                     \
+        const float q4 = pr1.x - (W4);                                     \
+        const float q5 = pr1.y - (W5);                                     \
+        const float q6 = pr1.z - (W6);                                     \
+        const float q7 = pr1.w - (W7);                                     \
         g0_##K = g0_##K + q0 * q0;                                         \
         g1_##K = g1_##K + q1 * q1;                                         \
         g2_##K = g2_##K + q2 * q2;                                         \
@@ -932,8 +947,7 @@ float reduce_group8(float x) {
 #define GW_A(K, R) GW_ADD(K, R, w0, w1, w2, w3, w4, w5, w6, w7)
 #define GW_ROW(R, BASE, ADDS)                                              \
     {                                                                      \
-        const int wb =                                                     \
-            (BASE) + min(mcy0 + (R), HEIGHT - 1) * STRIDE + mcx;           \
+        const int wb = (BASE) + (mcy0 + (R)) * STRIDE + mcx;               \
         const float w0 = src[wb + 0];                                      \
         const float w1 = src[wb + 1];                                      \
         const float w2 = src[wb + 2];                                      \
@@ -986,9 +1000,9 @@ void insert_cand(inout float e[8], inout int xy[8], float err_, int xy_) {
         const float te = e[k];
         const int tx = xy[k];
         const bool take = v < te || (v == te && vxy < tx);
-        e[k] = take ? v : te;
+        e[k] = min(v, te);
+        v = max(v, te);
         xy[k] = take ? vxy : tx;
-        v = take ? te : v;
         vxy = take ? tx : vxy;
     }
 }
@@ -1684,14 +1698,80 @@ void main() {
     // lane `sl` fills column `sl` of every row, and each group's lanes read one
     // coalesced run of a source row per step.
 #ifdef MATCH_WARP
-    for (int k = sl; k < 64; k += 32) {
+    for (int k = sl; k < 16; k += 32) {
 #else
-    for (int k = sl; k < 64; k += 8) {
+    for (int k = sl; k < 16; k += 8) {
 #endif
-        cur_s[group][k] =
-            src[anchor_pc + (y + (k >> 3)) * STRIDE + (x + (k & 7))];
+        cur_v[group][k] = vec4(
+            src[anchor_pc + (y + (k >> 1)) * STRIDE + x + (k & 1) * 4 + 0],
+            src[anchor_pc + (y + (k >> 1)) * STRIDE + x + (k & 1) * 4 + 1],
+            src[anchor_pc + (y + (k >> 1)) * STRIDE + x + (k & 1) * 4 + 2],
+            src[anchor_pc + (y + (k >> 1)) * STRIDE + x + (k & 1) * 4 + 3]);
     }
     sync_groups();
+#elif defined(MATCH_GRP4)
+    // The four-row item walk reads the patch by compile-time row, so the
+    // constant-indexed array scalarizes into registers on a promoting backend.
+    vec4 cur_patch[16];
+    {
+        const int pb = anchor_pc + y * STRIDE + x;
+        cur_patch[0] = vec4(src[pb + 0], src[pb + 1], src[pb + 2],
+                            src[pb + 3]);
+        cur_patch[1] = vec4(src[pb + 4], src[pb + 5], src[pb + 6],
+                            src[pb + 7]);
+        cur_patch[2] = vec4(src[pb + STRIDE + 0], src[pb + STRIDE + 1],
+                            src[pb + STRIDE + 2], src[pb + STRIDE + 3]);
+        cur_patch[3] = vec4(src[pb + STRIDE + 4], src[pb + STRIDE + 5],
+                            src[pb + STRIDE + 6], src[pb + STRIDE + 7]);
+        cur_patch[4] = vec4(src[pb + 2 * STRIDE + 0],
+                            src[pb + 2 * STRIDE + 1],
+                            src[pb + 2 * STRIDE + 2],
+                            src[pb + 2 * STRIDE + 3]);
+        cur_patch[5] = vec4(src[pb + 2 * STRIDE + 4],
+                            src[pb + 2 * STRIDE + 5],
+                            src[pb + 2 * STRIDE + 6],
+                            src[pb + 2 * STRIDE + 7]);
+        cur_patch[6] = vec4(src[pb + 3 * STRIDE + 0],
+                            src[pb + 3 * STRIDE + 1],
+                            src[pb + 3 * STRIDE + 2],
+                            src[pb + 3 * STRIDE + 3]);
+        cur_patch[7] = vec4(src[pb + 3 * STRIDE + 4],
+                            src[pb + 3 * STRIDE + 5],
+                            src[pb + 3 * STRIDE + 6],
+                            src[pb + 3 * STRIDE + 7]);
+        cur_patch[8] = vec4(src[pb + 4 * STRIDE + 0],
+                            src[pb + 4 * STRIDE + 1],
+                            src[pb + 4 * STRIDE + 2],
+                            src[pb + 4 * STRIDE + 3]);
+        cur_patch[9] = vec4(src[pb + 4 * STRIDE + 4],
+                            src[pb + 4 * STRIDE + 5],
+                            src[pb + 4 * STRIDE + 6],
+                            src[pb + 4 * STRIDE + 7]);
+        cur_patch[10] = vec4(src[pb + 5 * STRIDE + 0],
+                             src[pb + 5 * STRIDE + 1],
+                             src[pb + 5 * STRIDE + 2],
+                             src[pb + 5 * STRIDE + 3]);
+        cur_patch[11] = vec4(src[pb + 5 * STRIDE + 4],
+                             src[pb + 5 * STRIDE + 5],
+                             src[pb + 5 * STRIDE + 6],
+                             src[pb + 5 * STRIDE + 7]);
+        cur_patch[12] = vec4(src[pb + 6 * STRIDE + 0],
+                             src[pb + 6 * STRIDE + 1],
+                             src[pb + 6 * STRIDE + 2],
+                             src[pb + 6 * STRIDE + 3]);
+        cur_patch[13] = vec4(src[pb + 6 * STRIDE + 4],
+                             src[pb + 6 * STRIDE + 5],
+                             src[pb + 6 * STRIDE + 6],
+                             src[pb + 6 * STRIDE + 7]);
+        cur_patch[14] = vec4(src[pb + 7 * STRIDE + 0],
+                             src[pb + 7 * STRIDE + 1],
+                             src[pb + 7 * STRIDE + 2],
+                             src[pb + 7 * STRIDE + 3]);
+        cur_patch[15] = vec4(src[pb + 7 * STRIDE + 4],
+                             src[pb + 7 * STRIDE + 5],
+                             src[pb + 7 * STRIDE + 6],
+                             src[pb + 7 * STRIDE + 7]);
+    }
 #else
     // Sixteen vectors rather than a `float cur[64]`: a private array is what a
     // backend that will not promote it stages in scratch, and then every one of

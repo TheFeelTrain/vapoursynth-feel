@@ -171,7 +171,8 @@ inline constexpr Profile kNvidiaConservative {
 };
 
 // AMD on RADV, the compiler every AMD measurement was taken with: the 7900
-// XTX baseline, every gate off, crossover 3.
+// XTX baseline, staging and estimate gates off, the shared patch with the
+// four-row window item, crossover 3.
 inline constexpr Profile kAmdRadv {
     .gauss_large_threshold = 3,
     .gates = {
@@ -180,10 +181,10 @@ inline constexpr Profile kAmdRadv {
         .gauss_horiz_lds = false,
         .nlmeans_weight_preload = false,
         .nnedi3_stage_field = false,
-        .bm3d_patch_lds = false,
+        .bm3d_patch_lds = true,
         .bm3d_split_kernel = false,
         .bm3d_est_lds = false,
-        .bm3d_match4 = false,
+        .bm3d_match4 = true,
     },
 };
 

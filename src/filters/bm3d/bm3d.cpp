@@ -44,6 +44,9 @@ constexpr int kMaxSearchRange = 8192;
 // 8% run-to-run swing, and 6% slower on average). VSFEEL_BM3D_INFLIGHT lowers
 // it to trade pipeline depth back for VRAM on a small card.
 constexpr int kInflightFrames = 4;
+// The item-row search walks read up to 3 rows past the last plane; the source
+// ring carries this tail so those discarded rows stay in bounds.
+constexpr int kSrcTailRows = 4;
 // The finished-frame cache's depth. The VRAM budget lowers it further at
 // creation, so a large frame does not pin forty of them by count alone.
 constexpr size_t kEmittedMax = 40;
@@ -3035,13 +3038,12 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     d->cas_atomics =
         env_flag("VSFEEL_BM3D_CAS") || !d->gpu->feat_atomic_float32_add;
     // The estimation pair comes from the device table
-    // (src/core/vsfeel_devices.h). AMD on RADV, the measured compiler, keeps
-    // registers + fused (the shared patch is 8-10% worse there, the split 13%);
-    // Blackwell keeps the split but measured the register patch +7.2%; Ampere
-    // and Ada take the shared patch, the split, the LDS estimate and the
-    // four-row window item. A part or compiler with no row gets the
-    // conservative pair. The resolver has already applied the VSFEEL_BM3D_*
-    // knobs, with each child riding its parent.
+    // (src/core/vsfeel_devices.h). AMD on RADV takes the fused estimation, the
+    // shared patch and the four-row item; Blackwell keeps the split but
+    // measured the register patch +7.2%; Ampere and Ada take the shared patch,
+    // the split, the LDS estimate and the four-row window item. A part or
+    // compiler with no row gets the conservative pair. The resolver has already
+    // applied the VSFEEL_BM3D_* knobs.
     const vsfeel_devices::ResolvedDevice device =
         vsfeel_resolve_device(*d->gpu);
     const vsfeel_devices::Gates & gates = device.profile.gates;
@@ -3394,7 +3396,9 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
             // doubles.
             const int clips = d->final ? 2 : 1;
             g.src_size = static_cast<VkDeviceSize>(g.src_ring) * clips *
-                         g.n_planes * g.pe;
+                             g.n_planes * g.pe +
+                         static_cast<VkDeviceSize>(kSrcTailRows) *
+                             d->planes[g.planes[0]].stride;
             g.res_size =
                 static_cast<VkDeviceSize>(g.res_cap) * 2 * g.n_planes * g.pe;
             fits = fits &&
@@ -3748,8 +3752,13 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
                     mcode = bm3d_match_lds_w_spv;
                     msize = bm3d_match_lds_w_spv_size;
                 } else if (d->match_grp4) {
-                    mcode = bm3d_match_lds_m4_spv;
-                    msize = bm3d_match_lds_m4_spv_size;
+                    if (d->patch_lds) {
+                        mcode = bm3d_match_lds_m4_spv;
+                        msize = bm3d_match_lds_m4_spv_size;
+                    } else {
+                        mcode = bm3d_match_m4_spv;
+                        msize = bm3d_match_m4_spv_size;
+                    }
                 } else if (d->patch_lds) {
                     mcode = bm3d_match_lds_spv;
                     msize = bm3d_match_lds_spv_size;
@@ -3810,19 +3819,26 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
                                     : (one_plane ? bm3d_cas_1plane_spv_size
                                                  : bm3d_cas_spv_size);
                 } else {
-                    code =
-                        d->match_grp4 ? (one_plane ? bm3d_lds_m4_1plane_spv
-                                                   : bm3d_lds_m4_spv)
-                        : d->patch_lds
-                            ? (one_plane ? bm3d_lds_1plane_spv : bm3d_lds_spv)
-                            : (one_plane ? bm3d_1plane_spv : bm3d_spv);
-                    code_size =
-                        d->match_grp4 ? (one_plane ? bm3d_lds_m4_1plane_spv_size
-                                                   : bm3d_lds_m4_spv_size)
-                        : d->patch_lds ? (one_plane ? bm3d_lds_1plane_spv_size
-                                                    : bm3d_lds_spv_size)
-                                       : (one_plane ? bm3d_1plane_spv_size
-                                                    : bm3d_spv_size);
+                    if (d->match_grp4) {
+                        if (d->patch_lds) {
+                            code = one_plane ? bm3d_lds_m4_1plane_spv
+                                             : bm3d_lds_m4_spv;
+                            code_size = one_plane ? bm3d_lds_m4_1plane_spv_size
+                                                  : bm3d_lds_m4_spv_size;
+                        } else {
+                            code = one_plane ? bm3d_m4_1plane_spv : bm3d_m4_spv;
+                            code_size = one_plane ? bm3d_m4_1plane_spv_size
+                                                  : bm3d_m4_spv_size;
+                        }
+                    } else if (d->patch_lds) {
+                        code = one_plane ? bm3d_lds_1plane_spv : bm3d_lds_spv;
+                        code_size = one_plane ? bm3d_lds_1plane_spv_size
+                                              : bm3d_lds_spv_size;
+                    } else {
+                        code = one_plane ? bm3d_1plane_spv : bm3d_spv;
+                        code_size =
+                            one_plane ? bm3d_1plane_spv_size : bm3d_spv_size;
+                    }
                 }
                 const auto result = create_bm3d_pipeline(
                     *d->gpu, *d, g, code, code_size, d->pipeline_layout,

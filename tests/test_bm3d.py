@@ -831,12 +831,12 @@ def test_bm3d_codegen_policy_comes_from_the_device_table():
     """The row in src/core/vsfeel_devices.h picks every BM3D kernel arm.
 
     The table is the only place a measured default lives: AMD on RADV runs the
-    RX 7900 XTX baseline (registers + fused), Ada, Ampere and the rest of
-    Blackwell share the shared patch, the split, the LDS estimate and the
-    four-row window item, the 5060 (GB206) keeps the register patch with the
-    split and neither child, Turing (measured on a 2080 Ti) takes the register
-    patch with the split and the LDS estimate, and an unlisted NVIDIA part
-    keeps the conservative shared patch and split. A part running another
+    RX 7900 XTX baseline (shared patch, fused, four-row item), Ada, Ampere and
+    the rest of Blackwell share the shared patch, the split, the LDS estimate
+    and the four-row window item, the 5060 (GB206) keeps the register patch
+    with the split and neither child, Turing (measured on a 2080 Ti) takes the
+    register patch with the split and the LDS estimate, and an unlisted NVIDIA
+    part keeps the conservative shared patch and split. A part running another
     compiler matches no row and takes the conservative default. The banner
     names the row, and the VSFEEL_LIMIT_* identity seam pins any row and
     compiler on one machine.
@@ -861,16 +861,16 @@ def test_bm3d_codegen_policy_comes_from_the_device_table():
             env["VSFEEL_LIMIT_DRIVER_ID"] = str(driver)
         return _policy_banner(env)
 
-    # AMD on RADV is the 7900 XTX baseline: fused estimation and the register
-    # patch, which RADV measured 13% and 8-10% better on. Driver 3 is RADV.
+    # AMD on RADV is the 7900 XTX baseline: fused estimation, the shared patch
+    # and the four-row item, the fastest pair measured there. Driver 3 is RADV.
     amd = _row(4098, 29772, 3)  # NAVI31, RX 7900 XTX
     assert _estimation(amd) == ("fused match/estimate", "AMD RADV 7900 XTX baseline")
     assert _knob(amd, "reference patch") == (
-        "per-lane registers",
+        "shared memory",
         "AMD RADV 7900 XTX baseline",
     )
     assert _knob(amd, "match window") == (
-        "per-candidate scan",
+        "four-row item",
         "AMD RADV 7900 XTX baseline",
     )
 

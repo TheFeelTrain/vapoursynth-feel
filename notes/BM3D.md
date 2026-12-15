@@ -30,18 +30,17 @@ medians of 3, default (resident GPU input, no output download):
 
 | arm | fps | |
 |---|---|---|
-| vsfeel | **1223** | mawen matcher, per-frame accumulators |
-| vsfeel, 16 bit in | **1219** | same kernels, half the io bytes |
-| vsfeel, f16 in | **1232** | same kernels, half the io bytes |
+| vsfeel | **1288** | mawen matcher, per-frame accumulators |
+| vsfeel, 16 bit in | **1310** | same kernels, half the io bytes |
+| vsfeel, f16 in | **1316** | same kernels, half the io bytes |
 | bm3dvk | 264 | fixed 8-member groups |
-| bm3dvk2 | 1050 | |
+| bm3dvk2 | 1033 | |
 | vszipcl | 124 | |
 
-- **1.16x the faster reference**, but not on equal work: they always group eight
-  while the default threshold accepts ~80% of candidates. A repeat read 1.07x,
-  so read 1.1-1.2x; note and README are different sessions.
-- bm3dvk2 is the close one: its per-frame accumulators (this round's design)
-  took it from 146 to ~1005; its fixed eight-member groups still filter less.
+- **1.25x the faster reference**, but not on equal work: they always group eight
+  while the default threshold accepts ~80% of candidates. bm3dvk2 is the close
+  one (~1.25x now); its per-frame accumulators took it from 146 to ~1050, and
+  its fixed eight-member groups still filter less.
 
 u16 and f16 are the same filter: every depth runs float arithmetic, a 2-byte
 sample is widened once into the ring, and the store returns to the native type,
@@ -73,10 +72,10 @@ dropping the caller's `depth()` node (see Performance).
   widest processed plane's radius).
 - The reference block is group index 0, excluded from the current-frame scan by
   origin. A neighbouring frame is searched over the union of the clipped
-  predictive windows around the surviving seeds, each origin once: `PS_NUM <= 2`
-  precomputes the uncovered rectangles in shared memory, larger `ps_num` tests
-  first-window ownership per candidate (two comparisons per earlier window).
-  Deduplicating before the SSD is what the CPU's `GenSearchPos`/`std::unique` does.
+  predictive windows, each origin once: the per-candidate scan precomputes the
+  `PS_NUM <= 2` uncovered rectangles in shared memory; the item walk tests
+  ownership per item. Deduplicating before the SSD matches the CPU's
+  `GenSearchPos`/`std::unique`.
 - A frame keeps its best eight qualifying candidates in `(error, y, x)` order
   (the CPU's stable sort of a `(y, x)` scan); only its first `ps_num` seed the
   next frame, and both temporal directions restart from the current frame's
@@ -97,17 +96,18 @@ dropping the caller's `depth()` node (see Performance).
 - The combined group list (`ge`/`gxy`/`gz`) is the one private array left whose
   index is not a compile-time constant (the tail sort's `b`, the insert's `pos`).
   It stays per-lane: a shared copy measured 2.6x slower on Ada (see Historical).
-- The estimation pair comes from the device table (`src/core/vsfeel_devices.h`). AMD
-  on RADV keeps registers + fused (8-10% and 13% better there). Ada, Ampere and
-  the rest of Blackwell share the shared patch, the split, the LDS estimate and
-  the four-row window item; the 5060 (GB206) keeps the register patch with the
-  split and neither child (+7.2%, 237.5 -> 254.5 fps); Turing (2080 Ti) keeps
-  the register patch (+11.1%) and takes the LDS estimate with the split. Parts
-  and compilers no row matched keep the conservative pair.
-- Each walk evaluates one candidate per iteration in place (skip the reference
-  origin, SSD, threshold, insert) with scalar coordinates; the row wrap is a
-  `while` because the 8-lane step can overshoot a window narrower than 8 (the
-  unroll's cost is under Performance).
+- The estimation pair comes from the device table (`src/core/vsfeel_devices.h`).
+  AMD on RADV takes the fused estimation, shared patch and four-row item; Ada,
+  Ampere and the rest of Blackwell keep that pair with the split and LDS
+  estimate; the 5060 (GB206) keeps the register patch with the split and
+  neither child (+7.2%, 237.5 -> 254.5 fps); Turing (2080 Ti) keeps the
+  register patch (+11.1%) with the split and LDS estimate. Parts and compilers
+  no row matched keep the conservative pair.
+- The four-row item walk loads each source row once for four vertically
+  adjacent candidates and (with the shared patch) each patch row once per item;
+  rows past the bottom read the source ring's four-row tail and are dropped.
+  The per-candidate scan remains for rows that disable the item, and both walks
+  keep the CPU SSD accumulation order.
 - The group keeps concatenation order until it overflows past eight, and only
   then keeps the reference plus the best seven of the tail. Each frame's list is
   consumed best-first and an overflowing group's tail is sorted, so the loop
@@ -188,25 +188,26 @@ dropping the caller's `depth()` node (see Performance).
 
 ## Performance
 
-- **Predictive window subtraction: 1163.45 -> 1218.69 fps (+4.5%).** `bm3dvk2` r4's
-  earlier-window marking became precomputed `PS_NUM <= 2` uncovered rectangles,
-  skipping duplicate predicated SSDs (1080p jpbd, default, 3 s ABBA n=12).
+- **Window subtraction and the four-row item: 1163 -> 1288 fps (+11%).** r4's
+  earlier-window marking became shared uncovered rectangles (+4.5% on the
+  per-candidate scan); the shared-patch four-row item then amortizes source
+  rows and patch reads per item (144 VGPRs / 10 waves against 192 / 8 for the
+  register patch), with the bottom clamp replaced by a four-row source tail
+  (1223 -> 1288 fps, 1080p jpbd default, 3 s ABBA n=12; kernel 0.744 -> 0.688 ms).
 - **Per-frame accumulators: 868 -> 1022 fps (+18%).** The old path stored a
   `2r+1`-slice stack per centre and re-aggregated it with two atomics per pixel;
-  the new one scatters into the target frame, adds the weight once per block and
+  the new one scatters into the target frame, adds one weight per block and
   normalizes with a box sum. Harness A/B (default, 1000 frames x3): 867.7,
-  922.9 before the cursor was finished, 1022-1028 after the isolated ring removed
-  the restarts. Kernel table at 1022: blockMatch+filter 0.86 ms, normalize
-  0.044, convert 0.018, zero 0.011.
+  922.9 before the cursor finished, 1022-1028 after the isolated ring; kernel
+  table at 1022: blockMatch+filter 0.86 ms, normalize 0.044, convert 0.018,
+  zero 0.011.
 - **A forward seek re-anchors the cursor: 249 -> 643 fps.** The isolated ring
-  served the seek frame but left the cursor behind, so every later frame was
-  still past `kMaxJump` and recomputed a full `2r+1`-centre window. The seek now
-  moves the cursor to `n+1-r` unless a pending frame inside the jump limit would
-  be stranded: vspipe requests a batch ahead, so unconditional re-anchoring
-  isolated every in-flight prefetch frame (default harness 1169 -> 793 fps).
-  Seek schedule 10 frames at 0 then 500..2999 looped, 1080p f32, r=2, 5 s x3
-  interleaved pairs: 720 without it, 643 with it (5 of 401 isolated, against
-  108-137); default harness A/B 1162 against 1169.
+  left the cursor behind, so every later frame recomputed a full window. The
+  seek now moves the cursor to `n+1-r` unless a pending frame inside `kMaxJump`
+  would be stranded: vspipe requests a batch ahead, so unconditional re-anchoring
+  stranded every prefetch frame (1169 -> 793 fps). Seek schedule 10 frames at 0
+  then 500..2999 looped, 1080p f32, r=2, 5 s x3: 720 vs 643; default A/B 1162
+  against 1169.
 - **The candidate bookkeeping, not the SSD, was the cost.** The search /
   estimate / aggregation / zero-fill split is ~29 / 8.7 / 13 / 2%; every
   per-candidate piece is if-converted, so the warp pays the insert's ~80
@@ -598,23 +599,20 @@ Chronological; each entry keeps the mechanism, not the story.
   quarter of the largest device-local heap.
 - **Stream knee** is 2 (243/313/312/310/312/313 fps at ns = 1/2/3/4/6/8, 800f
   x2), chosen for the 332 MiB it saves. **VRAM**: `src_ring = 4r + ns`,
-  `res_cap = tw + ns + 2r`; 1080p r=2 ns=2 is 1107 MiB, 79% of it the shared
-  estimate stack.
+  `res_cap = tw + ns + 2r`; 1080p r=2 ns=2 is 1107 MiB (79% shared stack).
 - **2026-12-08 — Turing's row is measured, and it follows Ampere.** 2080 Ti
   (TU102, 1080p u16, sigma 0.7, r=2, 3 s ABBA x3): register patch beat shared
   216.75 vs 195.02 (+11.1%), split beat fused 194.81 vs 182.95 (-6.1%), LDS
   estimate beat registers 260.44 vs 196.98 (+32.2%, shared patch still on),
-  output staging was noise. Re-graded alone with the register patch
-  (`VSFEEL_BM3D_PATCH_LDS=0`, 0.0-2.2% spread): LDS estimate beat registers
-  298.84 vs 215.70 (+38.5%), so the register patch widens the LDS gain.
+  staging noise. Re-graded alone with `PATCH_LDS=0`: LDS estimate beat
+  registers 298.84 vs 215.70 (+38.5%), so the register patch widens the gain.
 - **2026-12-09 — the 5060 keeps the GB206 patch arm; the 5090 follows Ada.**
-  The 5090 (GB202) measured the Ada-like pair; the 5060 Laptop (GB206, 0x2d19)
-  had measured the opposite (register patch +7.2%, 237.5 -> 254.5 fps, 1080p
-  f32, ABBA n=12), so its ids get their own row. The rest of GB20x keeps Ada,
-  including the unmeasured GB205/GB207 and GB206 RTX PRO 2000 ids.
-- **2026-12-15 — r4's matcher round reviewed; predictive windows subtract.**
-  Its item mask lost 3.6% on our b128-offset walk; earlier-window marking became
-  shared `PS_NUM <= 2` rectangles (+4.5%: 1163.45 -> 1218.69 fps, 0.780 -> 0.744 ms).
+  The 5090 (GB202) measured Ada; the 5060 Laptop (GB206, 0x2d19) measured the
+  opposite (+7.2%, 237.5 -> 254.5 fps, 1080p f32, ABBA n=12); GB20x stays Ada.
+- **2026-12-15 — r4's matcher round reviewed; windows subtract and item walk.**
+  Its item mask lost 3.6%; earlier-window marking became shared `PS_NUM <= 2`
+  rectangles (+4.5% on the per-candidate scan); the four-row item took the
+  shared patch and a four-row source tail to 1288 fps (1.246x bm3dvk2, 0.688 ms).
 
 ## Open work
 
@@ -678,8 +676,8 @@ All flags are `VSFEEL_BM3D_<FLAG>`, read through `vsfeel.h`'s helpers; `TRACE` a
   the matched profile. Banner likewise.
 - `VSFEEL_BM3D_EST_LDS=0/1` — force the split filter's group into shared memory
   or per-lane registers; unset follows the matched profile.
-- `VSFEEL_BM3D_MATCH4=0/1` — force the four-row window item (needs the shared
-  patch) or the per-candidate scan; unset follows the matched profile.
+- `VSFEEL_BM3D_MATCH4=0/1` — force the four-row window item or the
+  per-candidate scan; unset follows the matched profile.
 - `VSFEEL_BM3D_MATCH_WARP=1` — one 32-lane warp per block (the dead end under
   Historical; A/B only, needs the split and the shared patch).
 - `VSFEEL_LIMIT_VENDOR_ID`/`..._DEVICE_ID`/`..._DRIVER_ID` — tests only: pin a

@@ -822,13 +822,11 @@ ResolvedDevice resolve_device(uint32_t vendor, uint32_t device,
     gates.bm3d_patch_lds = knob("VSFEEL_BM3D_PATCH_LDS", gates.bm3d_patch_lds);
     gates.bm3d_split_kernel =
         knob("VSFEEL_BM3D_SPLIT_KERNEL", gates.bm3d_split_kernel);
-    // Each child rides its parent (the four-row window item needs the shared
-    // patch, the LDS estimate needs the split), the same rule the filter's
-    // creation applies to its own workgroup choice.
+    // The LDS estimate rides its parent, the split; the four-row item builds
+    // with either patch arm.
     gates.bm3d_est_lds = gates.bm3d_split_kernel &&
                          knob("VSFEEL_BM3D_EST_LDS", gates.bm3d_est_lds);
-    gates.bm3d_match4 =
-        gates.bm3d_patch_lds && knob("VSFEEL_BM3D_MATCH4", gates.bm3d_match4);
+    gates.bm3d_match4 = knob("VSFEEL_BM3D_MATCH4", gates.bm3d_match4);
 
     // A crossover is a radius, so a negative override is not one; a filter
     // clamps the result to what its own kernels can hold.

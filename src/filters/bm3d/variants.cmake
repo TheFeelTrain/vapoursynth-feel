@@ -20,15 +20,17 @@ list(APPEND VK_VARIANTS
     "bm3d_match|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_MATCH"
     "bm3d_match_lds|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_MATCH -DPATCH_LDS"
     # The four-candidate window shape (GR4_ROW in src/filters/bm3d/bm3d.comp)
-    # needs the shared reference patch, so it costs one variant per arm rather
-    # than a flag.
+    # builds with either reference patch arm.
     "bm3d_match_lds_m4|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_MATCH -DPATCH_LDS -DMATCH_GRP4"
+    "bm3d_match_m4|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_MATCH -DMATCH_GRP4"
     # The warp-per-block search (VSFEEL_BM3D_MATCH_WARP): one 32-lane warp per
     # reference block. Only the split search build has it, because the estimate
     # half is still eight lanes per group.
     "bm3d_match_lds_w|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_MATCH -DPATCH_LDS -DMATCH_WARP"
     "bm3d_lds_m4|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DPATCH_LDS -DMATCH_GRP4"
     "bm3d_lds_m4_1plane|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DPATCH_LDS -DMATCH_GRP4 -DONE_PLANE"
+    "bm3d_m4|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DMATCH_GRP4"
+    "bm3d_m4_1plane|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DMATCH_GRP4 -DONE_PLANE"
     "bm3d_filter|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_FILTER"
     "bm3d_filter_1plane|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_FILTER -DONE_PLANE"
     # The estimate group staged in shared memory (VSFEEL_BM3D_EST_LDS).
