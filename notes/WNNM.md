@@ -56,52 +56,47 @@ The port is f32 end to end; there is no f64 path any more.
   with subgroup shuffles, forcing the centre block into slot 0.
   `VSFEEL_WNNM_NOSPATIAL=1`, no 32-lane subgroup, or a window above 1024
   floats takes the old `ENTRY_DIST` (128 threads/group) + `ENTRY_SELECT` pair.
-- **Temporal match** (`radius > 0`): the predictive search is inherently
-  sequential (each layer seeds from the previous layer's selection), so it stays
-  in one kernel that stops after the selection and publishes one match record per
-  *centre*. Its candidate selection is parallel (`fr_tile`): every candidate
-  counts how many rank below it, error first then arrival order, which is the
-  reference's stable order, and the tile's list is merged into the running one.
-  It runs at **32 threads per group** on a 32-lane wave: the tile is one
-  candidate per lane, so a 128-thread workgroup left three quarters of it idle
-  while still paying four-warp barriers (1.6x at 32). A wave64-only device takes
-  `-DWG=64 -DTFULL=64` instead (see Historical).
-- **Per-centre match cache** (`radius > 0`): a centre's selection is identical
-  for every output that consumes it, and there are `2r+1` of those, so
-  `CACHE`/`RING` spec constants key the match records by centre frame in a
-  persistent ring. `RING` spans the frames the core keeps in flight (one request
-  per thread), `numThreads + 2folds` rounded up to a power of two; a smaller ring
-  evicts a tag before the neighbouring frame that would hit it runs, and every
-  frame then re-searches all folds. The host keeps a tag per slot (`centre frame
-  or INT_MIN`) and dispatches the matcher only for the folds whose centre is not
-  in the ring, one dispatch per missing centre with a push-constant fold index;
-  each fold owns a `locs` region, so they are recorded back-to-back with one
-  barrier before the estimate. A record stores the position *within the centre's
-  own window*, and the consumer rebases it onto its own table
-  (`layer_base_of`). Tags are published after the submit and every cached frame
-  starts with a whole-queue barrier, so record order is submission order. Its
-  `min(160 MiB, range, vram/8)` budget, claimed from the graph's shared capacity,
-  halves the ring when the records do not fit (a partial cache still hits);
-  `VSFEEL_WNNM_NOCACHE` drops it for per-frame slots.
+- **Overlapping spatial blocks** (`block_step <= block_size/2`, G divides block
+  and step, 2..4 block tiles/side): `ENTRY_TILE` (`-DTILE_G/_R/_S`) gives a
+  16x16 thread grid GxG tiles, shares distances across containing references,
+  keeps top-8 in registers, and runs extra clamped-edge passes off the step
+  grid. Fma column sums and a tile tree change rounding; <2x reuse (8/6, 12/8)
+  keeps `ENTRY_SPATIAL`.
+- **Temporal match** (`radius > 0`): the predictive search is sequential (each
+  layer seeds from the previous selection), so one kernel stops after the
+  selection and publishes a record per *centre*. Selection is parallel
+  (`fr_tile`: each candidate counts how many rank below it, error then arrival
+  order, merged into the running list). It runs at **32 threads per group**;
+  a 128-thread workgroup left three quarters idle (1.6x at 32). Wave64-only
+  devices take `-DWG=64 -DTFULL=64`.
+- **Per-centre match cache** (`radius > 0`): a centre's selection serves all
+  `2r+1` outputs that consume it, so `CACHE`/`RING` key match records by centre
+  frame in a persistent ring spanning the in-flight requests (`numThreads +
+  2folds`, rounded to a power of two). The host tags slots (`centre or
+  INT_MIN`) and dispatches only missing centres, each with its own `locs`
+  region so those dispatches overlap behind one barrier. Records store the
+  position in the centre's own window and consumers rebase it
+  (`layer_base_of`). Tags publish after the submit and a cached frame starts
+  with a whole-queue barrier, so record order is submission order. Its
+  `min(160 MiB, range, vram/8)` budget is claimed from the graph and halves
+  the ring when records do not fit; `VSFEEL_WNNM_NOCACHE` drops it.
 - **Per-plane radius**: each plane owns its window end to end: its `4r+1`-entry
   address table, scratch and dispatch widths, estimate ring, cached-fold mask
   and match tags (a tag one plane published says nothing about another's). A
   spatial plane beside a temporal one uses the spatial matcher and keeps its
   records in the per-frame match buffer, so the two never share a slot.
-- **Native 16-bit transport**: a u16/f16 clip's processed planes are widened
-  into a persistent device-local ring of `4*Rmax+2` slots; each plane copies
-  only its own window and the address table points at those slots. Each copy
-  is one linear range and `STRIDE` stays in samples. Only processed planes
-  convert (sigma-0 is a bit-exact copy) and an `rclip` gets its own slots.
-  Slots are tagged after the submit, and a 16-bit frame holds the ring lock
-  through its submit behind a whole-queue barrier, so a later copy cannot
-  overwrite a slot an earlier submission still reads; clamped positions
-  collapse to one queued copy per (set, plane, frame). The ring must not use
-  `gpuExecUsesBuffer` (that hands ownership to the submission and frees it).
+- **Native 16-bit transport**: processed planes widen into a persistent
+  device-local ring of `4*Rmax+2` slots; each plane copies its own window and
+  the address table points at those slots, one linear range per copy with
+  `STRIDE` in samples. Only processed planes convert (sigma-0 is a bit-exact
+  copy) and an `rclip` gets its own slots. Slots tag after submit and a 16-bit
+  frame holds the ring lock through its submit behind a whole-queue barrier;
+  clamped positions collapse to one queued copy per (set, plane, frame). The
+  ring must not use `gpuExecUsesBuffer` (it frees on submission).
   `wnnm_copy.comp` has one arm per depth: the integer arm applies
-  `(code * gain - neutral)` with the frame's `_Range` (full is the whole code
-  span, limited is 219/224 with luma's 4096 and chroma's 32768), the half arm
-  is an exact widening, and the finish inverts or narrows to half.
+  `(code * gain - neutral)` with the frame's `_Range` (219/224 limited with
+  luma 4096 and chroma 32768), the half arm widens exactly, and the finish
+  inverts or narrows to half.
 - **The f32 staged ring is sized by the frames in flight**: it takes
   `4*Rmax + clamp(threads, 2, 8)` slots, shrinks toward the old floor, and
   retires under pressure by handing its buffer to the recording in flight. A
@@ -228,6 +223,11 @@ manually widened clip (u16 limited and full range with and without `rclip`) to
   medians 2697 fps against vszip's 457). It removes the per-frame distance
   buffer (14.7 MiB at 1080p chroma) and the selection dispatch; the old frame
   was match ~0.25 ms of 0.62 ms.
+- **The tiled matcher wins across overlapping shapes** (ABBA `.so` A/B, 1080p
+  f32 `clip.mkv`, `sigma=[0,3,3]`, `radius=[0]`: 8/4 1279 vs 922 fps (+39%),
+  16/8 1534 vs 1255 (+18%), 8/2 +34%, 16/4 +46%, 12/4 +34%, 6/3 +28%; 8/6
+  -25% and 12/8 +1% stay fused). At 8/4 match 0.72 -> 0.42 ms; vs vszip mean
+  5.7e-6 / 93.6 dB (lane 1.2e-5 / 90.2 dB); tile vs lane max 3.1e-3.
 - **The 2-byte transport costs nothing measurable** (pre-cache): 987 fps (u16)
   and 989 (f16) against 984 (f32). The conversion copy is roughly what the
   shorter source uploads save, so a caller need not add a `depth` node.
@@ -269,6 +269,14 @@ manually widened clip (u16 limited and full range with and without `rclip`) to
 
 ## Historical
 
+- **2026-12-14 - overlapping spatial matching shares tile distances (up to
+  +46%).** General GxG tiles with G dividing block and step (16x16 thread grid,
+  block 2..4 tiles per side, step at most half the block), with extra clamped
+  edge passes for lattices off the step grid, were measured across shapes
+  (+39% at 8/4, +18% at 16/8, +34% at 8/2, +46% at 16/4, +34% at 12/4, +28%
+  at 6/3; 8/6 -25% and 12/8 +1% gated off). Tile summing uses fma column sums
+  and a tree over tiles, so near ties move: on 1080p `clip.mkv` chroma (8/4)
+  tile vs lane is 3.1e-3 max / 1.4e-5 mean and vs vszip 5.7e-6 against 1.2e-5.
 - **2026-12-14 - spatial WNNM matches in one subgroup kernel (+16%).** The
   radius-0 `ENTRY_DIST` + `ENTRY_SELECT` pair wrote 225 distances per group to
   global and read them back in a second dispatch. `ENTRY_SPATIAL` runs one
@@ -280,19 +288,13 @@ manually widened clip (u16 limited and full range with and without `rclip`) to
   needs the ternary macros fully parenthesised: a missing paren folded the
   product wrong and reproduced the narrow-window LDS overrun.
 - **2026-12-13 - a wide group caches its matcher too (+95% at `group_size=16`).**
-  `group_size > 8` took the fused kernel, which re-searched each centre for every
-  output frame that consumes it. The matcher is now its own kernel (the q8
-  MATCH_ONLY module, whose spec constants carry any `GS`) writing the same
-  per-centre ring, and the fused solver reads one record per fold instead of
-  searching (`NOMATCH`), the record's layer included so the consumer rebases it
-  like the split path's. ABBA `.so` A/B, 1080p f32 `radius=[1]`: 383 vs 162 fps
-  at `group_size=10`, 162 vs 83 at 16, 8.4 vs 7.4 at 32, flat at the default 8
-  (1373 vs 1364). The split also halves the estimate's LDS, so the win exceeds
-  the search it removes. Two traps: the estimate needs its own dispatch (the
-  fused kernel's single dispatch covered both halves, and without it the
-  accumulator's denominator stayed zero, so every pixel read NaN), and `top_t`
-  comes from the record even with the cache off, since the per-frame layout
-  stores it too.
+  `group_size > 8` now runs the q8 MATCH_ONLY matcher into the same per-centre
+  ring and reads one record per fold in its fused solver (`NOMATCH`), carrying
+  the record's layer for the rebase. ABBA `.so` A/B, 1080p f32 `radius=[1]`:
+  383 vs 162 fps at `group_size=10`, 162 vs 83 at 16, 8.4 vs 7.4 at 32, flat at
+  the default 8. The split also halves the estimate's LDS. Traps: the estimate
+  needs its own dispatch (otherwise the accumulator denominator stayed zero,
+  reading NaN), and `top_t` comes from the record even with the cache off.
 - **2026-12-02 — a source ring that does not fit stages per frame instead.**
   Creation rejected a configuration whose f32 slot ring exceeded its `vram/4`
   share, one descriptor's range, or which simply failed to allocate, even

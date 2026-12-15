@@ -39,6 +39,18 @@
 #define QMAX 8
 #endif
 
+// The tiled spatial matcher's tile side in pixels, block side in tiles, and
+// step in tiles; compile-time so its loops and arrays stay in registers.
+#ifndef TILE_G
+#define TILE_G 4
+#endif
+#ifndef TILE_R
+#define TILE_R 2
+#endif
+#ifndef TILE_S
+#define TILE_S 1
+#endif
+
 // The group kernel owns one reference block per workgroup, so -DWG sizes it to
 // the threads that block actually uses; the match kernels keep 128.
 #ifndef WG
@@ -178,7 +190,7 @@ layout(std430, binding = 5) buffer TraceBuf { uint trace[]; };
 // Block matching's two halves (radius 0, group_size <= 8): every candidate's
 // SSD per group, then the selected group per group.
 layout(std430, binding = 6) buffer DistBuf { float dists[]; };
-#if defined(ENTRY_SELECT) || defined(ENTRY_SPATIAL) || defined(MATCH_ONLY)
+#if defined(ENTRY_SELECT) || defined(ENTRY_SPATIAL) || defined(ENTRY_TILE) || defined(MATCH_ONLY)
 layout(std430, binding = 7) buffer MatchBuf { uint matches[]; };
 #else
 layout(std430, binding = 7) readonly buffer MatchBuf { uint matches[]; };
@@ -205,6 +217,14 @@ layout(push_constant) uniform Push {
     float out_bias;
     // Bit i is set when fold i's M/weight are already in the estimate ring.
     uint cached;
+    // Tiled spatial matcher pass: reference-grid origin, local reference
+    // count, and the global lattice index of its first reference.
+    int tile_ox;
+    int tile_oy;
+    int tile_cols;
+    int tile_rows;
+    int tile_gx_base;
+    int tile_gy_base;
 } pc;
 
 // Final group, sorted by error. `top_t` is the temporal index in the centre
@@ -264,6 +284,11 @@ shared int jflag;
 shared float win[WIN_W * WIN_H];
 #else
 shared float win[WIN_MAX];
+#endif
+#if defined(ENTRY_TILE)
+// One tile distance per thread of the 16x16 tile grid; double buffered so the
+// read of one displacement does not wait for the next write.
+shared float tpart[2][16][17];
 #endif
 
 // The group's reference block, packed once: every SSD compares against it, so
@@ -345,6 +370,166 @@ void block_dist_win2(int aw, int ax, int ay, int bx0, int by0, int bx1,
             }                                                                  \
         }                                                                      \
     }
+#endif
+
+#if defined(ENTRY_TILE)
+// One G-wide row of the plane at column offset dx, padded to vec4; every
+// coordinate is clamped so edge workgroups stay in bounds.
+vec4 tile_row(PlaneRef src, int y, int x0, int dx) {
+    const int row = min(max(y, 0), H - 1);
+    const int c0 = min(max(x0 + dx, 0), W - 1);
+    const int c1 = min(max(x0 + dx + 1, 0), W - 1);
+    const float v0 = src.v[row * STRIDE + c0];
+    const float v1 = src.v[row * STRIDE + c1];
+#if TILE_G == 2
+    return vec4(v0, v1, 0.0, 0.0);
+#elif TILE_G == 3
+    const int c2 = min(max(x0 + dx + 2, 0), W - 1);
+    return vec4(v0, v1, src.v[row * STRIDE + c2], 0.0);
+#elif TILE_G == 4
+    const int c2 = min(max(x0 + dx + 2, 0), W - 1);
+    const int c3 = min(max(x0 + dx + 3, 0), W - 1);
+    return vec4(v0, v1, src.v[row * STRIDE + c2],
+                src.v[row * STRIDE + c3]);
+#else
+#error "unsupported tile side"
+#endif
+}
+
+// Sum the R x R tile distances that cover a reference block, in the same
+// pairwise tree order as the reference square matcher.
+float tile_ref_sum(int buf, int tx, int ty) {
+#if TILE_R == 2
+    const float t00 = tpart[buf][ty][tx];
+    const float t01 = tpart[buf][ty][tx + 1];
+    const float t10 = tpart[buf][ty + 1][tx];
+    const float t11 = tpart[buf][ty + 1][tx + 1];
+    return (t00 + t01) + (t10 + t11);
+#elif TILE_R == 3
+    const float t00 = tpart[buf][ty][tx];
+    const float t01 = tpart[buf][ty][tx + 1];
+    const float t02 = tpart[buf][ty][tx + 2];
+    const float t10 = tpart[buf][ty + 1][tx];
+    const float t11 = tpart[buf][ty + 1][tx + 1];
+    const float t12 = tpart[buf][ty + 1][tx + 2];
+    const float t20 = tpart[buf][ty + 2][tx];
+    const float t21 = tpart[buf][ty + 2][tx + 1];
+    const float t22 = tpart[buf][ty + 2][tx + 2];
+    return (((t00 + t01) + t02) + (t10 + t11)) +
+           ((t12 + t20) + (t21 + t22));
+#elif TILE_R == 4
+    const float t00 = tpart[buf][ty][tx];
+    const float t01 = tpart[buf][ty][tx + 1];
+    const float t02 = tpart[buf][ty][tx + 2];
+    const float t03 = tpart[buf][ty][tx + 3];
+    const float t10 = tpart[buf][ty + 1][tx];
+    const float t11 = tpart[buf][ty + 1][tx + 1];
+    const float t12 = tpart[buf][ty + 1][tx + 2];
+    const float t13 = tpart[buf][ty + 1][tx + 3];
+    const float t20 = tpart[buf][ty + 2][tx];
+    const float t21 = tpart[buf][ty + 2][tx + 1];
+    const float t22 = tpart[buf][ty + 2][tx + 2];
+    const float t23 = tpart[buf][ty + 2][tx + 3];
+    const float t30 = tpart[buf][ty + 3][tx];
+    const float t31 = tpart[buf][ty + 3][tx + 1];
+    const float t32 = tpart[buf][ty + 3][tx + 2];
+    const float t33 = tpart[buf][ty + 3][tx + 3];
+    return (((t00 + t01) + (t02 + t03)) +
+            ((t10 + t11) + (t12 + t13))) +
+           (((t20 + t21) + (t22 + t23)) +
+            ((t30 + t31) + (t32 + t33)));
+#else
+#error "unsupported tile block side"
+#endif
+}
+
+// Stable insertion into a reference thread's sorted top-8. The key is
+// (error, xy), where packed xy compares in y-then-x order, matching the
+// reference's (error, scan index) selection.
+#define TILE_INSERT(E, XY)                                                     \
+    {                                                                          \
+        const float _e = (E);                                                  \
+        const uint _xy = (XY);                                                 \
+        if (_e < te[7] || (_e == te[7] && _xy < txy[7])) {                     \
+            float ce = _e;                                                     \
+            uint cxy = _xy;                                                    \
+            for (int s = 0; s < 8; ++s) {                                      \
+                const bool up =                                                \
+                    ce < te[s] || (ce == te[s] && cxy < txy[s]);               \
+                const float teo = te[s];                                       \
+                const uint txo = txy[s];                                       \
+                te[s] = up ? ce : te[s];                                       \
+                txy[s] = up ? cxy : txy[s];                                    \
+                ce = up ? teo : ce;                                            \
+                cxy = up ? txo : cxy;                                          \
+            }                                                                  \
+        }                                                                      \
+    }
+
+// One displacement: load the new candidate row into ring slot D, sum the
+// columns down the rows, publish the tile distance, and let every live
+// reference sum the R x R tiles that cover its block.
+#if TILE_G == 4
+#define TILE_STEP(A, B, C, D, DY)                                              \
+    {                                                                          \
+        D = tile_row(src, y0 + (DY) + 3, x0, dx);                              \
+        const vec4 d0 = rq0 - (A);                                             \
+        const vec4 d1 = rq1 - (B);                                             \
+        const vec4 d2 = rq2 - (C);                                             \
+        const vec4 d3 = rq3 - (D);                                             \
+        vec4 cs = d0 * d0;                                                     \
+        cs = fma(d1, d1, cs);                                                  \
+        cs = fma(d2, d2, cs);                                                  \
+        cs = fma(d3, d3, cs);                                                  \
+        const float ts = (cs.x + cs.y) + (cs.z + cs.w);                        \
+        tpart[buf][ty][tx] = ts;                                               \
+        barrier();                                                             \
+        const int xc = x0 + dx;                                                \
+        const int yc = y0 + (DY);                                              \
+        if (live && xc >= 0 && xc <= max_x && yc >= 0 && yc <= max_y) {        \
+            TILE_INSERT(tile_ref_sum(buf, tx, ty), pack_xy(xc, yc));           \
+        }                                                                      \
+        buf ^= 1;                                                              \
+    }
+#elif TILE_G == 3
+#define TILE_STEP(A, B, D, DY)                                                 \
+    {                                                                          \
+        D = tile_row(src, y0 + (DY) + 2, x0, dx);                              \
+        const vec4 d0 = rq0 - (A);                                             \
+        const vec4 d1 = rq1 - (B);                                             \
+        const vec4 d2 = rq2 - (D);                                             \
+        vec4 cs = d0 * d0;                                                     \
+        cs = fma(d1, d1, cs);                                                  \
+        cs = fma(d2, d2, cs);                                                  \
+        const float ts = (cs.x + cs.y) + cs.z;                                 \
+        tpart[buf][ty][tx] = ts;                                               \
+        barrier();                                                             \
+        const int xc = x0 + dx;                                                \
+        const int yc = y0 + (DY);                                              \
+        if (live && xc >= 0 && xc <= max_x && yc >= 0 && yc <= max_y) {        \
+            TILE_INSERT(tile_ref_sum(buf, tx, ty), pack_xy(xc, yc));           \
+        }                                                                      \
+        buf ^= 1;                                                              \
+    }
+#elif TILE_G == 2
+#define TILE_STEP(A, D, DY)                                                    \
+    {                                                                          \
+        D = tile_row(src, y0 + (DY) + 1, x0, dx);                              \
+        const vec4 d0 = rq0 - (A);                                             \
+        const vec4 d1 = rq1 - (D);                                             \
+        vec4 cs = d0 * d0;                                                     \
+        cs = fma(d1, d1, cs);                                                  \
+        const float ts = cs.x + cs.y;                                          \
+        tpart[buf][ty][tx] = ts;                                               \
+        barrier();                                                             \
+        const int xc = x0 + dx;                                                \
+        const int yc = y0 + (DY);                                              \
+        if (live && xc >= 0 && xc <= max_x && yc >= 0 && yc <= max_y) {        \
+            TILE_INSERT(tile_ref_sum(buf, tx, ty), pack_xy(xc, yc));           \
+        }                                                                      \
+        buf ^= 1;                                                              \
+    }
+#endif
 #endif
 
 // Pair `pair` of round `round` in a round-robin schedule over K (even)
@@ -1756,6 +1941,151 @@ void main() {
             const int tb = TRBASE + (int(wg) * (2 * RADIUS + 1)) * 28;
             trace[tb + 0] = uint(kept_n);
             trace[tb + 3] = 0u;
+        }
+    }
+#elif defined(ENTRY_TILE)
+#if TILE_G < 2 || TILE_G > 4 || TILE_R < 2 || TILE_R > 4 || TILE_S < 1 || \
+    TILE_S >= TILE_R
+#error "unsupported tile geometry"
+#endif
+#if ((16 - TILE_R) / TILE_S) * TILE_S + TILE_R - 1 > 15
+#error "tile workgroup does not cover its references"
+#endif
+    // A 16x16 grid of thread-owned GxG tiles shares each tile distance among
+    // the references that contain it. References sit every S tiles, blocks are
+    // R tiles per side, and REFS references fit in a workgroup row.
+    const int tid = int(gl_LocalInvocationIndex);
+    const int tx = tid & 15;
+    const int ty = tid >> 4;
+    const int refs = (16 - TILE_R) / TILE_S + 1;
+    const int bx = int(gl_WorkGroupID.x);
+    const int by = int(gl_WorkGroupID.y);
+    const bool is_ref = (tx % TILE_S == 0) && (ty % TILE_S == 0);
+    const int rx = tx / TILE_S;
+    const int ry = ty / TILE_S;
+    const int lx = refs * bx + rx;
+    const int ly = refs * by + ry;
+    const int gx = pc.tile_gx_base + lx;
+    const int gy = pc.tile_gy_base + ly;
+    const int gy_count = NG / GX;
+    const bool live =
+        is_ref && rx < refs && ry < refs && lx < pc.tile_cols &&
+        ly < pc.tile_rows && gx < GX && gy < gy_count;
+    const int x0 =
+        pc.tile_ox + TILE_G * (TILE_S * refs * bx + tx);
+    const int y0 =
+        pc.tile_oy + TILE_G * (TILE_S * refs * by + ty);
+    const int max_x = W - BS;
+    const int max_y = H - BS;
+    PlaneRef src = addr.img[ADDR_BASE];
+    const vec4 rq0 = tile_row(src, y0, x0, 0);
+    const vec4 rq1 = tile_row(src, y0 + 1, x0, 0);
+#if TILE_G >= 3
+    const vec4 rq2 = tile_row(src, y0 + 2, x0, 0);
+#endif
+#if TILE_G >= 4
+    const vec4 rq3 = tile_row(src, y0 + 3, x0, 0);
+#endif
+    float te[8];
+    uint txy[8];
+    for (int s = 0; s < 8; ++s) {
+        te[s] = 3.402823466e38f;
+        txy[s] = ~0u;
+    }
+    int buf = 0;
+    for (int dx = -BM_RANGE; dx <= BM_RANGE; ++dx) {
+#if TILE_G == 4
+        vec4 v0 = vec4(0.0);
+        vec4 v1 = tile_row(src, y0 - BM_RANGE + 0, x0, dx);
+        vec4 v2 = tile_row(src, y0 - BM_RANGE + 1, x0, dx);
+        vec4 v3 = tile_row(src, y0 - BM_RANGE + 2, x0, dx);
+        int dy = -BM_RANGE;
+        while (dy <= BM_RANGE) {
+            if (dy <= BM_RANGE) {
+                TILE_STEP(v1, v2, v3, v0, dy);
+                ++dy;
+            }
+            if (dy <= BM_RANGE) {
+                TILE_STEP(v2, v3, v0, v1, dy);
+                ++dy;
+            }
+            if (dy <= BM_RANGE) {
+                TILE_STEP(v3, v0, v1, v2, dy);
+                ++dy;
+            }
+            if (dy <= BM_RANGE) {
+                TILE_STEP(v0, v1, v2, v3, dy);
+                ++dy;
+            }
+        }
+#elif TILE_G == 3
+        vec4 v0 = vec4(0.0);
+        vec4 v1 = tile_row(src, y0 - BM_RANGE + 0, x0, dx);
+        vec4 v2 = tile_row(src, y0 - BM_RANGE + 1, x0, dx);
+        int dy = -BM_RANGE;
+        while (dy <= BM_RANGE) {
+            if (dy <= BM_RANGE) {
+                TILE_STEP(v1, v2, v0, dy);
+                ++dy;
+            }
+            if (dy <= BM_RANGE) {
+                TILE_STEP(v2, v0, v1, dy);
+                ++dy;
+            }
+            if (dy <= BM_RANGE) {
+                TILE_STEP(v0, v1, v2, dy);
+                ++dy;
+            }
+        }
+#elif TILE_G == 2
+        vec4 v0 = vec4(0.0);
+        vec4 v1 = tile_row(src, y0 - BM_RANGE + 0, x0, dx);
+        int dy = -BM_RANGE;
+        while (dy <= BM_RANGE) {
+            if (dy <= BM_RANGE) {
+                TILE_STEP(v1, v0, dy);
+                ++dy;
+            }
+            if (dy <= BM_RANGE) {
+                TILE_STEP(v0, v1, dy);
+                ++dy;
+            }
+        }
+#endif
+    }
+    if (live) {
+        const int xl = max(x0 - BM_RANGE, 0);
+        const int xr = min(x0 + BM_RANGE, max_x);
+        const int yt = max(y0 - BM_RANGE, 0);
+        const int yb = min(y0 + BM_RANGE, max_y);
+        const int area = (xr - xl + 1) * (yb - yt + 1);
+        const int kept_n = min(GS, area);
+        const uint cxy = pack_xy(x0, y0);
+        bool has_center = false;
+        for (int i = 0; i < kept_n; ++i) {
+            has_center = has_center || (txy[i] == cxy);
+        }
+        if (!has_center) {
+            te[0] = 0.0f;
+            txy[0] = cxy;
+        }
+        const int slot = 1 + 2 * GS;
+        const uint mbase = uint(MATCH_BASE) + uint(gy * GX + gx) * uint(slot);
+        matches[mbase] = uint(kept_n);
+        for (int i = 0; i < kept_n; ++i) {
+            matches[mbase + uint(1 + 2 * i)] = txy[i];
+            matches[mbase + uint(2 + 2 * i)] = 0u;
+        }
+        if (TRACE != 0) {
+            const int tb = TRBASE + (gy * GX + gx) * 28;
+            trace[tb + 0] = uint(kept_n);
+            trace[tb + 3] = 0u;
+            for (int i = 0; i < 8; ++i) {
+                trace[tb + 4 + i * 3 + 0] =
+                    i < kept_n ? floatBitsToUint(te[i]) : 0u;
+                trace[tb + 4 + i * 3 + 1] = i < kept_n ? txy[i] : 0u;
+                trace[tb + 4 + i * 3 + 2] = 0u;
+            }
         }
     }
 #elif defined(ENTRY_GRAM)

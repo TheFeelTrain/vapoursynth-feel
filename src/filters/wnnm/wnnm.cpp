@@ -138,6 +138,17 @@ static constexpr std::array<VkSpecializationMapEntry, 28> spec_entries { {
 } };
 
 struct WnnmPlane {
+    struct TilePass {
+        int32_t ox {};
+        int32_t oy {};
+        int32_t cols {};
+        int32_t rows {};
+        int32_t gx_base {};
+        int32_t gy_base {};
+        uint32_t grid_x {};
+        uint32_t grid_y {};
+    };
+
     bool process {};
     int width {};
     int height {};
@@ -167,6 +178,7 @@ struct WnnmPlane {
     VkPipeline dist_pipe {};
     VkPipeline select_pipe {};
     VkPipeline spatial_pipe {};
+    VkPipeline tile_pipe {};
 
     int64_t acc_base {};
     int64_t pmat_base {};
@@ -186,9 +198,14 @@ struct WnnmPlane {
     // Spatial split matcher runs as one fused subgroup kernel instead of the
     // distance buffer plus selection dispatch.
     bool spatial_fused {};
+    // Overlapping spatial split matcher shares 4x4 tile distances across the
+    // references that contain them (8x8 blocks at step 4).
+    bool spatial_tiled {};
 
     uint32_t grid_x {};
     uint32_t grid_y {};
+    std::array<TilePass, 4> tile_passes {};
+    int tile_pass_count {};
     uint32_t finish_x {};
     uint32_t finish_y {};
 };
@@ -332,7 +349,7 @@ struct GPUWNNM {
         gpu_destroy_buffer(*gpu, est_ring);
         gpu_destroy_buffer(*gpu, src_ring);
         std::vector<VkPipeline> pipes { copy_pipe };
-        pipes.reserve(1 + plane.size() * 9);
+        pipes.reserve(1 + plane.size() * 10);
         for (const auto & p : plane) {
             pipes.push_back(p.group_pipe);
             pipes.push_back(p.match_pipe);
@@ -343,6 +360,7 @@ struct GPUWNNM {
             pipes.push_back(p.dist_pipe);
             pipes.push_back(p.select_pipe);
             pipes.push_back(p.spatial_pipe);
+            pipes.push_back(p.tile_pipe);
         }
         vsfeel_destroy_pipelines(*gpu, pipes);
         if (probe.query) {
@@ -498,6 +516,54 @@ static WnnmAux pick_aux(int io, int bs) {
     return v;
 }
 
+#define WNNM_TILE_BLOB(g, r, s)                                                \
+    { wnnm_tile_g##g##_r##r##_s##s##_spv,                                      \
+      sizeof(wnnm_tile_g##g##_r##r##_s##s##_spv) }
+
+static Blob pick_tile(int g, int r, int s) {
+    if (g == 2) {
+        if (r == 2 && s == 1) {
+            return WNNM_TILE_BLOB(2, 2, 1);
+        }
+        if (r == 3 && s == 1) {
+            return WNNM_TILE_BLOB(2, 3, 1);
+        }
+        if (r == 4 && s == 1) {
+            return WNNM_TILE_BLOB(2, 4, 1);
+        }
+        if (r == 4 && s == 2) {
+            return WNNM_TILE_BLOB(2, 4, 2);
+        }
+    } else if (g == 3) {
+        if (r == 2 && s == 1) {
+            return WNNM_TILE_BLOB(3, 2, 1);
+        }
+        if (r == 3 && s == 1) {
+            return WNNM_TILE_BLOB(3, 3, 1);
+        }
+        if (r == 4 && s == 1) {
+            return WNNM_TILE_BLOB(3, 4, 1);
+        }
+        if (r == 4 && s == 2) {
+            return WNNM_TILE_BLOB(3, 4, 2);
+        }
+    } else if (g == 4) {
+        if (r == 2 && s == 1) {
+            return WNNM_TILE_BLOB(4, 2, 1);
+        }
+        if (r == 3 && s == 1) {
+            return WNNM_TILE_BLOB(4, 3, 1);
+        }
+        if (r == 4 && s == 1) {
+            return WNNM_TILE_BLOB(4, 4, 1);
+        }
+        if (r == 4 && s == 2) {
+            return WNNM_TILE_BLOB(4, 4, 2);
+        }
+    }
+    return { nullptr, 0 };
+}
+
 // Push constants every WNNM kernel shares: the temporal fold for the matcher
 // and the estimate, and the native output-code mapping for the finish.
 struct WnnmPush {
@@ -509,6 +575,12 @@ struct WnnmPush {
     // Bits of the folds whose M/weight are already in the estimate ring; Gram
     // and Solve skip them and Apply reads the cached M.
     uint32_t cached;
+    int32_t tile_ox;
+    int32_t tile_oy;
+    int32_t tile_cols;
+    int32_t tile_rows;
+    int32_t tile_gx_base;
+    int32_t tile_gy_base;
 };
 
 // One plane conversion the frame needs in its source ring: the native plane's
@@ -618,6 +690,28 @@ static void spatial_window(int bs, int bm, int width, int height, int & ww,
     const int temp_r = height - bs;
     ww = std::min(2 * bm + bs, temp_c + bs);
     wh = std::min(2 * bm + 1, temp_r + 1) + bs - 1;
+}
+
+// The tiled matcher needs a tile side G that divides both the block and the
+// step, a block of R tiles per side (2..4) and a step of S tiles per side.
+static bool tile_shape(int bs, int step, int & g, int & r, int & s,
+                       int & refs) {
+    for (int d = 4; d >= 2; --d) {
+        if (bs % d != 0 || step % d != 0) {
+            continue;
+        }
+        const int rr = bs / d;
+        const int ss = step / d;
+        if (rr < 2 || rr > 4 || ss < 1 || rr < 2 * ss) {
+            continue;
+        }
+        g = d;
+        r = rr;
+        s = ss;
+        refs = (16 - r) / s + 1;
+        return true;
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -1241,10 +1335,10 @@ static const VSFrame * wnnm_frame(GPUWNNM * d, int n, VSFrameContext * frameCtx,
     };
     const bool split_dist = d->split_est && !d->skip_match;
 
-    // Spatial split match: the fused subgroup kernel for an eligible plane, or
-    // the old distance kernel (whose selection reads the distances back). Both
-    // publish into the plane's match records; the barrier below orders them
-    // before the estimate.
+    // Spatial split match: the fused subgroup or tiled kernel for an eligible
+    // plane, or the old distance kernel (whose selection reads the distances
+    // back). All publish into the plane's match records; the barrier below
+    // orders them before the estimate.
     if (split_dist) {
         bool any = false;
         for (int p = 0; p < 3; ++p) {
@@ -1253,10 +1347,33 @@ static const VSFrame * wnnm_frame(GPUWNNM * d, int n, VSFrameContext * frameCtx,
                 continue;
             }
             bind_match(match_view(pln));
-            d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                          pln.spatial_fused ? pln.spatial_pipe
-                                                            : pln.dist_pipe);
-            d->gpu->vk->vkCmdDispatch(cmd, pln.grid_x, pln.grid_y, 1);
+            if (pln.spatial_tiled) {
+                d->gpu->vk->vkCmdBindPipeline(
+                    cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pln.tile_pipe);
+                for (int tp = 0; tp < pln.tile_pass_count; ++tp) {
+                    const WnnmPlane::TilePass & pass = pln.tile_passes[tp];
+                    const WnnmPush tpc { n,
+                                         d->vi->numFrames,
+                                         0,
+                                         0.0f,
+                                         0.0f,
+                                         0u,
+                                         pass.ox,
+                                         pass.oy,
+                                         pass.cols,
+                                         pass.rows,
+                                         pass.gx_base,
+                                         pass.gy_base };
+                    gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &tpc,
+                                       sizeof(tpc));
+                    d->gpu->vk->vkCmdDispatch(cmd, pass.grid_x, pass.grid_y, 1);
+                }
+            } else {
+                d->gpu->vk->vkCmdBindPipeline(
+                    cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                    pln.spatial_fused ? pln.spatial_pipe : pln.dist_pipe);
+                d->gpu->vk->vkCmdDispatch(cmd, pln.grid_x, pln.grid_y, 1);
+            }
             any = true;
         }
         if (any) {
@@ -1265,7 +1382,8 @@ static const VSFrame * wnnm_frame(GPUWNNM * d, int n, VSFrameContext * frameCtx,
         bool any_select = false;
         for (int p = 0; p < 3; ++p) {
             WnnmPlane & pln = d->plane[p];
-            if (!pln.process || pln.radius > 0 || pln.spatial_fused) {
+            if (!pln.process || pln.radius > 0 || pln.spatial_fused ||
+                pln.spatial_tiled) {
                 continue;
             }
             bind_match(match_view(pln));
@@ -1993,8 +2111,69 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
                        "increase \"block_step\" or reduce the frame size.";
             }
             pl.ng = static_cast<int>(ng64);
+            pl.spatial_tiled = false;
             pl.spatial_fused = false;
-            if (d->split_est && pl.radius == 0 && spatial_ok) {
+            pl.tile_pass_count = 0;
+            if (d->split_est && pl.radius == 0 &&
+                !env_flag("VSFEEL_WNNM_NOSPATIAL")) {
+                int tile_g = 0, tile_r = 0, tile_s = 0, tile_refs = 0;
+                if (tile_shape(d->bs, d->step, tile_g, tile_r, tile_s,
+                               tile_refs) &&
+                    temp_c % tile_g == 0 && temp_r % tile_g == 0 &&
+                    d->gpu->limits.maxComputeWorkGroupInvocations >= 256 &&
+                    d->gpu->limits.maxComputeWorkGroupSize[0] >= 256 &&
+                    d->gpu->limits.maxComputeSharedMemorySize >=
+                        2u * 16u * 17u * sizeof(float)) {
+                    const int nx_lat = temp_c / d->step + 1;
+                    const int ny_lat = temp_r / d->step + 1;
+                    const bool clamp_x = temp_c % d->step != 0;
+                    const bool clamp_y = temp_r % d->step != 0;
+                    std::array<WnnmPlane::TilePass, 4> passes {};
+                    int npass = 0;
+                    bool fits = true;
+                    const auto add_pass = [&](int ox, int oy, int cols,
+                                              int rows, int gxb, int gyb) {
+                        if (!fits) {
+                            return;
+                        }
+                        const uint64_t gx =
+                            (uint64_t(cols) + tile_refs - 1) / tile_refs;
+                        const uint64_t gy =
+                            (uint64_t(rows) + tile_refs - 1) / tile_refs;
+                        if (gx > d->gpu->limits.maxComputeWorkGroupCount[0] ||
+                            gy > d->gpu->limits.maxComputeWorkGroupCount[1]) {
+                            fits = false;
+                            return;
+                        }
+                        passes[npass++] =
+                            WnnmPlane::TilePass { ox,
+                                                  oy,
+                                                  cols,
+                                                  rows,
+                                                  gxb,
+                                                  gyb,
+                                                  static_cast<uint32_t>(gx),
+                                                  static_cast<uint32_t>(gy) };
+                    };
+                    add_pass(0, 0, nx_lat, ny_lat, 0, 0);
+                    if (clamp_x) {
+                        add_pass(temp_c, 0, 1, ny_lat, pl.gx - 1, 0);
+                    }
+                    if (clamp_y) {
+                        add_pass(0, temp_r, nx_lat, 1, 0, pl.gy - 1);
+                    }
+                    if (clamp_x && clamp_y) {
+                        add_pass(temp_c, temp_r, 1, 1, pl.gx - 1, pl.gy - 1);
+                    }
+                    if (fits) {
+                        pl.tile_passes = passes;
+                        pl.tile_pass_count = npass;
+                        pl.spatial_tiled = true;
+                    }
+                }
+            }
+            if (d->split_est && pl.radius == 0 && spatial_ok &&
+                !pl.spatial_tiled) {
                 int sp_ww = 0;
                 int sp_wh = 0;
                 spatial_window(d->bs, d->bm_range, pl.width, pl.height, sp_ww,
@@ -2115,7 +2294,8 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
             // The distance array exists only for the spatial split matcher;
             // the temporal matcher compares against the anchor block directly,
             // so its 7 MB per plane would be allocated and never read.
-            pl.dist_elems = d->split_est && pl.radius == 0 && !pl.spatial_fused
+            pl.dist_elems = d->split_est && pl.radius == 0 &&
+                                    !pl.spatial_fused && !pl.spatial_tiled
                                 ? int64_t(pl.ng) * d->dist_stride_max
                                 : 0;
             // A temporal plane with the cache on reads and writes the
@@ -2688,7 +2868,29 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
             pl.finish_pipe = std::get<VkPipeline>(r);
         }
         if (d->split_est && pl.radius == 0 && !d->skip_match) {
-            if (pl.spatial_fused) {
+            if (pl.spatial_tiled) {
+                int tile_g = 0, tile_r = 0, tile_s = 0, tile_refs = 0;
+                if (!tile_shape(d->bs, d->step, tile_g, tile_r, tile_s,
+                                tile_refs)) {
+                    return set_error("internal: tiled matcher shape vanished");
+                }
+                const Blob tile = pick_tile(tile_g, tile_r, tile_s);
+                if (tile.code == nullptr) {
+                    return set_error("internal: tiled matcher variant missing");
+                }
+                const GpuWorkgroup wg { .x = 256,
+                                        .shared_bytes = uint32_t(
+                                            2 * 16 * 17 * sizeof(float)) };
+                auto r = gpu_create_pipeline(
+                    *d->gpu, tile.code, tile.size, d->pipeline_layout,
+                    spec_entries.data(), &spec,
+                    static_cast<uint32_t>(spec_entries.size()), sizeof(spec),
+                    ("wnnm tile p" + std::to_string(p)).c_str(), 0, wg);
+                if (std::holds_alternative<std::string>(r)) {
+                    return set_error(std::get<std::string>(r));
+                }
+                pl.tile_pipe = std::get<VkPipeline>(r);
+            } else if (pl.spatial_fused) {
                 int sp_ww = 0;
                 int sp_wh = 0;
                 spatial_window(d->bs, d->bm_range, pl.width, pl.height, sp_ww,

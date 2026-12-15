@@ -51,3 +51,17 @@ list(APPEND VK_VARIANTS
     "wnnm_spatial|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_SPATIAL -DQMAX=8 -DWG=32"
     "wnnm_copy_u16|${CMAKE_CURRENT_LIST_DIR}/wnnm_copy.comp|-DIO_U16"
     "wnnm_copy_f16|${CMAKE_CURRENT_LIST_DIR}/wnnm_copy.comp|-DIO_F16")
+
+# The tiled spatial matcher for overlapping blocks: G is the tile side in
+# pixels, R the block side in tiles and S the reference step in tiles. Only
+# combinations with a shared tile grid (G divides block and step, R and S in
+# the supported register shapes, and the step at most half the block) are built.
+foreach(g 2 3 4)
+    foreach(r 2 3 4)
+        math(EXPR last_s "${r} / 2")
+        foreach(s RANGE 1 ${last_s})
+            list(APPEND VK_VARIANTS
+                "wnnm_tile_g${g}_r${r}_s${s}|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_TILE -DQMAX=8 -DTILE_G=${g} -DTILE_R=${r} -DTILE_S=${s} -DWG=256")
+        endforeach()
+    endforeach()
+endforeach()

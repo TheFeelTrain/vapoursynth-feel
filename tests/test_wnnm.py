@@ -135,6 +135,10 @@ SPATIAL_CASES = [
     # bs8/step3 exercises overlapping blocks; the same group contributes to
     # several pixels of one collaboration
     dict(sigma=3, block_step=3),
+    # bs8/step4 takes the tiled shared-distance matcher; its summation order
+    # differs from the lane matcher's, so near ties can resolve differently
+    dict(sigma=3, block_step=4),
+    dict(sigma=3, block_size=16, block_step=8),
     dict(sigma=3, bm_range=2),
     # one candidate per window: every group is starved (n < group_size)
     dict(sigma=3, bm_range=0),
@@ -1160,6 +1164,32 @@ def test_matcher_width_follows_a_wave64_device(clip_grays):
     for params in (dict(sigma=3, radius=2, group_size=8), dict(sigma=3, group_size=32)):
         worst = _ref_compare("grays", (0, 11), params, env=forced)
         assert worst <= REF_TOL, f"{params} at 64 threads: max diff {worst:.3e}"
+
+
+def test_overlapping_step_selects_tile_matcher():
+    """Overlapping steps with at least 2x reuse use the shared-tile matcher;
+    low-reuse overlapping steps keep the fused spatial matcher."""
+    assert "pipeline wnnm tile p0" in _creation_stderr("dict(sigma=3, block_step=4)")
+    assert "pipeline wnnm tile p0" in _creation_stderr("dict(sigma=3, block_size=16, block_step=8)")
+    assert "pipeline wnnm spatial p0" in _creation_stderr("dict(sigma=3, block_step=3)")
+    assert "pipeline wnnm spatial p0" in _creation_stderr(
+        "dict(sigma=3, block_size=8, block_step=6)"
+    )
+    assert "pipeline wnnm spatial p0" in _creation_stderr(
+        "dict(sigma=3, block_size=12, block_step=8)"
+    )
+
+
+def test_tiled_matcher_clamped_edges_matches_vszip():
+    """636x356 leaves temp_c and temp_r 4 mod 8, exercising the clamped edge
+    passes of the 16x16 tile matcher."""
+    worst = _ref_compare(
+        "grays",
+        (0, 11),
+        dict(sigma=3, block_size=16, block_step=8),
+        crop=dict(left=0, top=0, right=4, bottom=4),
+    )
+    assert worst <= REF_TOL, f"max abs diff {worst:.3e}"
 
 
 # ---------------------------------------------------------------------------

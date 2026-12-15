@@ -315,6 +315,18 @@ RUNTIME_SELECTED = frozenset(
         "wnnm_group_q32_wg64_nm_cas",
         "wnnm_select",
         "wnnm_spatial",
+        "wnnm_tile_g2_r2_s1",
+        "wnnm_tile_g2_r3_s1",
+        "wnnm_tile_g2_r4_s1",
+        "wnnm_tile_g2_r4_s2",
+        "wnnm_tile_g3_r2_s1",
+        "wnnm_tile_g3_r3_s1",
+        "wnnm_tile_g3_r4_s1",
+        "wnnm_tile_g3_r4_s2",
+        "wnnm_tile_g4_r2_s1",
+        "wnnm_tile_g4_r3_s1",
+        "wnnm_tile_g4_r4_s1",
+        "wnnm_tile_g4_r4_s2",
     }
 )
 
