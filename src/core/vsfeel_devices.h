@@ -11,14 +11,13 @@
 // One table, first match wins. A row names a vendor (0 matches any), a
 // compiler (0 matches any), the device spans it covers (an empty span matches
 // any device of the vendor), and the complete tuning profile that combination
-// runs. Put specific rows before general ones: the 5060 ids sit inside the
-// Blackwell span, so the 5060 row comes first and needs no carve-out. Families
-// come before their vendor fallback, and the last row matches everything.
+// runs. Put specific rows before their general families, families before their
+// vendor fallback, and the last row matches everything.
 //
 // A row lists no gates, a profile lists them all, and there is no overlay or
 // merge. Rows whose measurements agreed point at one profile, which is how
-// the table says so: Ada, Ampere and the rest of Blackwell share one, while
-// the 5060 has its own. Add a family by adding a row before its fallback and
+// the table says so: Ada, Ampere and all of Blackwell share one, while Turing
+// has its own. Add a family by adding a row before its fallback and
 // pointing it at the closest profile, a profile when a part measures
 // differently, and a gate by adding a Gates field (environment variable named
 // on it), setting it in every profile, and reading it in the filter. Every
@@ -97,9 +96,9 @@ struct Profile {
     Gates gates {};
 };
 
-// AD10x, GA10x and GB20x except the 5060: the shared patch, the split, the LDS
-// estimate and the four-row window item. Ampere measured the pair; Ada and the
-// 5090 (GB202) report the same.
+// AD10x, GA10x and all GB20x including the GB206 5060: the shared patch, the
+// split, the LDS estimate and the four-row window item. Ampere measured the
+// pair; Ada, the 5090 (GB202) and the 5060 (GB206) report the same.
 inline constexpr Profile kAmpereAdaBlackwell {
     .gauss_large_threshold = 3,
     .gates = {
@@ -112,24 +111,6 @@ inline constexpr Profile kAmpereAdaBlackwell {
         .bm3d_split_kernel = true,
         .bm3d_est_lds = true,
         .bm3d_match4 = true,
-    },
-};
-
-// GB206 consumer 5060 parts: the register patch measured +7.2% on the 5060
-// Laptop (237.5 -> 254.5 fps, 1080p f32, ABBA n=12), the opposite of GB202;
-// the split still wins, with neither child. notes/BM3D.md.
-inline constexpr Profile kBlackwell5060 {
-    .gauss_large_threshold = 3,
-    .gates = {
-        .stage = true,
-        .ostage = true,
-        .gauss_horiz_lds = true,
-        .nlmeans_weight_preload = true,
-        .nnedi3_stage_field = true,
-        .bm3d_patch_lds = false,
-        .bm3d_split_kernel = true,
-        .bm3d_est_lds = false,
-        .bm3d_match4 = false,
     },
 };
 
@@ -218,11 +199,6 @@ struct Range {
 // them. An empty span matches any device of the row's vendor, so a vendor-wide
 // row needs no range at all; device id 0 is not a real part, which is what the
 // validation below relies on to catch a placeholder left in the table.
-inline constexpr Range kRtx5060Ranges[] = {
-    { 0x2d04, 0x2d05 },
-    { 0x2d19, 0x2d19 },
-    { 0x2d59, 0x2d59 },
-};
 inline constexpr Range kBlackwellRanges[] = {
     { 0x2b00, 0x2fff },
 };
@@ -259,18 +235,9 @@ struct Device {
 // vendor fallback, the catch-all last.
 inline constexpr Device kDevices[] = {
     {
-        // GB206 consumer 5060 ids, any compiler: 0x2d04/0x2d05 are the 5060
-        // Ti and 5060, 0x2d19/0x2d59 the 5060 Laptop. Inside the Blackwell
-        // span below, so listed first. Unmeasured GB206 RTX PRO ids keep the
-        // family profile.
-        .name = "RTX 5060",
-        .vendor = 0x10de,
-        .ranges = kRtx5060Ranges,
-        .profile = &kBlackwell5060,
-    },
-    {
         // GB20x (RTX 50), any compiler: the 5090 (GB202) measured the
-        // Ada-like pair, and the unmeasured GB205/GB207 ids keep it.
+        // Ada-like pair, the 5060 (GB206) measured the shared-patch item pair,
+        // and the unmeasured GB205/GB207 ids keep it.
         .name = "Blackwell",
         .vendor = 0x10de,
         .ranges = kBlackwellRanges,
@@ -392,12 +359,13 @@ static_assert(kDevices[kDeviceRowCount - 1].vendor == 0 &&
 
 // The routing is what the row order encodes, so it is asserted here and every
 // build is the table's regression test.
-static_assert(
-    device_for(0x10de, 0x2d04, 0).profile == &kBlackwell5060 &&
-        device_for(0x10de, 0x2d05, 0).profile == &kBlackwell5060 &&
-        device_for(0x10de, 0x2d19, 0).profile == &kBlackwell5060 &&
-        device_for(0x10de, 0x2d59, 0).profile == &kBlackwell5060,
-    "the 5060 row must win over the Blackwell family span it sits in");
+static_assert(device_for(0x10de, 0x2d04, 0).profile == &kAmpereAdaBlackwell &&
+                  device_for(0x10de, 0x2d05, 0).profile ==
+                      &kAmpereAdaBlackwell &&
+                  device_for(0x10de, 0x2d19, 0).profile ==
+                      &kAmpereAdaBlackwell &&
+                  device_for(0x10de, 0x2d59, 0).profile == &kAmpereAdaBlackwell,
+              "the GB206 5060 ids must take the shared Blackwell profile");
 static_assert(device_for(0x10de, 0x2b85, 0).profile == &kAmpereAdaBlackwell,
               "a Blackwell part (5090) must take the shared family profile");
 static_assert(device_for(0x10de, 0x2325, 0).profile == &kNvidiaConservative,

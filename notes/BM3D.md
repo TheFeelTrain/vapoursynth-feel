@@ -98,11 +98,10 @@ dropping the caller's `depth()` node (see Performance).
   It stays per-lane: a shared copy measured 2.6x slower on Ada (see Historical).
 - The estimation pair comes from the device table (`src/core/vsfeel_devices.h`).
   AMD on RADV takes the fused estimation, shared patch and four-row item; Ada,
-  Ampere and the rest of Blackwell keep that pair with the split and LDS
-  estimate; the 5060 (GB206) keeps the register patch with the split and
-  neither child (+7.2%, 237.5 -> 254.5 fps); Turing (2080 Ti) keeps the
-  register patch (+11.1%) with the split and LDS estimate. Parts and compilers
-  no row matched keep the conservative pair.
+  Ampere and all of Blackwell (including the 5060) keep that pair with the
+  split and LDS estimate; Turing (2080 Ti) keeps the register patch (+11.1%)
+  with the split and LDS estimate. Parts and compilers no row matched keep the
+  conservative pair.
 - The four-row item walk loads each source row once for four vertically
   adjacent candidates and (with the shared patch) each patch row once per item;
   rows past the bottom read the source ring's four-row tail and are dropped.
@@ -611,8 +610,9 @@ Chronological; each entry keeps the mechanism, not the story.
   opposite (+7.2%, 237.5 -> 254.5 fps, 1080p f32, ABBA n=12); GB20x stays Ada.
 - **2026-12-15 — r4's matcher round reviewed; windows subtract and item walk.**
   Its item mask lost 3.6%; earlier-window marking became shared `PS_NUM <= 2`
-  rectangles (+4.5% on the per-candidate scan); the four-row item took the
-  shared patch and a four-row source tail to 1288 fps (1.246x bm3dvk2, 0.688 ms).
+  rectangles (+4.5% per-candidate); the shared-patch four-row item took the
+  7900 XTX to 1288 fps (1.246x bm3dvk2, 0.688 ms) and the 5060 to 321.84 vs
+  273.05 fps (+17.9%), merging it into the Blackwell profile.
 
 ## Open work
 
