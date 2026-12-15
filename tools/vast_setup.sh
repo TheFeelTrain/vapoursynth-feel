@@ -135,6 +135,71 @@ version_ge() { # true when $1 >= $2
     [[ $(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1) == "$2" ]]
 }
 
+# Some images inject only the compute half of the NVIDIA driver (libcuda,
+# OpenCL, NVML) and leave out the graphics libraries that register the Vulkan
+# ICD. Extract the matching libnvidia-gl package instead of installing it: the
+# injected driver files are read-only bind mounts, so dpkg cannot replace them.
+ensure_nvidia_vulkan_icd() {
+    command -v nvidia-smi >/dev/null 2>&1 || return 0
+    command -v dpkg-deb >/dev/null 2>&1 || return 0
+    local candidate deb driver_version dst major pkg rel src stage target tmp
+    driver_version=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null \
+        | head -n 1 | tr -d '[:space:]' || true)
+    [[ -n $driver_version ]] || return 0
+    major=${driver_version%%.*}
+    pkg=libnvidia-gl-$major
+
+    candidate=$(apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ { print $2; exit }')
+    if [[ -z $candidate || $candidate == '(none)' ]]; then
+        echo "    refreshing apt lists to find $pkg"
+        "${as_root[@]}" apt-get update >/dev/null
+        candidate=$(apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ { print $2; exit }')
+    fi
+    if [[ -z $candidate || $candidate == '(none)' ]]; then
+        printf '    warning: no %s package; install the NVIDIA Vulkan userspace driver manually\n' "$pkg" >&2
+        return 0
+    fi
+    if [[ $candidate != "$driver_version"-* ]]; then
+        printf '    warning: %s candidate %s does not match driver %s; skipping\n' \
+            "$pkg" "$candidate" "$driver_version" >&2
+        return 0
+    fi
+
+    echo "    extracting $pkg $candidate (Vulkan ICD and GLX/EGL libraries)"
+    tmp=$(mktemp -d "$scratch_dir/nvidia-gl.XXXXXX")
+    if ! (cd "$tmp" && apt-get download "$pkg=$candidate") >/dev/null 2>&1; then
+        printf '    warning: could not download %s=%s\n' "$pkg" "$candidate" >&2
+        rm -rf "$tmp"
+        return 0
+    fi
+    deb=$(find "$tmp" -maxdepth 1 -name '*.deb' -print | head -n 1)
+    stage=$tmp/stage
+    mkdir -p "$stage"
+    if [[ -z $deb ]] || ! dpkg-deb -x "$deb" "$stage"; then
+        printf '    warning: could not unpack %s\n' "$pkg" >&2
+        rm -rf "$tmp"
+        return 0
+    fi
+    while IFS= read -r -d '' src; do
+        rel=${src#"$stage"}
+        dst=/$rel
+        if [[ -L $src ]]; then
+            target=$(readlink "$src")
+            [[ -L $dst && $(readlink "$dst") == "$target" ]] && continue
+            "${as_root[@]}" mkdir -p "$(dirname "$dst")"
+            "${as_root[@]}" ln -sfn "$target" "$dst" 2>/dev/null ||
+                printf '    warning: could not link %s\n' "$dst" >&2
+        elif [[ -f $src ]]; then
+            cmp -s "$src" "$dst" 2>/dev/null && continue
+            "${as_root[@]}" mkdir -p "$(dirname "$dst")"
+            "${as_root[@]}" install -m "$(stat -c %a "$src")" "$src" "$dst" 2>/dev/null ||
+                printf '    warning: could not install %s\n' "$dst" >&2
+        fi
+    done < <(find "$stage" \( -type f -o -type l \) -print0)
+    "${as_root[@]}" ldconfig
+    rm -rf "$tmp"
+}
+
 need_vulkan=1
 if ((!force)) && command -v glslc >/dev/null 2>&1 \
     && command -v vulkaninfo >/dev/null 2>&1; then
@@ -229,6 +294,11 @@ export PATH="\$VULKAN_SDK/bin:\$PATH"
 export LD_LIBRARY_PATH="/usr/local/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 EOF
     chmod 644 /etc/profile.d/vsfeel-vulkan.sh
+
+    if ! vulkaninfo --summary >/dev/null 2>&1; then
+        echo '    no Vulkan ICD is registered; checking for NVIDIA userspace'
+        ensure_nvidia_vulkan_icd || true
+    fi
 
     current=$(vulkan_version)
     [[ -n $current ]] || die 'vulkaninfo cannot enumerate the instance after installing the SDK'
