@@ -47,5 +47,7 @@ list(APPEND VK_VARIANTS
     # The split matching (radius 0): every candidate's SSD, then the selection.
     "wnnm_dist|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_DIST -DQMAX=8"
     "wnnm_select|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_SELECT -DQMAX=8"
+    # The fused spatial matcher (radius 0): one 32-lane subgroup per group.
+    "wnnm_spatial|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_SPATIAL -DQMAX=8 -DWG=32"
     "wnnm_copy_u16|${CMAKE_CURRENT_LIST_DIR}/wnnm_copy.comp|-DIO_U16"
     "wnnm_copy_f16|${CMAKE_CURRENT_LIST_DIR}/wnnm_copy.comp|-DIO_F16")

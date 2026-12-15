@@ -166,6 +166,7 @@ struct WnnmPlane {
     VkPipeline finish_pipe {};
     VkPipeline dist_pipe {};
     VkPipeline select_pipe {};
+    VkPipeline spatial_pipe {};
 
     int64_t acc_base {};
     int64_t pmat_base {};
@@ -182,6 +183,9 @@ struct WnnmPlane {
     // The match records live in the persistent per-centre ring (temporal split
     // path with the cache on) or in the frame's own match buffer.
     bool match_ring {};
+    // Spatial split matcher runs as one fused subgroup kernel instead of the
+    // distance buffer plus selection dispatch.
+    bool spatial_fused {};
 
     uint32_t grid_x {};
     uint32_t grid_y {};
@@ -328,7 +332,7 @@ struct GPUWNNM {
         gpu_destroy_buffer(*gpu, est_ring);
         gpu_destroy_buffer(*gpu, src_ring);
         std::vector<VkPipeline> pipes { copy_pipe };
-        pipes.reserve(1 + plane.size() * 8);
+        pipes.reserve(1 + plane.size() * 9);
         for (const auto & p : plane) {
             pipes.push_back(p.group_pipe);
             pipes.push_back(p.match_pipe);
@@ -338,6 +342,7 @@ struct GPUWNNM {
             pipes.push_back(p.finish_pipe);
             pipes.push_back(p.dist_pipe);
             pipes.push_back(p.select_pipe);
+            pipes.push_back(p.spatial_pipe);
         }
         vsfeel_destroy_pipelines(*gpu, pipes);
         if (probe.query) {
@@ -390,6 +395,7 @@ struct WnnmAux {
     Blob finish {};
     Blob dist {};
     Blob select {};
+    Blob spatial {};
     Blob copy {};
 };
 
@@ -481,6 +487,7 @@ static WnnmAux pick_aux(int io, int bs) {
     v.finish = pick_finish(io, finish_bsmax(bs));
     v.dist = { wnnm_dist_spv, sizeof(wnnm_dist_spv) };
     v.select = { wnnm_select_spv, sizeof(wnnm_select_spv) };
+    v.spatial = { wnnm_spatial_spv, sizeof(wnnm_spatial_spv) };
     // The finish store and the conversion copy are the only depth-specific
     // kernels: everything between them runs on f32.
     if (io == 2) {
@@ -603,6 +610,15 @@ static_assert(group_shared_bytes(32, 8, 8, false, 64) == 15400 + 3 * 32 * 4);
 static_assert(group_shared_bytes(8, 8, 8, false, 32, true) == 952);
 static_assert(group_shared_bytes(16, 8, 8, false, 32, true) == 3352);
 static_assert(group_shared_bytes(32, 8, 8, false, 32, true) == 12760);
+
+// The fused spatial matcher's staged window, matching WIN_W/WIN_H in wnnm.comp.
+static void spatial_window(int bs, int bm, int width, int height, int & ww,
+                           int & wh) {
+    const int temp_c = width - bs;
+    const int temp_r = height - bs;
+    ww = std::min(2 * bm + bs, temp_c + bs);
+    wh = std::min(2 * bm + 1, temp_r + 1) + bs - 1;
+}
 
 // ---------------------------------------------------------------------------
 // Frame processing
@@ -1225,8 +1241,12 @@ static const VSFrame * wnnm_frame(GPUWNNM * d, int n, VSFrameContext * frameCtx,
     };
     const bool split_dist = d->split_est && !d->skip_match;
 
-    // Distance kernel (spatial split path): one dispatch per spatial plane.
+    // Spatial split match: the fused subgroup kernel for an eligible plane, or
+    // the old distance kernel (whose selection reads the distances back). Both
+    // publish into the plane's match records; the barrier below orders them
+    // before the estimate.
     if (split_dist) {
+        bool any = false;
         for (int p = 0; p < 3; ++p) {
             WnnmPlane & pln = d->plane[p];
             if (!pln.process || pln.radius > 0) {
@@ -1234,14 +1254,18 @@ static const VSFrame * wnnm_frame(GPUWNNM * d, int n, VSFrameContext * frameCtx,
             }
             bind_match(match_view(pln));
             d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                          pln.dist_pipe);
+                                          pln.spatial_fused ? pln.spatial_pipe
+                                                            : pln.dist_pipe);
             d->gpu->vk->vkCmdDispatch(cmd, pln.grid_x, pln.grid_y, 1);
+            any = true;
         }
-        gpu_barrier(*d->gpu, cmd);
-        // Selection kernel: one thread per group, reads the distances above.
+        if (any) {
+            gpu_barrier(*d->gpu, cmd);
+        }
+        bool any_select = false;
         for (int p = 0; p < 3; ++p) {
             WnnmPlane & pln = d->plane[p];
-            if (!pln.process || pln.radius > 0) {
+            if (!pln.process || pln.radius > 0 || pln.spatial_fused) {
                 continue;
             }
             bind_match(match_view(pln));
@@ -1250,8 +1274,11 @@ static const VSFrame * wnnm_frame(GPUWNNM * d, int n, VSFrameContext * frameCtx,
             d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                           pln.select_pipe);
             d->gpu->vk->vkCmdDispatch(cmd, sel_groups, 1, 1);
+            any_select = true;
         }
-        gpu_barrier(*d->gpu, cmd);
+        if (any_select) {
+            gpu_barrier(*d->gpu, cmd);
+        }
     }
     // Matcher: the temporal split's one dispatch per missing centre, the fused
     // kernel that also estimates and scatters, or (a group too wide for the
@@ -1842,6 +1869,15 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
     d->split_match =
         !nosplit && shuffle_ok &&
         (d->split_est || (d->gs > kSplitEstimateGroups && d->max_radius > 0));
+    // The fused spatial matcher resolves the lanes of a 32-lane subgroup with
+    // shuffles, so it needs shuffle support and a 32-lane wave.
+    bool spatial_ok = false;
+    uint32_t spatial_subgroup_size = 0;
+    if (d->split_est && !env_flag("VSFEEL_WNNM_NOSPATIAL") &&
+        d->gpu->has_subgroup_ops(VK_SUBGROUP_FEATURE_SHUFFLE_BIT)) {
+        spatial_ok =
+            d->gpu->resolve_subgroup_size(32, 32, spatial_subgroup_size);
+    }
 
     // Matcher workgroup width. The group kernel owns one reference block per
     // workgroup and stages one candidate per lane in its selection tile, so a
@@ -1957,6 +1993,20 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
                        "increase \"block_step\" or reduce the frame size.";
             }
             pl.ng = static_cast<int>(ng64);
+            pl.spatial_fused = false;
+            if (d->split_est && pl.radius == 0 && spatial_ok) {
+                int sp_ww = 0;
+                int sp_wh = 0;
+                spatial_window(d->bs, d->bm_range, pl.width, pl.height, sp_ww,
+                               sp_wh);
+                const uint64_t sp_elems = uint64_t(sp_ww) * uint64_t(sp_wh);
+                // Same 1024-float staging cap as the old distance kernel; the
+                // exact LDS footprint is checked against the device too.
+                pl.spatial_fused =
+                    sp_elems <= 1024 &&
+                    sp_elems * sizeof(float) <=
+                        d->gpu->limits.maxComputeSharedMemorySize;
+            }
             // The select/Gram/solve/apply dispatches are 1D and index only X,
             // so their workgroup count has no Y fold and must be checked here.
             if (d->split_est && !d->skip_group) {
@@ -2065,7 +2115,7 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
             // The distance array exists only for the spatial split matcher;
             // the temporal matcher compares against the anchor block directly,
             // so its 7 MB per plane would be allocated and never read.
-            pl.dist_elems = d->split_est && pl.radius == 0
+            pl.dist_elems = d->split_est && pl.radius == 0 && !pl.spatial_fused
                                 ? int64_t(pl.ng) * d->dist_stride_max
                                 : 0;
             // A temporal plane with the cache on reads and writes the
@@ -2638,27 +2688,47 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
             pl.finish_pipe = std::get<VkPipeline>(r);
         }
         if (d->split_est && pl.radius == 0 && !d->skip_match) {
-            // The distance kernel stages its search window: 1024 floats for
-            // any window up to 32x32 (see WIN_MAX in wnnm.comp).
-            const GpuWorkgroup wg { .x = kWorkgroup, .shared_bytes = 4096 };
-            auto r = gpu_create_pipeline(
-                *d->gpu, aux.dist.code, aux.dist.size, d->pipeline_layout,
-                spec_entries.data(), &spec,
-                static_cast<uint32_t>(spec_entries.size()), sizeof(spec),
-                ("wnnm dist p" + std::to_string(p)).c_str(), 0, wg);
-            if (std::holds_alternative<std::string>(r)) {
-                return set_error(std::get<std::string>(r));
+            if (pl.spatial_fused) {
+                int sp_ww = 0;
+                int sp_wh = 0;
+                spatial_window(d->bs, d->bm_range, pl.width, pl.height, sp_ww,
+                               sp_wh);
+                const GpuWorkgroup wg { .x = 32,
+                                        .shared_bytes = static_cast<uint32_t>(
+                                            sp_ww * sp_wh * sizeof(float)) };
+                auto r = gpu_create_pipeline(
+                    *d->gpu, aux.spatial.code, aux.spatial.size,
+                    d->pipeline_layout, spec_entries.data(), &spec,
+                    static_cast<uint32_t>(spec_entries.size()), sizeof(spec),
+                    ("wnnm spatial p" + std::to_string(p)).c_str(),
+                    spatial_subgroup_size, wg);
+                if (std::holds_alternative<std::string>(r)) {
+                    return set_error(std::get<std::string>(r));
+                }
+                pl.spatial_pipe = std::get<VkPipeline>(r);
+            } else {
+                // The distance kernel stages its search window: 1024 floats
+                // for any window up to 32x32 (see WIN_MAX in wnnm.comp).
+                const GpuWorkgroup wg { .x = kWorkgroup, .shared_bytes = 4096 };
+                auto r = gpu_create_pipeline(
+                    *d->gpu, aux.dist.code, aux.dist.size, d->pipeline_layout,
+                    spec_entries.data(), &spec,
+                    static_cast<uint32_t>(spec_entries.size()), sizeof(spec),
+                    ("wnnm dist p" + std::to_string(p)).c_str(), 0, wg);
+                if (std::holds_alternative<std::string>(r)) {
+                    return set_error(std::get<std::string>(r));
+                }
+                pl.dist_pipe = std::get<VkPipeline>(r);
+                auto r2 = gpu_create_pipeline(
+                    *d->gpu, aux.select.code, aux.select.size,
+                    d->pipeline_layout, spec_entries.data(), &spec,
+                    static_cast<uint32_t>(spec_entries.size()), sizeof(spec),
+                    ("wnnm select p" + std::to_string(p)).c_str(), 0, wg);
+                if (std::holds_alternative<std::string>(r2)) {
+                    return set_error(std::get<std::string>(r2));
+                }
+                pl.select_pipe = std::get<VkPipeline>(r2);
             }
-            pl.dist_pipe = std::get<VkPipeline>(r);
-            auto r2 = gpu_create_pipeline(
-                *d->gpu, aux.select.code, aux.select.size, d->pipeline_layout,
-                spec_entries.data(), &spec,
-                static_cast<uint32_t>(spec_entries.size()), sizeof(spec),
-                ("wnnm select p" + std::to_string(p)).c_str(), 0, wg);
-            if (std::holds_alternative<std::string>(r2)) {
-                return set_error(std::get<std::string>(r2));
-            }
-            pl.select_pipe = std::get<VkPipeline>(r2);
         }
     }
 

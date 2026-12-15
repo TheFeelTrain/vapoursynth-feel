@@ -1187,16 +1187,18 @@ def test_pipeline_failure_stops_creation_at_the_first_error():
     """A failed pipeline must release the input nodes once and return.
 
     A 3 KiB workgroup-memory cap passes Gram, the eigen step, the scatter and
-    the finish (2340 B at this geometry) and makes the distance kernel's 4 KiB
-    tile fail; without an early return that failure calls set_error again, which
-    frees the already-freed input nodes, and the rest of the pipeline set is
-    built anyway.
+    the finish (2340 B at this geometry) and makes the old distance kernel's
+    4 KiB tile fail. It is forced onto that distance/selection arm so the second
+    pipeline after the failure (selection) exists to catch a missing early
+    return, which would call set_error again and free the already-freed input
+    nodes.
     """
     env = {
         **os.environ,
         "MANGOHUD": "0",
         "VSFEEL_DEBUG": "1",
         "VSFEEL_LIMIT_SHARED_MEMORY": "3000",
+        "VSFEEL_WNNM_NOSPATIAL": "1",
     }
     proc = subprocess.run(
         [sys.executable, "-c", _FIRST_PIPELINE_FAILURE_SCRIPT],

@@ -49,13 +49,13 @@ The port is f32 end to end; there is no f64 path any more.
   reference is f32-only and a u16/f16 clip is widened at the edge (banner). One
   workgroup per reference block on a `step` lattice, at `min(k*step, W-bs)` on
   both axes, which is the reference's own lattice walk.
-- **Spatial match phase** (radius 0), two kernels:
-  `ENTRY_DIST` writes one SSD per (group, candidate) with 128 threads per group
-  and two candidates per thread, `ENTRY_SELECT` reads them back with one thread
-  per group into a register top-8 (a warp sorts 32 groups at once) and writes
-  `{count, xy, t}` groups. The strict-`<` shift-insert reproduces
-  `selectTopIdx`'s stable `(error, scan index)` order, and the centre block is
-  forced into slot 0 when the selection dropped it.
+- **Spatial match phase** (radius 0): one fused kernel (`ENTRY_SPATIAL`), one
+  32-lane subgroup per reference block: stages the window in LDS (`WIN_W *
+  WIN_H`), keeps a sorted top-8 per lane (strict-`<` shift-insert matching
+  `selectTopIdx`'s stable `(error, scan index)` order), and extracts the list
+  with subgroup shuffles, forcing the centre block into slot 0.
+  `VSFEEL_WNNM_NOSPATIAL=1`, no 32-lane subgroup, or a window above 1024
+  floats takes the old `ENTRY_DIST` (128 threads/group) + `ENTRY_SELECT` pair.
 - **Temporal match** (`radius > 0`): the predictive search is inherently
   sequential (each layer seeds from the previous layer's selection), so it stays
   in one kernel that stops after the selection and publishes one match record per
@@ -84,30 +84,24 @@ The port is f32 end to end; there is no f64 path any more.
   halves the ring when the records do not fit (a partial cache still hits);
   `VSFEEL_WNNM_NOCACHE` drops it for per-frame slots.
 - **Per-plane radius**: each plane owns its window end to end: its `4r+1`-entry
-  address table for `n-2r..n+2r` (the frame requests the widest plane's window),
-  its scratch and dispatch widths (`2r+1` folds), the estimate ring, the
-  cached-fold mask and the match tags (a tag one plane published says nothing
-  about another's record). A spatial plane beside a temporal one takes the
-  distance/selection matcher and keeps its records in the per-frame match
-  buffer, so the two never share a record slot.
+  address table, scratch and dispatch widths, estimate ring, cached-fold mask
+  and match tags (a tag one plane published says nothing about another's). A
+  spatial plane beside a temporal one uses the spatial matcher and keeps its
+  records in the per-frame match buffer, so the two never share a slot.
 - **Native 16-bit transport**: a u16/f16 clip's processed planes are widened
-  into a persistent device-local ring of `4*Rmax+2` slots (one per frame of the
-  widest plane's window, plus one); each plane copies only its own window and
-  the address table points at those slots. The ring keeps the source's *sample*
-  stride, so each copy is one linear range and the kernels' `STRIDE` is samples
-  at every depth. Only processed planes are converted (a sigma-0 plane is a
-  bit-exact copy of the centre frame) and an `rclip` gets its own slots. Slots
-  are tagged only after the submit, and a 16-bit frame holds the ring lock
+  into a persistent device-local ring of `4*Rmax+2` slots; each plane copies
+  only its own window and the address table points at those slots. Each copy
+  is one linear range and `STRIDE` stays in samples. Only processed planes
+  convert (sigma-0 is a bit-exact copy) and an `rclip` gets its own slots.
+  Slots are tagged after the submit, and a 16-bit frame holds the ring lock
   through its submit behind a whole-queue barrier, so a later copy cannot
-  overwrite a slot an earlier submission still reads; the window's clamped
-  positions collapse to one queued copy per (set, plane, frame). The ring must
-  not go through `gpuExecUsesBuffer`, which hands ownership to the submission and
-  frees it (that produced a wrong frame 0 and a core-teardown crash).
+  overwrite a slot an earlier submission still reads; clamped positions
+  collapse to one queued copy per (set, plane, frame). The ring must not use
+  `gpuExecUsesBuffer` (that hands ownership to the submission and frees it).
   `wnnm_copy.comp` has one arm per depth: the integer arm applies
-  `(code * gain - neutral)` with the gain/neutral of that frame's `_Range` (full
-  range is the whole code span, limited is 219/224 of it with luma's 4096 and
-  chroma's 32768), the half arm is an exact widening, and the finish kernel
-  inverts the mapping or narrows to half.
+  `(code * gain - neutral)` with the frame's `_Range` (full is the whole code
+  span, limited is 219/224 with luma's 4096 and chroma's 32768), the half arm
+  is an exact widening, and the finish inverts or narrows to half.
 - **The f32 staged ring is sized by the frames in flight**: it takes
   `4*Rmax + clamp(threads, 2, 8)` slots, shrinks toward the old floor, and
   retires under pressure by handing its buffer to the recording in flight. A
@@ -229,7 +223,11 @@ manually widened clip (u16 limited and full range with and without `rclip`) to
   record-count read took it to 505, spanning the core's request depth took it to
   839, and the occupancy and phase-major rounds took it to **984**. Request order
   is not sequential: 38% of vspipe's frames arrived out of order.
-- The spatial frame is 0.62 ms: **match ~0.25 ms, estimate 0.37 ms**.
+- **The spatial match is one fused kernel and +16% end to end** (ABBA `.so`
+  A/B, 1080p f32, `sigma=[0,3,3]`, `radius=[0]`: 2698 vs 2323 fps, +16.1%; 5 s
+  medians 2697 fps against vszip's 457). It removes the per-frame distance
+  buffer (14.7 MiB at 1080p chroma) and the selection dispatch; the old frame
+  was match ~0.25 ms of 0.62 ms.
 - **The 2-byte transport costs nothing measurable** (pre-cache): 987 fps (u16)
   and 989 (f16) against 984 (f32). The conversion copy is roughly what the
   shorter source uploads save, so a caller need not add a `depth` node.
@@ -271,6 +269,16 @@ manually widened clip (u16 limited and full range with and without `rclip`) to
 
 ## Historical
 
+- **2026-12-14 - spatial WNNM matches in one subgroup kernel (+16%).** The
+  radius-0 `ENTRY_DIST` + `ENTRY_SELECT` pair wrote 225 distances per group to
+  global and read them back in a second dispatch. `ENTRY_SPATIAL` runs one
+  32-lane subgroup per group, computes pairs of adjacent candidates, keeps each
+  lane's sorted top-8 in registers, and extracts the list with subgroup
+  shuffles; the distance buffer is gone (14.7 MiB/frame at 1080p chroma). ABBA
+  `.so` A/B, 1080p f32 `sigma=[0,3,3]`, `radius=[0]`: 2698 vs 2323 fps (+16.1%);
+  5 s medians 2697 vs vszip 457. The `win` array sized from `WIN_W * WIN_H`
+  needs the ternary macros fully parenthesised: a missing paren folded the
+  product wrong and reproduced the narrow-window LDS overrun.
 - **2026-12-13 - a wide group caches its matcher too (+95% at `group_size=16`).**
   `group_size > 8` took the fused kernel, which re-searched each centre for every
   output frame that consumes it. The matcher is now its own kernel (the q8
@@ -632,10 +640,10 @@ manually widened clip (u16 limited and full range with and without `rclip`) to
   its 64 pixels from global (the reference block is already staged). The
   spatial pass could stage its window like `ENTRY_DIST` does, but `win` costs
   4 KB of the LDS that the occupancy depends on.
-- **The spatial matcher is still ~40% of its frame (~0.33 ms).** Its SSDs read
-  both patches from LDS, but the reference block is re-read per candidate and
-  the 225 distances per group go through a 52 MB array. The warp-per-reference
-  shape (`spatial_match_warp_kernel`) removes both.
+- **The spatial matcher's remaining cost is its SSD loop and per-lane top-8
+  insertion.** The old distance/selection path stays for windows over 1024
+  floats or devices without a 32-lane subgroup. Sharing overlapping-block
+  comparisons is the next spatial lever.
 - **A wide group's fused solver is now the whole frame** (~90% of it at
   `group_size=16`; the 32 case is still behind vszip). Reusing a centre's solved
   M there needs a `qmax²+1`-float record per group per centre: 8.5 MB per centre
@@ -682,6 +690,7 @@ manually widened clip (u16 limited and full range with and without `rclip`) to
   Feed the filter device-resident frames or the number is the upload.
 - `VSFEEL_WNNM_NOSPLIT=1` - take the fused kernel for the split path's configs
   too (the `group_size > 8` code path).
+- `VSFEEL_WNNM_NOSPATIAL=1` - use the old distance/selection spatial matcher.
 - `VSFEEL_WNNM_SKIPMATCH=1` / `VSFEEL_WNNM_SKIPGROUP=1` - ablations: skip the
   match phase or the estimate phase (output is garbage, timing only).
 - `VSFEEL_WNNM_NOGRAM=1` / `VSFEEL_WNNM_NOSOLVE=1` / `VSFEEL_WNNM_NOAPPLY=1` -

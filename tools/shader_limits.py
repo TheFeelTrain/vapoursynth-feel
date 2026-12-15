@@ -314,6 +314,7 @@ RUNTIME_SELECTED = frozenset(
         "wnnm_group_q32_wg64_nm",
         "wnnm_group_q32_wg64_nm_cas",
         "wnnm_select",
+        "wnnm_spatial",
     }
 )
 

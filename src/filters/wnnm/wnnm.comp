@@ -178,7 +178,7 @@ layout(std430, binding = 5) buffer TraceBuf { uint trace[]; };
 // Block matching's two halves (radius 0, group_size <= 8): every candidate's
 // SSD per group, then the selected group per group.
 layout(std430, binding = 6) buffer DistBuf { float dists[]; };
-#if defined(ENTRY_SELECT) || defined(MATCH_ONLY)
+#if defined(ENTRY_SELECT) || defined(ENTRY_SPATIAL) || defined(MATCH_ONLY)
 layout(std430, binding = 7) buffer MatchBuf { uint matches[]; };
 #else
 layout(std430, binding = 7) readonly buffer MatchBuf { uint matches[]; };
@@ -254,9 +254,17 @@ shared int jflag;
 // plane can need more rows than WIN_W (32x200, bm 13 stages 32x34): guard the
 // real size, not WIN_W^2. Both expressions are spec constants, so this folds.
 #define WIN_MAX 1024
-#define WIN_W (min(2 * BM_RANGE + BS, TEMP_C + BS))
-#define WIN_H (min(2 * BM_RANGE + 1, TEMP_R + 1) + BS - 1)
+// Ternary rather than min(): the spatial matcher sizes its shared window from
+// these, and an array length has to fold to a constant expression.
+#define WIN_W ((((2 * BM_RANGE + BS) < (TEMP_C + BS)) ? (2 * BM_RANGE + BS)    \
+                                                      : (TEMP_C + BS)))
+#define WIN_H (((((2 * BM_RANGE + 1) < (TEMP_R + 1)) ? (2 * BM_RANGE + 1)      \
+                                                     : (TEMP_R + 1)) + BS - 1))
+#if defined(ENTRY_SPATIAL)
+shared float win[WIN_W * WIN_H];
+#else
 shared float win[WIN_MAX];
+#endif
 
 // The group's reference block, packed once: every SSD compares against it, so
 // staging it turns one of the two global loads per term into a shared-memory
@@ -293,6 +301,51 @@ float block_dist_win(int aw, int ax, int ay, int bx, int by) {
     }
     return acc;
 }
+
+// Two candidates at once: the reference's per-candidate sum is one long
+// dependency chain, so a second independent accumulator fills the gaps.
+void block_dist_win2(int aw, int ax, int ay, int bx0, int by0, int bx1,
+                     int by1, out float out0, out float out1) {
+    float acc0 = 0.0;
+    float acc1 = 0.0;
+    for (int py = 0; py < BS; ++py) {
+        const int ar = (ay + py) * aw + ax;
+        const int br0 = (by0 + py) * aw + bx0;
+        const int br1 = (by1 + py) * aw + bx1;
+        for (int px = 0; px < BS; ++px) {
+            precise float d0 = win[ar + px] - win[br0 + px];
+            precise float dd0 = d0 * d0;
+            acc0 = acc0 + dd0;
+            precise float d1 = win[ar + px] - win[br1 + px];
+            precise float dd1 = d1 * d1;
+            acc1 = acc1 + dd1;
+        }
+    }
+    out0 = acc0;
+    out1 = acc1;
+}
+
+#if defined(ENTRY_SPATIAL)
+// Stable insertion into a lane's sorted top-8; strict < keeps the earlier scan
+// position ahead on ties.
+#define TOP_INSERT(E, IDX)                                                     \
+    {                                                                          \
+        const float _e = (E);                                                  \
+        if (_e < le[7]) {                                                      \
+            float ce = _e;                                                     \
+            uint cidx = (IDX);                                                 \
+            for (int s = 0; s < 8; ++s) {                                      \
+                const bool up = ce < le[s];                                    \
+                const float te = le[s];                                        \
+                const uint ti = lidx[s];                                       \
+                le[s] = up ? ce : le[s];                                       \
+                lidx[s] = up ? cidx : lidx[s];                                 \
+                ce = up ? te : ce;                                             \
+                cidx = up ? ti : cidx;                                         \
+            }                                                                  \
+        }                                                                      \
+    }
+#endif
 
 // Pair `pair` of round `round` in a round-robin schedule over K (even)
 // indices: every pair of indices meets exactly once per sweep and the indices
@@ -1586,6 +1639,123 @@ void main() {
                 i < kept_n ? floatBitsToUint(be[i]) : 0u;
             trace[tb + 4 + i * 3 + 1] = i < kept_n ? bxy[i] : 0u;
             trace[tb + 4 + i * 3 + 2] = 0u;
+        }
+    }
+#elif defined(ENTRY_SPATIAL)
+    // One 32-lane subgroup per reference block: the whole spatial match runs in
+    // one kernel, with each lane keeping its own sorted top-8 and the subgroup
+    // reducing the lanes' heads. That removes the distance buffer and the
+    // separate selection dispatch.
+    const uint wg = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    if (wg >= uint(NG)) {
+        return;
+    }
+    const int tid = int(gl_LocalInvocationIndex);
+    const int gx = int(wg) % GX;
+    const int gy = int(wg) / GX;
+    const int x = min(gx * STEP, TEMP_C);
+    const int y = min(gy * STEP, TEMP_R);
+    const int wtop = max(y - BM_RANGE, 0);
+    const int wbottom = min(y + BM_RANGE, TEMP_R);
+    const int wleft = max(x - BM_RANGE, 0);
+    const int wright = min(x + BM_RANGE, TEMP_C);
+    const int cx = wright - wleft + 1;
+    const int area = (wbottom - wtop + 1) * cx;
+    const int ax = x - wleft;
+    const int ay = y - wtop;
+    const int ww = wright - wleft + BS;
+    const int wh = wbottom - wtop + BS;
+    PlaneRef refc = addr.img[ADDR_BASE];
+    for (int i = tid; i < ww * wh; i += WG) {
+        const int ry = i / ww;
+        const int rx = i - ry * ww;
+        win[ry * WIN_W + rx] = refc.v[(wtop + ry) * STRIDE + wleft + rx];
+    }
+    barrier();
+    float le[8];
+    uint lidx[8];
+    for (int s = 0; s < 8; ++s) {
+        le[s] = 3.402823466e38f;
+        lidx[s] = ~0u;
+    }
+    // Adjacent scan positions per lane, two per iteration; the clamped second
+    // index on the last odd candidate repeats it for the arithmetic only and
+    // is not inserted.
+    for (int base = 0; base < area; base += 2 * WG) {
+        const int idx0 = base + 2 * tid;
+        if (idx0 >= area) {
+            continue;
+        }
+        const int idx1 = min(idx0 + 1, area - 1);
+        const int bx0 = wleft + idx0 % cx;
+        const int by0 = wtop + idx0 / cx;
+        const int bx1 = wleft + idx1 % cx;
+        const int by1 = wtop + idx1 / cx;
+        float e0;
+        float e1;
+        block_dist_win2(WIN_W, ax, ay, bx0 - wleft, by0 - wtop,
+                        bx1 - wleft, by1 - wtop, e0, e1);
+        TOP_INSERT(e0, uint(idx0));
+        if (idx0 + 1 < area) {
+            TOP_INSERT(e1, uint(idx1));
+        }
+    }
+    const int kept_n = min(GS, area);
+    const int slot = 1 + 2 * GS;
+    const uint mbase = uint(MATCH_BASE) + wg * uint(slot);
+    const int center_idx = (y - wtop) * cx + (x - wleft);
+    bool has_center = false;
+    for (int r = 0; r < 8; ++r) {
+        float me = 0.0;
+        uint mxy = 0u;
+        if (r < kept_n) {
+            me = le[0];
+            uint mi = lidx[0];
+            for (int off = 16; off > 0; off >>= 1) {
+                const float oe = subgroupShuffleXor(me, off);
+                const uint oi = subgroupShuffleXor(mi, off);
+                if (oe < me || (oe == me && oi < mi)) {
+                    me = oe;
+                    mi = oi;
+                }
+            }
+            if (tid == 0) {
+                mxy = pack_xy(wleft + int(mi) % cx, wtop + int(mi) / cx);
+                matches[mbase + uint(1 + 2 * r)] = mxy;
+                matches[mbase + uint(2 + 2 * r)] = 0u;
+                has_center = has_center || (int(mi) == center_idx);
+            }
+            if (lidx[0] == mi) {
+                for (int s = 0; s < 7; ++s) {
+                    le[s] = le[s + 1];
+                    lidx[s] = lidx[s + 1];
+                }
+                le[7] = 3.402823466e38f;
+                lidx[7] = ~0u;
+            }
+        }
+        if (TRACE != 0 && tid == 0) {
+            const int tb = TRBASE + (int(wg) * (2 * RADIUS + 1)) * 28;
+            trace[tb + 4 + r * 3 + 0] =
+                r < kept_n ? floatBitsToUint(me) : 0u;
+            trace[tb + 4 + r * 3 + 1] = r < kept_n ? mxy : 0u;
+            trace[tb + 4 + r * 3 + 2] = 0u;
+        }
+    }
+    if (tid == 0) {
+        matches[mbase] = uint(kept_n);
+        if (!has_center) {
+            matches[mbase + 1u] = pack_xy(x, y);
+            if (TRACE != 0) {
+                const int tb = TRBASE + (int(wg) * (2 * RADIUS + 1)) * 28;
+                trace[tb + 4] = 0u;
+                trace[tb + 5] = pack_xy(x, y);
+            }
+        }
+        if (TRACE != 0) {
+            const int tb = TRBASE + (int(wg) * (2 * RADIUS + 1)) * 28;
+            trace[tb + 0] = uint(kept_n);
+            trace[tb + 3] = 0u;
         }
     }
 #elif defined(ENTRY_GRAM)

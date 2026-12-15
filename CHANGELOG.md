@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Deband skips planes that cannot change and is up to 4% faster with grain off or at 8 or more rounds
 - Repair is 9-20% faster depending on the mode
 - WNNM is up to 2.4x faster with a `group_size` above 8
+- WNNM is about 16% faster at `radius=0` and uses less VRAM for the same output
 
 ### Fixed
 
