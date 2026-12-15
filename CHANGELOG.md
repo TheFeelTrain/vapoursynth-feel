@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - All filters are faster on NVIDIA Turing GPUs. Up to 38% measured on an RTX 2080 Ti.
 - BM3D is about 70% faster on NVIDIA Ampere, Ada, and Blackwell GPUs, roughly matching bm3dvk2
+- BM3D is about 5% faster on the RX 7900 XTX
 - Deband skips planes that cannot change and is up to 4% faster with grain off or at 8 or more rounds
 - Repair is 9-20% faster depending on the mode
 - WNNM is up to 2.4x faster with a `group_size` above 8

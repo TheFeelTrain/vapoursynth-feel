@@ -756,8 +756,11 @@ create_bm3d_pipeline(const GPUDevice & gpu, const BM3DData & d,
     // declaring LDS it does not use would cost workgroups per SM.
     const uint32_t patch_bytes = patch_lds ? groups * 72 * 4 : 0;
     const uint32_t seed_bytes = seeds ? groups * 8 * 4 * 4 : 0;
+    const uint32_t rect_bytes =
+        seeds && !d.match_grp4 && !d.match_warp ? groups * 2 * 4 * 4 * 4 : 0;
     const GpuWorkgroup workgroup { .x = threads,
-                                   .shared_bytes = seed_bytes + patch_bytes };
+                                   .shared_bytes =
+                                       seed_bytes + rect_bytes + patch_bytes };
     return gpu_create_pipeline(gpu, code, code_size, layout, entries.data(),
                                &spec, static_cast<uint32_t>(entries.size()),
                                sizeof(spec), "bm3d", d.subgroup_size,

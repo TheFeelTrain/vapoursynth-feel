@@ -256,6 +256,11 @@ shared int s_y[GROUPS][8];
 // same list.
 shared int s0_x[GROUPS][8];
 shared int s0_y[GROUPS][8];
+#if !defined(SPLIT_FILTER) && !defined(MATCH_WARP) && !defined(MATCH_GRP4)
+// Up to four uncovered rectangles per predictive window (PS_NUM <= 2), so the
+// temporal scan keeps only one window's live bounds in registers.
+shared int rect_s[GROUPS][2][4][4];
+#endif
 #ifdef PATCH_LDS
 // One reference patch per group: it depends on the group's block origin and not
 // on `sl`, so the eight lanes of a group share it. Rows, not columns, are the
@@ -1454,6 +1459,14 @@ void collaborative_g_wiener(int g, int sl, float sigma, int n, out float adaptiv
 // window that scans it. Scalars only: passed an array, the caller's coordinates
 // would be read out of scratch once per candidate instead of a register.
 bool is_first_owner(int grp, int cc, int rr, int i, int px0, int py0) {
+    // The default ps_num is 2, so there is at most one earlier window and its
+    // seed is the hoisted seed 0: skip the loop and its LDS path entirely.
+    if (PS_NUM <= 2) {
+        if (i == 0) {
+            return true;
+        }
+        return abs(cc - px0) > PS_RANGE || abs(rr - py0) > PS_RANGE;
+    }
     for (int j = 0; j < PS_NUM; ++j) {
         if (j < i) {
             const int px = j == 0 ? px0 : s_x[grp][j];
@@ -1907,6 +1920,71 @@ void main() {
             const int z = KRADIUS + direction * t;
             // Publishes the seeds the previous frame retained (or the restart).
             sync_groups();
+#if !defined(MATCH_WARP) && !defined(MATCH_GRP4)
+            if (PS_NUM <= 2) {
+                // At most one earlier window exists: precompute both windows'
+                // uncovered rectangles once per frame so the scan skips
+                // duplicate origins instead of paying their predicated SSD.
+                if (sl == 0) {
+                    const int sx0 = s_x[group][0];
+                    const int sy0 = s_y[group][0];
+                    const int l0 = max(sx0 - PS_RANGE, 0);
+                    const int r0 = min(sx0 + PS_RANGE, WIDTH - 8);
+                    const int t0 = max(sy0 - PS_RANGE, 0);
+                    const int b0 = min(sy0 + PS_RANGE, HEIGHT - 8);
+                    rect_s[group][0][0][0] = l0;
+                    rect_s[group][0][0][1] = r0;
+                    rect_s[group][0][0][2] = t0;
+                    rect_s[group][0][0][3] = b0;
+                    for (int k = 1; k < 4; ++k) {
+                        rect_s[group][0][k][0] = 1;
+                        rect_s[group][0][k][1] = 0;
+                        rect_s[group][0][k][2] = 1;
+                        rect_s[group][0][k][3] = 0;
+                    }
+                    const int sx1 = s_x[group][1];
+                    const int sy1 = s_y[group][1];
+                    const int l1 = max(sx1 - PS_RANGE, 0);
+                    const int r1 = min(sx1 + PS_RANGE, WIDTH - 8);
+                    const int t1 = max(sy1 - PS_RANGE, 0);
+                    const int b1 = min(sy1 + PS_RANGE, HEIGHT - 8);
+                    const int ox0 = max(l1, l0);
+                    const int ox1 = min(r1, r0);
+                    const int oy0 = max(t1, t0);
+                    const int oy1 = min(b1, b0);
+                    if (ox0 > ox1 || oy0 > oy1) {
+                        rect_s[group][1][0][0] = l1;
+                        rect_s[group][1][0][1] = r1;
+                        rect_s[group][1][0][2] = t1;
+                        rect_s[group][1][0][3] = b1;
+                        for (int k = 1; k < 4; ++k) {
+                            rect_s[group][1][k][0] = 1;
+                            rect_s[group][1][k][1] = 0;
+                            rect_s[group][1][k][2] = 1;
+                            rect_s[group][1][k][3] = 0;
+                        }
+                    } else {
+                        rect_s[group][1][0][0] = l1;
+                        rect_s[group][1][0][1] = r1;
+                        rect_s[group][1][0][2] = t1;
+                        rect_s[group][1][0][3] = oy0 - 1;
+                        rect_s[group][1][1][0] = l1;
+                        rect_s[group][1][1][1] = r1;
+                        rect_s[group][1][1][2] = oy1 + 1;
+                        rect_s[group][1][1][3] = b1;
+                        rect_s[group][1][2][0] = l1;
+                        rect_s[group][1][2][1] = ox0 - 1;
+                        rect_s[group][1][2][2] = oy0;
+                        rect_s[group][1][2][3] = oy1;
+                        rect_s[group][1][3][0] = ox1 + 1;
+                        rect_s[group][1][3][1] = r1;
+                        rect_s[group][1][3][2] = oy0;
+                        rect_s[group][1][3][3] = oy1;
+                    }
+                }
+                sync_groups();
+            }
+#endif
             float pe[8];
             int pxy[8];
             for (int k = 0; k < 8; ++k) {
@@ -1914,17 +1992,12 @@ void main() {
                 pxy[k] = INT_MAX_;
             }
             if (is_active && ns > 0) {
-                // Union of the clipped predictive windows, each origin
-                // evaluated once: an origin owned by an earlier window is
-                // skipped before its pixels are read. Windows all share
-                // PS_RANGE, so membership is the two comparisons below.
+                // Union of the clipped predictive windows: for PS_NUM <= 2 the
+                // uncovered rectangles above hold exactly those origins; the
+                // general path tests ownership per candidate.
                 const int spc = src_search(z, 0);
-                // The seeds of the earlier windows are loop invariant: read
-                // per candidate, each one costs an LDS load plus a full LDS
-                // drain (lgkmcnt(0)) before the comparisons can run. Seed 0 is
-                // kept in registers here; with PS_NUM == 2 no other seed can
-                // ever be needed (ns <= PS_NUM), so the rest of the walk over
-                // earlier windows folds away entirely.
+                // Seed 0 is hoisted out of the per-candidate ownership test;
+                // with PS_NUM == 2 the test needs no LDS load at all.
                 const int px0 = s_x[group][0];
                 const int py0 = s_y[group][0];
                 for (int i = 0; i < ns; ++i) {
@@ -2030,24 +2103,55 @@ void main() {
                         }
                     }
 #else
-                    int col_i = left + sl % rw;
-                    int row_i = top + sl / rw;
-                    for (int s = sl; s < total; s += 8) {
-                        // Union of the clipped predictive windows, every origin
-                        // evaluated once (see is_first_owner).
-                        if (is_first_owner(group, col_i, row_i, i, px0, py0)) {
-                            float err;
-                            SSD_AT(spc, col_i, row_i, err);
-                            // Predicated threshold (see the spatial walk).
-                            const bool keep = err <= TH_SSE;
-                            insert_cand(pe, pxy, keep ? err : FLT_MAX_,
-                                        keep ? pack_xy(col_i, row_i)
-                                             : INT_MAX_);
+                    if (PS_NUM <= 2) {
+                        // Every origin outside the earlier window, once.
+                        for (int part = 0; part < 4; ++part) {
+                            const int rx0 = rect_s[group][i][part][0];
+                            const int rx1 = rect_s[group][i][part][1];
+                            const int ry0 = rect_s[group][i][part][2];
+                            const int ry1 = rect_s[group][i][part][3];
+                            if (rx0 > rx1) {
+                                continue;
+                            }
+                            const int rw2 = rx1 - rx0 + 1;
+                            const int rtotal = (ry1 - ry0 + 1) * rw2;
+                            int col_i = rx0 + sl % rw2;
+                            int row_i = ry0 + sl / rw2;
+                            for (int s = sl; s < rtotal; s += 8) {
+                                float err;
+                                SSD_AT(spc, col_i, row_i, err);
+                                const bool keep = err <= TH_SSE;
+                                insert_cand(pe, pxy, keep ? err : FLT_MAX_,
+                                            keep ? pack_xy(col_i, row_i)
+                                                 : INT_MAX_);
+                                col_i += 8;
+                                while (col_i > rx1) {
+                                    col_i -= rw2;
+                                    row_i += 1;
+                                }
+                            }
                         }
-                        col_i += 8;
-                        while (col_i > right) {
-                            col_i -= rw;
-                            row_i += 1;
+                    } else {
+                        int col_i = left + sl % rw;
+                        int row_i = top + sl / rw;
+                        for (int s = sl; s < total; s += 8) {
+                            // Union of the clipped predictive windows, every
+                            // origin evaluated once (see is_first_owner).
+                            if (is_first_owner(group, col_i, row_i, i, px0,
+                                               py0)) {
+                                float err;
+                                SSD_AT(spc, col_i, row_i, err);
+                                // Predicated threshold (see the spatial walk).
+                                const bool keep = err <= TH_SSE;
+                                insert_cand(pe, pxy, keep ? err : FLT_MAX_,
+                                            keep ? pack_xy(col_i, row_i)
+                                                 : INT_MAX_);
+                            }
+                            col_i += 8;
+                            while (col_i > right) {
+                                col_i -= rw;
+                                row_i += 1;
+                            }
                         }
                     }
 #endif

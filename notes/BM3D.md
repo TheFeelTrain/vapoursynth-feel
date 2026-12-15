@@ -30,11 +30,11 @@ medians of 3, default (resident GPU input, no output download):
 
 | arm | fps | |
 |---|---|---|
-| vsfeel | **1164** | mawen matcher, per-frame accumulators |
-| vsfeel, 16 bit in | **1170** | same kernels, half the io bytes |
-| vsfeel, f16 in | **1172** | same kernels, half the io bytes |
+| vsfeel | **1223** | mawen matcher, per-frame accumulators |
+| vsfeel, 16 bit in | **1219** | same kernels, half the io bytes |
+| vsfeel, f16 in | **1232** | same kernels, half the io bytes |
 | bm3dvk | 264 | fixed 8-member groups |
-| bm3dvk2 | 1005 | |
+| bm3dvk2 | 1050 | |
 | vszipcl | 124 | |
 
 - **1.16x the faster reference**, but not on equal work: they always group eight
@@ -73,10 +73,10 @@ dropping the caller's `depth()` node (see Performance).
   widest processed plane's radius).
 - The reference block is group index 0, excluded from the current-frame scan by
   origin. A neighbouring frame is searched over the union of the clipped
-  predictive windows around the surviving seeds, each origin once, by
-  first-window ownership (two comparisons per earlier window: every window shares
-  `PS_RANGE` and the candidate is in-image). Deduplicating before the SSD is what
-  the CPU's `GenSearchPos`/`std::unique` does.
+  predictive windows around the surviving seeds, each origin once: `PS_NUM <= 2`
+  precomputes the uncovered rectangles in shared memory, larger `ps_num` tests
+  first-window ownership per candidate (two comparisons per earlier window).
+  Deduplicating before the SSD is what the CPU's `GenSearchPos`/`std::unique` does.
 - A frame keeps its best eight qualifying candidates in `(error, y, x)` order
   (the CPU's stable sort of a `(y, x)` scan); only its first `ps_num` seed the
   next frame, and both temporal directions restart from the current frame's
@@ -188,6 +188,9 @@ dropping the caller's `depth()` node (see Performance).
 
 ## Performance
 
+- **Predictive window subtraction: 1163.45 -> 1218.69 fps (+4.5%).** `bm3dvk2` r4's
+  earlier-window marking became precomputed `PS_NUM <= 2` uncovered rectangles,
+  skipping duplicate predicated SSDs (1080p jpbd, default, 3 s ABBA n=12).
 - **Per-frame accumulators: 868 -> 1022 fps (+18%).** The old path stored a
   `2r+1`-slice stack per centre and re-aggregated it with two atomics per pixel;
   the new one scatters into the target frame, adds the weight once per block and
@@ -204,16 +207,13 @@ dropping the caller's `depth()` node (see Performance).
   Seek schedule 10 frames at 0 then 500..2999 looped, 1080p f32, r=2, 5 s x3
   interleaved pairs: 720 without it, 643 with it (5 of 401 isolated, against
   108-137); default harness A/B 1162 against 1169.
-- **The candidate bookkeeping, not the SSD, was the cost.** A per-candidate
-  ablation ladder (fps, 1080p jpbd, harness config) prices the pieces as: search
-  ~29%, estimate/transform 8.7%, aggregation ~13%, zero-fill ~2%. Every
+- **The candidate bookkeeping, not the SSD, was the cost.** The search /
+  estimate / aggregation / zero-fill split is ~29 / 8.7 / 13 / 2%; every
   per-candidate piece is if-converted, so the warp pays the insert's ~80
-  instructions whenever any lane passes and per-lane gating buys nothing;
-  `gpu_busy_percent` is 100% through a default run, so kernel work pays.
-- The bookkeeping round (1000 frames x3): **845 -> 952 fps**. The ownership
-  seeds went to registers (8 LDS loads drained with `lgkmcnt(0)` each), the
-  merge became a shuffle tournament, the candidate lists left LDS, and
-  `group_add` stops at the first entry that cannot beat an overflowed worst.
+  instructions whenever any lane passes and `gpu_busy_percent` is 100%. Moving
+  the ownership seeds to registers, the merge to a shuffle tournament, the
+  candidate lists out of LDS and the `group_add` cut at the first hopeless entry
+  made the bookkeeping round **845 -> 952 fps** (1000 frames x3).
 - The SSD's 1-ulp divergence is deliberate: `precise` costs ~8 ALU ops per row
   to buy back ~10% of the tie floor.
 - The estimate phase's 0.40 ms was transform plus two atomics; the CAS arm's
@@ -601,28 +601,28 @@ Chronological; each entry keeps the mechanism, not the story.
   `res_cap = tw + ns + 2r`; 1080p r=2 ns=2 is 1107 MiB, 79% of it the shared
   estimate stack.
 - **2026-12-08 — Turing's row is measured, and it follows Ampere.** 2080 Ti
-  (TU102, 1080p u16, sigma 0.7, r=2, 3 s ABBA x3): the register patch beat the
-  shared one 216.75 vs 195.02 fps (+11.1%), the split beat fused 194.81 vs
-  182.95 (-6.1%), and the LDS estimate beat registers 260.44 vs 196.98
-  (+32.2%, measured with the shared patch still on); output staging was noise
-  (193.80 vs 195.22). The shipped pair was then re-graded on its own (same
-  config, `VSFEEL_BM3D_PATCH_LDS=0` in both arms, 0.0-2.2% spread): the LDS
-  estimate beat registers 298.84 vs 215.70 fps (+38.5%), so the register patch
-  widens the LDS gain instead of absorbing it.
+  (TU102, 1080p u16, sigma 0.7, r=2, 3 s ABBA x3): register patch beat shared
+  216.75 vs 195.02 (+11.1%), split beat fused 194.81 vs 182.95 (-6.1%), LDS
+  estimate beat registers 260.44 vs 196.98 (+32.2%, shared patch still on),
+  output staging was noise. Re-graded alone with the register patch
+  (`VSFEEL_BM3D_PATCH_LDS=0`, 0.0-2.2% spread): LDS estimate beat registers
+  298.84 vs 215.70 (+38.5%), so the register patch widens the LDS gain.
 - **2026-12-09 — the 5060 keeps the GB206 patch arm; the 5090 follows Ada.**
   The 5090 (GB202) measured the Ada-like pair; the 5060 Laptop (GB206, 0x2d19)
   had measured the opposite (register patch +7.2%, 237.5 -> 254.5 fps, 1080p
   f32, ABBA n=12), so its ids get their own row. The rest of GB20x keeps Ada,
   including the unmeasured GB205/GB207 and GB206 RTX PRO 2000 ids.
+- **2026-12-15 — r4's matcher round reviewed; predictive windows subtract.**
+  Its item mask lost 3.6% on our b128-offset walk; earlier-window marking became
+  shared `PS_NUM <= 2` rectangles (+4.5%: 1163.45 -> 1218.69 fps, 0.780 -> 0.744 ms).
 
 ## Open work
 
 - **The search is the remaining kernel cost**, and the only one: the
   sigma-scaled threshold rejects most candidates on real content, so the filter
-  cost behind it is small. For `PS_NUM <= 2` the union's ownership test is
-  register-only (seed 0 is hoisted and no later seed exists), so a
-  merged-row-interval enumeration would buy the duplicate candidates'
-  predicated SSD, not the test; that has not been measured.
+  cost behind it is small. The `PS_NUM <= 2` union now skips duplicate origins
+  entirely via precomputed rectangles; the `ps_num > 2` fallback still tests
+  ownership per candidate and has not been measured.
 - **The 2-byte copy and store are unvectorized and unmeasured.** `bm3d_copy`
   converts one element per thread and `store_result` writes one, so a 4-element
   copy (`uint64` in, `vec4` out) and a packed 8-byte store would cut their
