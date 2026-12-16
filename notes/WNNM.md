@@ -64,10 +64,12 @@ The port is f32 end to end; there is no f64 path any more.
   keeps `ENTRY_SPATIAL`.
 - **Temporal match** (`radius > 0`): the predictive search is sequential (each
   layer seeds from the previous selection), so one kernel stops after the
-  selection and publishes a record per *centre*. Selection is parallel
-  (`fr_tile`: each candidate counts how many rank below it, error then arrival
-  order, merged into the running list). It runs at **32 threads per group**;
-  a 128-thread workgroup left three quarters idle (1.6x at 32). Wave64-only
+  selection and publishes a record per *centre*. Each lane keeps its own sorted
+  top-GS (strict-`<` insert, scan-index ties); the spatial phase and every
+  layer's locations reduce the lanes' heads with subgroup shuffles
+  (`TOP_HEAD`/`TOP_TAKE`), so the selection has no per-tile barriers. `fr_tile`
+  stays for `GS`/`PS_NUM` > 8 or a wider workgroup. It runs at **32 threads per
+  group**; a 128-thread group left three quarters idle (1.6x at 32). Wave64-only
   devices take `-DWG=64 -DTFULL=64`.
 - **Per-centre match cache** (`radius > 0`): a centre's selection serves all
   `2r+1` outputs that consume it, so `CACHE`/`RING` key match records by centre
@@ -194,12 +196,6 @@ manually widened clip (u16 limited and full range with and without `rclip`) to
   512 MiB), so three-plane 1080p keeps it too.** The cache removes the cached
   folds' Gram and Solve; shrinking the match ring to make room instead loses
   more than it gains (see Historical).
-- Before the M cache the temporal frame at the benchmark default was ~1.02 ms
-  for two chroma planes (the cached frame is the banner's 1287 fps). The
-  probe's phase totals (`VSFEEL_WNNM_GPUTRACE`) are match 0.59 ms,
-  Gram 0.07, eigen step 0.20, scatter 0.12, normalize 0.01, and the ablation
-  ladder (removing one dispatch at a time) prices the same shares: the matcher
-  is 60% of the frame, the eigen step 20%, the scatter 12%, the Gram 7%.
 - **The matcher's LDS footprint was the occupancy limiter (839 -> 917 fps).**
   Its per-group arrays were sized for the fused path (`top_*` 64 entries,
   `refblk` 256 floats), 3 KB of the 32 KB LDS a CU has; the split temporal
@@ -269,6 +265,11 @@ manually widened clip (u16 limited and full range with and without `rclip`) to
 
 ## Historical
 
+- **2026-12-16 — the temporal matcher selects in lanes (+17.9%, RTX 5070).** A
+  lane-local sorted top-GS with `subgroupShuffleXor` head reduction replaces
+  `fr_tile`'s barriers/merges; two candidates share a pass (`block_dist_ref2`).
+  ABBA `.so` A/B, 1080p f32, `sigma=[0,3,3]`, `radius=[1]`: RTX 5070 963 vs 817;
+  RX 7900 XTX `GROUP_WG` 32/64: 1594 vs 1335 / 1522 vs 1287; output unchanged.
 - **2026-12-14 - overlapping spatial matching shares tile distances (up to
   +46%).** General GxG tiles with G dividing block and step (16x16 thread grid,
   block 2..4 tiles per side, step at most half the block), with extra clamped

@@ -312,6 +312,30 @@ float block_dist_ref(PlaneRef rt, int bx, int by) {
     return acc;
 }
 
+// Two candidates of `rt` at once, against the packed centre block: the same
+// per-candidate sum as block_dist_ref, with a second independent accumulator
+// filling the 64-long dependency chain's gaps.
+void block_dist_ref2(PlaneRef rt, int bx0, int by0, int bx1, int by1,
+                     out float out0, out float out1) {
+    float acc0 = 0.0;
+    float acc1 = 0.0;
+    for (int py = 0; py < BS; ++py) {
+        const int rr = py * BS;
+        const int r0 = (by0 + py) * STRIDE + bx0;
+        const int r1 = (by1 + py) * STRIDE + bx1;
+        for (int px = 0; px < BS; ++px) {
+            precise float d0 = refblk[rr + px] - rt.v[r0 + px];
+            precise float dd0 = d0 * d0;
+            acc0 = acc0 + dd0;
+            precise float d1 = refblk[rr + px] - rt.v[r1 + px];
+            precise float dd1 = d1 * d1;
+            acc1 = acc1 + dd1;
+        }
+    }
+    out0 = acc0;
+    out1 = acc1;
+}
+
 // SSD of two blocks inside `win`, both given by their top-left LDS offset.
 float block_dist_win(int aw, int ax, int ay, int bx, int by) {
     float acc = 0.0;
@@ -350,7 +374,7 @@ void block_dist_win2(int aw, int ax, int ay, int bx0, int by0, int bx1,
     out1 = acc1;
 }
 
-#if defined(ENTRY_SPATIAL)
+#if !defined(NOMATCH) || defined(ENTRY_SPATIAL)
 // Stable insertion into a lane's sorted top-8; strict < keeps the earlier scan
 // position ahead on ties.
 #define TOP_INSERT(E, IDX)                                                     \
@@ -369,6 +393,29 @@ void block_dist_win2(int aw, int ax, int ay, int bx0, int by0, int bx1,
                 cidx = up ? ti : cidx;                                         \
             }                                                                  \
         }                                                                      \
+    }
+// The lane-local list's head across the workgroup's single subgroup, in
+// (error, scan index) order like TOP_INSERT.
+#define TOP_HEAD()                                                             \
+    float me = le[0];                                                          \
+    uint mi = lidx[0];                                                         \
+    for (int off = WG / 2; off > 0; off >>= 1) {                               \
+        const float oe = subgroupShuffleXor(me, uint(off));                    \
+        const uint oi = subgroupShuffleXor(mi, uint(off));                     \
+        if (oe < me || (oe == me && oi < mi)) {                                \
+            me = oe;                                                           \
+            mi = oi;                                                           \
+        }                                                                      \
+    }
+// Retire the head the reduction returned from the lane that owns it.
+#define TOP_TAKE(MI)                                                           \
+    if (lidx[0] == (MI)) {                                                     \
+        for (int s = 0; s < 7; ++s) {                                          \
+            le[s] = le[s + 1];                                                 \
+            lidx[s] = lidx[s + 1];                                             \
+        }                                                                      \
+        le[7] = 3.402823466e38f;                                               \
+        lidx[7] = ~0u;                                                         \
     }
 #endif
 
@@ -1112,7 +1159,53 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
     const int cx = wright - wleft + 1;
     const int area = (wbottom - wtop + 1) * cx;
     const int kk = max(GS, PS_NUM);
-    {
+    // One subgroup per group, each lane keeping its own sorted top-GS: the
+    // selection then costs a register insertion per candidate and one shuffle
+    // reduction per place, instead of a barrier-and-merge pass per tile.
+    const bool lane_sel =
+        GS <= 8 && PS_NUM <= 8 && gl_SubgroupSize == uint(WG);
+    barrier();
+    if (lane_sel) {
+        float le[8];
+        uint lidx[8];
+        for (int s = 0; s < 8; ++s) {
+            le[s] = 3.402823466e38f;
+            lidx[s] = ~0u;
+        }
+        // Two candidates per lane per pass, adjacent in scan order.
+        for (int base = 0; base < area; base += 2 * WG) {
+            const int i0 = base + 2 * tid;
+            if (i0 >= area) {
+                continue;
+            }
+            const int i1 = min(i0 + 1, area - 1);
+            float e0, e1;
+            block_dist_ref2(refc, wleft + i0 % cx, wtop + i0 / cx,
+                            wleft + i1 % cx, wtop + i1 / cx, e0, e1);
+            TOP_INSERT(e0, uint(i0));
+            if (i0 + 1 < area) {
+                TOP_INSERT(e1, uint(i1));
+            }
+        }
+        const int kept_n = min(GS, area);
+        if (tid == 0) {
+            top_n = kept_n;
+            ctr_n = kept_n;
+        }
+        for (int r = 0; r < kept_n; ++r) {
+            TOP_HEAD();
+            if (tid == 0) {
+                const uint xy =
+                    pack_xy(wleft + int(mi) % cx, wtop + int(mi) / cx);
+                top_e[r] = me;
+                top_xy[r] = xy;
+                top_t[r] = RADIUS;
+                ctr_xy[r] = xy;
+            }
+            TOP_TAKE(mi);
+        }
+        barrier();
+    } else {
         if (tid == 0) {
             fr_n = 0;
         }
@@ -1140,7 +1233,8 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
             top_from_fr(RADIUS);
         }
         barrier();
-    
+    }
+    {
         if (RADIUS > 0) {
             const int active_ps = min(PS_NUM, area);
             for (int dir = -1; dir <= 1; dir += 2) {
@@ -1160,26 +1254,71 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                     }
                     barrier();
                     const int nl = loc_n;
-                    for (int base = 0; base < nl; base += TFULL) {
-                        const int span = min(TFULL, nl - base);
-                        for (int c = tid; c < span; c += WG) {
-                            const uint l = locs[loc_base + base + c];
-                            cand[c] = block_dist_ref(reft, unpack_x(l),
-                                                      unpack_y(l));
+                    if (lane_sel) {
+                        float le[8];
+                        uint lidx[8];
+                        for (int s = 0; s < 8; ++s) {
+                            le[s] = 3.402823466e38f;
+                            lidx[s] = ~0u;
+                        }
+                        // Two candidates per lane per pass, in scan order.
+                        for (int base = 0; base < nl; base += 2 * WG) {
+                            const int i0 = base + 2 * tid;
+                            if (i0 >= nl) {
+                                continue;
+                            }
+                            const int i1 = min(i0 + 1, nl - 1);
+                            const uint l0 = locs[loc_base + i0];
+                            const uint l1 = locs[loc_base + i1];
+                            float e0, e1;
+                            block_dist_ref2(reft, unpack_x(l0), unpack_y(l0),
+                                            unpack_x(l1), unpack_y(l1), e0, e1);
+                            TOP_INSERT(e0, uint(i0));
+                            if (i0 + 1 < nl) {
+                                TOP_INSERT(e1, uint(i1));
+                            }
+                        }
+                        const int ln = min(GS, nl);
+                        for (int r = 0; r < ln; ++r) {
+                            TOP_HEAD();
+                            if (tid == 0) {
+                                tile_e[r] = me;
+                                tile_xy[r] = locs[loc_base + mi];
+                            }
+                            TOP_TAKE(mi);
                         }
                         barrier();
-                        if (max(GS, PS_NUM) <= SELCAP) {
-                            fr_tile(span, kk, false, cx, wleft, wtop, loc_base,
-                                    base);
-                        } else {
-                            fr_tile_wide(span, kk, false, cx, wleft, wtop,
-                                         loc_base, base);
+                        if (tid == 0) {
+                            for (int r = 0; r < ln; ++r) {
+                                fr_e[r] = tile_e[r];
+                                fr_xy[r] = tile_xy[r];
+                            }
+                            fr_n = ln;
+                            top_merge(t_idx);
                         }
+                        barrier();
+                    } else {
+                        for (int base = 0; base < nl; base += TFULL) {
+                            const int span = min(TFULL, nl - base);
+                            for (int c = tid; c < span; c += WG) {
+                                const uint l = locs[loc_base + base + c];
+                                cand[c] = block_dist_ref(reft, unpack_x(l),
+                                                          unpack_y(l));
+                            }
+                            barrier();
+                            if (max(GS, PS_NUM) <= SELCAP) {
+                                fr_tile(span, kk, false, cx, wleft, wtop,
+                                        loc_base, base);
+                            } else {
+                                fr_tile_wide(span, kk, false, cx, wleft, wtop,
+                                             loc_base, base);
+                            }
+                        }
+                        if (tid == 0) {
+                            top_merge(t_idx);
+                        }
+                        barrier();
                     }
-                    if (tid == 0) {
-                        top_merge(t_idx);
-                    }
-                    barrier();
                 }
             }
         }
