@@ -32,40 +32,32 @@ is compared on an NVIDIA box. This is the method that worked for DFTTest:
 
 1. **Profile each GPU kernel of the references directly** before theorizing.
    For ROCm references use `rocprofv3 -S --kernel-trace --memory-copy-trace --
-   vspipe test.py /dev/null` with a synthetic BlankClip input (decode never
-   hides the kernels). This gives per-kernel times in µs; time your own kernels
-   with warm in-command-buffer timestamp queries, not a cold bench: reset the
-   pool and stamp inside the one submitted CB, arm on a warm frame (frame 0 runs
-   at idle clocks; check `pp_dpm_sclk`), read back with
-   `vkCmdCopyQueryPoolResults` + `WAIT_BIT`. Reset and stamps share one CB or
-   pool reuse races; a CB never submitted reads back as epoch values.
-   Correlate structure (frame caches, launch config, stream/queue counts)
-   against the numbers before trusting a theory: DFTTest's frame cache was
-   worth only ~+24%, not the whole lead.
-2. **Compare compiled instruction streams, not just time.** OpenCL reference
-   kernels can be disassembled offline:
-   `/opt/rocm/llvm/bin/clang -x cl -target amdgcn-amd-amdhsa -mcpu=gfx1100 -O3
-   -cl-std=CL1.2 -cl-denorms-are-zero <prefix+kernel>.cl` then `llvm-objdump -d`.
-   For our SPIR-V, `RADV_DEBUG=asm` dumps the ACO ISA; `RADV_DEBUG=shaderstats`
-   prints VGPR/LDS/occupancy. Instruction counts are only comparable at
-   equal unroll structure — check loop-branch counts first (a fully-unrolled
-   kernel vs a rolled loop with a dual-issued body can differ 10x on paper
-   and tie on hardware). Always report Subgroups-per-SIMD, LDS, and
-   spill/scratch bytes next to the count: a lower count with halved occupancy
-   or new spills is a regression. Count the FP-op
-   distribution (v_fma, v_rcp, v_mov, s_mov, v_dual_*) and the guard population
-   separately (`v_cmp*`, `v_cndmask*`, predicated/address ops): guards can
-   outnumber the FMAs, so a lower total says nothing until you know which
-   population shrank, and a 3x instruction-count gap means ~2.5x time. When
-   diffing your own change before/after, watch for
-   schedule-damage signatures, not just the total: doubled `buffer_load_*` =
-   a branch if-converted into loads issued on both sides; an `s_load_b128`
-   spike = push-constant pressure (budget the guaranteed 128 B — growing the
-   block pushes reads through SMEM); a `v_dual_*` drop plus `s_waitcnt`
-   explosion = broken dual-issue packing across the whole kernel.
-   Instructions that carry no pipe work hide behind the pipes, so shrinking
-   code can measure flat. Disable the driver shader cache
-   (`MESA_SHADER_CACHE_DISABLE=1`) before reading the ISA: a hit dumps nothing.
+   vspipe test.py /dev/null` with a synthetic BlankClip input (decode never hides
+   the kernels). Time your own kernels with warm in-command-buffer timestamps:
+   reset the pool and stamp inside the one submitted CB, arm on a warm frame
+   (frame 0 runs at idle clocks; check `pp_dpm_sclk`), read back with
+   `vkCmdCopyQueryPoolResults` + `WAIT_BIT` (reset and stamps share one CB or
+   pool reuse races; a never-submitted CB reads back epoch values). Correlate
+   structure (caches, launch config, streams) before trusting a theory:
+   DFTTest's frame cache was worth only ~+24%, not the whole lead.
+2. **Compare compiled instruction streams, not just time.** Disassemble OpenCL
+   references offline (`/opt/rocm/llvm/bin/clang -x cl -target amdgcn-amd-amdhsa
+   -mcpu=gfx1100 -O3 -cl-std=CL1.2 -cl-denorms-are-zero <filter>_kernels.cl`, then
+   `llvm-objdump -d`); for our SPIR-V, `RADV_DEBUG=asm` dumps ACO ISA and
+   `RADV_DEBUG=shaderstats` prints VGPR/LDS/occupancy (with
+   `MESA_SHADER_CACHE_DISABLE=1` — a cache hit dumps nothing). Counts are only
+   comparable at equal unroll structure (a fully-unrolled kernel vs a rolled
+   dual-issued body can differ 10x on paper and tie): check loop-branch counts
+   first, and always report Subgroups-per-SIMD, LDS and spill/scratch beside the
+   count — a lower count with halved occupancy is a regression. Count guards
+   (`v_cmp*`, `v_cndmask*`, predicated/address ops) separately from FP ops
+   (`v_fma`, `v_rcp`, `v_mov`, `s_mov`, `v_dual_*`): guards can outnumber FMAs,
+   and a 3x instruction-count gap means ~2.5x time.
+   Schedule-damage signatures when diffing: doubled `buffer_load_*` (a branch
+   if-converted into loads on both sides), an `s_load_b128` spike (push-constant
+   pressure past the guaranteed 128 B), `v_dual_*` drop + `s_waitcnt` explosion
+   (broken dual-issue). Code carrying no pipe work hides behind the pipes, so
+   shrinking it can measure flat.
 3. **Find the bloat source in the higher-level IR first.** DFTTest's culprit
    was `filter_type` as a **runtime push constant**: all 7 filter branches
    stayed alive with full-precision divisions while OpenCL's `#if FILTER_TYPE`
@@ -105,18 +97,15 @@ is compared on an NVIDIA box. This is the method that worked for DFTTest:
   ~448 GB/s part, so it was no kernel. Cross-check every stamp against the
   bandwidth and the frame's actual work before quoting it.
 
-General lesson: make every branch that is fixed per invocation (filter type,
-bit depth, window shape) a specialization constant or `#if` so the shader
-compiles to its cheapest form. A guard that varies per *element* but is a
-function of the loop indices is the same target one level down: split or peel
-the iteration space so the region where the predicate is statically true or
-false carries no test at all. Keep the split's bounds compile-time — one that
-depends on a runtime or spec-constant value stops the unroll and gives the gain
-back. For branches that vary per frame (cache hit vs fallback path), ship two
-pipelines — a branchless fast variant plus a mixed fallback — and let the host
-pick per dispatch: a uniform `if` in a hot loop if-converts into loads issued on
-both sides plus de-dualized ALU and `s_waitcnt` chains (measured 2x slower), and
-ACO will not save you.
+General lesson: make every branch fixed per invocation (filter type, bit depth,
+window shape) a specialization constant or `#if` so the shader compiles to its
+cheapest form. A guard varying per *element* but fixed by the loop indices is
+the same target one level down: split/peel so the statically-true/false region
+carries no test, with compile-time bounds (a runtime bound stops the unroll and
+gives the gain back). For branches varying per frame, ship two pipelines (a
+branchless fast variant plus a mixed fallback, host-picked per dispatch):
+a uniform `if` in a hot loop if-converts into loads on both sides (measured 2x
+slower) and ACO will not save you.
 
 ## Porting discipline
 

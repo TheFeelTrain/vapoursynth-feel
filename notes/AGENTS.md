@@ -14,6 +14,10 @@ virtue and the history is not the point — the *current design*, the *measured
 mechanisms*, and the *open questions* are. A change that needs three paragraphs
 is rare; most need one bullet.
 
+They are a living part of development, not a log to minimise: record what you
+learned as you go, and keep the notes current. Brevity is about not repeating
+yourself, not about writing less.
+
 ## The gate
 
 `tools/notes_check.py` — the `notes` gate in `tools/lint.sh`, which CI runs on
@@ -74,13 +78,22 @@ of a history section. `tools/notes_check.py` holds it to exactly that.
   and whether it was re-measured after any later structural change.
 - **Record the mechanism of a failure, not the story of finding it.** Steps
   that did not change the conclusion are noise and are the main source of bloat.
+- **Write the round down, briefly.** Every round that changed the design, measured
+  something, or hit a dead end earns an entry — usually one bullet. Before adding,
+  check whether code, tests, or another note already say it; if they do, point
+  there instead of restating it. A round whose lesson is only in this note is
+  exactly what the note is for.
+- **One number, one config, one place.** Quote a measurement next to the mechanism
+  it justifies, with its config. If a later structural change supersedes it, delete
+  the number; keep only the mechanism in words, if it is still needed.
 
 ## Keeping it short
 
-- Keep the whole file under ~700 lines and the **live part** — everything
-  except the `## Historical` section — under ~350. Both are limits on new
-  writing, not targets to grow into: when a file crosses one, compress rather
-  than append.
+- Keep the whole file under 700 lines and the **live part** — everything
+  except the `## Historical` section — under 350 (the gate's ceilings). Both
+  are limits on new writing, not targets to grow into: when a file approaches a
+  limit, compress superseded detail and duplicated numbers rather than stopping
+  recording, and prefer trimming Historical before touching the live sections.
 - **Delete perf conclusions that were measured on a broken benchmark.** If the
   harness, input, or mask was wrong, the round's numbers are void: keep the
   accuracy proofs, correctness fixes and mechanisms, and replace the perf record
@@ -93,6 +106,8 @@ of a history section. `tools/notes_check.py` holds it to exactly that.
 - Superseded detail is deleted, not archived. `## Historical` keeps the
   *mechanism* of a dead end (one or two bullets) plus its replacement — not the
   full original section.
+- If the same lesson already lives in Implementation, Performance, or Open work,
+  Historical gets at most a pointer — or nothing.
 - Meta-commentary about the note itself ("historical:", "kept for the
   mechanism", "do not trust this") belongs only where a reader would otherwise
   act on the stale text. One marker, not a disclaimer per paragraph.
@@ -100,10 +115,16 @@ of a history section. `tools/notes_check.py` holds it to exactly that.
 ## Rules that do not bend
 
 - **Top of file is the current truth.**
-- **Append-only history.** Never rewrite an old round to match new code; mark
-  it superseded and move it under `## Historical` instead of deleting it.
+- **Keep History honest and current.** Compress, merge, or delete superseded
+  entries when they are duplicated elsewhere or recoverable from `src/` and the
+  tests; never rewrite a round to pretend it measured today's code, and never
+  leave a void or superseded number looking current. A correctness-only fix
+  whose lesson is visible in `src/` and pinned by a test usually needs no entry,
+  but anything a future reader could not recover from the code belongs here.
 - **Dead ends keep their mechanism** — which configuration, why it lost — so a
-  later variant is judged against the failed mechanism, not the verdict.
+  later variant is judged against the failed mechanism, not the verdict. Once a
+  retry is implausible (the structure that made it fail is gone and Open work's
+  do-not-retry already records it), delete the entry too.
 - **Cross-check every number and symbol against `src/` before quoting it.** A
   drifted note is worse than no note.
 
