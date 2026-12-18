@@ -117,19 +117,11 @@ jobs:
 
   # macOS has no container: the wheel builds on the host, and the deployment
   # target is pinned so the tag in the filename, the binaries' LC_BUILD_VERSION
-  # and the vapoursynth wheels the plugin runs under (macosx_13_0) agree.
+  # and the vapoursynth wheels the plugin runs under (macosx_13_0) agree. arm64
+  # only: macOS is dropping Intel support and VapourSynth has dropped x86_64
+  # macOS too.
   macos-wheel:
-    name: macos-wheel (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - arch: arm64
-          runner: macos-26
-        - arch: x86_64
-          runner: macos-26-intel
-
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-26
     timeout-minutes: 10
     env:
       FORCE_BUILD: ${{ github.event.inputs.force_build }}
@@ -141,7 +133,7 @@ jobs:
     - name: Is the wheel already published?
       id: published
       run: |
-        if bash .github/scripts/pypi_dist.sh published "vapoursynth_feel-${GITHUB_REF_NAME#v}-py3-none-macosx_13_0_${{ matrix.arch }}.whl"; then
+        if bash .github/scripts/pypi_dist.sh published "vapoursynth_feel-${GITHUB_REF_NAME#v}-py3-none-macosx_13_0_arm64.whl"; then
           echo "skip=true" >> "$GITHUB_OUTPUT"
         else
           echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -151,9 +143,7 @@ jobs:
       with:
         python-version: "3.13"
     # glslc is the only GLSL/SPIR-V compiler that is a drop-in for the shader
-    # rules, and CMake refuses to configure without it. Homebrew bottles shaderc
-    # for Apple silicon only, so the Intel leg builds it from source; that is the
-    # same recipe the reference plugins' macOS jobs use.
+    # rules, and CMake refuses to configure without it.
     - name: Install glslc
       if: steps.published.outputs.skip != 'true'
       run: brew install shaderc
@@ -170,7 +160,7 @@ jobs:
       if: steps.published.outputs.skip != 'true'
       run: |
         wheel=$(ls dist/*.whl)
-        [[ $wheel == *-py3-none-macosx_13_0_${{ matrix.arch }}.whl ]] ||
+        [[ $wheel == *-py3-none-macosx_13_0_arm64.whl ]] ||
           { echo "::error::unexpected wheel platform tag: $wheel"; exit 1; }
         unzip -q "$wheel" -d unpacked
         lib=$(find unpacked -name '*.dylib')
@@ -188,10 +178,10 @@ jobs:
         "$GITHUB_WORKSPACE/smoke/bin/python" "$GITHUB_WORKSPACE/.github/scripts/wheel_smoke.py"
     - name: Reuse the published wheel
       if: steps.published.outputs.skip == 'true'
-      run: bash .github/scripts/pypi_dist.sh fetch "vapoursynth_feel-${GITHUB_REF_NAME#v}-py3-none-macosx_13_0_${{ matrix.arch }}.whl" dist
+      run: bash .github/scripts/pypi_dist.sh fetch "vapoursynth_feel-${GITHUB_REF_NAME#v}-py3-none-macosx_13_0_arm64.whl" dist
     - uses: actions/upload-artifact@v7
       with:
-        name: macos-wheel-${{ matrix.arch }}
+        name: macos-wheel
         overwrite: true
         path: dist
         if-no-files-found: ignore

@@ -10,6 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Repair accepts `repairclip`, zsmooth's name for its reference clip
 
+### Removed
+
+- macOS x86_64 wheels are no longer built due to VapourSynth R83 dropping GPU API support
+
 ### Changed
 
 - All filters are faster on NVIDIA Turing GPUs. Up to 38% measured on an RTX 2080 Ti.
