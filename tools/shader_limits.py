@@ -284,6 +284,7 @@ RUNTIME_SELECTED = frozenset(
         "wnnm_group_q8",
         "wnnm_group_q8_cas",
         "wnnm_group_q8_mo",
+        "wnnm_group_q8_mo4",
         "wnnm_group_q8_mo64",
         "wnnm_group_q8_wg32",
         "wnnm_group_q8_wg32_cas",

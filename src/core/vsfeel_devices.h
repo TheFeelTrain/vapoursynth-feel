@@ -84,6 +84,11 @@ struct Gates {
     bool bm3d_est_lds;
     // VSFEEL_BM3D_MATCH4
     bool bm3d_match4;
+
+    // VSFEEL_WNNM_MATCH_COH / VSFEEL_WNNM_NOCOH: the temporal matcher packs
+    // four references (four 32-lane cohorts) per workgroup. +10.7% on an RTX
+    // 3060, -1.6% on the 7900 XTX, so on for the NVIDIA profiles only.
+    bool wnnm_match_coh;
 };
 
 // A named, complete tuning: the per-part numeric crossover and the gate set.
@@ -111,6 +116,7 @@ inline constexpr Profile kAmpereAdaBlackwell {
         .bm3d_split_kernel = true,
         .bm3d_est_lds = true,
         .bm3d_match4 = true,
+        .wnnm_match_coh = true,
     },
 };
 
@@ -131,6 +137,7 @@ inline constexpr Profile kTuring {
         .bm3d_split_kernel = true,
         .bm3d_est_lds = true,
         .bm3d_match4 = false,
+        .wnnm_match_coh = true,
     },
 };
 
@@ -148,6 +155,7 @@ inline constexpr Profile kNvidiaConservative {
         .bm3d_split_kernel = true,
         .bm3d_est_lds = false,
         .bm3d_match4 = false,
+        .wnnm_match_coh = true,
     },
 };
 
@@ -166,6 +174,7 @@ inline constexpr Profile kAmdRadv {
         .bm3d_split_kernel = false,
         .bm3d_est_lds = false,
         .bm3d_match4 = true,
+        .wnnm_match_coh = false,
     },
 };
 
@@ -183,6 +192,7 @@ inline constexpr Profile kUnmeasured {
         .bm3d_split_kernel = true,
         .bm3d_est_lds = false,
         .bm3d_match4 = false,
+        .wnnm_match_coh = false,
     },
 };
 
@@ -371,6 +381,16 @@ static_assert(device_for(0x10de, 0x2b85, 0).profile == &kAmpereAdaBlackwell,
 static_assert(device_for(0x10de, 0x2325, 0).profile == &kNvidiaConservative,
               "a Hopper id between the Ampere spans must take the vendor "
               "fallback");
+static_assert(device_for(0x10de, 0x2204, 0).profile->gates.wnnm_match_coh &&
+                  device_for(0x10de, 0x2684, 0).profile->gates.wnnm_match_coh &&
+                  device_for(0x10de, 0x2b85, 0).profile->gates.wnnm_match_coh &&
+                  device_for(0x10de, 0x1f08, 0).profile->gates.wnnm_match_coh &&
+                  device_for(0x10de, 0x1401, 0).profile->gates.wnnm_match_coh &&
+                  !device_for(0x1002, 0x744c, kDriverRadv)
+                       .profile->gates.wnnm_match_coh &&
+                  !device_for(0x1002, 0x744c, 0).profile->gates.wnnm_match_coh,
+              "WNNM's cohort matcher must default on for NVIDIA and off for "
+              "AMD RADV and unmeasured parts");
 static_assert(device_for(0x1002, 0x744c, kDriverRadv).profile == &kAmdRadv,
               "AMD on RADV must take the 7900 XTX baseline");
 static_assert(device_for(0x1002, 0x744c, 0).profile == &kUnmeasured,

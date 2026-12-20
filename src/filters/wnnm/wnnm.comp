@@ -56,6 +56,29 @@
 #ifndef WG
 #define WG 128
 #endif
+// References per workgroup for the match kernels: each cohort is one LANES-wide
+// subgroup that owns a reference block, so -DCOH=4 packs four references into
+// one 128-thread workgroup without crossing subgroup synchronisation. One
+// cohort is the single-subgroup kernel.
+#ifndef COH
+#define COH 1
+#endif
+#define LANES (WG / COH)
+#if COH > 1
+// Cohort and lane come from the subgroup builtins: Vulkan does not promise
+// subgroup members are contiguous in the local invocation index.
+#define CID int(gl_SubgroupID)
+#define SYNC()                                                                 \
+    {                                                                          \
+        subgroupMemoryBarrierShared();                                         \
+        subgroupBarrier();                                                     \
+    }
+#else
+#define CID 0
+#define SYNC() barrier()
+#endif
+#define LANE (COH > 1 ? int(gl_SubgroupInvocationID)                              \
+                      : int(gl_LocalInvocationIndex) % LANES)
 // Cyclic Jacobi sweeps for the split estimate's eigen step: f32 does not
 // converge in 16 (2.4e-3 output error), 20 does, and 24/30 give the identical
 // answer.
@@ -229,6 +252,97 @@ layout(push_constant) uniform Push {
 
 // Final group, sorted by error. `top_t` is the temporal index in the centre
 // frame's window; spatial groups are all t = 0.
+#if COH > 1
+// One private copy per cohort: a cohort is an independent reference block, so
+// every list it touches lives in its own slice and is synchronised inside the
+// subgroup. The total is COH times the single-cohort footprint.
+shared float top_e_c[COH][TOPCAP];
+shared uint top_xy_c[COH][TOPCAP];
+shared int top_t_c[COH][TOPCAP];
+shared int top_n_c[COH];
+#define top_e top_e_c[CID]
+#define top_xy top_xy_c[CID]
+#define top_t top_t_c[CID]
+#define top_n top_n_c[CID]
+
+#if !defined(NOMATCH)
+shared float cand_c[COH][TFULL];
+// One tile of candidates (span <= TFULL) and its selected list.
+shared float tile_e_c[COH][TFULL];
+shared uint tile_xy_c[COH][TFULL];
+shared int tile_n_c[COH];
+// Merge scratch for the normal (cap <= SELCAP) path.
+shared float merg_e_c[COH][SELCAP];
+shared uint merg_xy_c[COH][SELCAP];
+// The frame currently being selected (vszip's b.temporal / b.selidx list).
+shared float fr_e_c[COH][KMAXL];
+shared uint fr_xy_c[COH][KMAXL];
+shared int fr_n_c[COH];
+shared int loc_n_c[COH];  // generated search-location count
+// The centre frame's spatial selection: each temporal direction restarts its
+// predictive search from this list (the reference's b.center).
+shared uint ctr_xy_c[COH][KMAXL];
+shared int ctr_n_c[COH];
+#define cand cand_c[CID]
+#define tile_e tile_e_c[CID]
+#define tile_xy tile_xy_c[CID]
+#define tile_n tile_n_c[CID]
+#define merg_e merg_e_c[CID]
+#define merg_xy merg_xy_c[CID]
+#define fr_e fr_e_c[CID]
+#define fr_xy fr_xy_c[CID]
+#define fr_n fr_n_c[CID]
+#define loc_n loc_n_c[CID]
+#define ctr_xy ctr_xy_c[CID]
+#define ctr_n ctr_n_c[CID]
+#endif
+shared float weight;  // aggregation weight
+shared int kept;      // retained singular values
+
+shared float gm[QMAX * QMAX];
+shared float vt[QMAX * QMAX];
+shared float mm[QMAX * QMAX];
+shared float shr[QMAX];
+shared float eig[QMAX];
+#if !defined(NOMATCH)
+shared int seed_order_c[COH][KMAXL];
+#define seed_order seed_order_c[CID]
+#endif
+// Round-robin Jacobi: the (k+1)/2 rotations of the current round, and the
+// round that last rotated (the reference block_jacobi's cs/flag).
+shared float jcs[QMAX + 2];
+shared int jflag;
+
+// The split matcher's search window, staged once per group. The row stride is
+// clamped by the plane width but the staged height by its height, so a narrow
+// plane can need more rows than WIN_W (32x200, bm 13 stages 32x34): guard the
+// real size, not WIN_W^2. Both expressions are spec constants, so this folds.
+#define WIN_MAX 1024
+// Ternary rather than min(): the spatial matcher sizes its shared window from
+// these, and an array length has to fold to a constant expression.
+#define WIN_W ((((2 * BM_RANGE + BS) < (TEMP_C + BS)) ? (2 * BM_RANGE + BS)    \
+                                                      : (TEMP_C + BS)))
+#define WIN_H (((((2 * BM_RANGE + 1) < (TEMP_R + 1)) ? (2 * BM_RANGE + 1)      \
+                                                     : (TEMP_R + 1)) + BS - 1))
+#if defined(ENTRY_SPATIAL)
+shared float win_c[COH][WIN_W * WIN_H];
+#define win win_c[CID]
+#else
+shared float win[WIN_MAX];
+#endif
+#if defined(ENTRY_TILE)
+// One tile distance per thread of the 16x16 tile grid; double buffered so the
+// read of one displacement does not wait for the next write.
+shared float tpart[2][16][17];
+#endif
+
+// The group's reference block, packed once: every SSD compares against it, so
+// staging it turns one of the two global loads per term into a shared-memory
+// read (the temporal matcher's candidates are scattered positions, so there is
+// no window to stage around them).
+shared float refblk_c[COH][BS * BS];
+#define refblk refblk_c[CID]
+#else
 shared float top_e[TOPCAP];
 shared uint top_xy[TOPCAP];
 shared int top_t[TOPCAP];
@@ -296,6 +410,7 @@ shared float tpart[2][16][17];
 // read (the temporal matcher's candidates are scattered positions, so there is
 // no window to stage around them).
 shared float refblk[BS * BS];
+#endif
 
 // SSD of the packed centre block against the block at (bx, by) of `rt`.
 float block_dist_ref(PlaneRef rt, int bx, int by) {
@@ -399,7 +514,7 @@ void block_dist_win2(int aw, int ax, int ay, int bx0, int by0, int bx1,
 #define TOP_HEAD()                                                             \
     float me = le[0];                                                          \
     uint mi = lidx[0];                                                         \
-    for (int off = WG / 2; off > 0; off >>= 1) {                               \
+    for (int off = LANES / 2; off > 0; off >>= 1) {                           \
         const float oe = subgroupShuffleXor(me, uint(off));                    \
         const uint oi = subgroupShuffleXor(mi, uint(off));                     \
         if (oe < me || (oe == me && oi < mi)) {                                \
@@ -530,7 +645,7 @@ float tile_ref_sum(int buf, int tx, int ty) {
         cs = fma(d3, d3, cs);                                                  \
         const float ts = (cs.x + cs.y) + (cs.z + cs.w);                        \
         tpart[buf][ty][tx] = ts;                                               \
-        barrier();                                                             \
+        SYNC();                                                             \
         const int xc = x0 + dx;                                                \
         const int yc = y0 + (DY);                                              \
         if (live && xc >= 0 && xc <= max_x && yc >= 0 && yc <= max_y) {        \
@@ -550,7 +665,7 @@ float tile_ref_sum(int buf, int tx, int ty) {
         cs = fma(d2, d2, cs);                                                  \
         const float ts = (cs.x + cs.y) + cs.z;                                 \
         tpart[buf][ty][tx] = ts;                                               \
-        barrier();                                                             \
+        SYNC();                                                             \
         const int xc = x0 + dx;                                                \
         const int yc = y0 + (DY);                                              \
         if (live && xc >= 0 && xc <= max_x && yc >= 0 && yc <= max_y) {        \
@@ -568,7 +683,7 @@ float tile_ref_sum(int buf, int tx, int ty) {
         cs = fma(d1, d1, cs);                                                  \
         const float ts = cs.x + cs.y;                                          \
         tpart[buf][ty][tx] = ts;                                               \
-        barrier();                                                             \
+        SYNC();                                                             \
         const int xc = x0 + dx;                                                \
         const int yc = y0 + (DY);                                              \
         if (live && xc >= 0 && xc <= max_x && yc >= 0 && yc <= max_y) {        \
@@ -685,7 +800,7 @@ void jacobi_parallel(int k, int tid) {
         if (tid == 0) {
             jflag = 0;
         }
-        barrier();
+        SYNC();
         for (int round = 0; round < k + (k & 1) - 1; ++round) {
             if (tid < hp) {
                 int p, q;
@@ -717,11 +832,11 @@ void jacobi_parallel(int k, int tid) {
                 jcs[2 * tid] = c;
                 jcs[2 * tid + 1] = sn;
             }
-            barrier();
+            SYNC();
             if (jflag != round + 1) {
                 // No pair of this round rotates: nothing to apply. The barrier
                 // stays, because the next round writes what this test reads.
-                barrier();
+                SYNC();
                 continue;
             }
             for (int item = tid; item < k * hp; item += WG) {
@@ -781,10 +896,10 @@ void jacobi_parallel(int k, int tid) {
                     }
                 }
             }
-            barrier();
+            SYNC();
         }
         const int rotated = jflag;
-        barrier();
+        SYNC();
         if (rotated == 0) {
             break;
         }
@@ -810,13 +925,13 @@ int unpack_y(uint v) {
 // one. The serial insert this replaces was measured at 96% of a temporal frame.
 void fr_tile(int span, int kk, bool spatial, int cx, int wleft, int wtop,
              int loc_base, int base) {
-    const int tid = int(gl_LocalInvocationIndex);
+    const int tid = LANE;
     const int cap = min(kk, SELCAP);
     if (tid == 0) {
         tile_n = min(span, cap);
     }
-    barrier();
-    for (int i = tid; i < span; i += WG) {
+    SYNC();
+    for (int i = tid; i < span; i += LANES) {
         const float e = cand[i];
         int rank = 0;
         for (int j = 0; j < span; ++j) {
@@ -831,7 +946,7 @@ void fr_tile(int span, int kk, bool spatial, int cx, int wleft, int wtop,
                                 : locs[loc_base + idx];
         }
     }
-    barrier();
+    SYNC();
     if (tid == 0) {
         const int tn = tile_n;
         int a = 0;
@@ -859,7 +974,7 @@ void fr_tile(int span, int kk, bool spatial, int cx, int wleft, int wtop,
             fr_xy[i] = merg_xy[i];
         }
     }
-    barrier();
+    SYNC();
 }
 
 // The same merge when max(GS, PS_NUM) exceeds SELCAP: the running list is
@@ -867,13 +982,13 @@ void fr_tile(int span, int kk, bool spatial, int cx, int wleft, int wtop,
 // into fr_* itself. No 64-entry merge scratch is needed.
 void fr_tile_wide(int span, int kk, bool spatial, int cx, int wleft, int wtop,
                   int loc_base, int base) {
-    const int tid = int(gl_LocalInvocationIndex);
+    const int tid = LANE;
     const int cap = min(kk, KMAXL);
     if (tid == 0) {
         tile_n = min(span, cap);
     }
-    barrier();
-    for (int i = tid; i < span; i += WG) {
+    SYNC();
+    for (int i = tid; i < span; i += LANES) {
         const float e = cand[i];
         int rank = 0;
         for (int j = 0; j < span; ++j) {
@@ -888,7 +1003,7 @@ void fr_tile_wide(int span, int kk, bool spatial, int cx, int wleft, int wtop,
                                 : locs[loc_base + idx];
         }
     }
-    barrier();
+    SYNC();
     if (tid == 0) {
         int a = fr_n;
         int b = tile_n;
@@ -920,7 +1035,7 @@ void fr_tile_wide(int span, int kk, bool spatial, int cx, int wleft, int wtop,
         }
         fr_n = nout;
     }
-    barrier();
+    SYNC();
 }
 
 // Merge the frame list into the final list, stable on ties, capped at GS.
@@ -1111,7 +1226,7 @@ int layer_base_of(int fold) {
 // estimate slot offset, which can repeat when a clip boundary clamps two folds
 // onto the same centre, exactly as the reference's VAggregate does).
 void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
-    const int tid = int(gl_LocalInvocationIndex);
+    const int tid = LANE;
     const uint group_base = uint(PMAT_BASE) + wg * uint(PMAT_STRIDE);
 #if defined(MATCH_ONLY)
     // One location region per fold, so the host can record every per-centre
@@ -1142,13 +1257,13 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                 top_t[i] = RADIUS != 0 ? int(matches[base + uint(2 + 2 * i)]) : 0;
             }
         }
-        barrier();
+        SYNC();
     }
 #else
     PlaneRef refc = addr.img[ADDR_BASE + layer_base + RADIUS];
     // The group kernel runs at WG threads per reference block, which is fewer
     // than the block's pixels, so the centre block takes a loop.
-    for (int i = tid; i < M; i += WG) {
+    for (int i = tid; i < M; i += LANES) {
         const int rp = i / BS;
         refblk[i] = refc.v[(y + rp) * STRIDE + x + (i - rp * BS)];
     }
@@ -1163,8 +1278,8 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
     // selection then costs a register insertion per candidate and one shuffle
     // reduction per place, instead of a barrier-and-merge pass per tile.
     const bool lane_sel =
-        GS <= 8 && PS_NUM <= 8 && gl_SubgroupSize == uint(WG);
-    barrier();
+        GS <= 8 && PS_NUM <= 8 && gl_SubgroupSize == uint(LANES);
+    SYNC();
     if (lane_sel) {
         float le[8];
         uint lidx[8];
@@ -1173,7 +1288,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
             lidx[s] = ~0u;
         }
         // Two candidates per lane per pass, adjacent in scan order.
-        for (int base = 0; base < area; base += 2 * WG) {
+        for (int base = 0; base < area; base += 2 * LANES) {
             const int i0 = base + 2 * tid;
             if (i0 >= area) {
                 continue;
@@ -1204,21 +1319,21 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
             }
             TOP_TAKE(mi);
         }
-        barrier();
+        SYNC();
     } else {
         if (tid == 0) {
             fr_n = 0;
         }
-        barrier();
+        SYNC();
         for (int base = 0; base < area; base += TFULL) {
             const int span = min(TFULL, area - base);
-            for (int i = tid; i < span; i += WG) {
+            for (int i = tid; i < span; i += LANES) {
                 const int idx = base + i;
                 const int bx = wleft + idx % cx;
                 const int by = wtop + idx / cx;
                 cand[i] = block_dist_ref(refc, bx, by);
             }
-            barrier();
+            SYNC();
             if (max(GS, PS_NUM) <= SELCAP) {
                 fr_tile(span, kk, true, cx, wleft, wtop, loc_base, base);
             } else {
@@ -1232,7 +1347,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
             }
             top_from_fr(RADIUS);
         }
-        barrier();
+        SYNC();
     }
     {
         if (RADIUS > 0) {
@@ -1244,7 +1359,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                         fr_xy[i] = ctr_xy[i];
                     }
                 }
-                barrier();
+                SYNC();
                 for (int i = 1; i <= RADIUS; ++i) {
                     const int t_idx = RADIUS + dir * i;
                     PlaneRef reft = addr.img[ADDR_BASE + layer_base + t_idx];
@@ -1252,7 +1367,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                         loc_n = generate_locs(int(wg), active_ps, loc_base);
                         fr_n = 0;
                     }
-                    barrier();
+                    SYNC();
                     const int nl = loc_n;
                     if (lane_sel) {
                         float le[8];
@@ -1262,7 +1377,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                             lidx[s] = ~0u;
                         }
                         // Two candidates per lane per pass, in scan order.
-                        for (int base = 0; base < nl; base += 2 * WG) {
+                        for (int base = 0; base < nl; base += 2 * LANES) {
                             const int i0 = base + 2 * tid;
                             if (i0 >= nl) {
                                 continue;
@@ -1287,7 +1402,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                             }
                             TOP_TAKE(mi);
                         }
-                        barrier();
+                        SYNC();
                         if (tid == 0) {
                             for (int r = 0; r < ln; ++r) {
                                 fr_e[r] = tile_e[r];
@@ -1296,16 +1411,16 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                             fr_n = ln;
                             top_merge(t_idx);
                         }
-                        barrier();
+                        SYNC();
                     } else {
                         for (int base = 0; base < nl; base += TFULL) {
                             const int span = min(TFULL, nl - base);
-                            for (int c = tid; c < span; c += WG) {
+                            for (int c = tid; c < span; c += LANES) {
                                 const uint l = locs[loc_base + base + c];
                                 cand[c] = block_dist_ref(reft, unpack_x(l),
                                                           unpack_y(l));
                             }
-                            barrier();
+                            SYNC();
                             if (max(GS, PS_NUM) <= SELCAP) {
                                 fr_tile(span, kk, false, cx, wleft, wtop,
                                         loc_base, base);
@@ -1317,7 +1432,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                         if (tid == 0) {
                             top_merge(t_idx);
                         }
-                        barrier();
+                        SYNC();
                     }
                 }
             }
@@ -1326,7 +1441,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
     if (tid == 0) {
         top_ensure_center(x, y, RADIUS);
     }
-    barrier();
+    SYNC();
 #endif
 #if defined(MATCH_ONLY)
     // The estimate runs in the split kernels (ENTRY_GRAM/SOLVE/APPLY): publish
@@ -1380,18 +1495,18 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
         const int bx = unpack_x(xy);
         const int by = unpack_y(xy);
         PlaneRef s = addr.img[ADDR_BASE + SRC_BASE + layer_base + top_t[i]];
-        for (int p = tid; p < M; p += WG) {
+        for (int p = tid; p < M; p += LANES) {
             const int py = p / BS;
             const int px = p - py * BS;
             pmat[group_base + uint(i) * uint(M) + uint(p)] =
                 s.v[(by + py) * STRIDE + bx + px];
         }
     }
-    barrier();
+    SYNC();
     if (RESIDUAL != 0) {
         // Sequential f32 sum over the group, then divide and subtract, in the
         // reference's subtractMean order.
-        for (int p = tid; p < M; p += WG) {
+        for (int p = tid; p < M; p += LANES) {
             float sum = 0.0;
             for (int i = 0; i < n; ++i) {
                 sum += pmat[group_base + uint(i) * uint(M) + uint(p)];
@@ -1402,7 +1517,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                 pmat[group_base + uint(i) * uint(M) + uint(p)] -= mean;
             }
         }
-        barrier();
+        SYNC();
     }
 
     // Gram matrix in f64 (fma), one thread per row, element order as the
@@ -1433,17 +1548,17 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
             gm[j * (q + (q & 1)) + tid] = accd;
         }
     }
-    barrier();
+    SYNC();
 
     // Eigenvectors: identity, then the round-robin parallel Jacobi.
-    for (int i = tid; i < (q + (q & 1)) * (q + (q & 1)); i += WG) {
+    for (int i = tid; i < (q + (q & 1)) * (q + (q & 1)); i += LANES) {
         vt[i] = float(0);
     }
-    barrier();
-    for (int i = tid; i < q; i += WG) {
+    SYNC();
+    for (int i = tid; i < q; i += LANES) {
         vt[i * (q + (q & 1)) + i] = float(1);
     }
-    barrier();
+    SYNC();
     if ((q & 1) == 0) {
         jacobi_parallel(q, tid);
         // The round-robin rotations accumulate v <- v J, so the eigenvectors
@@ -1451,7 +1566,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
         // indexes rows, so transpose the q x q block once.
         {
             const int KQ = q;
-            for (int i = tid; i < q * q; i += WG) {
+            for (int i = tid; i < q * q; i += LANES) {
                 const int r = i / q;
                 const int c = i - r * q;
                 if (r < c) {
@@ -1467,7 +1582,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
         // notes' Open work, where it is the next thing to fix).
         jacobi_serial(q);
     }
-    barrier();
+    SYNC();
     if (tid == 0) {
         // Sorted eigenvalues, descending, with the eigenvector rows permuted.
         const int KQ = q + (q & 1);
@@ -1521,10 +1636,10 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
             trace[tb + 2] = floatBitsToUint(weight);
         }
     }
-    barrier();
+    SYNC();
 
     // M = V diag(r) V^T in f32, applied to the pmat columns in the scatter.
-    for (int idx = tid; idx < q * q; idx += WG) {
+    for (int idx = tid; idx < q * q; idx += LANES) {
         const int a = idx / q;
         const int b = idx - a * q;
         float s = 0.0f;
@@ -1534,7 +1649,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
         }
         mm[idx] = s;
     }
-    barrier();
+    SYNC();
 
     const float wgt = weight;
     for (int j = 0; j < n; ++j) {
@@ -1549,7 +1664,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
         if (tid == 0) {
             add_acc(W * H + by * W + bx, wgt);
         }
-        for (int p = tid; p < M; p += WG) {
+        for (int p = tid; p < M; p += LANES) {
             float s = 0.0f;
             if (tall) {
                 for (int k2 = 0; k2 < n; ++k2) {
@@ -1571,7 +1686,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
             add_acc(o, s * wgt);
         }
     }
-    barrier();
+    SYNC();
 }
 
 // ---------------------------------------------------------------------------
@@ -1862,7 +1977,7 @@ void main() {
             const int rx = i - ry * ww;
             win[ry * WIN_W + rx] = refc.v[(wtop + ry) * STRIDE + wleft + rx];
         }
-        barrier();
+        SYNC();
         const int ax = x - wleft;
         const int ay = y - wtop;
         for (int i = tid; i < area; i += 2 * WG) {
@@ -1970,11 +2085,18 @@ void main() {
     // one kernel, with each lane keeping its own sorted top-8 and the subgroup
     // reducing the lanes' heads. That removes the distance buffer and the
     // separate selection dispatch.
-    const uint wg = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    const uint wg =
+        (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * uint(COH) +
+        uint(CID);
+#if COH > 1
+    if (gl_SubgroupSize != uint(LANES)) {
+        return;
+    }
+#endif
     if (wg >= uint(NG)) {
         return;
     }
-    const int tid = int(gl_LocalInvocationIndex);
+    const int tid = LANE;
     const int gx = int(wg) % GX;
     const int gy = int(wg) / GX;
     const int x = min(gx * STEP, TEMP_C);
@@ -1990,12 +2112,12 @@ void main() {
     const int ww = wright - wleft + BS;
     const int wh = wbottom - wtop + BS;
     PlaneRef refc = addr.img[ADDR_BASE];
-    for (int i = tid; i < ww * wh; i += WG) {
+    for (int i = tid; i < ww * wh; i += LANES) {
         const int ry = i / ww;
         const int rx = i - ry * ww;
         win[ry * WIN_W + rx] = refc.v[(wtop + ry) * STRIDE + wleft + rx];
     }
-    barrier();
+    SYNC();
     float le[8];
     uint lidx[8];
     for (int s = 0; s < 8; ++s) {
@@ -2005,7 +2127,7 @@ void main() {
     // Adjacent scan positions per lane, two per iteration; the clamped second
     // index on the last odd candidate repeats it for the arithmetic only and
     // is not inserted.
-    for (int base = 0; base < area; base += 2 * WG) {
+    for (int base = 0; base < area; base += 2 * LANES) {
         const int idx0 = base + 2 * tid;
         if (idx0 >= area) {
             continue;
@@ -2581,7 +2703,14 @@ void main() {
         }
     }
 #elif defined(ENTRY_GROUP)
-    const uint wg = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    const uint wg =
+        (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * uint(COH) +
+        uint(CID);
+#if COH > 1
+    if (gl_SubgroupSize != uint(LANES)) {
+        return;
+    }
+#endif
     if (wg >= uint(NG)) {
         return;
     }
@@ -2634,7 +2763,7 @@ void main() {
         }
         fin_w[r * FIN_SPAN_W + c] = w;
     }
-    barrier();
+    SYNC();
     for (int i = int(gl_LocalInvocationIndex); i < span_h * FIN_TILE_W;
          i += FIN_THREADS) {
         const int c = i % FIN_TILE_W;
@@ -2645,7 +2774,7 @@ void main() {
         }
         fin_row[r * FIN_TILE_W + c] = s;
     }
-    barrier();
+    SYNC();
 
     const int gx = tx + lx;
     const int gy = ty + ly;

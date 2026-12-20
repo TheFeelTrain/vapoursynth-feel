@@ -827,6 +827,7 @@ ResolvedDevice resolve_device(uint32_t vendor, uint32_t device,
     gates.bm3d_est_lds = gates.bm3d_split_kernel &&
                          knob("VSFEEL_BM3D_EST_LDS", gates.bm3d_est_lds);
     gates.bm3d_match4 = knob("VSFEEL_BM3D_MATCH4", gates.bm3d_match4);
+    gates.wnnm_match_coh = knob("VSFEEL_WNNM_MATCH_COH", gates.wnnm_match_coh);
 
     // A crossover is a radius, so a negative override is not one; a filter
     // clamps the result to what its own kernels can hold.

@@ -39,6 +39,7 @@ list(APPEND VK_VARIANTS
     # publishes for the split estimate instead of estimating inline.
     "wnnm_group_q8_mo|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_GROUP -DQMAX=8 -DMATCH_ONLY -DWG=32"
     "wnnm_group_q8_mo64|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_GROUP -DQMAX=8 -DMATCH_ONLY -DWG=64 -DTFULL=64"
+    "wnnm_group_q8_mo4|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_GROUP -DQMAX=8 -DMATCH_ONLY -DWG=128 -DCOH=4"
     # The split estimate (radius 0, group_size <= 8): Gram, eigen step, scatter.
     "wnnm_gram|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_GRAM -DQMAX=8 -DWG=128"
     "wnnm_solve|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_SOLVE -DQMAX=8 -DWG=256"

@@ -201,6 +201,9 @@ struct WnnmPlane {
     // Overlapping spatial split matcher shares 4x4 tile distances across the
     // references that contain them (8x8 blocks at step 4).
     bool spatial_tiled {};
+    // The temporal match kernel packs four references (four 32-lane cohorts)
+    // per workgroup instead of one per workgroup.
+    bool match_coh {};
 
     uint32_t grid_x {};
     uint32_t grid_y {};
@@ -1996,6 +1999,18 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         spatial_ok =
             d->gpu->resolve_subgroup_size(32, 32, spatial_subgroup_size);
     }
+    // Four 32-lane cohorts per 128-thread workgroup: the match kernels run
+    // several references per workgroup so a 32-thread single-subgroup shape
+    // does not cap occupancy. Needs basic subgroup ops (barriers) and shuffles,
+    // and the device row's gate: +10.7% on an RTX 3060, -1.6% on the 7900 XTX.
+    bool coh_ok = false;
+    uint32_t coh_subgroup_size = 0;
+    if (vsfeel_resolve_device(*d->gpu).profile.gates.wnnm_match_coh &&
+        !env_flag("VSFEEL_WNNM_NOCOH") &&
+        d->gpu->has_subgroup_ops(VK_SUBGROUP_FEATURE_BASIC_BIT |
+                                 VK_SUBGROUP_FEATURE_SHUFFLE_BIT)) {
+        coh_ok = d->gpu->resolve_subgroup_size(32, 128, coh_subgroup_size);
+    }
 
     // Matcher workgroup width. The group kernel owns one reference block per
     // workgroup and stages one candidate per lane in its selection tile, so a
@@ -2015,8 +2030,9 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         d->group_wg = static_cast<uint32_t>(forced);
     }
     if (vsfeel_device_info_enabled()) {
-        fprintf(stderr, "[wnnm] matcher: %u threads (%u-lane subgroups)\n",
-                d->group_wg, d->gpu->subgroup_size);
+        fprintf(stderr,
+                "[wnnm] matcher: %u threads (%u-lane subgroups), cohorts=%d\n",
+                d->group_wg, d->gpu->subgroup_size, coh_ok ? 1 : 0);
     }
 
     // Geometry and per-plane scratch. The kernel's group lattice is the
@@ -2186,6 +2202,8 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
                     sp_elems * sizeof(float) <=
                         d->gpu->limits.maxComputeSharedMemorySize;
             }
+            pl.match_coh = coh_ok && d->split_match && pl.radius > 0 &&
+                           d->gs <= 8 && d->ps_num <= 8;
             // The select/Gram/solve/apply dispatches are 1D and index only X,
             // so their workgroup count has no Y fold and must be checked here.
             if (d->split_est && !d->skip_group) {
@@ -2674,7 +2692,8 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
             continue;
         }
         std::string err;
-        if (!vsfeel_fold_grid(d->gpu->limits, pl.ng, "WNNM group grid",
+        const int groups = pl.match_coh ? (pl.ng + 3) / 4 : pl.ng;
+        if (!vsfeel_fold_grid(d->gpu->limits, groups, "WNNM group grid",
                               pl.grid_x, pl.grid_y, err)) {
             return set_error(err);
         }
@@ -2806,10 +2825,30 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         if (temporal && d->split_match) {
             // The temporal matcher is the fused kernel up to the point where it
             // publishes its selection.
-            const Blob matcher =
-                pick_group(qmax, hw_atomics, GroupKind::match_only, wg64);
-            pl.match_pipe = add(tag + " matcher", matcher.code, matcher.size,
-                                group_wg(GroupKind::match_only));
+            if (pl.match_coh) {
+                const Blob matcher { wnnm_group_q8_mo4_spv,
+                                     sizeof(wnnm_group_q8_mo4_spv) };
+                const GpuWorkgroup cw {
+                    .x = 128,
+                    .shared_bytes =
+                        4u * group_shared_bytes(qmax, d->bs, d->gs, true, 32)
+                };
+                auto r = gpu_create_pipeline(
+                    *d->gpu, matcher.code, matcher.size, d->pipeline_layout,
+                    spec_entries.data(), &spec,
+                    static_cast<uint32_t>(spec_entries.size()), sizeof(spec),
+                    (tag + " matcher").c_str(), coh_subgroup_size, cw);
+                if (std::holds_alternative<std::string>(r)) {
+                    return set_error(std::get<std::string>(r));
+                }
+                pl.match_pipe = std::get<VkPipeline>(r);
+            } else {
+                const Blob matcher =
+                    pick_group(qmax, hw_atomics, GroupKind::match_only, wg64);
+                pl.match_pipe = add(tag + " matcher", matcher.code,
+                                    matcher.size,
+                                    group_wg(GroupKind::match_only));
+            }
             if (!pl.match_pipe) {
                 return;
             }

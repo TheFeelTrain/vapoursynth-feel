@@ -1166,6 +1166,29 @@ def test_matcher_width_follows_a_wave64_device(clip_grays):
         assert worst <= REF_TOL, f"{params} at 64 threads: max diff {worst:.3e}"
 
 
+def test_cohort_matcher_follows_the_device_row():
+    """Four-cohort match workgroups are an NVIDIA-row gate, not a platform test.
+
+    The RTX 3060 measured +10.7% at the benchmark default and the 7900 XTX
+    measured -1.6%, so the device row carries the choice. The VSFEEL_LIMIT_*
+    identity seam pins a row on this machine; the two env knobs override it.
+    """
+    params = "dict(sigma=3, radius=1)"
+    nvidia = {"VSFEEL_LIMIT_VENDOR_ID": str(0x10DE)}
+    amd_radv = {"VSFEEL_LIMIT_VENDOR_ID": str(0x1002), "VSFEEL_LIMIT_DRIVER_ID": "3"}
+    # An AMD part on a non-RADV compiler matches no row and gets the
+    # conservative default (cohorts off).
+    amd_other = {"VSFEEL_LIMIT_VENDOR_ID": str(0x1002), "VSFEEL_LIMIT_DRIVER_ID": "1"}
+
+    assert "cohorts=1" in _creation_stderr(params, nvidia)
+    assert "cohorts=0" in _creation_stderr(params, amd_radv)
+    assert "cohorts=0" in _creation_stderr(params, amd_other)
+    # The positive knob forces the cohort arm on an AMD-row part; the negative
+    # knob forces it off on an NVIDIA-row part.
+    assert "cohorts=1" in _creation_stderr(params, {**amd_radv, "VSFEEL_WNNM_MATCH_COH": "1"})
+    assert "cohorts=0" in _creation_stderr(params, {**nvidia, "VSFEEL_WNNM_NOCOH": "1"})
+
+
 def test_overlapping_step_selects_tile_matcher():
     """Overlapping steps with at least 2x reuse use the shared-tile matcher;
     low-reuse overlapping steps keep the fused spatial matcher."""

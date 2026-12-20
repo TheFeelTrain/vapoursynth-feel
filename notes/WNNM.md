@@ -18,9 +18,14 @@ device-side, re-copied only on a slot miss (see Implementation).
 | chroma U/V, `radius=1`, `group_size=10` | **383 fps** | 186 fps |
 | chroma U/V, `radius=1`, `group_size=16` | **164 fps** | 92 fps |
 | chroma U/V, `radius=1`, `group_size=32` | 8.5 fps | 12.5 fps |
+| 1080p YUV420PS defaults, **RTX 3060** (5 s median) | 410 fps | 568 fps (`nss_vk`, local non-AVX2 build) |
 
 The radius=1 row is 6.2x vszip and the temporal matcher is ~62% of it; the same
-content at radius=0 runs 1.26x faster (3.96x vszip's 408 fps). A wide group is
+content at radius=0 runs 1.26x faster (3.96x vszip's 408 fps). On the RTX 3060
+the matcher's four-cohort workgroups took the defaults from 378 fps (0.665x
+`nss_vk`) to 410 fps (0.72x); the shipped r4 `nss_vk` binary uses AVX/BMI and
+SIGILLs on the AVX-only build host, so the oracle is built from
+`reference/vapoursynth-nssfactory` without host ISA flags. A wide group is
 still behind the CPU reference until its fused solver gets the same treatment.
 
 Accuracy, against vszip and against an independent f64 exact-SVD oracle
@@ -31,21 +36,21 @@ Accuracy, against vszip and against an independent f64 exact-SVD oracle
 | vsfeel (default) | 2.9e-3 (640x360) | 3.1e-5, 47 bad |
 | nssfactory CPU (`nss.WNNM`, built from `reference/vapoursynth-nssfactory`) | 4.7e-3, 889 bad | same |
 
-The port is f32 end to end; there is no f64 path any more.
+The port is f32 end to end.
 
 ## Implementation
 
-- `wnnm.cpp` (host) + `wnnm.comp`: one shader module with `-DENTRY_*` variants
-  selected by `-D`, f32 internally. One workgroup per reference block on a
-  `step` lattice at `min(k*step, W-bs)` on both axes (the reference's lattice
-  walk). A u16/f16 clip is widened at the edge (banner).
+- `wnnm.cpp` (host) + `wnnm.comp`: one shader module with `-DENTRY_*` variants,
+  f32 internally. One workgroup per reference block on a `step` lattice at
+  `min(k*step, W-bs)` on both axes (the reference's lattice walk). A u16/f16
+  clip is widened at the edge (banner).
 - **Spatial match (radius 0)**: one fused kernel (`ENTRY_SPATIAL`), one
   32-lane subgroup per reference block: stages the window in LDS
   (`WIN_W * WIN_H`), keeps a sorted top-8 per lane (strict-`<` shift-insert
   matching `selectTopIdx`'s stable `(error, scan index)` order), extracts the
   list with subgroup shuffles, and forces the centre block into slot 0.
   `VSFEEL_WNNM_NOSPATIAL=1`, no 32-lane subgroup, or a window above 1024 floats
-  takes the old `ENTRY_DIST` (128 threads/group) + `ENTRY_SELECT` pair.
+  takes the old `ENTRY_DIST` + `ENTRY_SELECT` pair.
 - **Overlapping spatial blocks** (`block_step <= block_size/2`, G divides block
   and step, 2..4 block tiles/side): `ENTRY_TILE` (`-DTILE_G/_R/_S`) gives a
   16x16 thread grid of GxG tiles, shares distances across containing
@@ -62,7 +67,14 @@ The port is f32 end to end; there is no f64 path any more.
   (`TOP_HEAD`/`TOP_TAKE`), so the selection has no per-tile barriers.
   `fr_tile` stays for `GS`/`PS_NUM` > 8 or a wider workgroup. It runs at
   **32 threads per group**; a 128-thread group left three quarters idle (1.6x
-  at 32). Wave64-only devices take `-DWG=64 -DTFULL=64`.
+  at 32). Wave64-only devices take `-DWG=64 -DTFULL=64`. Where subgroup size
+  control gives a 32-lane wave, `-DCOH=4 -DWG=128` (`wnnm_group_q8_mo4`) packs
+  four references as four independent cohorts per workgroup with private
+  shared slices and `subgroupBarrier`/`subgroupMemoryBarrierShared`; the
+  records, SSD arithmetic and selection are unchanged (same output). The
+  device row's `wnnm_match_coh` gate (on in the NVIDIA profiles, off on AMD
+  RADV and unmeasured parts) picks the arm; `VSFEEL_WNNM_NOCOH=1` /
+  `VSFEEL_WNNM_MATCH_COH=0|1` override.
 - **Per-centre match cache (radius > 0)**: a centre's selection serves all
   `2r+1` outputs that consume it, so `CACHE`/`RING` key match records by centre
   frame in a persistent ring spanning the in-flight requests (`numThreads +
@@ -83,19 +95,16 @@ The port is f32 end to end; there is no f64 path any more.
   tags (a tag one plane published says nothing about another's). A spatial plane
   beside a temporal one uses the spatial matcher and keeps its records in the
   per-frame buffer, so the two never share a slot.
-- **Native 16-bit transport**: processed planes widen into a persistent
-  device-local ring of `4*Rmax+2` slots; each plane copies its own window and
-  the address table points at those slots, one linear range per copy with
-  `STRIDE` in samples. Only processed planes convert (sigma-0 bit-exact) and an
-  `rclip` gets its own slots. Slots tag after submit and a 16-bit frame holds
-  the ring lock through its submit behind a whole-queue barrier; clamped
-  positions collapse to one queued copy per (set, plane, frame). The ring must
-  not use `gpuExecUsesBuffer` (it frees on submission).
+- **Native 16-bit transport**: processed planes widen into a persistent ring
+  of `4*Rmax+2` slots that the address table points at (one linear range per
+  copy, `STRIDE` in samples); only processed planes convert (sigma-0
+  bit-exact) and `rclip` gets its own slots. Slots tag after submit and a
+  16-bit frame holds the ring lock through its submit behind a whole-queue
+  barrier; clamped positions collapse to one queued copy per (set, plane,
+  frame). The ring must not use `gpuExecUsesBuffer` (it frees on submission).
   `wnnm_copy.comp` has one arm per depth: the integer arm applies
-  `(code * gain - neutral)` with the frame's `_Range` (219/224 limited with
-  luma 4096 and chroma 32768; gain/neutral table in `wnnm.cpp` /
-  `wnnm_copy.comp`), the half arm widens exactly, and the finish inverts or
-  narrows to half.
+  `(code * gain - neutral)` with the frame's `_Range` (luma 4096, chroma 32768),
+  the half arm widens exactly, and the finish inverts or narrows to half.
 - **The f32 staged ring is sized by the frames in flight**: it takes
   `4*Rmax + clamp(threads, 2, 8)` slots (comment in `wnnm.cpp`: the core's
   pool depth, so a window's tags are not evicted before the frame that would
@@ -272,6 +281,20 @@ Chronological. One or two bullets per round; mechanisms and replacements, not
 totals. Correctness-only rounds whose lesson is in `src/` comments or pinned by
 tests get at most a pointer.
 
+- **2026-12-19 — match kernels run four cohorts per workgroup (+10.6%, RTX
+  3060).** The 32-thread single-subgroup match workgroups capped occupancy
+  (~16 warps/SM); `-DCOH=4 -DWG=128` packs four references around private
+  shared slices with subgroup barriers and `subgroupMemoryBarrierShared`,
+  gated on a resolvable 32-lane subgroup (`wnnm_group_q8_mo4`; the 32-thread
+  kernel stays for `GS`/`PS_NUM` > 8, no shuffle, no 32-lane wave, and
+  `VSFEEL_WNNM_NOCOH=1`). Default 1080p YUV420PS, ABBA A/B on the real clip
+  (n=6 medians): 376.7 -> 416.9 fps on the RTX 3060; the 7900 XTX measured
+  1609.7 -> 1584.1 fps (-1.6%, n=8), so the device row gates it to the NVIDIA
+  profiles (`VSFEEL_WNNM_MATCH_COH` overrides). Match phase 2171 -> 1679 us
+  (blank clip, `VSFEEL_WNNM_GPUTRACE`). Output bit-identical (all WNNM tests
+  pass); still 0.72x `nss_vk` on the RTX 3060. The spatial fused matcher did
+  not gain (308.4 vs 305.9 fps at `radius=0`, +0.8%), so it keeps one 32-lane
+  subgroup per workgroup.
 - **2026-12-16 — the temporal matcher selects in lanes (+17.9%, RTX 5070).** A
   lane-local sorted top-GS with `subgroupShuffleXor` head reduction replaces
   `fr_tile`'s barriers/merges; two candidates share a pass (`block_dist_ref2`).
@@ -546,29 +569,23 @@ tests get at most a pointer.
 
 ## Open work
 
+- **Lane-cooperative matcher (planned).** Four cohorts per workgroup closed
+  part of the RTX 3060 gap (0.72x `nss_vk` at the defaults); what remains is
+  per-candidate work: vsfeel's lane computes a full BS x BS SSD (64 scalar
+  loads, one long chain) against scattered candidates, while `nss_vk` puts 8
+  lanes on one candidate (one block column per lane, coalesced loads, a
+  shuffle-tree sum) with row-shift reuse and a bit-key top-k. Planned: that
+  candidate structure for `MATCH_ONLY` and the spatial matcher, and window
+  sharing for overlapping spatial blocks and `bm_range` > 12, which still
+  takes the 128-thread `ENTRY_DIST`/`ENTRY_SELECT` pair (0.24x at `bm_range=15`
+  on the 3060). The estimate half also trails (`group_size=16` still 0.21x).
 - **The depth-sized f32 ring assumes consecutive frame numbers** (vspipe's fifo
   order, not a guarantee); its win is inferred from tag eviction, not logged.
 - **The eigen step is the next latency-bound dispatch.** One thread per group
   means ~2 waves/SIMD whatever the group count, mostly a dependency chain (560
   rotations of two transcendentals each). A warp-per-group LDS Jacobi measured
-  slower; a 4-lane-per-group shape (8 groups per warp) is the only remaining lever.
-- **The pre-cache default frame was 62% match, 18% apply, 15% solve, 4% gram,
-  1% finish.** The matcher is at ~8 waves/SIMD; its 32 threads are right for the
-  tile and barriers, but the SSD chains are latency-bound. Remaining lever: more
-  groups per workgroup (two groups of 32 with subgroup barriers, per-group
-  arrays via `gl_SubgroupID`, LDS under 1 KB) or one warp per reference block
-  with top-K by shuffle argmin; both need the candidate loop to stop using
-  workgroup barriers.
-- The M cache removed the cached folds' Gram+Solve; Apply is now the second
-  cost (~0.21 ms). The estimate ring is `vec4` now; caching the per-centre
-  estimated patches would skip Apply entirely but costs far more memory.
-- What is left in the matcher is SSD traffic: each candidate reads its 64 pixels
-  from global (the reference block is staged). The spatial pass could stage its
-  window like `ENTRY_DIST`, but `win` costs 4 KB of occupancy LDS.
-- **The spatial matcher's remaining cost is its SSD loop and per-lane top-8
-  insertion.** The old distance/selection path stays for windows over 1024
-  floats or devices without a 32-lane subgroup. Sharing overlapping-block
-  comparisons is the next spatial lever.
+  slower; a 4-lane-per-group shape (8 groups per warp) is the only lever. The M
+  cache removed the cached folds' Gram+Solve; Apply (~0.21 ms) is second.
 - **A wide group's fused solver is now the whole frame** (~90% at
   `group_size=16`; 32 still behind vszip). Reusing a centre's solved M needs a
   `qmax²+1`-float record per group per centre (8.5 MB/centre/plane at 1080p
@@ -605,6 +622,9 @@ tests get at most a pointer.
   exercising the staging fallback on a device whose ring does fit.
 - `VSFEEL_WNNM_GROUP_WG=32|64` — force the group/matcher workgroup width
   instead of taking it from the device's wave.
+- `VSFEEL_WNNM_NOCOH=1` / `VSFEEL_WNNM_MATCH_COH=0|1` — force the cohort
+  matcher off/on instead of taking the device row's gate; the A/B knobs for
+  the four-cohort packing.
 - `VSFEEL_WNNM_RING=<n>` — cap the match ring at the next power of two (below
   one fold pair's slots the cache is dropped); the ring-size A/B knob.
 - `VSFEEL_WNNM_NOEST=1` — keep the match cache but recompute every fold's M;
