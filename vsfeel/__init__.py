@@ -52,6 +52,7 @@ __all__ = [
     "feel_aa",
     "feel_contrasharp",
     "feel_contrasharpening",
+    "feel_deblock",
     "feel_dehalo",
     "feel_sharp",
 ]
@@ -66,6 +67,10 @@ def __getattr__(name: str):  # pragma: no cover - thin lazy re-export
         from .dehalo import feel_dehalo
 
         return feel_dehalo
+    if name == "feel_deblock":
+        from .deblock import feel_deblock
+
+        return feel_deblock
     if name in ("feel_contrasharp", "feel_contrasharpening", "feel_sharp"):
         from . import contra
 

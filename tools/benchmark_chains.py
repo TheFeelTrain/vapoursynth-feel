@@ -87,6 +87,13 @@ CHAINS: dict[str, ChainSpec] = {
         ref_extra="import vsdehalo",
         ref_chain="vsdehalo.fine_dehalo(clip, pre_ss=2)",
     ),
+    "deblock_qed": ChainSpec(
+        title="deblock_qed",
+        feel_extra="import vsfeel",
+        feel_chain="vsfeel.feel_deblock(clip)",
+        ref_extra="import vsdenoise",
+        ref_chain="vsdenoise.deblock_qed(clip)",
+    ),
     "based_aa": ChainSpec(
         title="based_aa (supersampler=Point)",
         feel_extra="import vsfeel\nfrom vskernels import Point",

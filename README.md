@@ -320,7 +320,10 @@ aa = vsfeel.feel_aa(clip, supersampler=vsfeel.NNEDI3())
 # fine_dehalo with the mask, blurs, and resizes on the GPU
 dehaloed = vsfeel.feel_dehalo(clip, pre_ss=2)
 
-# contrasharpening and fine_sharp; passing fine_sharp keeps the call on the GPU
+# deblock_qed with Deblock, DCTFilter, and its expressions on the GPU
+deblocked = vsfeel.feel_deblock(clip)
+
+# contrasharpening and fine_sharp; passing vsrgtools.fine_sharp keeps the call on the GPU
 contra = vsfeel.feel_contrasharp(denoised, src, sharp=fine_sharp)
 sharpened = vsfeel.feel_sharp(clip)
 ```

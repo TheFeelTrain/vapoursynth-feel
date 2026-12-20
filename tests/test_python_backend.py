@@ -181,6 +181,7 @@ def test_eedi3aa_subclass_is_a_vsaa_eedi3():
         "feel_aa",
         "feel_contrasharp",
         "feel_contrasharpening",
+        "feel_deblock",
         "feel_dehalo",
         "feel_sharp",
     ]

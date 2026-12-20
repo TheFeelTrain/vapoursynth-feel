@@ -1068,6 +1068,42 @@ wheels = [
 ]
 
 [[package]]
+name = "vapoursynth-dctfilter"
+version = "4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "vapoursynth" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ff/23/db9dea48e570a443194c927661d6f4135b831f625c88086ce7d327c55f4c/vapoursynth_dctfilter-4.0.tar.gz", hash = "sha256:bb4681c90d8fc9a62acd3c8e10b0a256745ab4c65d9f29d463386ee5a49615bc", size = 13261, upload-time = "2026-12-19T11:14:07.886Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7f/da/f4ad46527f4ae96694c81c2888e0c980ad7f08155569674e849f82f1a9d6/vapoursynth_dctfilter-4.0-py3-none-macosx_13_0_arm64.whl", hash = "sha256:2aa0b4742efabc5683b7fcfaa17f9ef7494c017d863089e8c9dacdba03c913c3", size = 23467, upload-time = "2026-12-19T11:13:59.847Z" },
+    { url = "https://files.pythonhosted.org/packages/e5/0c/6a20d7c9b6d1f236839eb22a664bcf8148752669852685f0ffb3427fd44d/vapoursynth_dctfilter-4.0-py3-none-macosx_13_0_x86_64.whl", hash = "sha256:631394d580da3584fca543d8e0b0298bce340ff769d177d0e7730afe78a03307", size = 22945, upload-time = "2026-12-19T11:14:00.811Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/8e/6fca5d4019f5d64c995ade06d747242c8806f0c327199f4a9613a8ab04ac/vapoursynth_dctfilter-4.0-py3-none-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:5095b4eefa684fde914a8c6fdba251b680c4bb69affa84d47b506c308cc11152", size = 118460, upload-time = "2026-12-19T11:14:01.787Z" },
+    { url = "https://files.pythonhosted.org/packages/e8/e2/1c36382e1d47a982f20b80ebb70dd8fb346cf8dee481f0eab9c26b580630/vapoursynth_dctfilter-4.0-py3-none-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:85a1862632bff81fc7e7714063e6bfcdda44041c7dde6308c8428268708c48a0", size = 129674, upload-time = "2026-12-19T11:14:02.878Z" },
+    { url = "https://files.pythonhosted.org/packages/75/b5/78d0448d1d406bab6c3b27cdbca4b18b885037231e885c89b076719309db/vapoursynth_dctfilter-4.0-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:abdb57f8b3daf5709f814a12dc2de86f4ee317107df412a1606301318bf32fb1", size = 1008487, upload-time = "2026-12-19T11:14:04.051Z" },
+    { url = "https://files.pythonhosted.org/packages/93/97/6c13417e81cfc4a6377c284d0ba6eaa90779edd384a635a2240b6282bf7f/vapoursynth_dctfilter-4.0-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:9bdeb6ee9bf5b17f9a3931da8b552b46351245ded037e2f26c705542755f585b", size = 1061849, upload-time = "2026-12-19T11:14:05.386Z" },
+    { url = "https://files.pythonhosted.org/packages/9c/27/bd839e7f1ff4f9c1a53062bb7f87ad9b40b4e091afbb100db8c3726f627f/vapoursynth_dctfilter-4.0-py3-none-win_amd64.whl", hash = "sha256:37fc9c800ad48ac29a7b19a99e519f35343f0ce16def5fab3c8501ccadeec36d", size = 236683, upload-time = "2026-12-19T11:14:06.765Z" },
+]
+
+[[package]]
+name = "vapoursynth-deblock"
+version = "10.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "vapoursynth" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ae/0c/6c0e88c7a46a0d960fb442719f57e4bf20f81942590abae1d0d2eebe2d21/vapoursynth_deblock-10.0.tar.gz", hash = "sha256:f54bbd09f4c12abf9a1550a49b8d0bfc8f4e797362e1ea4750ac97bb1c4ae82c", size = 284599, upload-time = "2026-12-15T00:26:34.252Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/11/3e/cd15b54b076c220b2989a98d47939f4622fefce61e9c6baef5dbeed7643f/vapoursynth_deblock-10.0-py3-none-macosx_13_0_arm64.whl", hash = "sha256:6bb17667fdac5f02c320a628956a878adecb624ef2e013887fb8ea7d44a2b568", size = 31276, upload-time = "2026-12-15T00:26:24.681Z" },
+    { url = "https://files.pythonhosted.org/packages/36/cc/a39a3006daecd4e9e01c58328522a0cb4871cd9fd86fee14a72e83bf2d9a/vapoursynth_deblock-10.0-py3-none-macosx_13_0_x86_64.whl", hash = "sha256:658d88e5130b08cfb6547110f3dc53c77c779a9769c7c6f27dfdcf90ad1f0c4f", size = 40475, upload-time = "2026-12-15T00:26:25.972Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/6c/ddf25b5402bb6ee8ae6a0d3fe82c386222b4f1d2457c6476e694a1726012/vapoursynth_deblock-10.0-py3-none-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:9ec5bbde7d1fa30cafe7e3edbfdfd4a2a3d144e7813c98af5d06ebedabaa4bf6", size = 34844, upload-time = "2026-12-15T00:26:27.013Z" },
+    { url = "https://files.pythonhosted.org/packages/f6/ad/90e87d1ca52797ca226ea3b51cee0bbd4a5dad04599dc1486ed43fc56fa9/vapoursynth_deblock-10.0-py3-none-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:565e37805a65be5d9b85118a00b9ca9b49d51aa1709698e96b3e6e2338247162", size = 49296, upload-time = "2026-12-15T00:26:28.047Z" },
+    { url = "https://files.pythonhosted.org/packages/95/56/b87f07f4a019b8a4468bbaff46dbd960a53a8d4fddc2304bb40146adae17/vapoursynth_deblock-10.0-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:9b612ae5f03a4909dc59bd09967506f8873e2750e8e46126fd6baa36ca4e0a98", size = 1016573, upload-time = "2026-12-15T00:26:29.407Z" },
+    { url = "https://files.pythonhosted.org/packages/2c/8f/7233fe504f305557db4cb62e5dcfec800d180bf4e9ac48f410d015c8d694/vapoursynth_deblock-10.0-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:db48eb1b59d05750b1e85de0600e28d40529499a005dfc1912f2d6b5cc911060", size = 1080628, upload-time = "2026-12-15T00:26:30.937Z" },
+    { url = "https://files.pythonhosted.org/packages/f4/1e/ad219b4e313155d53928740a2da4d75e7d82d6d0ec296bc60a3be0c009ea/vapoursynth_deblock-10.0-py3-none-win_amd64.whl", hash = "sha256:ed5ae3db0473cac1dbf5adaa3864b40c53178dc7f8e289432aa0cf93a6911c51", size = 170821, upload-time = "2026-12-15T00:26:32.87Z" },
+]
+
+[[package]]
 name = "vapoursynth-descale"
 version = "12"
 source = { registry = "https://pypi.org/simple" }
@@ -1148,6 +1184,8 @@ dependencies = [
 
 [package.optional-dependencies]
 jetpack = [
+    { name = "vapoursynth-dctfilter" },
+    { name = "vapoursynth-deblock" },
     { name = "vsjetpack", version = "2.2.7", source = { registry = "https://pypi.org/simple" }, extra = ["scale"], marker = "python_full_version < '3.13'" },
     { name = "vsjetpack", version = "3.0.0", source = { registry = "https://pypi.org/simple" }, extra = ["scale"], marker = "python_full_version >= '3.13'" },
 ]
@@ -1162,6 +1200,8 @@ dev = [
     { name = "vapoursynth-bestsource" },
     { name = "vapoursynth-bm3dvk" },
     { name = "vapoursynth-bm3dvk2" },
+    { name = "vapoursynth-dctfilter" },
+    { name = "vapoursynth-deblock" },
     { name = "vapoursynth-descale" },
     { name = "vapoursynth-edgemasks" },
     { name = "vapoursynth-eedi3vk2" },
@@ -1191,6 +1231,8 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "vapoursynth", specifier = ">=80" },
+    { name = "vapoursynth-dctfilter", marker = "extra == 'jetpack'", specifier = ">=4.0" },
+    { name = "vapoursynth-deblock", marker = "extra == 'jetpack'", specifier = ">=10.0" },
     { name = "vsjetpack", extras = ["scale"], marker = "extra == 'jetpack'", specifier = ">=2.2.6" },
 ]
 provides-extras = ["jetpack"]
@@ -1205,6 +1247,8 @@ dev = [
     { name = "vapoursynth-bestsource", specifier = ">=22" },
     { name = "vapoursynth-bm3dvk", specifier = ">=1.0" },
     { name = "vapoursynth-bm3dvk2", specifier = ">=3.0" },
+    { name = "vapoursynth-dctfilter", specifier = ">=4.0" },
+    { name = "vapoursynth-deblock", specifier = ">=10.0" },
     { name = "vapoursynth-descale", specifier = ">=12" },
     { name = "vapoursynth-edgemasks", specifier = ">=4.1" },
     { name = "vapoursynth-eedi3vk2", specifier = ">=1.0" },
