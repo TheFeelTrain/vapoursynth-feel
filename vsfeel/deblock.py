@@ -6,13 +6,8 @@ Usage:
 
     cleaned = feel_deblock(clip)
 
-Same arguments and defaults as ``deblock_qed``. The input is uploaded once and
-every step after that stays on the GPU: Deblock (R10), DCTFilter (r4), the
-expressions, the Point/Box resizes and the chroma joins.
-
-The 8x8 border mask is a fixed pattern, so it is built once as an 8-bit frame
-and uploaded once. The only host work in a ``feel_deblock`` call is that one
-mask frame and the final upload of an input that was not already resident.
+Same arguments and defaults as ``deblock_qed``. The input is uploaded once
+and stays on the GPU after that.
 """
 
 from __future__ import annotations
@@ -34,11 +29,7 @@ _FACTORS = [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 
 def _border_mask_frame(clip: vs.VideoNode) -> vs.VideoNode:
-    """The 8-bit block-border mask of ``deblock_qed``, built on one frame.
-
-    255 on the first and last row or column of every 8x8 block, 0 inside.
-    Coordinates are per plane, so a subsampled chroma plane gets its own size.
-    """
+    """Mask frame: white on the edges of every 8x8 block, black inside."""
     import numpy as np
 
     fmt = clip.format.replace(sample_type=vs.INTEGER, bits_per_sample=8)
@@ -58,16 +49,15 @@ def _border_mask_frame(clip: vs.VideoNode) -> vs.VideoNode:
 
 
 def _border_mask(clip: vs.VideoNode) -> vs.VideoNode:
-    """The mask frame uploaded once, for use beside the clip's GPU frames."""
+    """The mask frame, uploaded once."""
     return core.std.GPUUpload(clip=_border_mask_frame(clip))
 
 
 def _dct_filter(clip: vs.VideoNode, planes: Planes) -> vs.VideoNode:
-    """``zsmooth.DCTFilter``'s pad-to-16-and-crop, on the GPU.
+    """Run DCTFilter on the GPU, padded to a multiple of 16 first.
 
-    The reference pads the frame to a multiple of 16 with a Point resize before
-    the DCT and crops it back afterwards. DCTFilter r4 instead edge-extends a
-    partial block, so the pad has to be reproduced to match the reference.
+    The GPU version handles a part-filled block differently from the
+    reference, so padding first keeps the output the same.
     """
     pad_w = (16 - clip.width % 16) % 16
     pad_h = (16 - clip.height % 16) % 16
@@ -90,11 +80,10 @@ def _dct_filter(clip: vs.VideoNode, planes: Planes) -> vs.VideoNode:
 
 
 def _box_downscale(clip: vs.VideoNode, height: int) -> vs.VideoNode:
-    """Box downscale on the GPU, widening 8-bit input for ``core.vsfeel.Box``.
+    """Box downscale on the GPU.
 
-    Box has no 8-bit kernel, so an 8-bit clip is stretched to the full 16-bit
-    range, Box-downscaled and scaled back. The range endpoints are exact, so
-    the result matches the reference's 8-bit Box average.
+    The GPU Box has no 8-bit version, so 8-bit clips are widened first
+    and converted back after.
     """
     fmt = clip.format
 
@@ -117,27 +106,24 @@ def feel_deblock(
     interlaced: bool = False,
     planes: Planes = None,
 ) -> vs.VideoNode:
-    """A post-processed deblock, equivalent to ``vsdenoise.deblock_qed`` on the GPU.
+    """Same as ``vsdenoise.deblock_qed`` but every step runs on the GPU.
 
-    Uses full frequencies of Deblock's changes on block borders, but DCT
-    low-passed changes on block interiors. The input is uploaded once and the
-    result stays on the GPU.
+    Block borders get the full deblocking change. Block insides get a
+    smoothed change, so detail there is kept. The input is uploaded once
+    and the result stays on the GPU.
 
     Args:
-        clip: Clip to process.
-        quant: Strength of the deblocking. Tuple for (border, interior) values.
-        alpha: Both a sensitivity and strength modifier. Tuple for (border,
-            interior) values.
-        beta: Sensitivity to detect blocking. Tuple for (border, interior)
-            values.
-        chroma_mode: Chroma deblocking behaviour.
+        clip: Clip to deblock.
+        quant: Strength of the deblocking, as (border, inside) values.
+        alpha: Sensitivity and strength control, as (border, inside) values.
+        beta: Blocking sensitivity, as (border, inside) values.
+        chroma_mode: How to deblock the color planes.
 
-            - 0 = Use proposed method for chroma deblocking.
-            - 1 = Directly use chroma deblock from the normal deblock.
-            - 2 = Directly use chroma deblock from the strong deblock.
+            - 0 = Same method as for luma.
+            - 1 = Use the normal deblock for the color planes.
+            - 2 = Use the strong deblock for the color planes.
 
-        interlaced: Enable interlaced processing, input is expected to be
-            separated fields.
+        interlaced: Set when each frame holds a single field.
         planes: Planes to process.
 
     Returns:
