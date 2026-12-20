@@ -5,7 +5,11 @@ GPU-accelerated filters in Vulkan for VapourSynth.
 VapourSynth R80+ and a Vulkan 1.4 capable GPU are required.
 
 ```bash
+# Filters only
 pip install vapoursynth-feel
+
+# Optional dependencies for the vs-jetpack Python functions below
+pip install vapoursynth-feel[jetpack]
 ```
 
 ## Performance
