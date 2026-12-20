@@ -139,7 +139,7 @@ integer ratios unaffected).
   line) in `notes/EEDI3.md`. Vcheck 3% cannot move the ratio. A win there speeds
   the shared EEDI3/EEDI3H core by the same factor and leaves the ratio where it is.
 
-### Do not retry
+## Do not retry
 
 - **Commit between horizontal sub-passes** (publishes h0's unwritten plane;
   commit once after h1).

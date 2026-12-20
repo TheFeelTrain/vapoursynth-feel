@@ -172,7 +172,7 @@ probes (listed in git history).
 - `pad`/`col2im` at 32x8 (256 invocations) rest on Vulkan 1.4's guarantee;
   neither uses subgroups, so neither requests wave32.
 
-### Do not retry
+## Do not retry
 
 - **One stripe over the whole plane** (-21% RTX 5060: spills past L2).
 - **Output staging** (0.93x: coalesced stores, copy is pure work).

@@ -122,7 +122,7 @@ Bench: `MANGOHUD=0 uv run tools/benchmark.py --filter gaussblur
   σ1.0-1.4 sweep would confirm 3. Two-pass re-reads 8.3 MB intermediate ~13x:
   LDS-staged horizontal taps untried (price LDS traffic first).
 
-### Do not retry
+## Do not retry
 
 - **Two-column vertical** (+0.5/-1.0/+0.5%; ~49 µs of 471 µs frame, overlaps).
 - **Half `tmp`** (-25%) and **half arithmetic** (scalar lowering; 1-10 ulps).

@@ -159,7 +159,7 @@ Benchmark: `MANGOHUD=0 uv run tools/benchmark.py --filter bilateral
 - One-column/plain tiers still publish through a copy on NVIDIA (coalesced
   single-element stores): unmeasured, needs a scratch A/B (no tier knob).
 
-### Do not retry
+## Do not retry
 
 - **Denormal stalls as a wide-radius theory**: minimum weight ~3e-14 is nowhere
   near subnormal; the wide-radius gap was ALU throughput. Do not re-chase it.

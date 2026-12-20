@@ -35,14 +35,21 @@ disagreement.
 3. `## Implementation` — the structure that ships, derived from `src/`.
 4. `## Performance` — optional; the mechanisms behind the current numbers.
 5. `## Historical` — superseded rounds, in the order they happened.
-6. `## Open work` — remaining paths, do-not-retry list, method rules.
-7. `## Debug env vars` — the live knobs, one line each.
+6. `## Open work` — remaining paths and method rules.
+7. `## Do not retry` (optional) — closed work: failed approaches, each with its
+   mechanism, kept so a later variant is judged against the failed structure.
+   This is not live state and not history; it is a separate closed section.
+8. `## Debug env vars` — the live knobs, one line each.
 
 Use these part names even where a file has only a stub for a part, and no
 others at the top level: anything else is a `###` subsection of the part it
-belongs to (`### Do not retry` under **Open work**, `### Tests` under
-**Implementation**). Consistency across filters is worth more than a slightly
-better bespoke heading.
+belongs to (`### Tests` under **Implementation**). Consistency across filters
+is worth more than a slightly better bespoke heading.
+
+The **closed work** is `## Historical` plus `## Do not retry`; the **live part**
+is everything else (and is what the budget below limits). `## Open work` lists
+what is still worth pursuing; `## Do not retry` lists what lost and why, and is
+not open work merely because it is useful when choosing the next attempt.
 
 The scoreboard **table** lives in the status banner. `## Performance` explains
 the mechanisms behind those numbers and never repeats the table.
@@ -90,10 +97,11 @@ of a history section. `tools/notes_check.py` holds it to exactly that.
 ## Keeping it short
 
 - Keep the whole file under 700 lines and the **live part** — everything
-  except the `## Historical` section — under 350 (the gate's ceilings). Both
-  are limits on new writing, not targets to grow into: when a file approaches a
-  limit, compress superseded detail and duplicated numbers rather than stopping
-  recording, and prefer trimming Historical before touching the live sections.
+  except the closed sections (`## Historical` and `## Do not retry`) — under 350
+  (the gate's ceilings). Both are limits on new writing, not targets to grow
+  into: when a file approaches a limit, compress superseded detail and duplicated
+  numbers rather than stopping recording, and prefer trimming Historical before
+  touching the live sections.
 - **Delete perf conclusions that were measured on a broken benchmark.** If the
   harness, input, or mask was wrong, the round's numbers are void: keep the
   accuracy proofs, correctness fixes and mechanisms, and replace the perf record
@@ -123,8 +131,8 @@ of a history section. `tools/notes_check.py` holds it to exactly that.
   but anything a future reader could not recover from the code belongs here.
 - **Dead ends keep their mechanism** — which configuration, why it lost — so a
   later variant is judged against the failed mechanism, not the verdict. Once a
-  retry is implausible (the structure that made it fail is gone and Open work's
-  do-not-retry already records it), delete the entry too.
+  retry is implausible (the structure that made it fail is gone and
+  `## Do not retry` already records it), delete the entry too.
 - **Cross-check every number and symbol against `src/` before quoting it.** A
   drifted note is worse than no note.
 

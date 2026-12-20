@@ -124,7 +124,7 @@ finiteness + bit-exact centre fallback), half-vs-f32-narrowed oracle, plus
   `s=0/1` (union head/tail overlap) and incremental window cache (large-`d`
   only) remain niche. Residual gap vs vszipcl: WMMA box sums + launch structure.
 
-### Do not retry
+## Do not retry
 
 - **Output staging** (1.00x: coalesced finish stores).
 - **64-wide weight tile** (−6.5% UV, −7.0% Y: 30,464 B drops resident groups

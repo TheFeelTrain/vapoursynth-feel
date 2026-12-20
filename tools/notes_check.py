@@ -16,10 +16,12 @@ Checked, per note:
   * the title is exactly `# <Filter> — notes`;
   * the top-level parts are the fixed ones -- `## Implementation`,
     `## Performance` (optional), `## Historical`, `## Open work`,
-    `## Debug env vars` -- under those exact names, in that order, with no other
-    `##` heading anywhere (`###` subsections are free);
+    `## Do not retry` (optional), `## Debug env vars` -- under those exact
+    names, in that order, with no other `##` heading anywhere (`###`
+    subsections are free);
   * the whole file is under 700 lines, and the live part -- everything outside
-    `## Historical` -- is under 350;
+    the closed sections (`## Historical` and `## Do not retry`) -- is under
+    350;
   * no report IDs (`WO-55`, `§I.11`) leaked in from a work order;
   * no trailing whitespace, and the file ends in exactly one newline.
 
@@ -47,11 +49,20 @@ FENCE = re.compile(r"^\s*```")
 TRAILING = re.compile(r"[ \t]+$")
 INDEX_ENTRY = re.compile(r"`([A-Za-z0-9_.-]+\.md)`")
 
-# The fixed shape, in order. `Performance` is optional but keeps its slot; every
-# other part is required. notes/AGENTS.md is the authority on both lists.
-SHAPE = ("Implementation", "Performance", "Historical", "Open work", "Debug env vars")
+# The fixed shape, in order. `Performance` and `Do not retry` are optional but
+# keep their slots; every other part is required. notes/AGENTS.md is the
+# authority on both lists and on which sections are closed (excluded from the
+# live budget).
+SHAPE = (
+    "Implementation",
+    "Performance",
+    "Historical",
+    "Open work",
+    "Do not retry",
+    "Debug env vars",
+)
 REQUIRED = ("Implementation", "Historical", "Open work", "Debug env vars")
-HISTORICAL = "Historical"
+CLOSED = ("Historical", "Do not retry")
 TOTAL_MAX = 700
 LIVE_MAX = 350
 # A cross-cutting note has no history section, so it gets one budget on the whole
@@ -90,12 +101,16 @@ def parts(lines):
 
 
 def live_lines(lines, found):
-    """Count the lines outside the `## Historical` section, the live part."""
-    start = next((number for number, name in found if name == HISTORICAL), None)
-    if start is None:
-        return len(lines)
-    end = next((number for number, name in found if number > start), len(lines) + 1)
-    return len(lines) - (end - start)
+    """Count the lines outside the closed sections (`## Historical`, `## Do not retry`)."""
+    # `found` is in file order, so the next top-level heading bounds a section.
+    spans = []
+    for number, name in found:
+        if name not in CLOSED:
+            continue
+        end = next((n for n, name2 in found if n > number), len(lines) + 1)
+        spans.append((number, end))
+    covered = sum(max(0, end - start) for start, end in sorted(spans))
+    return len(lines) - covered
 
 
 def check_note(path):

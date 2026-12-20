@@ -141,7 +141,7 @@ gathers it). Everything else standalone is the round trip (~100 µs per u16
   residue at 3/2.5/3.5/5 with a host reciprocal (Historical). Ratios 6 and 8
   are resize2's own f16 tap blocking, not ours to match.
 
-### Do not retry
+## Do not retry
 
 - **Staged input** (-9.45% on an RTX 5060) and **staged output** (-2%): Box
   reads/writes are already coalesced single-pass, so both copies are pure

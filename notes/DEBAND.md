@@ -168,7 +168,7 @@ at 3); at 32 ACO keeps a rolled loop — a regime of its own.
   gather footprint could still matter, but the sweep says not through aspect
   or wave size.
 
-### Do not retry
+## Do not retry
 
 - **Source-level batching of rounds' gathers** (Historical): flat; the limit is
   L2 sector throughput.

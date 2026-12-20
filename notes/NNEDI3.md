@@ -139,7 +139,7 @@ code comment). `vsfeel/vsaa.py` `NNEDI3` overrides only `_deinterlacer_function`
 - Comparing half vs f32-rounded-to-half is not an accuracy test (input rounding
   amplified ~10x by normalization): widen f32 from half instead.
 
-### Do not retry
+## Do not retry
 
 - **Dense pscrn=0 predictor** (51 vs ~413 fps: weight-stream floor; sparse list
   is the speed).

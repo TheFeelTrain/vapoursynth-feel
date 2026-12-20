@@ -521,7 +521,39 @@ non-obvious traps are repeated here.)
   but skipping it needs `sclip:vnode:all` and a fallback. Whole sclip leg
   (`vcheck=0`): 469 → 545 fps, ceiling ~16%.
 
-### Do not retry
+### Method rules
+
+- **Grade sweeps at >=900 frames** (a 700-frame queue sweep reported +14% for
+  `queues=4`; at 900 it was a tie), and grade the median per-pair ratio over >=4
+  order-reversed 2000-frame pairs: effects under ~5% are not measurable on this
+  box (the vertical arm swung 20% after looking stable for an hour).
+- **Never compare a number recorded in a different command** — interleave A/B in
+  one session, and in the same *environment*: the EEDI3 batch knee is at 2 with
+  RADV's transfer queue and does not move with it off, so a sweep run in the
+  wrong env answers the wrong question.
+- **Check `CMAKE_HOME_DIRECTORY` before trusting an A/B against a second build
+  tree**: a copied `CMakeCache.txt` can point at the main checkout, so both arms
+  become the same binary.
+- **An isolated microbenchmark proposes; only an in-situ same-session A/B decides.**
+- **Prove the stage split with the ablation ladder, not theory**, and make each
+  rung reproduce what the consumer reads (PROBE=2/5 leave `dmap` stale → cheaper
+  vcheck → overstated row kernel). Additive costs of similar size mean a shared
+  memory path; one dominant item means a loop. `VSFEEL_EEDI3_SKIP` is the live
+  ladder; `VSFEEL_EEDI3_GPUTRACE` reads the per-phase GPU split directly.
+- **Before trusting any `PROBE` number, `stat -c %s build/vk_spv/eedi3_u16_row.spv`**:
+  a `>=` guard once compiled 4-7 to an empty kernel (1656 B).
+- **The benchmark's EEDI3 mask follows the clip's depth, like based_aa**; both
+  depths take the same no-conversion path, with one deliberate documented
+  divergence (floats above ~8.42e6).
+- **A skip justified by what a region *reads* must also be checked for what it
+  *writes*** (the structured-mclip bug). Regression test
+  `test_eedi3_mclip_long_mask_off_prefix`, mutation-verified.
+- **An accuracy relaxation still needs a noise-clip drift measurement and a
+  `tests/test_eedi3.py` update in the same change.** fp16 pad/cost storage and
+  adaptive `nrad`/`mdis` are void on mechanism (no removable traffic, ~0 gain
+  for accuracy).
+
+## Do not retry
 
 - **Killing the ring-shift register with a phased ring.** Three bit-exact
   implementations measured **-16.8%, -9.3% and -6.0%** on an RTX 5060 (1080p16,
@@ -576,38 +608,6 @@ non-obvious traps are repeated here.)
   WB/WC).
 - **`core.max_cache_size` in the benchmark harness**: lowering it collapses
   *every* plugin by re-running the decode/mask chain.
-
-### Method rules
-
-- **Grade sweeps at >=900 frames** (a 700-frame queue sweep reported +14% for
-  `queues=4`; at 900 it was a tie), and grade the median per-pair ratio over >=4
-  order-reversed 2000-frame pairs: effects under ~5% are not measurable on this
-  box (the vertical arm swung 20% after looking stable for an hour).
-- **Never compare a number recorded in a different command** — interleave A/B in
-  one session, and in the same *environment*: the EEDI3 batch knee is at 2 with
-  RADV's transfer queue and does not move with it off, so a sweep run in the
-  wrong env answers the wrong question.
-- **Check `CMAKE_HOME_DIRECTORY` before trusting an A/B against a second build
-  tree**: a copied `CMakeCache.txt` can point at the main checkout, so both arms
-  become the same binary.
-- **An isolated microbenchmark proposes; only an in-situ same-session A/B decides.**
-- **Prove the stage split with the ablation ladder, not theory**, and make each
-  rung reproduce what the consumer reads (PROBE=2/5 leave `dmap` stale → cheaper
-  vcheck → overstated row kernel). Additive costs of similar size mean a shared
-  memory path; one dominant item means a loop. `VSFEEL_EEDI3_SKIP` is the live
-  ladder; `VSFEEL_EEDI3_GPUTRACE` reads the per-phase GPU split directly.
-- **Before trusting any `PROBE` number, `stat -c %s build/vk_spv/eedi3_u16_row.spv`**:
-  a `>=` guard once compiled 4-7 to an empty kernel (1656 B).
-- **The benchmark's EEDI3 mask follows the clip's depth, like based_aa**; both
-  depths take the same no-conversion path, with one deliberate documented
-  divergence (floats above ~8.42e6).
-- **A skip justified by what a region *reads* must also be checked for what it
-  *writes*** (the structured-mclip bug). Regression test
-  `test_eedi3_mclip_long_mask_off_prefix`, mutation-verified.
-- **An accuracy relaxation still needs a noise-clip drift measurement and a
-  `tests/test_eedi3.py` update in the same change.** fp16 pad/cost storage and
-  adaptive `nrad`/`mdis` are void on mechanism (no removable traffic, ~0 gain
-  for accuracy).
 
 ## Debug env vars
 

@@ -339,7 +339,7 @@ fixes are visible in `src/` and pinned by tests.
   counts 4x. The store's catch is alignment (an 8-byte guard or scalar tail) and the
   copy's ceiling is low; measure first.
 
-### Do not retry
+## Do not retry
 
 - **Workgroups 64/128/256**: -0.8 to -1.5% on an RTX 5060, 32 stays. (The estimation
   launch in Implementation starts at two waves and clamps by device; that is a

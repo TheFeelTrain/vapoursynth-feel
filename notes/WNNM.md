@@ -18,13 +18,13 @@ device-side, re-copied only on a slot miss (see Implementation).
 | chroma U/V, `radius=1`, `group_size=10` | **383 fps** | 186 fps |
 | chroma U/V, `radius=1`, `group_size=16` | **164 fps** | 92 fps |
 | chroma U/V, `radius=1`, `group_size=32` | 8.5 fps | 12.5 fps |
-| 1080p YUV420PS defaults, **RTX 3060** (5 s median) | 410 fps | 568 fps (`nss_vk`, local non-AVX2 build) |
+| 1080p YUV420PS defaults, **RTX 3060** (ABBA medians) | **478 fps** | 558 fps (`nss_vk`, local non-AVX2 build) |
 
 The radius=1 row is 6.2x vszip and the temporal matcher is ~62% of it; the same
 content at radius=0 runs 1.26x faster (3.96x vszip's 408 fps). On the RTX 3060
-the matcher's four-cohort workgroups took the defaults from 378 fps (0.665x
-`nss_vk`) to 410 fps (0.72x); the shipped r4 `nss_vk` binary uses AVX/BMI and
-SIGILLs on the AVX-only build host, so the oracle is built from
+the matcher round took the defaults from 410 to 478 fps (0.72x -> 0.85x
+`nss_vk`); the shipped r4 `nss_vk` binary uses AVX/BMI and SIGILLs on the
+AVX-only build host, so the oracle is built from
 `reference/vapoursynth-nssfactory` without host ISA flags. A wide group is
 still behind the CPU reference until its fused solver gets the same treatment.
 
@@ -601,14 +601,29 @@ tests get at most a pointer.
   in registers (nssfactory uses 16 lanes per group over LDS).
 - q > 32 is rejected (LDS eigen workspace); the reference allows 64.
 
-### Do not retry
+## Do not retry
 
+- **Cooperative 8-lane SSD with all eight lanes inserting every candidate.**
+  Each stream got the reduced sum on all eight lanes, and each lane's own
+  top-8 list took a full insert per candidate; the first probe was *slower*
+  (match 1410 -> 1459 us, RTX 3060, blank 1080p default). An 8-lane
+  cooperative matrix is only worth it with the list distributed one key a
+  lane (`nss_vk`'s bit-key + ballot shift) or only one lane inserting.
+- **BS==8 SSD inner loops unrolled with literal bounds.** Forcing
+  `[[unroll]]` over the 8x8 term loop (instead of the rolled `BS` specialization
+  constant) moved match 1410 -> 1571 us on the 3060; the bigger live range and
+  spills cost more than the loop control.
 - **Horizontally tiled or 4-candidate SSD loops.** An 8-candidate SSD sharing
   a row segment (register `row[15]` + `acc[8]`, or four accumulators at a
   stride) lost 2-30% on the 3060: dynamic index arithmetic and register
   pressure outweigh the fewer loads (the tiled loss predates the
   register-resident lane lists). FMA-contracting the SSD term changed match by
   <0.5%; it is load-bound, not ALU-bound.
+- **A temporary `TOP_INSERT` ablation by disabling the insert.** With the
+  condition forced false the top list keeps `~0u` index sentinels and the
+  reduction/take loop spins on them (the trace hung on the GPU); any selection
+  ablation must keep the list monotone and leave valid indices, or replace the
+  SSD with a constant instead.
 - **KMAXD-sized matcher lists.** The LDS saving vanishes above kk=32
   (`next_pow2` saturates at 64) and the lists are not the occupancy limiter
   there; the wired build measured +1.59% against an R08-only arm on an RTX
