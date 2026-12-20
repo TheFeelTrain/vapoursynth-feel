@@ -142,44 +142,107 @@ version_ge() { # true when $1 >= $2
 ensure_nvidia_vulkan_icd() {
     command -v nvidia-smi >/dev/null 2>&1 || return 0
     command -v dpkg-deb >/dev/null 2>&1 || return 0
-    local candidate deb driver_version dst major pkg rel src stage target tmp
+    local driver_version major pkg tmp stage deb version base listing files file preferred
+    local release_id rel src dst target
+    local -a versions=()
     driver_version=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null \
         | head -n 1 | tr -d '[:space:]' || true)
     [[ -n $driver_version ]] || return 0
     major=${driver_version%%.*}
     pkg=libnvidia-gl-$major
 
-    candidate=$(apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ { print $2; exit }')
-    if [[ -z $candidate || $candidate == '(none)' ]]; then
-        echo "    refreshing apt lists to find $pkg"
-        "${as_root[@]}" apt-get update >/dev/null
-        candidate=$(apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ { print $2; exit }')
-    fi
-    if [[ -z $candidate || $candidate == '(none)' ]]; then
-        printf '    warning: no %s package; install the NVIDIA Vulkan userspace driver manually\n' "$pkg" >&2
-        return 0
-    fi
-    if [[ $candidate != "$driver_version"-* ]]; then
-        printf '    warning: %s candidate %s does not match driver %s; skipping\n' \
-            "$pkg" "$candidate" "$driver_version" >&2
-        return 0
+    # The package must match the running kernel driver exactly: a newer
+    # userspace build rejects the injected driver during ICD initialization.
+    # apt's candidate has often moved ahead by the time an image is launched,
+    # so collect every exact build in the apt lists, then fall back to Ubuntu's
+    # archive pool for builds that have already been superseded.
+    apt_versions() {
+        {
+            apt-cache madison "$pkg" 2>/dev/null \
+                | awk -v prefix="$driver_version-" 'index($3, prefix) == 1 { print $3 }'
+            apt-cache policy "$pkg" 2>/dev/null \
+                | awk '/Candidate:/ { print $2; exit }' \
+                | awk -v prefix="$driver_version-" 'index($0, prefix) == 1 { print }'
+        } | sort -Vr
+    }
+    mapfile -t versions < <(apt_versions)
+    if ((${#versions[@]} == 0)); then
+        echo "    refreshing apt lists for $pkg $driver_version"
+        "${as_root[@]}" apt-get update >/dev/null 2>&1 \
+            || printf '    warning: apt-get update failed; trying the Ubuntu archive\n' >&2
+        mapfile -t versions < <(apt_versions)
     fi
 
-    echo "    extracting $pkg $candidate (Vulkan ICD and GLX/EGL libraries)"
     tmp=$(mktemp -d "$scratch_dir/nvidia-gl.XXXXXX")
-    if ! (cd "$tmp" && apt-get download "$pkg=$candidate") >/dev/null 2>&1; then
-        printf '    warning: could not download %s=%s\n' "$pkg" "$candidate" >&2
+    deb=
+    for version in "${versions[@]}"; do
+        deb=
+        rm -f "$tmp"/*.deb
+        if (cd "$tmp" && apt-get download "$pkg=$version") >/dev/null 2>&1; then
+            deb=$(find "$tmp" -maxdepth 1 -name "$pkg*.deb" -print | head -n 1)
+            [[ -n $deb ]] && break
+        fi
+    done
+    if [[ -z $deb || ! -s $deb ]]; then
+        release_id=
+        if [[ -r /etc/os-release ]]; then
+            release_id=$(sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release | head -n 1)
+        fi
+        for base in http://archive.ubuntu.com/ubuntu https://archive.ubuntu.com/ubuntu \
+            http://security.ubuntu.com/ubuntu https://security.ubuntu.com/ubuntu; do
+            listing=$(curl -fsSL --retry 3 --retry-delay 2 --max-time 30 \
+                "$base/pool/restricted/n/nvidia-graphics-drivers-$major/" 2>/dev/null) || continue
+            files=$(printf '%s\n' "$listing" \
+                | grep -oE "${pkg}_[^\"< ]+_amd64[.]deb" \
+                | grep -F "_${driver_version}-" \
+                | sort -u || true)
+            [[ -n $files ]] || continue
+            if [[ -n $release_id ]]; then
+                preferred=$(printf '%s\n' "$files" \
+                    | grep -F "_${driver_version}-0ubuntu0.${release_id}" || true)
+                [[ -z $preferred ]] || files=$preferred
+            fi
+            file=$(printf '%s\n' "$files" | sort -V | tail -n 1)
+            rel=pool/restricted/n/nvidia-graphics-drivers-$major/$file
+            echo "    downloading $pkg $driver_version"
+            deb=$tmp/$file
+            if ! curl -fL --retry 3 --retry-delay 2 --progress-bar \
+                -o "$deb" "https://archive.ubuntu.com/ubuntu/$rel" \
+                && ! curl -fL --retry 3 --retry-delay 2 --progress-bar \
+                -o "$deb" "https://security.ubuntu.com/ubuntu/$rel" \
+                && ! curl -fL --retry 3 --retry-delay 2 --progress-bar \
+                -o "$deb" "http://archive.ubuntu.com/ubuntu/$rel"; then
+                deb=
+            fi
+            [[ -n $deb ]] && break
+        done
+    fi
+    if [[ -z $deb || ! -s $deb ]]; then
+        rm -rf "$tmp"
+        printf '    warning: no %s package matches driver %s in apt or Ubuntu archive\n' \
+            "$pkg" "$driver_version" >&2
+        return 0
+    fi
+    version=$(dpkg-deb -f "$deb" Version 2>/dev/null || true)
+    if [[ $version != "$driver_version"-* ]]; then
+        printf '    warning: downloaded %s %s does not match driver %s\n' \
+            "$pkg" "$version" "$driver_version" >&2
         rm -rf "$tmp"
         return 0
     fi
-    deb=$(find "$tmp" -maxdepth 1 -name '*.deb' -print | head -n 1)
     stage=$tmp/stage
     mkdir -p "$stage"
-    if [[ -z $deb ]] || ! dpkg-deb -x "$deb" "$stage"; then
-        printf '    warning: could not unpack %s\n' "$pkg" >&2
+    if ! dpkg-deb -x "$deb" "$stage"; then
+        printf '    warning: could not unpack %s=%s\n' "$pkg" "$version" >&2
         rm -rf "$tmp"
         return 0
     fi
+    if [[ ! -f $stage/usr/share/glvnd/egl_vendor.d/10_nvidia.json ]]; then
+        printf '    warning: %s=%s has no GLVND EGL vendor manifest; the Vulkan ICD will not initialize\n' \
+            "$pkg" "$version" >&2
+    fi
+
+    echo "    extracting $pkg $version (Vulkan ICD and GLVND libraries)"
     while IFS= read -r -d '' src; do
         rel=${src#"$stage"}
         dst=/$rel
@@ -298,6 +361,10 @@ EOF
     if ! vulkaninfo --summary >/dev/null 2>&1; then
         echo '    no Vulkan ICD is registered; checking for NVIDIA userspace'
         ensure_nvidia_vulkan_icd || true
+        if ! vulkaninfo --summary >/dev/null 2>&1; then
+            vulkaninfo --summary 2>&1 | tail -n 12 | sed 's/^/      /' >&2 || true
+            die 'vulkaninfo cannot enumerate a Vulkan instance after installing the SDK (diagnostics above)'
+        fi
     fi
 
     current=$(vulkan_version)
