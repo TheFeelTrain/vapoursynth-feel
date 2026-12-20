@@ -10,6 +10,7 @@
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
 
 /*
  * WNNM (weighted nuclear norm minimization) denoiser, ported from
@@ -498,7 +499,7 @@ void block_dist_win2(int aw, int ax, int ay, int bx0, int by0, int bx1,
         if (_e < le[7]) {                                                      \
             float ce = _e;                                                     \
             uint cidx = (IDX);                                                 \
-            for (int s = 0; s < 8; ++s) {                                      \
+            [[unroll]] for (int s = 0; s < 8; ++s) {                           \
                 const bool up = ce < le[s];                                    \
                 const float te = le[s];                                        \
                 const uint ti = lidx[s];                                       \
@@ -525,7 +526,7 @@ void block_dist_win2(int aw, int ax, int ay, int bx0, int by0, int bx1,
 // Retire the head the reduction returned from the lane that owns it.
 #define TOP_TAKE(MI)                                                           \
     if (lidx[0] == (MI)) {                                                     \
-        for (int s = 0; s < 7; ++s) {                                          \
+        [[unroll]] for (int s = 0; s < 7; ++s) {                               \
             le[s] = le[s + 1];                                                 \
             lidx[s] = lidx[s + 1];                                             \
         }                                                                      \
@@ -1283,24 +1284,18 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
     if (lane_sel) {
         float le[8];
         uint lidx[8];
-        for (int s = 0; s < 8; ++s) {
+        [[unroll]] for (int s = 0; s < 8; ++s) {
             le[s] = 3.402823466e38f;
             lidx[s] = ~0u;
         }
-        // Two candidates per lane per pass, adjacent in scan order.
-        for (int base = 0; base < area; base += 2 * LANES) {
-            const int i0 = base + 2 * tid;
+        // One candidate per lane, consecutive scan indices.
+        for (int base = 0; base < area; base += LANES) {
+            const int i0 = base + tid;
             if (i0 >= area) {
                 continue;
             }
-            const int i1 = min(i0 + 1, area - 1);
-            float e0, e1;
-            block_dist_ref2(refc, wleft + i0 % cx, wtop + i0 / cx,
-                            wleft + i1 % cx, wtop + i1 / cx, e0, e1);
-            TOP_INSERT(e0, uint(i0));
-            if (i0 + 1 < area) {
-                TOP_INSERT(e1, uint(i1));
-            }
+            TOP_INSERT(block_dist_ref(refc, wleft + i0 % cx, wtop + i0 / cx),
+                       uint(i0));
         }
         const int kept_n = min(GS, area);
         if (tid == 0) {
@@ -1372,26 +1367,24 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                     if (lane_sel) {
                         float le[8];
                         uint lidx[8];
-                        for (int s = 0; s < 8; ++s) {
+                        [[unroll]] for (int s = 0; s < 8; ++s) {
                             le[s] = 3.402823466e38f;
                             lidx[s] = ~0u;
                         }
-                        // Two candidates per lane per pass, in scan order.
-                        for (int base = 0; base < nl; base += 2 * LANES) {
-                            const int i0 = base + 2 * tid;
+                        // One candidate per lane, consecutive scan indices:
+                        // adjacent lanes read adjacent pixels, so the warp's
+                        // 64-pixel block loads coalesce into one sector run
+                        // instead of every other float. The per-candidate sum
+                        // and scan-index tie order are unchanged.
+                        for (int base = 0; base < nl; base += LANES) {
+                            const int i0 = base + tid;
                             if (i0 >= nl) {
                                 continue;
                             }
-                            const int i1 = min(i0 + 1, nl - 1);
                             const uint l0 = locs[loc_base + i0];
-                            const uint l1 = locs[loc_base + i1];
-                            float e0, e1;
-                            block_dist_ref2(reft, unpack_x(l0), unpack_y(l0),
-                                            unpack_x(l1), unpack_y(l1), e0, e1);
-                            TOP_INSERT(e0, uint(i0));
-                            if (i0 + 1 < nl) {
-                                TOP_INSERT(e1, uint(i1));
-                            }
+                            TOP_INSERT(block_dist_ref(reft, unpack_x(l0),
+                                                      unpack_y(l0)),
+                                       uint(i0));
                         }
                         const int ln = min(GS, nl);
                         for (int r = 0; r < ln; ++r) {
@@ -2120,19 +2113,19 @@ void main() {
     SYNC();
     float le[8];
     uint lidx[8];
-    for (int s = 0; s < 8; ++s) {
+    [[unroll]] for (int s = 0; s < 8; ++s) {
         le[s] = 3.402823466e38f;
         lidx[s] = ~0u;
     }
-    // Adjacent scan positions per lane, two per iteration; the clamped second
-    // index on the last odd candidate repeats it for the arithmetic only and
-    // is not inserted.
+    // Two candidates per lane, `LANES` apart: the loads are LDS reads, so
+    // bank-conflict-free lanes beat coalescing; two independent accumulators
+    // fill the 64-long sum chain, and the per-candidate order is unchanged.
     for (int base = 0; base < area; base += 2 * LANES) {
-        const int idx0 = base + 2 * tid;
+        const int idx0 = base + tid;
         if (idx0 >= area) {
             continue;
         }
-        const int idx1 = min(idx0 + 1, area - 1);
+        const int idx1 = min(idx0 + LANES, area - 1);
         const int bx0 = wleft + idx0 % cx;
         const int by0 = wtop + idx0 / cx;
         const int bx1 = wleft + idx1 % cx;
@@ -2142,7 +2135,7 @@ void main() {
         block_dist_win2(WIN_W, ax, ay, bx0 - wleft, by0 - wtop,
                         bx1 - wleft, by1 - wtop, e0, e1);
         TOP_INSERT(e0, uint(idx0));
-        if (idx0 + 1 < area) {
+        if (idx0 + LANES < area) {
             TOP_INSERT(e1, uint(idx1));
         }
     }
@@ -2172,7 +2165,7 @@ void main() {
                 has_center = has_center || (int(mi) == center_idx);
             }
             if (lidx[0] == mi) {
-                for (int s = 0; s < 7; ++s) {
+                [[unroll]] for (int s = 0; s < 7; ++s) {
                     le[s] = le[s + 1];
                     lidx[s] = lidx[s + 1];
                 }
@@ -2498,6 +2491,24 @@ void main() {
     v[63] = 1.0;
     for (int sweep = 0; sweep < SWEEPS; ++sweep) {
         JSWEEP
+        // Stop once the off-diagonal part is negligible (nss_vk's criterion):
+        // converged spectra take fewer than the fixed 20 sweeps, and once the
+        // off-diagonal is below this floor the remaining sweeps change no bit
+        // of the result.
+        float jd = 0.0;
+        float jo = 0.0;
+        [[unroll]] for (int i = 8; i > 0; --i) {
+            jd = fma(g[(i - 1) * 9], g[(i - 1) * 9], jd);
+        }
+        [[unroll]] for (int i = 7; i >= 0; --i) {
+            [[unroll]] for (int j = 7; j > i; --j) {
+                const float off = g[i * 8 + j];
+                jo = fma(off, off, jo);
+            }
+        }
+        if (jo <= 1e-13f * jd || jo <= 1e-30f) {
+            break;
+        }
     }
     const float l0 = max(g[0], 0.0);
     const float l1 = max(g[9], 0.0);
