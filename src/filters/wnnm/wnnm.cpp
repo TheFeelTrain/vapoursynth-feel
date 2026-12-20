@@ -2845,9 +2845,9 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
             } else {
                 const Blob matcher =
                     pick_group(qmax, hw_atomics, GroupKind::match_only, wg64);
-                pl.match_pipe = add(tag + " matcher", matcher.code,
-                                    matcher.size,
-                                    group_wg(GroupKind::match_only));
+                pl.match_pipe =
+                    add(tag + " matcher", matcher.code, matcher.size,
+                        group_wg(GroupKind::match_only));
             }
             if (!pl.match_pipe) {
                 return;
