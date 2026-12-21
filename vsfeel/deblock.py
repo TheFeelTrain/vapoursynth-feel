@@ -19,6 +19,8 @@ if TYPE_CHECKING:
 
 __all__ = ["feel_deblock"]
 
+from jetpytools import CustomValueError
+from vsexprtools import norm_expr
 from vskernels import Box, Point
 from vstools import Planes, core, get_neutral_value, join, vs
 
@@ -30,27 +32,10 @@ _FACTORS = [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 def _border_mask_frame(clip: vs.VideoNode) -> vs.VideoNode:
     """Mask frame: white on the edges of every 8x8 block, black inside."""
-    import numpy as np
-
     fmt = clip.format.replace(sample_type=vs.INTEGER, bits_per_sample=8)
-    base = core.std.BlankClip(format=fmt, width=clip.width, height=clip.height, length=1)
+    base = core.std.BlankClip(format=clip.format, width=clip.width, height=clip.height, length=1)
 
-    def fill(n: int, f: vs.VideoFrame) -> vs.VideoFrame:
-        out = f.copy()
-        for p in range(out.format.num_planes):
-            arr = np.asarray(out[p])
-            ys = np.arange(arr.shape[0])[:, None]
-            xs = np.arange(arr.shape[1])[None, :]
-            border = (xs % 8 == 0) | (xs % 8 == 7) | (ys % 8 == 0) | (ys % 8 == 7)
-            arr[...] = np.where(border, 255, 0)
-        return out
-
-    return core.std.ModifyFrame(base, base, fill)
-
-
-def _border_mask(clip: vs.VideoNode) -> vs.VideoNode:
-    """The mask frame, uploaded once."""
-    return core.std.GPUUpload(clip=_border_mask_frame(clip))
+    return norm_expr(base, "X 8 % 7 % Y 8 % 7 % and 0 255 ?", format=fmt)
 
 
 def _dct_filter(clip: vs.VideoNode, planes: Planes) -> vs.VideoNode:
@@ -77,24 +62,6 @@ def _dct_filter(clip: vs.VideoNode, planes: Planes) -> vs.VideoNode:
         clip = core.std.Crop(clip, right=pad_w, bottom=pad_h)
 
     return clip
-
-
-def _box_downscale(clip: vs.VideoNode, height: int) -> vs.VideoNode:
-    """Box downscale on the GPU.
-
-    The GPU Box has no 8-bit version, so 8-bit clips are widened first
-    and converted back after.
-    """
-    fmt = clip.format
-
-    if fmt.sample_type is vs.INTEGER and fmt.bits_per_sample == 8:
-        wide_fmt = fmt.replace(bits_per_sample=16)
-        num = fmt.num_planes
-        wide = _expr([clip], ["x 257 *"] * num, None, wide_fmt)
-        wide = scale_on_device(Box(), wide, wide.width, height)
-        return _expr([wide], ["x 128 + 257 /"] * num, None, fmt)
-
-    return scale_on_device(Box(), clip, clip.width, height)
 
 
 def feel_deblock(
@@ -129,6 +96,14 @@ def feel_deblock(
     Returns:
         Deblocked clip, on the GPU.
     """
+    if clip.format.sample_type is vs.INTEGER and clip.format.bits_per_sample < 16:
+        raise CustomValueError(
+            "input bitdepth must be u16 (16-bit integer), f16 or f32 "
+            "(16/32-bit float), Gray/YUV/RGB.",
+            feel_deblock,
+            clip.format,
+        )
+
     planes_pp = 0 if chroma_mode else planes
     orig_height = clip.height
 
@@ -140,7 +115,7 @@ def feel_deblock(
     normal = core.deblock.Deblock(clip, quant[0], alpha[0], beta[0], planes)
     strong = core.deblock.Deblock(clip, quant[1], alpha[1], beta[1], planes)
 
-    mask = _border_mask(clip)
+    mask = core.std.GPUUpload(clip=_border_mask_frame(clip))
     neutral = get_neutral_value(clip)
 
     strong_diff = _expr(
@@ -162,6 +137,6 @@ def feel_deblock(
             deblocked = join(deblocked, strong)
 
     if interlaced:
-        deblocked = _box_downscale(deblocked, orig_height)
+        deblocked = scale_on_device(Box(), deblocked, deblocked.width, orig_height)
 
     return deblocked

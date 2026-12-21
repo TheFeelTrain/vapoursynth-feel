@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Callable
 if TYPE_CHECKING:
     import vapoursynth as vs
 
-__all__ = ["feel_contrasharp", "feel_contrasharpening", "feel_sharp"]
+__all__ = ["feel_contrasharp", "feel_sharp"]
 
 from jetpytools import CustomValueError
 from vstools import (
@@ -50,14 +50,12 @@ def _check_format(clip: vs.VideoNode, func: Callable[..., Any]) -> None:
     )
 
     if not supported:
-        raise CustomValueError("this only runs on u16, f16 and f32 clips", func, fmt)
-
-
-def _repair(clip: vs.VideoNode, ref: vs.VideoNode, mode: Any, planes: Planes) -> vs.VideoNode:
-    """Clamp with the GPU Repair kernel."""
-    modes = list(mode) if isinstance(mode, (list, tuple)) else [mode]
-
-    return core.vsfeel.Repair(clip, ref, mode=modes, planes=planes)
+        raise CustomValueError(
+            "input bitdepth must be u16 (16-bit integer), f16 or f32 "
+            "(16/32-bit float), Gray/YUV/RGB.",
+            func,
+            fmt,
+        )
 
 
 def _binom(clip: vs.VideoNode, planes: Planes) -> vs.VideoNode:
@@ -127,7 +125,7 @@ def feel_sharp(
     num = clip.format.num_planes
 
     if mode not in (0, 1):
-        raise NotImplementedError("fine_sharp mode must be 0 or 1")
+        raise CustomValueError('"mode" must be 0 or 1.', feel_sharp, mode)
 
     if ldmp is None:
         ldmp = sstr + 0.1
@@ -162,7 +160,7 @@ def feel_sharp(
     if xstr:
         boxed = _box_blur(sharp, selected)
         xysharp = expr([sharp, boxed], "x x y - 9.9 * +", selected)
-        rpsharp = _repair(xysharp, sharp, 12, selected)
+        rpsharp = core.vsfeel.Repair(xysharp, sharp, mode=[12], planes=selected)
         sharp = core.std.Merge(sharp, rpsharp, _merge_weights(sharp, xstr, selected))
 
     return sharp
@@ -234,7 +232,8 @@ def feel_contrasharp(
     if sharp is None:
         if radius != 1:
             raise CustomValueError(
-                "only radius=1 is supported on the GPU, which needs a 3x3 median",
+                '"radius" must be 1 (only radius=1 is supported on the GPU, '
+                "which needs a 3x3 median).",
                 feel_contrasharp,
                 f"radius={radius}",
             )
@@ -257,7 +256,8 @@ def feel_contrasharp(
         diff_blur = core.std.MakeDiff(sharp, flt, selected)
 
     diff_flt = core.std.MakeDiff(src, flt, selected)
-    limit = _repair(diff_blur, diff_flt, mode, selected)
+    modes = list(mode) if isinstance(mode, (list, tuple)) else [mode]
+    limit = core.vsfeel.Repair(diff_blur, diff_flt, mode=modes, planes=selected)
 
     neutral = float(get_neutral_value(flt))
 
@@ -266,7 +266,3 @@ def feel_contrasharp(
         f"y {neutral} - abs z {neutral} - abs < y {neutral} - z {neutral} - ? x +",
         selected,
     )
-
-
-# The name v1.5.0 shipped under. Drop it in 2.0.0.
-feel_contrasharpening = feel_contrasharp

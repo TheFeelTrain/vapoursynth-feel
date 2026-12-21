@@ -298,20 +298,10 @@ def test_feel_dehalo_default_blur_is_the_reference_sigma(clip_gray16):
     assert inspect.signature(feel_dehalo).parameters["blur"].default == 1.4
 
 
-def test_feel_dehalo_8bit(clip_gray8):
-    """8-bit is widened to 16 bits on the device, so it is close but not exact.
-
-    The reference keeps 8-bit through the mask chain; widening gives the mask
-    finer steps than the reference ever sees, so this path cannot be graded at
-    the interior bound the other depths use.
-    """
-    ref = fine_dehalo(clip_gray8)
-    out = feel_dehalo(clip_gray8)
-
-    assert out.gpu_resident
-    assert out.format == clip_gray8.format
-    assert _diff(ref, out).mean() <= 3e-4
-    assert _diff(ref, out).max() <= 6e-2
+def test_feel_dehalo_rejects_8bit(clip_gray8):
+    """8-bit is refused early, like every core filter and the other wrappers."""
+    with pytest.raises(Exception, match="input bitdepth"):
+        feel_dehalo(clip_gray8)
 
 
 def test_feel_dehalo_validation(clip_gray16):
@@ -328,7 +318,7 @@ def test_feel_dehalo_validation(clip_gray16):
     with pytest.raises(Exception):
         feel_dehalo(vs.core.std.BlankClip(width=64, height=64, format=vs.RGB24, length=1))
 
-    with pytest.raises(Exception, match="lowsens and highsens"):
+    with pytest.raises(Exception, match="lowsens."):
         feel_dehalo(clip_gray16, lowsens=-2)
 
 

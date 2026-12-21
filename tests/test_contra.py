@@ -223,7 +223,7 @@ def test_feel_contrasharp_validation(clip_gray16, denoised):
         feel_contrasharp(denoised, clip_gray16, mode=5)
 
     eight = vs.core.std.BlankClip(width=64, height=32, format=vs.GRAY8, length=2)
-    with pytest.raises(Exception, match="u16, f16 and f32"):
+    with pytest.raises(Exception, match="input bitdepth"):
         feel_contrasharp(eight, eight)
 
 
@@ -238,10 +238,3 @@ def test_feel_contrasharp_parallel_load(clip_gray16, denoised):
     frames = eval_parallel(lambda clip, **kw: feel_contrasharp(clip, clip_gray16, **kw), denoised)
 
     assert np.array_equal(frames[0], serial)
-
-
-def test_feel_contrasharpening_is_an_alias():
-    """The v1.5.0 name keeps working until 2.0.0."""
-    import vsfeel
-
-    assert vsfeel.feel_contrasharpening is vsfeel.feel_contrasharp

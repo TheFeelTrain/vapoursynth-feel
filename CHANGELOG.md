@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Removed
 
+- `feel_dehalo` no longer accepts 8-bit clips
+- `vsfeel.feel_contrasharpening` is removed, use `vsfeel.feel_contrasharp`
 - macOS x86_64 wheels are no longer built due to VapourSynth R83 dropping GPU API support
 
 ### Changed

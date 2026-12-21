@@ -99,16 +99,6 @@ def _fusable_geometry(clip: vs.VideoNode, planes: Any = None) -> bool:
     return True
 
 
-def _feel_backend(backend: Any) -> bool:
-    """Whether ``backend`` sends EEDI3 to vsfeel.
-
-    Only the vsfeel backend uses the fused ``EEDI3AA`` call. Other backends
-    keep the base two-pass version. vsfeel backends have ``value`` set to
-    ``vsfeel``.
-    """
-    return getattr(backend, "value", None) == _FeelBackend.value
-
-
 class _ResidentScaler(Catrom):
     """``Catrom`` that scales on the GPU.
 
@@ -156,8 +146,8 @@ def scale_on_device(
     if isinstance(scaler, Box):
         if shift != (0, 0):
             raise CustomValueError(
-                "Box on the GPU takes no subpixel shift. Use a core.resize "
-                "kernel (Catrom, Lanczos, Spline36) for shifts",
+                '"shift" must be (0, 0) for Box on the GPU; use a core.resize '
+                "kernel (Catrom, Lanczos, Spline36) for shifts.",
                 feel_aa,
                 f"shift={shift}",
             )
@@ -216,7 +206,9 @@ class EEDI3(_VsaaEEDI3):
             and self.double_rate
             and not self.transpose_first
             and not isinstance(sclip, Deinterlacer)
-            and _feel_backend(self.backend)
+            # Only the vsfeel backend uses the fused EEDI3AA call; other
+            # backends keep the base two-pass version.
+            and getattr(self.backend, "value", None) == _FeelBackend.value
             and _fusable_format(clip)
             and _fusable_geometry(clip, args.get("planes"))
         ):
@@ -318,9 +310,9 @@ def feel_aa(
     UnsupportedColorFamilyError.check(clip, (vs.YUV, vs.GRAY), feel_aa)
 
     if not math.isfinite(rfactor) or rfactor <= 0.0:
-        raise CustomValueError("rfactor must be a finite value greater than 0!", feel_aa, rfactor)
+        raise CustomValueError('"rfactor" must be finite and > 0.', feel_aa, rfactor)
     if not math.isfinite(pscale):
-        raise CustomValueError("pscale must be finite!", feel_aa, pscale)
+        raise CustomValueError('"pscale" must be finite.', feel_aa, pscale)
 
     # The one upload. Everything after this stays on the GPU.
     src = core.std.GPUUpload(clip=clip)
@@ -345,7 +337,7 @@ def feel_aa(
     aaw, aah = [round(dimension * rfactor) for dimension in (clip.width, clip.height)]
     if aaw < 1 or aah < 1:
         raise CustomValueError(
-            "rfactor is too small: the supersampled size must be at least 1x1!",
+            '"rfactor" is too small: the supersampled size must be at least 1.',
             feel_aa,
             rfactor,
         )
@@ -438,7 +430,9 @@ def feel_aa(
         elif _has_params(postfilter, 1):
             aa = postfilter(aa)
         else:
-            raise CustomTypeError("Unsupported number of parameters", feel_aa, repr(postfilter))
+            raise CustomTypeError(
+                '"postfilter" has an unsupported signature.', feel_aa, repr(postfilter)
+            )
     elif postfilter is not False:
         aa = BasedAA.postfilter(aa, ss_clip, luma, **postfilter)
 

@@ -25,6 +25,7 @@ __all__ = ["feel_dehalo"]
 from jetpytools import (
     CustomIndexError,
     CustomTypeError,
+    CustomValueError,
     FuncExcept,
     mod_x,
     normalize_seq,
@@ -163,15 +164,6 @@ def _halo_mask(
     )
 
 
-def _repair_minmax(clip: vs.VideoNode, ref: vs.VideoNode, planes: Planes) -> vs.VideoNode:
-    """Clamp to the 3x3 range of the reference, like ``repair`` MINMAX_SQUARE1."""
-    return _expr(
-        [clip, core.std.Minimum(ref, planes=planes), core.std.Maximum(ref, planes=planes)],
-        "x y max z min",
-        planes,
-    )
-
-
 def _threshold(
     edges: vs.VideoNode,
     lo: Sequence[float],
@@ -185,11 +177,6 @@ def _threshold(
         [f"x {lo[p]} - {hi[p]} {lo[p]} - / {peak} * 0 max {peak} min" for p in range(len(lo))],
         planes,
     )
-
-
-def _convolution_mode(mode: str) -> str:
-    """Pick the ``std.Convolution`` layout for an edge matrix."""
-    return mode[:1] if mode[:1] in ("s", "h", "v") else "s"
 
 
 _EDGEMASKS = (
@@ -222,7 +209,7 @@ def _matrix_edge_mask(detector: MatrixEdgeDetect, clip: vs.VideoNode) -> vs.Vide
             matrix=list(matrix),
             divisor=float(divisor),
             saturate=False,
-            mode=_convolution_mode(mode),
+            mode=mode[:1] if mode[:1] in ("s", "h", "v") else "s",
         )
         for matrix, divisor, mode in zip(matrices, divisors, modes)
     ]
@@ -241,7 +228,7 @@ def _matrix_edge_mask(detector: MatrixEdgeDetect, clip: vs.VideoNode) -> vs.Vide
         return merged
 
     raise CustomTypeError(
-        "edge detector has no convolution form", feel_dehalo, type(detector).__name__
+        '"edgemask" has no convolution form.', feel_dehalo, type(detector).__name__
     )
 
 
@@ -455,10 +442,19 @@ def _dehalo_alpha(
         elif all(x == -1 for x in lowsens_i) and all(x == -1 for x in highsens_i):
             pass
         else:
-            raise CustomIndexError("lowsens and highsens must be between 0 and 100!", func)
+            raise CustomIndexError('"lowsens" and "highsens" must be between 0 and 100.', func)
 
         if ss_i == 1:
-            dehalo = _repair_minmax(work, dehalo, planes)
+            # Clamp to the 3x3 range of the reference, like ``repair`` MINMAX_SQUARE1.
+            dehalo = _expr(
+                [
+                    work,
+                    core.std.Minimum(dehalo, planes=planes),
+                    core.std.Maximum(dehalo, planes=planes),
+                ],
+                "x y max z min",
+                planes,
+            )
         else:
             # Clamp with the supersampled frame, then downscale.
             ss_w = mod_x(work.width * ss_i, 2**work.format.subsampling_w)
@@ -486,11 +482,6 @@ def _dehalo_alpha(
     return dehalo
 
 
-def _nnedi3(clip: vs.VideoNode, field: int) -> vs.VideoNode:
-    """Double the size with NNEDI3, using the wrapper's settings."""
-    return core.vsfeel.NNEDI3(clip, field, dh=True, nsize=0, nns=4, qual=2, etype=0, pscrn=4)
-
-
 def _supersample(clip: vs.VideoNode, field: int, rfactor: int) -> vs.VideoNode:
     """Supersample with NNEDI3 by ``rfactor``. The caller downscales after.
 
@@ -498,16 +489,21 @@ def _supersample(clip: vs.VideoNode, field: int, rfactor: int) -> vs.VideoNode:
     doubling uses ``field`` and the rest use the other field, like the
     reference.
     """
+
+    # Double the size with NNEDI3, using the wrapper's settings.
+    def nnedi3(c: vs.VideoNode, f: int) -> vs.VideoNode:
+        return core.vsfeel.NNEDI3(c, f, dh=True, nsize=0, nns=4, qual=2, etype=0, pscrn=4)
+
     steps = rfactor.bit_length() - 1
     fields = [field] + [1 - field] * (steps - 1)
 
     for doubling in fields:
-        clip = _nnedi3(clip, doubling)
+        clip = nnedi3(clip, doubling)
 
     clip = core.std.Transpose(clip)
 
     for doubling in fields:
-        clip = _nnedi3(clip, doubling)
+        clip = nnedi3(clip, doubling)
 
     return core.std.Transpose(clip)
 
@@ -523,37 +519,6 @@ def _return_clip(processed: vs.VideoNode, src: vs.VideoNode, planes: list[int]) 
         )
 
     return processed
-
-
-def _integer_format(fmt: vs.VideoFormat, bits: int) -> vs.VideoFormat:
-    """Same size and color family at another int depth."""
-    return core.query_video_format(
-        fmt.color_family,
-        vs.INTEGER,
-        bits,
-        fmt.subsampling_w if fmt.num_planes > 1 else 0,
-        fmt.subsampling_h if fmt.num_planes > 1 else 0,
-    )
-
-
-def _narrow(clip: vs.VideoNode, fmt: vs.VideoFormat) -> vs.VideoNode:
-    """Convert back to the depth of an 8-bit input. Undoes the widening."""
-    if (
-        clip.format.sample_type is fmt.sample_type
-        and clip.format.bits_per_sample == fmt.bits_per_sample
-    ):
-        return clip
-
-    return _expr([clip], f"x {1 << (16 - fmt.bits_per_sample)} /", None, fmt)
-
-
-def _contrasharpen(
-    flt: vs.VideoNode, src: vs.VideoNode, contra: float, planes: Planes
-) -> vs.VideoNode:
-    """Contra sharpening on the CPU. Imported only when needed."""
-    from vsrgtools import contrasharpening_dehalo
-
-    return contrasharpening_dehalo(flt, src, contra, planes=planes)
 
 
 def feel_dehalo(
@@ -628,7 +593,7 @@ def feel_dehalo(
     assert check_progressive(clip, func)
 
     if pre_ss < 1 or pre_ss & (pre_ss - 1):
-        raise CustomIndexError("`pre_ss` has to be a power of 2.", func, pre_ss)
+        raise CustomIndexError('"pre_ss" must be a power of 2.', func, pre_ss)
 
     supersampler = kwargs.pop("supersampler", Lanczos())
     supersampler_ref = kwargs.pop("supersampler_ref", Mitchell())
@@ -637,17 +602,17 @@ def feel_dehalo(
         raise CustomTypeError("Unsupported keyword argument(s)", func, ", ".join(sorted(kwargs)))
 
     norm_planes = normalize_planes(clip, planes)
-    out_format = clip.format
 
-    # The one upload. There is no 8-bit GPU path, so 8-bit is widened on the GPU.
-    src = core.std.GPUUpload(clip=clip)
     if clip.format.sample_type is vs.INTEGER and clip.format.bits_per_sample < 16:
-        src = _expr(
-            [src],
-            f"x {1 << (16 - clip.format.bits_per_sample)} *",
-            None,
-            _integer_format(out_format, 16),
+        raise CustomValueError(
+            "input bitdepth must be u16 (16-bit integer), f16 or f32 "
+            "(16/32-bit float), Gray/YUV/RGB.",
+            func,
+            clip.format,
         )
+
+    # The one upload.
+    src = core.std.GPUUpload(clip=clip)
 
     work = get_y(src) if norm_planes == [0] else src
 
@@ -683,7 +648,7 @@ def feel_dehalo(
             scale_on_device(Point(), processed, work.width, work.height), processed
         )
 
-        return _narrow(_return_clip(down, src, norm_planes), out_format)
+        return _return_clip(down, src, norm_planes)
 
     masks = _build_masks(
         work,
@@ -716,16 +681,18 @@ def feel_dehalo(
 
     if contra:
         # CPU only (zsmooth's median). Moves frames back and forth once.
+        from vsrgtools import contrasharpening_dehalo
+
         dehaloed = ensure_resident(
-            _contrasharpen(
-                core.std.GPUDownload(clip=dehaloed), core.std.GPUDownload(clip=work), contra, planes
+            contrasharpening_dehalo(
+                core.std.GPUDownload(clip=dehaloed),
+                core.std.GPUDownload(clip=work),
+                contra,
+                planes=planes,
             )
         )
 
-    out = _narrow(
-        _return_clip(core.std.MaskedMerge(work, dehaloed, masks.MAIN, planes), src, norm_planes),
-        out_format,
-    )
+    out = _return_clip(core.std.MaskedMerge(work, dehaloed, masks.MAIN, planes), src, norm_planes)
 
     if attach_masks:
         out = out.std.CopyFrameProps(dehaloed)

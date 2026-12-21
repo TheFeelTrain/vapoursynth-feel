@@ -141,21 +141,13 @@ def test_feel_deblock_odd_dimensions(clip_yuv420p16, width, height):
         assert _diff(ref, out, 0, p).max() <= INT_TOL, p
 
 
-@pytest.mark.parametrize(
-    "kwargs",
-    [{}, {"chroma_mode": 1}, {"interlaced": True}],
-    ids=["default", "chroma-mode-1", "interlaced"],
-)
-def test_feel_deblock_8bit(kwargs):
-    """8-bit matches the reference; interlaced widens around the GPU Box."""
+def test_feel_deblock_rejects_8bit():
+    """8-bit is refused early, like every core filter and the other wrappers."""
     clip = source_clip()
-    ref = deblock_qed(clip, **kwargs)
-    out = feel_deblock(clip, **kwargs)
-
-    assert out.gpu_resident
-    assert out.format == clip.format
-    for p in range(clip.format.num_planes):
-        assert _diff(ref, out, 0, p).max() <= INT_TOL, p
+    with pytest.raises(Exception, match="input bitdepth"):
+        feel_deblock(clip)
+    with pytest.raises(Exception, match="input bitdepth"):
+        feel_deblock(clip, interlaced=True)
 
 
 def test_feel_deblock_half_float(clip_yuv420ph):
