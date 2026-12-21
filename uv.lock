@@ -1141,20 +1141,20 @@ wheels = [
 
 [[package]]
 name = "vapoursynth-edgemasks"
-version = "4.1"
+version = "5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "vapoursynth" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/1d/af/c2d67ad342f4b2c8df75e6bd4775916d79effade5455d0029b4bc78a0ebb/vapoursynth_edgemasks-4.1.tar.gz", hash = "sha256:2281559eae88993d7fd298b42284bde0be82c59d2dd61846b28411eea6819baf", size = 268887, upload-time = "2026-05-04T15:39:29.401Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/72/f3/573bdddc36469e3bb4b7a97a53adc3003a8c8c8da9af0be284ca18d42ebe/vapoursynth_edgemasks-5.0.tar.gz", hash = "sha256:763f6ddc4e7b1a50bc4e15b881d08bf2ed5081d18d14d5e339dab71c07250d66", size = 287079, upload-time = "2026-11-17T13:49:31.863Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cf/8b/184444c95437757bfaf5c549ce838ca73b95297c5c1e6833461cc0d8e24f/vapoursynth_edgemasks-4.1-py3-none-macosx_10_15_x86_64.whl", hash = "sha256:c1ad3a43ee8c223bd2158e2f402e80985040b080f5f24a1436f086f80cff16a2", size = 230061, upload-time = "2026-05-04T15:39:19.245Z" },
-    { url = "https://files.pythonhosted.org/packages/ca/1a/0ace151778046d161cab1cb0fe8373536eef9317fc91bbc334f73059de2d/vapoursynth_edgemasks-4.1-py3-none-macosx_11_0_arm64.whl", hash = "sha256:a5ee76f7991885c1d72e9ee704bf0f0f4c162b0a4ec0ba7c49f8b692af28e927", size = 79614, upload-time = "2026-05-04T15:39:20.622Z" },
-    { url = "https://files.pythonhosted.org/packages/6e/54/130d441b41c7e22f2980d1fa2bc647f0791461f8eeed4221c8032d2f7b2d/vapoursynth_edgemasks-4.1-py3-none-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:880c4cbf0418c80a85d88948298dc47961c3d7f7d974dbd36535b886efd95ae6", size = 300800, upload-time = "2026-05-04T15:39:21.727Z" },
-    { url = "https://files.pythonhosted.org/packages/a3/03/ad349d7bafe3a7a764859087224503b48d76f4d85f2534c16293d4699056/vapoursynth_edgemasks-4.1-py3-none-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:97cad0a768d1c010d8badf29c4db66d1b64fa7a6bd3c44f5be10365b166d688e", size = 600056, upload-time = "2026-05-04T15:39:23.151Z" },
-    { url = "https://files.pythonhosted.org/packages/a7/c2/99dfdd74ec2150c4fd11dcabfed38198bd0109695b492ae21e26ecd4252b/vapoursynth_edgemasks-4.1-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:ead844708c3b48ae86c6f7d9fbbddc7f6f722c07d3ecb1cb89760c17bfc8379e", size = 1133263, upload-time = "2026-05-04T15:39:24.413Z" },
-    { url = "https://files.pythonhosted.org/packages/e7/95/cdd6bcd25f2bc11a002873f5c2c07adf537ab1b2eca82e5e19f1f0f7e066/vapoursynth_edgemasks-4.1-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:293e48394e8611ef2e59ae1c6c6bdf236a6b639224fa6bae2a66a6b121e7cee2", size = 1470415, upload-time = "2026-05-04T15:39:26.139Z" },
-    { url = "https://files.pythonhosted.org/packages/0f/7c/c8ba855c886ffc9a9a00447916df0a29b9897311b837b4cf2d391b9e6ebf/vapoursynth_edgemasks-4.1-py3-none-win_amd64.whl", hash = "sha256:9b0e5705742fa5d219053dfa491b1d0bce4c3a24b5aad878d7fe2dfda9eb8925", size = 539585, upload-time = "2026-05-04T15:39:27.969Z" },
+    { url = "https://files.pythonhosted.org/packages/26/69/5b5d48534fde3e78f506d3776f7d70b5b3ef324ea099bdfbbc11fa39594f/vapoursynth_edgemasks-5.0-py3-none-macosx_13_0_arm64.whl", hash = "sha256:16d1753a0f60967430f418beaf07e8cd8f19194d41701492ffdd96feb214a99b", size = 66722, upload-time = "2026-11-17T13:49:21.891Z" },
+    { url = "https://files.pythonhosted.org/packages/58/dc/6f9aa76c1bc68fd5fc2c83fa8bce1b4e1b23467bbc02bd0912affe8c9dbf/vapoursynth_edgemasks-5.0-py3-none-macosx_13_0_x86_64.whl", hash = "sha256:6471d334976bcee1e448fd54587810a0757fe4a68d5ed360185274d34b77abab", size = 162181, upload-time = "2026-11-17T13:49:23.151Z" },
+    { url = "https://files.pythonhosted.org/packages/e3/50/9f5121b022187958425685d43b6f0d570b0ba7c11cace043a1ce65f82bac/vapoursynth_edgemasks-5.0-py3-none-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a7e64ee1dad559ed2e281a1ffde8e2a6bddf2fa369f9e1624ad9c6f38a2d79ab", size = 109865, upload-time = "2026-11-17T13:49:24.307Z" },
+    { url = "https://files.pythonhosted.org/packages/54/02/37f3e149faf5dca42d192648a8f4c7619bc83a5075c3240dd7a94289ea7c/vapoursynth_edgemasks-5.0-py3-none-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:c0c00f18b821f78e84db6471c6edb375ed705e1112deaa7fb4bf0e00ea251d1d", size = 229055, upload-time = "2026-11-17T13:49:25.476Z" },
+    { url = "https://files.pythonhosted.org/packages/62/31/e13458d5d4e3359dfe75f3b92c18e719584756943b9f898a5f2300fd4760/vapoursynth_edgemasks-5.0-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:b7e93d7079046178fa4e748579c33fd044bbe6f5b3e596694b8df9e83937feaf", size = 1091690, upload-time = "2026-11-17T13:49:26.79Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/a2/4b83e1fc8fa29c2d36592c17bcac55e50ba81d6dbf3acc8eebdf99ca3a73/vapoursynth_edgemasks-5.0-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:9c946d579b484e085061afe39ebd5322fcddbe43c4c313822aa80f5afee446a3", size = 1264047, upload-time = "2026-11-17T13:49:29.289Z" },
+    { url = "https://files.pythonhosted.org/packages/b2/65/82e9da21f0b12eca044cfca7e96797f22aafc67ef00de24d653eea533d7d/vapoursynth_edgemasks-5.0-py3-none-win_amd64.whl", hash = "sha256:9e89c2a0ebc29c8c9931943f7b7538d0ad7a68392e2f4ee8732290bc17453432", size = 299867, upload-time = "2026-11-17T13:49:30.658Z" },
 ]
 
 [[package]]
@@ -1186,6 +1186,7 @@ dependencies = [
 jetpack = [
     { name = "vapoursynth-dctfilter" },
     { name = "vapoursynth-deblock" },
+    { name = "vapoursynth-edgemasks" },
     { name = "vsjetpack", version = "2.2.7", source = { registry = "https://pypi.org/simple" }, extra = ["scale"], marker = "python_full_version < '3.13'" },
     { name = "vsjetpack", version = "3.0.0", source = { registry = "https://pypi.org/simple" }, extra = ["scale"], marker = "python_full_version >= '3.13'" },
 ]
@@ -1233,6 +1234,7 @@ requires-dist = [
     { name = "vapoursynth", specifier = ">=80" },
     { name = "vapoursynth-dctfilter", marker = "extra == 'jetpack'", specifier = ">=4.0" },
     { name = "vapoursynth-deblock", marker = "extra == 'jetpack'", specifier = ">=10.0" },
+    { name = "vapoursynth-edgemasks", marker = "extra == 'jetpack'", specifier = ">=5.0" },
     { name = "vsjetpack", extras = ["scale"], marker = "extra == 'jetpack'", specifier = ">=2.2.6" },
 ]
 provides-extras = ["jetpack"]

@@ -40,7 +40,7 @@ Measured on a Ryzen 9 7950X + RX 7900 XTX system with 1080p input.
 | <span title="vsfeel.feel_aa(clip, supersampler=Point)">feel_aa</span> | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | ` 196 / 33   (5.88x)` | ` 138 / 25   (5.46x)` |
 | <span title="vsfeel.feel_contrasharp(denoised, clip, sharp=fine_sharp)">feel_contrasharp</span> | <span title="vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)">contrasharpening</span> | `1400 / 209  (6.69x)` | ` 749 / 104  (7.18x)` |
 | <span title="vsfeel.feel_deblock(clip)">feel_deblock</span> | <span title="vsdenoise.deblock_qed(clip)">deblock_qed</span> | `1966 / 365  (5.39x)` | ` 998 / 181  (5.52x)` |
-| <span title="vsfeel.feel_dehalo(clip, pre_ss=2)">feel_dehalo</span> | <span title="vsdehalo.fine_dehalo(clip, pre_ss=2)">fine_dehalo</span> | ` 228 / 28   (8.14x)` | ` 160 / 15  (10.46x)` |
+| <span title="vsfeel.feel_dehalo(clip, pre_ss=2)">feel_dehalo</span> | <span title="vsdehalo.fine_dehalo(clip, pre_ss=2)">fine_dehalo</span> | ` 257 / 29   (8.83x)` | ` 183 / 16  (11.39x)` |
 | <span title="vsfeel.feel_sharp(clip)">feel_sharp</span> | <span title="vsrgtools.fine_sharp(clip)">fine_sharp</span> | `1949 / 275  (7.09x)` | `1008 / 138  (7.32x)` |
 
 <sub>Output of `tools/benchmark_chains.py --format <u16|f32>`. All vs-jetpack functions run on CPU. Hover function names for parameters.</sub>

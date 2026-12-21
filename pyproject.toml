@@ -36,6 +36,7 @@ jetpack = [
     "vsjetpack[scale]>=2.2.6",
     "vapoursynth-deblock>=10.0",
     "vapoursynth-dctfilter>=4.0",
+    "vapoursynth-edgemasks>=5.0",
 ]
 
 [dependency-groups]

@@ -192,6 +192,24 @@ def _convolution_mode(mode: str) -> str:
     return mode[:1] if mode[:1] in ("s", "h", "v") else "s"
 
 
+_EDGEMASKS = (
+    "Cross",
+    "ExKirsch",
+    "ExPrewitt",
+    "ExSobel",
+    "FDoG",
+    "Kirsch",
+    "Kroon",
+    "Prewitt",
+    "RScharr",
+    "Robinson3",
+    "Robinson5",
+    "Scharr",
+    "Sobel",
+    "Tritical",
+)
+
+
 def _matrix_edge_mask(detector: MatrixEdgeDetect, clip: vs.VideoNode) -> vs.VideoNode:
     """Run a matrix edge detector with ``std.Convolution`` and merge the results."""
     matrices = list(detector._get_matrices())
@@ -236,6 +254,19 @@ def _edge_mask(edgemask: MaskLike, clip: vs.VideoNode) -> vs.VideoNode:
         return ensure_resident(edgemask(clip, clip))
 
     detector = EdgeDetect.ensure_obj(edgemask, feel_dehalo)
+
+    # The fused edgemasks call is one kernel instead of one convolution per
+    # matrix plus the merge, and it matches the reference at the border where
+    # std.Convolution does not. Only the named operators exist there, and the
+    # plugin is optional (it ships with vs-jetpack), so anything else keeps
+    # the convolution form below.
+    name = type(detector).__name__
+    edgemasks = (
+        getattr(getattr(core, "edgemasks", None), name, None) if name in _EDGEMASKS else None
+    )
+
+    if edgemasks is not None:
+        return edgemasks(clip)
 
     try:
         return _matrix_edge_mask(detector, clip)
