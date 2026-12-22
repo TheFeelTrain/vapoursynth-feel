@@ -894,7 +894,7 @@ def _bm3d_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str
         uniform = len(set(radii)) == 1
     requested = getattr(ns, "plugins", None) or []
     if not uniform and (
-        any(p in requested for p in ("vszipcl", "vszipcu", "bm3dvk", "bm3dvk2"))
+        any(p in requested for p in ("vszip", "vszipcl", "vszipcu", "bm3dvk", "bm3dvk2"))
         or (not requested and not _ab_active(ns))
     ):
         sys.exit(
@@ -915,9 +915,14 @@ def _bm3d_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str
         same = common
         if ns.bm3d_radius is not None:
             same = f"{same}, radius={radii[0]}"
+        # vszip's BM3D aggregates radius>0 internally (no stacked clip), so
+        # it takes the same final-frame call as vsfeel; its other defaults
+        # (ps_num=2, ps_range=4, block_step=8, bm_range=9, extractor_exp=0)
+        # already equate, and th_mse is vsfeel-only so it stays off `same`.
         # BM3D already defaults to 4 streams, unlike the other references.
         calls.update(
             {
+                "vszip": f"core.vszip.BM3D({clip}, {same})",
                 "vszipcl": f"core.vszipcl.BM3Dv2({clip}, {same})",
                 "vszipcu": f"core.vszipcu.BM3Dv2({clip}, {same}, fast_fused=1)",
                 "bm3dvk": f"core.bm3dvk.BM3Dv2({clip}, {same})",
@@ -932,6 +937,12 @@ def _bm3d_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str
 
 
 def _bilateral_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
+    # No vszip arm: neither vszip bilateral matches vsfeel.Bilateral's
+    # full-square filter. BilateralDirect (the Vulkan one) subsamples its
+    # taps (multi-ring disk schedule; 96% of samples differ on the test
+    # clip), and BilateralRecursive -- the renamed VapourSynth-Bilateral --
+    # is a CPU-only PBFIC/truncated approximation (99.7% differ, max 1202
+    # codes) with no Vulkan backend in 25.0.0.
     args = f"sigma_spatial={ns.bilateral_sigma_spatial}, sigma_color={ns.bilateral_sigma_color}"
     # block shape is a vsfeel-only knob; the references do not accept it
     vsfeel_args = args
@@ -950,15 +961,18 @@ def _gauss_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[st
     args = f"sigma={ns.gauss_sigma}"
     return {
         "vsfeel": f"core.vsfeel.GaussBlur({clip}, {args})",
+        "vszip": f"core.vszip.GaussBlur({clip}, {args})",
         "vszipcl": f"core.vszipcl.GaussBlur({clip}, {args}, num_streams=2)",
         "vszipcu": f"core.vszipcu.GaussBlur({clip}, {args}, num_streams=2)",
     }
 
 
 def _deband_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
-    # All four plugins share the vszipcu parameter surface (per-plane arrays are
-    # accepted by vszipcl/vszipcu/vsfeel; one value covers every plane here, and
-    # placebo has no per-plane form at all), so the same arguments go to each.
+    # All five plugins share the vszipcu parameter surface (per-plane arrays are
+    # accepted by vszipcl/vszipcu/vsfeel and vszip's DebandPlacebo; one value
+    # covers every plane here, and placebo has no per-plane form at all), so
+    # the same arguments go to each. vszip's u8-only dither stage needs no
+    # flag here: the benchmark never feeds it 8-bit input.
     # The harness feeds a Gray clip, so placebo's default plane mask (plane 0)
     # already covers the whole frame; a colour input would need it passed
     # `planes` too, or the reference would process one plane of three.
@@ -968,6 +982,7 @@ def _deband_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
     )
     return {
         "vsfeel": f"core.vsfeel.Deband({clip}, {args})",
+        "vszip": f"core.vszip.DebandPlacebo({clip}, {args})",
         "vszipcl": f"core.vszipcl.Deband({clip}, {args}, num_streams=2)",
         "vszipcu": f"core.vszipcu.Deband({clip}, {args}, num_streams=2)",
         "placebo": f"core.placebo.Deband({clip}, {args})",
@@ -997,7 +1012,8 @@ def _box_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str,
 
 
 def _dfttest_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
-    # all three plugins share the vszipcu parameter surface
+    # all four plugins share the vszipcu parameter surface; vszip's Vulkan
+    # backend requires sbsize=16 (the default here) and rejects f16 input.
     args = (
         f"ftype={ns.dfttest_ftype}, sigma={ns.dfttest_sigma}, sigma2={ns.dfttest_sigma2}, "
         f"pmin={ns.dfttest_pmin}, pmax={ns.dfttest_pmax}, sbsize=16, sosize={ns.dfttest_sosize}, "
@@ -1007,6 +1023,7 @@ def _dfttest_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[
     )
     return {
         "vsfeel": f"core.vsfeel.DFTTest({clip}, {args})",
+        "vszip": f"core.vszip.DFTTest({clip}, {args})",
         "vszipcl": f"core.vszipcl.DFTTest({clip}, {args}, num_streams=2)",
         "vszipcu": f"core.vszipcu.DFTTest({clip}, {args}, num_streams=2)",
     }
@@ -1067,6 +1084,7 @@ def _nlmeans_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[
     )
     return {
         "vsfeel": f"core.vsfeel.NLMeans({clip}, {args})",
+        "vszip": f"core.vszip.NLMeans({clip}, {args})",
         "vszipcl": f"core.vszipcl.NLMeans({clip}, {args}, num_streams=2)",
         "vszipcu": f"core.vszipcu.NLMeans({clip}, {args}, num_streams=2)",
         "knlmvk": f"core.knlmvk.KNLMeans({clip}, {args})",
@@ -1076,7 +1094,10 @@ def _nlmeans_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[
 def _eedi3_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
     """Plain 1x EEDI3 with the optional 1080p mask; based_aa is `eedi3aa`.
 
-    vsfeel and eedi3vk2 take mclip; vszipcl and vszipcu have no such parameter.
+    vsfeel, eedi3vk2 and vszip take mclip; vszipcl and vszipcu have no such
+    parameter. vszip's are the dual-residency Vulkan builds (25.0.0): they
+    must get GPU-resident clip/mclip/sclip or they silently run the CPU
+    backend, which is why this filter lists vszip in gpu_plugins.
     """
     use_mclip = getattr(ns, "eedi3_mclip", True)
     common = (
@@ -1091,6 +1112,7 @@ def _eedi3_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[st
         # The synthetic vpy defines only `clip` (there is no mask).
         return {
             "vsfeel": f"core.vsfeel.EEDI3({clip}, {common})",
+            "vszip": f"core.vszip.EEDI3({clip}, {common})",
             "eedi3vk2": f"core.eedi3vk2.EEDI3({clip}, {common})",
             "vszipcl": f"core.vszipcl.EEDI3({clip}, {common}, num_streams=2)",
             "vszipcu": f"core.vszipcu.EEDI3({clip}, {common}, num_streams=2)",
@@ -1098,6 +1120,7 @@ def _eedi3_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[st
     masked = f"{common}, mclip=mclip" if use_mclip else common
     return {
         "vsfeel": f"core.vsfeel.EEDI3({clip}, {masked})",
+        "vszip": f"core.vszip.EEDI3({clip}, {masked})",
         "eedi3vk2": f"core.eedi3vk2.EEDI3({clip}, {masked})",
         "vszipcl": f"core.vszipcl.EEDI3({clip}, {common}, num_streams=2)",
         "vszipcu": f"core.vszipcu.EEDI3({clip}, {common}, num_streams=2)",
@@ -1108,7 +1131,8 @@ def _eedi3h_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
     """Plain 1x EEDI3H with the optional 1080p mask.
 
     eedi3vk2 has no EEDI3H, and vszipcl/vszipcu have no mclip, so only the
-    vsfeel call can take the mask.
+    vsfeel and vszip calls can take the mask. Like _eedi3_build, vszip needs
+    GPU-resident inputs to reach its Vulkan backend (see gpu_plugins).
     """
     use_mclip = getattr(ns, "eedi3_mclip", True)
     common = (
@@ -1123,6 +1147,7 @@ def _eedi3h_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
         # The synthetic vpy defines only `clip` (there is no mask).
         return {
             "vsfeel": f"core.vsfeel.EEDI3H({clip}, {common})",
+            "vszip": f"core.vszip.EEDI3H({clip}, {common})",
             "vszipcl": f"core.vszipcl.EEDI3H({clip}, {common}, num_streams=2)",
             "vszipcu": f"core.vszipcu.EEDI3H({clip}, {common}, num_streams=2)",
         }
@@ -1132,6 +1157,9 @@ def _eedi3h_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
         vsfeel = f"core.vsfeel.EEDI3H({clip}, {common})"
     return {
         "vsfeel": vsfeel,
+        "vszip": f"core.vszip.EEDI3H({clip}, {common}, mclip=mclip)"
+        if use_mclip
+        else f"core.vszip.EEDI3H({clip}, {common})",
         "vszipcl": f"core.vszipcl.EEDI3H({clip}, {common}, num_streams=2)",
         "vszipcu": f"core.vszipcu.EEDI3H({clip}, {common}, num_streams=2)",
     }
@@ -1218,11 +1246,11 @@ def _eedi3aa_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[
                 f"sclip=core.std.Interleave([{clip}, {clip}]))"
             ),
         }
-        for p in ("eedi3vk2", "vszipcl", "vszipcu"):
+        for p in ("eedi3vk2", "vszip", "vszipcl", "vszipcu"):
             member = _vsaa_eedi3_backend(p)
             if member is None:
                 continue
-            streams = "" if p == "eedi3vk2" else ", num_streams=2"
+            streams = "" if p in ("eedi3vk2", "vszip") else ", num_streams=2"
             out[p] = (
                 "from vsaa import EEDI3 as _VsaaEEDI3\n"
                 f"_VsaaEEDI3(backend=_VsaaEEDI3.Backend.{member}, {common_vsaa})"
@@ -1235,11 +1263,11 @@ def _eedi3aa_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[
     out: dict[str, str] = {
         "vsfeel": (f"core.vsfeel.EEDI3AA({clip}, field={field}, {common_plugin}, {aux})"),
     }
-    for p in ("eedi3vk2", "vszipcl", "vszipcu"):
+    for p in ("eedi3vk2", "vszip", "vszipcl", "vszipcu"):
         member = _vsaa_eedi3_backend(p)
         if member is None:
             continue
-        streams = "" if p == "eedi3vk2" else ", num_streams=2"
+        streams = "" if p in ("eedi3vk2", "vszip") else ", num_streams=2"
         out[p] = (
             "from vsaa import EEDI3 as _VsaaEEDI3\n"
             f"_VsaaEEDI3(backend=_VsaaEEDI3.Backend.{member}, {common_vsaa})"
@@ -1258,6 +1286,10 @@ def _nnedi3_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
         common += f", planes=[{ns.nnedi3_planes}]"
     return {
         "vsfeel": f"core.vsfeel.NNEDI3({clip}, {common})",
+        # vszip's INT16-HQ predictor is its default and runs the FP32
+        # arithmetic where nnedi3vk does too, so the bare call is the
+        # equal-work arm (measured <=1 code vs vsfeel on the test clip).
+        "vszip": f"core.vszip.NNEDI3({clip}, {common})",
         "nnedi3vk": f"core.nnedi3vk.NNEDI3({clip}, {common})",
         "vszipcu": f"core.vszipcu.NNEDI3({clip}, {common}, num_streams=2)",
     }
@@ -1306,7 +1338,9 @@ FILTERS: dict[str, FilterSpec] = {
         build=_bm3d_build,
         input="depth(get_y(clip), 32)",
         synth_format="vs.GRAYS",
-        gpu_plugins=frozenset({"vsfeel", "bm3dvk", "bm3dvk2"}),
+        # vszip's BM3D is dual residency: GPU input takes its Vulkan
+        # backend, CPU input its CPU backend (R82 / vszip 25.0.0).
+        gpu_plugins=frozenset({"vsfeel", "vszip", "bm3dvk", "bm3dvk2"}),
     ),
     "bilateral": FilterSpec(
         title="Bilateral",
@@ -1339,9 +1373,9 @@ FILTERS: dict[str, FilterSpec] = {
             Arg("sigma", "gauss_sigma", float, 56.0),
         ],
         build=_gauss_build,
-        # vsfeel's GaussBlur is vnode:gpu under the R80 GPU API; the
+        # vsfeel's and vszip's GaussBlur are vnode:gpu; the OpenCL/CUDA
         # references take the downloaded frames.
-        gpu_plugins=frozenset({"vsfeel"}),
+        gpu_plugins=frozenset({"vsfeel", "vszip"}),
     ),
     "deband": FilterSpec(
         title="Deband",
@@ -1355,9 +1389,10 @@ FILTERS: dict[str, FilterSpec] = {
             Arg("grain", "deband_grain", float, 0.0),
         ],
         build=_deband_build,
-        # vsfeel's Deband runs on the R80 GPU API (vnode:gpu in/out); vszipcl,
-        # vszipcu and placebo take the downloaded frames.
-        gpu_plugins=frozenset({"vsfeel"}),
+        # vsfeel's Deband is vnode:gpu; vszip's DebandPlacebo is dual
+        # residency (GPU input -> Vulkan). vszipcl, vszipcu and placebo
+        # take the downloaded frames.
+        gpu_plugins=frozenset({"vsfeel", "vszip"}),
     ),
     "box": FilterSpec(
         title="Box",
@@ -1395,9 +1430,9 @@ FILTERS: dict[str, FilterSpec] = {
         ],
         build=_dfttest_build,
         input="depth(get_y(clip), 16)",
-        # vsfeel's DFTTest runs on the R80 GPU API (vnode:gpu in/out); the
-        # references are CPU filters.
-        gpu_plugins=frozenset({"vsfeel"}),
+        # vsfeel's DFTTest is vnode:gpu; vszip's is dual residency (GPU
+        # input -> Vulkan; its Vulkan backend rejects f16, see _dfttest_build).
+        gpu_plugins=frozenset({"vsfeel", "vszip"}),
     ),
     "nlmeans": FilterSpec(
         title="NLMeans",
@@ -1414,8 +1449,9 @@ FILTERS: dict[str, FilterSpec] = {
         # chroma denoising on the subsampled planes is NLMeans' main use case
         input="depth(clip, 16)",
         synth_format="vs.YUV420P16",
-        # vsfeel's NLMeans is vnode:gpu under the R80 GPU API; knlmvk always was.
-        gpu_plugins=frozenset({"vsfeel", "knlmvk"}),
+        # vsfeel's NLMeans is vnode:gpu; knlmvk always was; vszip's is dual
+        # residency (GPU input -> Vulkan).
+        gpu_plugins=frozenset({"vsfeel", "vszip", "knlmvk"}),
     ),
     "wnnm": FilterSpec(
         title="WNNM",
@@ -1450,8 +1486,11 @@ FILTERS: dict[str, FilterSpec] = {
         # float-only in the reference (sigma is in the 0..1 domain).
         input="depth(clip, 32)",
         synth_format="vs.YUV420PS",
-        # nss_vk takes GPU frames from R80 and nss_cuda from R81; on R80 the
-        # core downloads for nss_cuda, so it must not be handed clip_gpu there.
+        # vszip's WNNM stays CPU-only in 25.0.0 (no Vulkan backend), so it is
+        # deliberately not listed here: listing it would hand it clip_gpu and
+        # force a download. nss_vk takes GPU frames from R80 and nss_cuda
+        # from R81; on R80 the core downloads for nss_cuda, so it must not be
+        # handed clip_gpu there.
         gpu_plugins=frozenset({"vsfeel", "nss_vk", "nss_cuda"}),
     ),
     "eedi3": FilterSpec(
@@ -1490,8 +1529,10 @@ FILTERS: dict[str, FilterSpec] = {
         input="depth(get_y(clip), 16)",
         aa=True,
         aa_scale=1,
-        # vsfeel's EEDI3 is vnode:gpu; the reference arms are not.
-        gpu_plugins=frozenset({"vsfeel"}),
+        # vsfeel's EEDI3 is vnode:gpu; vszip's is dual residency and needs
+        # GPU-resident clip/mclip/sclip to reach Vulkan. Without this the
+        # arm would silently run vszip's CPU backend.
+        gpu_plugins=frozenset({"vsfeel", "vszip"}),
     ),
     "eedi3h": FilterSpec(
         title="EEDI3H (horizontal)",
@@ -1527,8 +1568,8 @@ FILTERS: dict[str, FilterSpec] = {
         input="depth(get_y(clip), 16)",
         aa=True,
         aa_scale=1,
-        # vsfeel's EEDI3H is vnode:gpu; the reference arms are not.
-        gpu_plugins=frozenset({"vsfeel"}),
+        # vsfeel's EEDI3H is vnode:gpu; vszip's is dual residency (see eedi3).
+        gpu_plugins=frozenset({"vsfeel", "vszip"}),
     ),
     "eedi3aa": FilterSpec(
         title="EEDI3AA (based_aa)",
@@ -1559,8 +1600,9 @@ FILTERS: dict[str, FilterSpec] = {
         # (see _eedi3aa_build — the reference arms ARE the vsaa antialiaser).
         input="depth(get_y(clip), 16)",
         aa=True,
-        # vsfeel's EEDI3AA is vnode:gpu; the reference arms are not.
-        gpu_plugins=frozenset({"vsfeel"}),
+        # vsfeel's EEDI3AA is vnode:gpu; vszip's EEDI3/EEDI3H are dual
+        # residency and need GPU-resident inputs to reach Vulkan (see eedi3).
+        gpu_plugins=frozenset({"vsfeel", "vszip"}),
     ),
     "nnedi3": FilterSpec(
         title="NNEDI3",
@@ -1575,9 +1617,9 @@ FILTERS: dict[str, FilterSpec] = {
             Arg("pscrn", "nnedi3_pscrn", int, 4),
         ],
         build=_nnedi3_build,
-        # vsfeel's NNEDI3 is vnode:gpu under the R80 GPU API; the references
-        # take the downloaded frames.
-        gpu_plugins=frozenset({"vsfeel"}),
+        # vsfeel's NNEDI3 is vnode:gpu; vszip's is dual residency (GPU
+        # input -> Vulkan). nnedi3vk and vszipcu take the downloaded frames.
+        gpu_plugins=frozenset({"vsfeel", "vszip"}),
     ),
     "repair": FilterSpec(
         title="Repair",
