@@ -759,7 +759,7 @@ PLUGINS = {
     "bm3dvk": Plugin("bm3dvk"),
     "bm3dvk2": Plugin("bm3dvk2"),
     "knlmvk": Plugin("knlmvk"),
-    # WNNM's Vulkan oracle: nssfactory's nss_vk (manually built, no PyPI package).
+    # WNNM's oracles: nssfactory's nss_vk/nss_cuda (r4 repackaged by tools/nssfactory/).
     "nss_vk": Plugin("nss_vk"),
     "nss_cuda": Plugin("nss_cuda"),
     # Box's oracle: resize2's custom-kernel entry with the same box kernel

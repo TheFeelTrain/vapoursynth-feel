@@ -1209,6 +1209,7 @@ dev = [
     { name = "vapoursynth-fmtconv" },
     { name = "vapoursynth-knlmeansvk" },
     { name = "vapoursynth-nnedi3vk" },
+    { name = "vapoursynth-nssfactory" },
     { name = "vapoursynth-resize2" },
     { name = "vapoursynth-vszipcl" },
     { name = "vapoursynth-vszipcu" },
@@ -1257,6 +1258,7 @@ dev = [
     { name = "vapoursynth-fmtconv", specifier = ">=31", index = "https://jaded-encoding-thaumaturgy.github.io/vs-wheels/simple" },
     { name = "vapoursynth-knlmeansvk", specifier = ">=2.0" },
     { name = "vapoursynth-nnedi3vk", specifier = ">=1.0" },
+    { name = "vapoursynth-nssfactory", directory = "tools/nssfactory" },
     { name = "vapoursynth-resize2", specifier = ">=0.4.2" },
     { name = "vapoursynth-vszipcl", git = "https://github.com/dnjulek/vapoursynth-zipcl?rev=2c1b97742bf4f086f0bd31d26ba630e834c661ed" },
     { name = "vapoursynth-vszipcu", specifier = ">=1.2.0" },
@@ -1392,6 +1394,17 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/ec/17/8ee20187652f657b30e721e239e33df1aa73f9ab36e49b95e2469cd8613e/vapoursynth_nnedi3vk-1.0-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:a9a8ea6aefe0987a852217f8ed299a9e867fd44b62a9a0bedb2bd0f61609088c", size = 13875824, upload-time = "2026-07-12T15:07:42.761Z" },
     { url = "https://files.pythonhosted.org/packages/9f/1e/44c862fa8325aeaebe89e804ddc5c258840ccf163333c9b7b6a4b1eb6400/vapoursynth_nnedi3vk-1.0-py3-none-win_amd64.whl", hash = "sha256:290c8845dead5b24a46db7f8d77ba1375359e578ca0ac177b94829895a063b30", size = 13102591, upload-time = "2026-07-12T15:07:44.796Z" },
 ]
+
+[[package]]
+name = "vapoursynth-nssfactory"
+version = "4.0.0"
+source = { directory = "tools/nssfactory" }
+dependencies = [
+    { name = "vapoursynth" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "vapoursynth", specifier = ">=80" }]
 
 [[package]]
 name = "vapoursynth-resize2"

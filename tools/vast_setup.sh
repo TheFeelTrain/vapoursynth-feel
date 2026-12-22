@@ -39,10 +39,10 @@ sdk_root=${VULKAN_SDK_DIR:-/opt/vulkan-sdk}
 clip_url=${CLIP_URL:-https://thefeeltra.in/clip.mkv}
 
 # nssfactory's nss_vk/nss_cuda are WNNM's benchmark oracles and ship only as
-# GitHub release tarballs. Each archive holds one .so plus docs under a
-# versioned directory, so the plugin directory keeps only the library.
-NSSFACTORY_TAG=${NSSFACTORY_TAG:-r4}
-NSSFACTORY_BASE=https://github.com/AmusementClub/vapoursynth-nssfactory/releases/download
+# GitHub release archives; tools/fetch_nssfactory.py downloads the pinned r4
+# pair (sha256-verified) and installs the libraries. vast_setup has no uv lock
+# of its own, so it calls the script directly instead of the wheel wrapper in
+# tools/nssfactory/ that `uv sync` uses on a dev checkout.
 
 skip_build=0
 skip_clip=0
@@ -421,36 +421,18 @@ fi
 
 # --- nssfactory (WNNM oracles) ---------------------------------------------
 # nss_vk and nss_cuda are the benchmark's WNNM reference arms and are on no
-# package index, so they come from the pinned release tarballs. Each archive
-# carries the library plus docs under a versioned directory; only the .so goes
-# into the plugin tree, because VapourSynth loads a plugin by namespace.
+# package index. The pinned r4 libraries land flat in the plugin directory
+# (VapourSynth loads libnss_vk.so as namespace nss_vk); the fetch script
+# verifies each archive's sha256 before extracting.
 plugin_dir=$("$venv_bin/python" -c 'import vapoursynth as vs; print(vs.get_plugin_dir())')
 
-install_nss() {
-    local kind=$1 lib="libnss_$1.so" archive member target
-    target=$plugin_dir/nss_$kind
-    if [[ -f $target/$lib ]]; then
-        echo "==> nss_$kind already installed"
-        return 0
-    fi
-    archive=$scratch_dir/nssfactory-$NSSFACTORY_TAG-linux-x86_64-$kind.tar.gz
-    member=nssfactory-$NSSFACTORY_TAG-linux-x86_64-$kind/$lib
-    if [[ ! -s $archive ]] || ! tar tzf "$archive" >/dev/null 2>&1; then
-        echo "==> nssfactory $kind ($NSSFACTORY_TAG)"
-        curl -fL --retry 3 --retry-delay 2 --progress-bar -o "$archive.part" \
-            "$NSSFACTORY_BASE/$NSSFACTORY_TAG/nssfactory-$NSSFACTORY_TAG-linux-x86_64-$kind.tar.gz"
-        mv -f "$archive.part" "$archive"
-    fi
-    mkdir -p "$target"
-    # --wildcards: the member lives under a directory, so a bare name misses.
-    tar xzf "$archive" -C "$target" --strip-components=1 --wildcards "*/$lib" \
-        || die "nssfactory-$kind archive did not contain $lib"
-    [[ -f $target/$lib ]] || die "nss_$kind: $lib was not extracted"
-    echo "    installed $target/$lib"
-}
-
-install_nss vk
-install_nss cuda
+if [[ -f $plugin_dir/libnss_vk.so && -f $plugin_dir/libnss_cuda.so ]]; then
+    echo "==> nss_vk/nss_cuda already installed"
+else
+    echo "==> nssfactory r4 (nss_vk, nss_cuda)"
+    "$venv_bin/python" "$root_dir/tools/fetch_nssfactory.py" "$plugin_dir" --flat \
+        || die "nssfactory r4 install failed"
+fi
 
 # --- smoke test ------------------------------------------------------------
 if [[ -f $plugin_dir/vsfeel/libvsfeel.so ]]; then

@@ -220,6 +220,9 @@ release) and supplies pytest/xdist, numpy, vsjetpack and the reference plugins
 the suite and the benchmark compare against (`vszipcl` from git plus `fmtconv`
 from JET's vs-wheels index, `eedi3vk2`, `nnedi3vk`, `bm3dvk`, `bm3dvk2`,
 `knlmmeansvk`, `zsmooth`, `bestsource`, `edgemasks`, `resize2`, `descale`).
+`nss_vk`/`nss_cuda` have no wheel, so `tools/nssfactory/` repackages the
+pinned r4 release libraries (`tools/fetch_nssfactory.py`) as a wheel the `dev`
+group depends on by path; `uv sync` installs them like any other plugin.
 `uv sync --group lint` adds the pinned clang-format/clang-tidy/ruff. Never `pip install` into this tree, and never rely
 on a system plugin being visible. `tools/*.sh` and `uv run` pick the venv up on
 their own. One-time per venv, run `.venv/bin/vapoursynth config`: `vspipe`
