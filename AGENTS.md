@@ -23,6 +23,15 @@ implementations (e.g. `vapoursynth-zipcl`, `vapoursynth-zipcu`,
 
 - **Do not modify anything inside `reference/`.** It is for reading only, so
   you can port algorithms and understand expected behaviour.
+- `reference/` is gitignored (a local reading library, not tracked source), so
+  a fresh checkout clones it with `tools/reference_sync.py` (its CATALOGUE
+  table lists every upstream repo, tracked branch and purpose). If a reference
+  you need is missing, sync just that one (`tools/reference_sync.py <name>`,
+  aliases included) rather than cloning all of them: only fetch the references
+  the current session is actually using (working on WNNM alone needs
+  `vapoursynth-nssfactory`, not twenty repos). Refresh with
+  `tools/reference_sync.py --status`; never hand-edit a checkout inside
+  `reference/` to "update" it.
 - The references are the source of truth for **numerical correctness**: a
   vsfeel filter's output should match the reference output closely (exact or
   within a ulp / small tolerance of float rounding differences between
