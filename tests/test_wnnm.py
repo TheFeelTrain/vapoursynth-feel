@@ -683,11 +683,21 @@ def test_native_depth_nocache_parallel_load(monkeypatch, clip_yuv420p16):
     assert worst <= 1.0, f"parallel/serial disagreement ({worst:.3e})"
 
 
-def test_estimate_cache_matches_nocache(clip_grays, monkeypatch):
+@pytest.mark.parametrize(
+    "params",
+    [
+        dict(),
+        dict(group_size=16),
+        dict(group_size=31, residual=True),
+        dict(group_size=32, block_size=4),
+    ],
+    ids=str,
+)
+def test_estimate_cache_matches_nocache(clip_grays, monkeypatch, params):
     """The cached solution M must equal the recomputed one on the same frame."""
-    cached = WNNM(clip_grays, sigma=3, radius=1)
+    cached = WNNM(clip_grays, sigma=3, radius=1, **params)
     monkeypatch.setenv("VSFEEL_WNNM_NOCACHE", "1")
-    plain = WNNM(clip_grays, sigma=3, radius=1)
+    plain = WNNM(clip_grays, sigma=3, radius=1, **params)
     worst = max_diff(cached, plain, frames=(0, 1, 2))
     assert worst < SELF_TOL, f"cached vs recomputed {worst:.3e}"
 
@@ -873,6 +883,7 @@ def test_dump_split_spatial_matches_wide_path():
         (dict(radius=1, group_size=4, ps_num=8), {}),
         (dict(group_size=16), {}),
         (dict(group_size=16), {"VSFEEL_LIMIT_SUBGROUP_OPS": "0"}),
+        (dict(radius=1, group_size=16), {}),
         (dict(radius=1, group_size=32), {}),
     ],
     ids=str,
@@ -951,26 +962,28 @@ import vapoursynth as vs
 core = vs.core
 core.num_threads = int(sys.argv[1])
 clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420PS, length=2)
-core.vsfeel.WNNM(clip, sigma=3, radius=1)
+core.vsfeel.WNNM(clip, sigma=3, radius=1, group_size=int(sys.argv[2]))
 """
 
 
 @pytest.mark.parametrize(
-    ("threads", "env", "caches"),
+    ("threads", "group_size", "env", "caches"),
     [
-        (2, {}, (8, 1)),
-        (300, {}, (8, 1)),
+        (2, 8, {}, (8, 1)),
+        (300, 8, {}, (8, 1)),
         # 101 MiB of solved matrices at eight slots, half that at four.
-        (8, {"VSFEEL_WNNM_ESTBUDGET": "60"}, (4, 1)),
-        (8, {"VSFEEL_WNNM_ESTBUDGET": "30"}, (8, 0)),
+        (8, 8, {"VSFEEL_WNNM_ESTBUDGET": "60"}, (4, 1)),
+        (8, 8, {"VSFEEL_WNNM_ESTBUDGET": "30"}, (8, 0)),
+        # 204 MiB at eight.
+        (8, 16, {"VSFEEL_WNNM_ESTBUDGET": "110"}, (4, 1)),
     ],
     ids=str,
 )
-def test_caches_fit_their_budget_at_any_thread_count(threads, env, caches):
+def test_caches_fit_their_budget_at_any_thread_count(threads, group_size, env, caches):
     """The ring holds the frames around the one that records, not one slot per
     thread, and gives up slots only where that keeps the solved matrices."""
     proc = subprocess.run(
-        [sys.executable, "-c", _CACHE_SCRIPT, str(threads)],
+        [sys.executable, "-c", _CACHE_SCRIPT, str(threads), str(group_size)],
         capture_output=True,
         text=True,
         env={**os.environ, "MANGOHUD": "0", "VSFEEL_WNNM_DEBUG": "1", **env},

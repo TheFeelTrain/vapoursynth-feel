@@ -298,9 +298,8 @@ struct GPUWNNM {
     int ring { 1 };
     GpuBuffer ring_buf;
     int64_t ring_bytes {};
-    // Per-centre estimate cache: the solved 8x8 M and its aggregation weight,
-    // keyed by the same ring slot as the match record. Only the split,
-    // non-residual, cached path uses it.
+    // Per-centre estimate cache: the solved M and its aggregation weight, keyed
+    // by the same ring slot as the match record.
     GpuBuffer est_ring;
     int64_t est_bytes {};
     FrameTurn turn;
@@ -1377,7 +1376,9 @@ static const VSFrame * wnnm_frame(GPUWNNM * d, int n, VSFrameContext * frameCtx,
                 continue;
             }
             bind_estimate(dst_plane[p], match_view(pln));
-            const WnnmPush push { n, d->vi->numFrames, 0, 0, 0 };
+            const WnnmPush push {
+                n, d->vi->numFrames, 0, 0, 0, cached_mask[p]
+            };
             gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &push,
                                sizeof(push));
             d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -2201,7 +2202,8 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
                 pl.match_base = ring_match_off;
                 ring_match_off += (pl.match_elems + 7) & ~int64_t(7);
                 pl.est_base = est_off;
-                est_off += int64_t(d->ring) * int64_t(pl.ng) * 68;
+                est_off += int64_t(d->ring) * int64_t(pl.ng) *
+                           (d->split_est ? 68 : 1 + d->q * (d->q + 1) / 2);
             } else {
                 pl.match_base = frame_match_off;
                 frame_match_off += (pl.match_elems + 7) & ~int64_t(7);
@@ -2234,20 +2236,26 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         return set_error(e);
     }
     // The solved-M cache shares the match ring's slots, so a ring that fits both
-    // beats a longer one that fits only the matches. It takes at most 512 MiB,
-    // and like the per-frame scratch never more than limit/8.
+    // beats a longer one for the matches alone. It takes at most 512 MiB, but the
+    // shortest ring of matrices wider than 16 may take limit/8.
     constexpr int64_t kEstimateBudget = INT64_C(512) << 20;
-    int64_t est_budget =
-        vram > 0 ? std::min(kEstimateBudget, vram / 8) : kEstimateBudget;
+    int64_t est_share = std::min<int64_t>(
+        vram > 0 ? vram / 8 : kEstimateBudget,
+        static_cast<int64_t>(d->gpu->limits.maxStorageBufferRange));
+    int64_t est_budget = std::min(kEstimateBudget, est_share);
     if (const int cap = env_int("VSFEEL_WNNM_ESTBUDGET", 0); cap > 0) {
         // Debug knob: the budget is what decides whether the M cache exists at
         // all, so it has to be sweepable on this device.
-        est_budget = int64_t(cap) << 20;
+        est_budget = est_share = int64_t(cap) << 20;
     }
     if (d->cache) {
-        d->est_cache = d->split_est && !d->residual &&
-                       !env_flag("VSFEEL_WNNM_NOEST") &&
-                       d->est_bytes / d->ring * least_ring <= est_budget;
+        const int64_t least = d->est_bytes / d->ring * least_ring;
+        if (d->q > 16) {
+            est_budget = std::clamp(least, est_budget, est_share);
+        }
+        // The split estimate keeps a group's mean apart from its M.
+        d->est_cache = !(d->split_est && d->residual) &&
+                       !env_flag("VSFEEL_WNNM_NOEST") && least <= est_budget;
         while (d->ring > least_ring &&
                (d->ring_bytes > cache_budget ||
                 (d->est_cache && d->est_bytes > est_budget))) {
@@ -2399,8 +2407,7 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         // No ring to hold the capacity it was planned for.
         d->cache_claim = CacheClaim {};
     }
-    // Optional like the match ring: when it does not fit, Gram and Solve run for
-    // every fold.
+    // Optional like the match ring: when it does not fit, every fold is solved.
     d->est_cache = d->est_cache && d->cache;
     if (d->est_cache) {
         d->est_claim =
