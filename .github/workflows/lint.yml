@@ -154,11 +154,9 @@ jobs:
     - name: Install uv
       uses: astral-sh/setup-uv@v10.4.2
       with:
-        enable-cache: true
-        cache-python: true
-        # The lint job runs on the same image with fewer packages; without a
-        # suffix the two share one cache entry and the first to finish fills it.
-        cache-suffix: lavapipe
+        # `uv sync` builds vszipcl for the CPU of this runner. A cached build
+        # crashes on a runner with an older one.
+        enable-cache: false
 
     - name: Sync the full environment (reference plugins included)
       run: uv sync --locked
