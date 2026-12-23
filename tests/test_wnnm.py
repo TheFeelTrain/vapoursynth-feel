@@ -131,6 +131,9 @@ SPATIAL_CASES = [
     dict(sigma=10),
     dict(sigma=3, group_size=4),
     dict(sigma=3, group_size=16, block_size=6, block_step=3),
+    # an odd group pads the solver's matrices to an even stride (q16 and q32)
+    dict(sigma=3, group_size=15),
+    dict(sigma=3, group_size=31),
     dict(sigma=3, block_size=4, block_step=4, group_size=4),
     # bs8/step3 exercises overlapping blocks; the same group contributes to
     # several pixels of one collaboration
@@ -306,6 +309,32 @@ def test_temporal_matches_vszip(clip_grays, radius, frames):
         "grays", frames, dict(sigma=3, radius=radius), nframes=3, crop={"left": 64, "top": 48}
     )
     assert worst <= REF_TOL, f"max abs diff {worst:.3e} (radius {radius})"
+
+
+@pytest.mark.parametrize(
+    ("params", "cohorts"),
+    [
+        (dict(), "0"),
+        (dict(bm_range=15), "0"),
+        (dict(radius=2), "0"),
+        (dict(radius=2), "1"),
+        (dict(radius=1, group_size=4, ps_num=8), "0"),
+        (dict(radius=1, group_size=4, ps_num=8), "1"),
+    ],
+    ids=str,
+)
+def test_equal_distances_match_vszip(params, cohorts):
+    """Equal distances resolve in scan order in every matcher, and a seed list
+    longer than the group is searched in full: one wrong block shows here."""
+    payload = _ref_payload(
+        "grays_ties",
+        (0, 2),
+        dict(sigma=3, **params),
+        nframes=3,
+        diff_tol=1e-5,
+        env={"VSFEEL_WNNM_MATCH_COH": cohorts},
+    )
+    assert payload["maxdiff"] <= SELF_TOL, f"max abs diff {payload['maxdiff']:.3e} ({params})"
 
 
 def test_temporal_residual_matches_vszip(clip_grays):

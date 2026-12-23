@@ -529,6 +529,11 @@ def build_clip(spec):
         clip = core.fmtc.bitdepth(gray(), bits=16, fulls=True, fulld=True)
     elif kind == "grays":
         clip = core.fmtc.bitdepth(gray(), bits=32, fulls=True, fulld=True)
+    elif kind == "grays_ties":
+        # The low bit of the grain as two exact f32 levels: every block
+        # distance is a small multiple of 2^-12, so most candidates tie.
+        clip = core.std.Lut(gray(), function=lambda x: x & 1)
+        clip = core.std.Expr(clip, "x 64 /", vs.GRAYS)
     elif kind == "grayh":
         # a half clip built from the one the f32 tests use, so the two rows of a
         # comparison carry the same content
