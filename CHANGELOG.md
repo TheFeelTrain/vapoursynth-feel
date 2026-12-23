@@ -45,6 +45,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - WNNM is faster and closer to vszip with an odd `group_size` above 8, or when a small `bm_range` or `block_size` limits a group to an odd size above 8
 - WNNM no longer spreads NaN or infinite samples to distant parts of the picture
 - WNNM with `radius` above 0 passes search positions between GPU threads in a way Vulkan guarantees. Before, a driver could match wrong blocks or hang.
+- WNNM no longer frees GPU memory that earlier frames still read when a frame fails right after running short of VRAM
 - BM3D through vs-jetpack's `backend=vsfeel.Backend` works with vs-jetpack 3.0
 - EEDI3, EEDI3H, and EEDI3AA apply `mclip` to the right part of the chroma planes on 4:2:0 and 4:2:2 clips
 - DFTTest rejects `slocation`, `ssx`, `ssy`, and `sst` curves that do not start at frequency 0, which corrupted the picture

@@ -344,6 +344,9 @@ for f in range(5):
     )
     planes[f"f{f}"] = view[:, : frame.width].copy()
 np.savez(sys.argv[2], **planes)
+# The budget recovers while the first instance lives: a new one gets its ring.
+os.environ.pop("VSFEEL_CACHE_BUDGET", None)
+core.vsfeel.WNNM(clip, sigma=3.0, radius=2)
 """
 
 
@@ -626,6 +629,7 @@ def test_retiring_the_wnnm_source_ring_does_not_change_output(tmp_path):
         out = tmp_path / f"wnnm-pressure-{name}.npz"
         stderr = _run(_WNNM_PRESSURE_SCRIPT, CLIP_PATH, str(out), budget, env=env)
         retired[name] = "source slot ring retired" in stderr
+        assert "src ring=0.0" not in stderr, stderr
         with np.load(out) as saved:
             frames[name] = {key: saved[key] for key in saved.files}
     assert not retired["roomy"], "the roomy arm retired its ring"
