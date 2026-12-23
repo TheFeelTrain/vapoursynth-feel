@@ -239,6 +239,9 @@ for one explicitly.
   agreement, parallel-load consistency).
 - The `tests/` folder has `conftest.py` with shared fixtures/helpers
   (`WIDTH`, `HEIGHT`, `CLIP_PATH`, `frame_to_ndarray`, ...).
+- `test_gaussblur.py` and `test_repair.py` are tables over `tests/harness.py`: a
+  new case is a row, and the harness already checks request order, staging
+  switches, skipped planes, frame properties and half storage.
 - **Work the test ladder below; never use the full suite as an edit loop.**
   Iterate on the narrowest failing case, then the affected files, and run the
   full gate once before hand-off.
@@ -278,9 +281,10 @@ largest block of suite time, so it is opt-in: it runs when named explicitly,
 when an option contains `bm3d`, or with `--all`. `--lf` replays the last failures
 and never applies the skip. The full gate is required once
 before you report work complete, after shared plumbing changes, and after a new
-binary is installed. CI runs only the GPU-less tests, so there is no remote
-fallback. If a change spans several filters or the mapping is uncertain, use
-`--all` rather than the default run.
+binary is installed. CI runs the GPU-less tests and, on lavapipe (Mesa's CPU
+Vulkan driver), the table-driven filter files; the rest of the suite has no
+remote fallback. If a change spans several filters or the mapping is uncertain,
+use `--all` rather than the default run.
 
 ### What earns a test
 
