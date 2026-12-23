@@ -205,6 +205,12 @@ here are in the code; this section records only what a reader cannot infer.
 
 Current-frame mechanisms only; superseded numbers live (at most) in Historical.
 
+- **The limits on a 5070 Ti Laptop, 1080p.** The matching rules ask for 356 distances a
+  block at r=0 and about 4 x 92 more at r=2. Their arithmetic alone takes 127 of the
+  split matcher's 310 us and 258 of 855, so a matcher without any other cost would give
+  1.6x a frame at r=0 and 2.2x at r=2. Splitting every load in two costs 1-2% and 8-13%.
+  Nothing idles: r=0 takes 1125k cycles a frame under load, its passes alone 1135k.
+  Compare cycles there and not times, because the 80 W limit moves the clock.
 - **Search is instruction-bound, not bandwidth-bound.** The per-candidate loop is
   ~309 instructions (SSD 45%, insert 27%, addressing 9%, waits 6%, `s_delay_alu`
   14%); every per-candidate piece is if-converted, so the warp pays the insert
@@ -287,6 +293,25 @@ Dead ends and superseded mechanisms only. One or two bullets each; the replaceme
 is named. Correctness-only rounds with no surviving mechanism are omitted — their
 fixes are visible in `src/` and pinned by tests.
 
+- **2026-12-23 — an 8-bit lower bound before each distance loses.** Only 9-20 of about
+  360 centre origins can still enter a group once a good one is known. Bounding all of
+  them with `dotPacked4x8` took half of the split matcher's time (r=0, 5070 Ti Laptop),
+  but verifying the rest is a chain of load, sort and new limit that mostly waits. Four
+  versions, all with the same groups: 1.18-1.31 of the matcher's time at r=0 and
+  1.24-1.56 at r=2, on an 860M 1.08-1.27 and 1.20-1.88. Such a bound needs its rounding
+  error `precise`: a compiler folds `x + (c - (x + c))` to zero and near-ties go missing.
+- **2026-12-23 — walking down candidate columns, as WNNM's matcher does, gains nothing.**
+  It saves loads, which the ten-origin tile already shares: 0.99 at r=0 on a 5070 Ti
+  Laptop, 0.99-1.08 on an 860M. At r=1 and r=2 it chose wrong groups on NVIDIA only,
+  likely from arrays filled under a condition, which validation does not report.
+- **2026-12-23 — the split pair stays off on RADV.** What it costs hangs on the footage:
+  GPU time against the fused kernel at r=0 / 1 / 2 is 1.11 / 1.08 / 1.15 on one clip and
+  1.09 / 0.91 / 0.97 on another (Radeon 8060S). An 860M had it ahead, so do not judge
+  the large parts by it.
+- **2026-12-23 — summing a group's overlapping patches before the atomic adds loses.** It
+  cuts 512 adds a block to 156-267 at r=0 but takes 128 registers to 176-192: the
+  filter pass is 17 / 17 / 4% slower at r=0 / 1 / 2 on a 5070 Ti Laptop, a frame 13% on
+  an 860M at r=0.
 - **2026-12-23 — the split pair is rewritten for NVIDIA (1.3-1.5x on a 5070 Ti
   Laptop).** The device-specific arms went with it: register patch, per-candidate
   walk, LDS estimate, warp-per-block. Lost on the way, all exact and at 1080p r=0-2:
