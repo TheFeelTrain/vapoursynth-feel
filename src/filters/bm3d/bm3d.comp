@@ -93,6 +93,9 @@ layout(constant_id = 21) const int RES_CAP = 6;
 // beside a temporal one). Without it, radius 0 keeps its private per-frame
 // slots, which is the purely spatial mode.
 layout(constant_id = 22) const int RINGED = 0;
+// Radius 0 reads its input planes in place: the final estimate's two clips are
+// then two buffers.
+layout(constant_id = 23) const int IN_PLACE = 0;
 
 const int KRADIUS = RADIUS;
 const int TEMPORAL_STRIDE = HEIGHT * STRIDE;
@@ -138,10 +141,13 @@ layout(std430, binding = 0) coherent buffer ResBuf { float res[]; };
 layout(std430, binding = 0) coherent buffer ResBuf { uint res_u[]; };
 #endif
 layout(std430, binding = 1) readonly buffer SrcBuf { float src[]; };
+// The final estimate's noisy plane, read in place: never while tracing.
+layout(std430, binding = 2) readonly buffer NoisyBuf { float noisy[]; };
+#ifndef SPLIT_FILTER
 // The destination plane of the aggregation. The estimation dispatch binds the
 // trace buffer here instead: it never writes a destination.
 layout(std430, binding = 2) buffer TraceBuf { uint trace[]; };
-#ifdef SPLIT_FILTER
+#else
 // The groups bm3d_match.comp chose: [size: one word per block][members: 8 x
 // (xy, z)].
 layout(std430, binding = 3) readonly buffer MatchBuf { uint match_words[]; };
@@ -194,8 +200,9 @@ layout(push_constant) uniform PushConstants {
     int res_off;   // float offset of this plane's result region
     int nmod;      // centre frame index of the window
     int nframes;   // total frame count (temporal bounds)
-    int src_slot;  // radius 0: the stream's private source slot
-    int src_base;  // absolute frame of source ring slot 0
+    int src_slot;  // radius 0: the frame's private result slot
+    int src_base;  // absolute frame of source ring slot 0; radius 0: the source's
+                   // slot
     int trace_xy;  // TRACE: packed origin to record, else -1
     int focus;     // isolated frame: scatter only this target, else -1
 } pc;
@@ -212,7 +219,7 @@ int src_frame(int z) {
 // never clash)
 int slot_base(int z) {
     if (RINGED == 0) {
-        return pc.src_slot;
+        return pc.src_base;
     }
     const int rel = src_frame(z) - pc.src_base;
     return ((rel % SRC_RING) + SRC_RING) % SRC_RING;
@@ -667,7 +674,9 @@ float reduce_group8(float x) {
 #define GR4_A(K, R) GR4_ADD(K, R, w0, w1, w2, w3, w4, w5, w6, w7)
 #define GR4_ROW(R, ADDS)                                                   \
     {                                                                      \
-        const int wb = anchor_pc + (mcy0 + (R)) * STRIDE + mcx;            \
+        const int wy = mcy0 + (R);                                         \
+        const int wb =                                                     \
+            anchor_pc + (IN_PLACE != 0 ? min(wy, HEIGHT - 1) : wy) * STRIDE + mcx; \
         const float w0 = src[wb + 0];                                       \
         const float w1 = src[wb + 1];                                       \
         const float w2 = src[wb + 2];                                       \
@@ -678,9 +687,9 @@ float reduce_group8(float x) {
         const float w7 = src[wb + 7];                                       \
         ADDS                                                               \
     }
-// Rows past the clipped window's bottom still accumulate (the source ring has
-// tail padding) and are dropped by `keep`, cheaper than breaking a shared row
-// loop.
+// Rows past the clipped window's bottom still accumulate and are dropped by
+// `keep`, cheaper than breaking a shared row loop. The source ring has tail
+// padding for them; a plane read in place has not, so they are clamped.
 #define GR4_EMIT(K)                                                        \
     {                                                                      \
         const int cyk = mcy0 + (K);                                         \
@@ -1059,17 +1068,31 @@ void estimate_patch(bool is_active, int sl, int n,
         float patch_d[64];
         float patch_r[64];
         UNROLL for (int i = 0; i < 8; ++i) {
-            const float m = i < n ? 1.0f : 0.0f;
             const int mx = min(max(gxy[i] & 0xFFFF, 0), WIDTH - 8);
             const int my = min(max(gxy[i] >> XY_SHIFT, 0), HEIGHT - 8);
-            const int mz = clamp(gz[i], 0, KRADIUS * 2);
             at[i] = my * STRIDE + mx;
-            const int srcp = src_input(mz, plane) + at[i] + sl;
-            const int refp = src_search(mz, plane) + at[i] + sl;
+        }
+        // The guide goes first, while the noisy group is not live yet.
+        if (FINAL != 0) {
+            UNROLL for (int i = 0; i < 8; ++i) {
+                const float m = i < n ? 1.0f : 0.0f;
+                const int p = src_search(clamp(gz[i], 0, KRADIUS * 2), plane) +
+                              at[i] + sl;
+                UNROLL for (int j = 0; j < 8; ++j) {
+                    patch_r[i * 8 + j] = m * src[p + j * STRIDE];
+                }
+            }
+            transform_3d(patch_r, n);
+        }
+        UNROLL for (int i = 0; i < 8; ++i) {
+            const float m = i < n ? 1.0f : 0.0f;
+            const int p = src_input(clamp(gz[i], 0, KRADIUS * 2), plane) +
+                          at[i] + sl;
             UNROLL for (int j = 0; j < 8; ++j) {
-                patch_d[i * 8 + j] = m * src[srcp + j * STRIDE];
-                if (FINAL != 0) {
-                    patch_r[i * 8 + j] = m * src[refp + j * STRIDE];
+                if (FINAL != 0 && IN_PLACE != 0) {
+                    patch_d[i * 8 + j] = m * noisy[at[i] + sl + j * STRIDE];
+                } else {
+                    patch_d[i * 8 + j] = m * src[p + j * STRIDE];
                 }
             }
         }
@@ -1077,7 +1100,6 @@ void estimate_patch(bool is_active, int sl, int n,
         transform_3d(patch_d, n);
         float adaptive_weight;
         if (FINAL != 0) {
-            transform_3d(patch_r, n);
             adaptive_weight = wiener_filtering_s(patch_d, patch_r, sigma, n);
         } else {
             adaptive_weight = hard_thresholding_s(patch_d, sigma, n);

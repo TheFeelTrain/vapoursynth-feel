@@ -39,14 +39,17 @@ medians of 3, default (resident GPU input, no output download):
 **1.25x the faster reference**, but not on equal work: they always group eight
 while the default threshold accepts ~80% of candidates.
 
-RTX 5070 Ti Laptop (driver 615.78, 80 W), 1080p luma of real footage in VRAM,
-same parameters, basic estimate, medians of 20 (radius 0) and 10 interleaved
-slices, one instance per process:
+RTX 5070 Ti Laptop (driver 615.78, 80 W), 1080p f32 luma of real footage in VRAM,
+same parameters, fps as medians of 12-20 interleaved slices, one instance per
+process:
 
-| arm | r=0 | r=1 | r=2 | |
-|---|---|---|---|---|
-| vsfeel | **1562** | **1014** | **752** | split pair |
-| vszip 25 (Vulkan) | 1547 | 915 | 641 | keeps two per neighbour frame, drops near second windows |
+| arm | r=0 | r=1 | r=2 | final r=0 | final r=1 | final r=2 |
+|---|---|---|---|---|---|---|
+| vsfeel | **1619** | **1013** | **748** | **1419** | **894** | **687** |
+| vszip 25 (Vulkan) | 1515 | 926 | 671 | 1298 | 814 | 624 |
+
+vszip does less there: it keeps two candidates per neighbour frame, not eight, and
+drops a second window that starts within two pixels of the first.
 
 ## Implementation
 
@@ -173,6 +176,13 @@ here are in the code; this section records only what a reader cannot infer.
   sigma 0.7), the pair's matcher and filter take 2.6 ms at r=0 and 7.5 at r=2
   against 2.1 and 6.4 fused.
   Turing, Ampere, Ada and the RTX 5060 run the pair unmeasured since the rewrite.
+- **Radius 0 reads 32-bit float input planes in place**, with either kernel. Against a
+  copy: +5% for the basic and +9% for the final estimate on a 5070 Ti Laptop, +4% and
+  +7-8% on an RTX 5060 and an RTX 3060, 3% and 8-13% less GPU time a frame on a Radeon
+  8060S (fused). Other depths and RGB need the copy to become float, a joint entry to
+  have its planes in one buffer. A plane has no tail rows: the fused search clamps its
+  last ones, the split's tiles stop at the row's end, and the split copies a plane
+  under 20 samples a row.
 - **`extractor_exp` rounding must stay under `precise`** (`bm3d.comp`): `(x + E) - E`
   pre-rounding per addend. RADV folds the pair to `x` when E is a known spec
   constant, so the `precise` qualifier is load-bearing; the 1-ulp SSD divergence

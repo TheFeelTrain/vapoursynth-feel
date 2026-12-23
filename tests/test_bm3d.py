@@ -295,6 +295,40 @@ def test_bm3d_cas_bound_rejects_oversized_search_range(clip_grays):
     )
 
 
+@pytest.mark.parametrize(
+    "split,width,height,final,ring",
+    [
+        ("1", 250, 66, False, 1),
+        ("1", 250, 66, True, 1),
+        ("1", 8, 8, False, 4),
+        ("0", 250, 66, False, 1),
+        ("0", 250, 66, True, 1),
+        ("0", 8, 8, False, 1),
+    ],
+)
+def test_bm3d_in_place_source_matches_the_copy(
+    clip_grays, capfd, monkeypatch, split, width, height, final, ring
+):
+    """Radius 0 reads a float plane where it is instead of copying it first.
+
+    An input plane has no rows behind its last one, unlike the copy, and the
+    split has to copy one whose rows are shorter than its matcher's tile anyway.
+    Beside a temporal chroma plane a radius 0 luma still goes through the ring.
+    """
+    clip = clip_grays.std.CropAbs(width=width, height=height)
+    yuv = vs.core.std.ShufflePlanes([clip] * 3, [0, 0, 0], vs.YUV)
+    monkeypatch.setenv("VSFEEL_BM3D_SPLIT_KERNEL", split)
+    monkeypatch.setenv("VSFEEL_BM3D_VRAM", "1")
+    copied = _run(yuv, radius=[0, 1, 1], **(dict(ref=yuv.std.BoxBlur()) if final else {}))
+    capfd.readouterr()
+    in_place = _run(clip, radius=0, **(dict(ref=clip.std.BoxBlur()) if final else {}))
+    assert f"src_ring={ring} " in capfd.readouterr().err
+    for n in (0, 23):
+        a = plane_to_ndarray(copied.get_frame(n), 0, np.float32)
+        b = frame_to_ndarray(in_place.get_frame(n))
+        assert np.abs(a - b).max() < 1e-5, f"in-place source at frame {n}"
+
+
 def test_bm3d_disjoint_first_estimates_keep_slice_witnesses(clip_grays):
     """Concurrent opposite-end windows must not clear each other's tags."""
     import threading

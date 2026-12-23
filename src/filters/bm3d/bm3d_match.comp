@@ -70,7 +70,7 @@ layout(push_constant) uniform PushConstants {
     int nmod;      // centre frame index of the window
     int nframes;
     int src_slot;
-    int src_base;
+    int src_base;  // radius 0: the source's slot
     int trace_xy;
     int focus;
 } pc;
@@ -106,7 +106,7 @@ int pack_xy(int x, int y) { return x | (y << 16); }
 
 int slot_base(int z) {
     if (RINGED == 0) {
-        return pc.src_slot;
+        return pc.src_base;
     }
     const int rel = pc.nmod - RADIUS + z - pc.src_base;
     return ((rel % SRC_RING) + SRC_RING) % SRC_RING;
@@ -365,12 +365,15 @@ void main() {
         const int rows = w.w - w.y + 1;
         for (int it = lane; it < rows * cols; it += LANES) {
             const int r = it / cols + o.y - w.y;
-            const int x = w.x + it % cols * TILE;
+            const int from = w.x + it % cols * TILE;
+            // A tile's samples stay inside the row: an input plane read in
+            // place has nothing behind its last one.
+            const int x = max(min(from, STRIDE - TILE - 7), 0);
             const int y = w.y + (r >= rows ? r - rows : r);
             const uint self = y == o.y ? span(o.x - x, o.x - x) : 0u;
             float err[TILE];
             distances(ref, centre + y * STRIDE + x, err);
-            offer(err, span(0, w.z - x) & ~self, x, y);
+            offer(err, span(from - x, w.z - x) & ~self, x, y);
         }
     }
     share_frame();
