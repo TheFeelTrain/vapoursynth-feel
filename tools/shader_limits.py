@@ -435,7 +435,7 @@ def module_rhs(rhs):
     """True when an assignment's right-hand side is a module expression.
 
     Allows the selector ternaries and braced variant tables the filters use
-    (`d->patch_lds ? (one_plane ? bm3d_spv : bm3d_1plane_spv) : ...`,
+    (`cas ? (one_plane ? bm3d_cas_1plane_spv : bm3d_cas_spv) : ...`,
     `{ eedi3_u16_vcheck_para_spv, ... }`), but not calls or comparisons: a
     local that merely appears in `mapGet(...)` or `x >= 0 ? x : 0` must not
     inherit the modules of whatever identifier happens to share its name.

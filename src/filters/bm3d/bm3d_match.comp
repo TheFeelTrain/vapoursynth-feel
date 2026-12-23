@@ -1,0 +1,550 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_shader_subgroup_shuffle : enable
+
+/*
+ * BM3D block matching for the split pair: picks each reference block's group
+ * and leaves it in a buffer for bm3d.comp's -DSPLIT_FILTER build. The rules are
+ * the fused kernel's (see bm3d.comp) and so are the distances, bit for bit;
+ * only the way the work is laid out differs.
+ *
+ * Two lanes own a block. A step compares it with TILE origins side by side, so
+ * a source sample is loaded once for up to eight of them, as aligned vec4s: a
+ * wide load costs NVIDIA one cache line lookup where four scalars cost four.
+ *
+ * In a neighbour frame the second seed is usually a pixel or two from the first
+ * and its window mostly repeats the first one's. Each block's lanes search the
+ * first window; the few rows left over differ from block to block, so they go
+ * into a pool all lanes of the workgroup work off together.
+ */
+
+layout(local_size_x_id = 19, local_size_y = 1, local_size_z = 1) in;
+
+// The ids are bm3d.comp's.
+layout(constant_id = 0) const int WIDTH = 1920;
+layout(constant_id = 1) const int HEIGHT = 1080;
+layout(constant_id = 2) const int STRIDE = 1920;
+layout(constant_id = 4) const int BLOCK_STEP = 4;
+layout(constant_id = 5) const int BM_RANGE = 16;
+layout(constant_id = 6) const int RADIUS = 2;
+layout(constant_id = 7) const int PS_NUM = 2;
+layout(constant_id = 8) const int PS_RANGE = 7;
+layout(constant_id = 10) const int NOSEARCH = 0;
+layout(constant_id = 12) const int SRC_RING = 9;
+layout(constant_id = 13) const int FINAL = 0;
+layout(constant_id = 16) const int NPLANES = 1;
+layout(constant_id = 17) const float TH_SSE = 1.0;
+layout(constant_id = 18) const int TRACE = 0;
+layout(constant_id = 20) const int GROUPS = 4;
+layout(constant_id = 22) const int RINGED = 0;
+
+const int PLANE = HEIGHT * STRIDE;
+const int SLOT_STRIDE = (FINAL != 0 ? 2 : 1) * NPLANES * PLANE;
+
+const int THREADS = GROUPS * 8;
+const int LANES = 2;              // per block
+const int BLOCKS = THREADS / LANES;
+const int TILE = 10;              // five vec4s hold its 17 samples at any offset
+const int TAIL = 7;               // group members besides the block itself
+const int MAX_SEEDS = 8;          // PS_NUM's upper limit
+
+// The rows a block's own lanes search of the first window in a neighbour frame;
+// what is left goes to the pool.
+const int OWN_ROWS = (2 * PS_RANGE + 1) / LANES * LANES;
+
+// The handoff's layout, as in bm3d.comp.
+const int MATCH_COLS =
+    (WIDTH + GROUPS * BLOCK_STEP - 1) / (GROUPS * BLOCK_STEP) * GROUPS;
+const int MATCH_ROWS = (HEIGHT + BLOCK_STEP - 1) / BLOCK_STEP;
+const int MATCH_MEM_OFF = (MATCH_COLS * MATCH_ROWS + 1) & ~1;
+
+// One ring, read as samples and as aligned vec4s.
+layout(std430, binding = 1) readonly buffer SrcBuf { float src[]; };
+layout(std430, binding = 1) readonly buffer SrcBuf4 { vec4 src4[]; };
+layout(std430, binding = 2) buffer TraceBuf { uint trace[]; };
+layout(std430, binding = 3) writeonly buffer MatchBuf { uint match_words[]; };
+
+layout(push_constant) uniform PushConstants {
+    int res_off;
+    int nmod;      // centre frame index of the window
+    int nframes;
+    int src_slot;
+    int src_base;
+    int trace_xy;
+    int focus;
+} pc;
+
+const float FLT_MAX_ = 3.402823466e+38f;
+const int INT_MAX_ = 0x7fffffff;
+
+shared int pool_seeds[BLOCKS][PS_NUM];
+shared int pool_count[BLOCKS];
+shared float pool_err[THREADS * TILE];
+
+// Every private array below is indexed by literal constants only: the loops over
+// them have literal trip counts and are unrolled here, so no driver has to keep
+// one in memory. That is why those over the seeds run to MAX_SEEDS and test
+// PS_NUM inside. glslc leaves a loop alone when an `if` in it holds another
+// loop, or when it breaks.
+//
+// Candidates are ordered by (error, key). The key is frame order, y and x in one
+// number, which is the order the CPU keeps equal errors in; it fits an int
+// because the ring's sample count does.
+float tail_err[TAIL];             // the best seven so far, over all frames
+int tail_key[TAIL];
+float best_err[MAX_SEEDS];        // this frame's best, the next frame's seeds
+int best_key[MAX_SEEDS];
+int seeds[MAX_SEEDS];             // x | y << 16, or -1
+float bound;                      // no lane needs anything worse than this
+int found;                        // qualifying candidates of this frame
+bool merged;                      // the first tiles span the second window too
+int frame_key;
+int frame_at;
+
+int pack_xy(int x, int y) { return x | (y << 16); }
+
+int slot_base(int z) {
+    if (RINGED == 0) {
+        return pc.src_slot;
+    }
+    const int rel = pc.nmod - RADIUS + z - pc.src_base;
+    return ((rel % SRC_RING) + SRC_RING) % SRC_RING;
+}
+
+ivec2 block_origin(int block, out bool on) {
+    const int bx = int(gl_WorkGroupID.x) * BLOCKS + block;
+    const int x = bx * BLOCK_STEP;
+    const int y = int(gl_WorkGroupID.y) * BLOCK_STEP;
+    on = x < WIDTH - 8 + BLOCK_STEP && y < HEIGHT - 8 + BLOCK_STEP;
+    return on ? ivec2(min(x, WIDTH - 8), min(y, HEIGHT - 8)) : ivec2(0);
+}
+
+// Left, top, right and bottom origin of the clipped window around a seed, as
+// the CPU's _SearchBoundary builds it; empty without a seed.
+ivec4 window(int seed, int range) {
+    if (seed < 0) {
+        return ivec4(0, 0, -1, -1);
+    }
+    const int x = seed & 0xFFFF;
+    const int y = seed >> 16;
+    return ivec4(max(x - range, 0), max(y - range, 0),
+                 min(x + range, WIDTH - 8), min(y + range, HEIGHT - 8));
+}
+
+// Bits a..b of a tile.
+uint span(int a, int b) {
+    a = clamp(a, 0, TILE);
+    b = clamp(b + 1, 0, TILE);
+    return b > a ? (1u << b) - (1u << a) : 0u;
+}
+
+// Squared distances between the block at `ref` and the TILE origins from `at`
+// on. Four sums per origin, each taking column k and then k + 4 of a row, folded
+// left to right, is the CPU's BlockSSD order. The fma is spelled out because the
+// first two terms could be fused either way round, and near-ties hang on it.
+void distances(int ref, int at, out float err[TILE]) {
+    const bool aligned = (WIDTH & 3) == 0 && (BLOCK_STEP & 3) == 0;
+    const bool by1 = (at & 1) != 0;
+    const bool by2 = (at & 2) != 0;
+    vec4 sum[TILE];
+    [[unroll]] for (int c = 0; c < TILE; ++c) {
+        sum[c] = vec4(0.0f);
+    }
+    for (int r = 0; r < 8; ++r) {
+        vec4 lo, hi;
+        if (aligned) {
+            lo = src4[ref >> 2];
+            hi = src4[(ref >> 2) + 1];
+        } else {
+            lo = vec4(src[ref], src[ref + 1], src[ref + 2], src[ref + 3]);
+            hi = vec4(src[ref + 4], src[ref + 5], src[ref + 6], src[ref + 7]);
+        }
+        float s[20];
+        [[unroll]] for (int i = 0; i < 5; ++i) {
+            const vec4 v = src4[(at >> 2) + i];
+            s[4 * i] = v.x;
+            s[4 * i + 1] = v.y;
+            s[4 * i + 2] = v.z;
+            s[4 * i + 3] = v.w;
+        }
+        [[unroll]] for (int i = 0; i < TILE + 9; ++i) {
+            s[i] = by1 ? s[i + 1] : s[i];
+        }
+        [[unroll]] for (int i = 0; i < TILE + 7; ++i) {
+            s[i] = by2 ? s[i + 2] : s[i];
+        }
+        [[unroll]] for (int c = 0; c < TILE; ++c) {
+            const vec4 d0 = lo - vec4(s[c], s[c + 1], s[c + 2], s[c + 3]);
+            const vec4 d1 = hi - vec4(s[c + 4], s[c + 5], s[c + 6], s[c + 7]);
+            sum[c] = fma(d1, d1, fma(d0, d0, sum[c]));
+        }
+        ref += STRIDE;
+        at += STRIDE;
+    }
+    [[unroll]] for (int c = 0; c < TILE; ++c) {
+        err[c] = ((sum[c].x + sum[c].y) + sum[c].z) + sum[c].w;
+    }
+}
+
+void keep_best(bool use, float err, int key) {
+    [[unroll]] for (int k = 0; k < MAX_SEEDS; ++k) {
+        if (use && k < PS_NUM) {
+            const float e = best_err[k];
+            const int i = best_key[k];
+            const bool take = err < e || (err == e && key < i);
+            best_err[k] = min(err, e);
+            err = max(err, e);
+            best_key[k] = take ? key : i;
+            key = take ? i : key;
+        }
+    }
+}
+
+// All slots compare at once and then shift: a chain of exchanges would make
+// every step wait for the one before it.
+void keep_tail(float err, int key) {
+    bool below[TAIL];
+    [[unroll]] for (int k = 0; k < TAIL; ++k) {
+        below[k] = err < tail_err[k] || (err == tail_err[k] && key < tail_key[k]);
+    }
+    [[unroll]] for (int k = TAIL - 1; k > 0; --k) {
+        tail_err[k] = below[k - 1] ? tail_err[k - 1] : below[k] ? err : tail_err[k];
+        tail_key[k] = below[k - 1] ? tail_key[k - 1] : below[k] ? key : tail_key[k];
+    }
+    tail_err[0] = below[0] ? err : tail_err[0];
+    tail_key[0] = below[0] ? key : tail_key[0];
+}
+
+// err[c], without indexing registers by a variable.
+float pick(const float err[TILE], int c) {
+    float v[TILE];
+    [[unroll]] for (int i = 0; i < TILE; i += 2) {
+        v[i] = (c & 1) != 0 ? err[i + 1] : err[i];
+    }
+    const float low = (c & 4) != 0 ? ((c & 2) != 0 ? v[6] : v[4])
+                                   : ((c & 2) != 0 ? v[2] : v[0]);
+    return (c & 8) != 0 ? v[8] : low;
+}
+
+// Offers the origins of the tile at (x, y) whose bit is set in `valid` to both
+// lists.
+void offer(const float err[TILE], uint valid, int x, int y) {
+    const float worst = min(tail_err[TAIL - 1], bound);
+    float limit = worst;
+    [[unroll]] for (int k = 0; k < MAX_SEEDS; ++k) {
+        limit = RADIUS > 0 && k == PS_NUM - 1 ? max(worst, best_err[k]) : limit;
+    }
+    uint pass = 0u;
+    uint todo = 0u;
+    [[unroll]] for (int c = 0; c < TILE; ++c) {
+        pass |= err[c] <= TH_SSE ? 1u << c : 0u;
+        todo |= err[c] <= limit ? 1u << c : 0u;
+    }
+    pass &= valid;
+    todo &= pass;
+    found += bitCount(pass);
+    while (todo != 0u) {
+        const int c = findLSB(todo);
+        todo &= todo - 1u;
+        const float e = pick(err, c);
+        const int key = frame_key + y * STRIDE + x + c;
+        keep_best(RADIUS > 0, e, key);
+        keep_tail(e, key);
+    }
+}
+
+// Whether one tile can span the columns of both first windows.
+bool can_merge(ivec4 a, ivec4 b) {
+    return b.z >= 0 && max(a.z, b.z) - min(a.x, b.x) < TILE;
+}
+
+// The tiles a block's own lanes leave to the pool: returns their number and, for
+// tile k, its first origin and its window.
+int pool_tile(const int s[MAX_SEEDS], int k, out ivec3 tile) {
+    const ivec4 w0 = window(s[0], PS_RANGE);
+    const ivec4 w1 = window(s[1], PS_RANGE);
+    const bool both = can_merge(w0, w1);
+    int n = 0;
+    tile = ivec3(0);
+    [[unroll]] for (int j = 0; j < MAX_SEEDS; ++j) {
+        ivec4 w = window(j < PS_NUM ? s[j] : -1, PS_RANGE);
+        int cols = (w.z - w.x + TILE) / TILE;
+        if (j == 0) {
+            w.y += OWN_ROWS;
+            if (both) {
+                w.x = min(w.x, w1.x);
+                cols = 1;
+            }
+        } else if ((j == 1 && both) || (w.x >= w0.x && w.z <= w0.z)) {
+            // The first window's tiles have these columns: only its missing rows.
+            if (w.y >= w0.y) {
+                w.y = max(w.y, w0.w + 1);
+            } else {
+                w.w = min(w.w, w0.y - 1);
+            }
+        }
+        const int count = max(w.w - w.y + 1, 0) * cols;
+        const int i = k - n;
+        if (i >= 0 && i < count) {
+            tile = ivec3(w.x + i % cols * TILE, w.y + i / cols, j);
+        }
+        n += count;
+    }
+    return n;
+}
+
+// The origins of a tile that window j has and no earlier window: each origin of
+// the union once, like the CPU's GenSearchPos/std::unique.
+uint first_seen(int j, int x, int y) {
+    uint m = 0u;
+    [[unroll]] for (int i = MAX_SEEDS - 1; i >= 0; --i) {
+        const ivec4 w = window(i < PS_NUM ? seeds[i] : -1, PS_RANGE);
+        const uint b = y >= w.y && y <= w.w ? span(w.x - x, w.z - x) : 0u;
+        if (i == j || (merged && j == 0 && i == 1)) {
+            m |= b;
+        } else if (i < j) {
+            m &= ~b;
+        }
+    }
+    return m;
+}
+
+// Gives both lanes of a block the frame's best and count, and the tighter bound.
+void share_frame() {
+    float err[MAX_SEEDS];
+    int key[MAX_SEEDS];
+    [[unroll]] for (int k = 0; k < MAX_SEEDS; ++k) {
+        if (k < PS_NUM) {
+            err[k] = subgroupShuffleXor(best_err[k], 1u);
+            key[k] = subgroupShuffleXor(best_key[k], 1u);
+        }
+    }
+    [[unroll]] for (int k = 0; k < MAX_SEEDS; ++k) {
+        keep_best(k < PS_NUM, err[k], key[k]);
+    }
+    found += subgroupShuffleXor(found, 1u);
+    bound = min(bound, tail_err[TAIL - 1]);
+    bound = min(bound, subgroupShuffleXor(bound, 1u));
+}
+
+// One of the frame's best as a seed, or -1.
+int seed_of(float err, int key) {
+    const int p = key - frame_key;
+    return err < FLT_MAX_ ? pack_xy(p % STRIDE, p / STRIDE) : -1;
+}
+
+void main() {
+    const int lid = int(gl_LocalInvocationID.x);
+    const int block = lid / LANES;
+    const int lane = lid % LANES;
+    bool on;
+    const ivec2 o = block_origin(block, on);
+    const int centre = slot_base(RADIUS) * SLOT_STRIDE;
+    const int ref = centre + o.y * STRIDE + o.x;
+    // A zero threshold is the CPU's `thMSE <= 0`: the block alone.
+    const bool searching = TH_SSE > 0.0f && NOSEARCH == 0;
+
+    [[unroll]] for (int k = 0; k < TAIL; ++k) {
+        tail_err[k] = FLT_MAX_;
+        tail_key[k] = INT_MAX_;
+    }
+    [[unroll]] for (int k = 0; k < MAX_SEEDS; ++k) {
+        best_err[k] = FLT_MAX_;
+        best_key[k] = INT_MAX_;
+    }
+    bound = FLT_MAX_;
+    found = 0;
+    frame_key = 0;
+
+    // The centre frame, from the block's own row down and then the rows above:
+    // near origins match best, and an early good list turns the others away.
+    {
+        const ivec4 w = window(on && searching ? pack_xy(o.x, o.y) : -1, BM_RANGE);
+        const int cols = (w.z - w.x + TILE) / TILE;
+        const int rows = w.w - w.y + 1;
+        for (int it = lane; it < rows * cols; it += LANES) {
+            const int r = it / cols + o.y - w.y;
+            const int x = w.x + it % cols * TILE;
+            const int y = w.y + (r >= rows ? r - rows : r);
+            const uint self = y == o.y ? span(o.x - x, o.x - x) : 0u;
+            float err[TILE];
+            distances(ref, centre + y * STRIDE + x, err);
+            offer(err, span(0, w.z - x) & ~self, x, y);
+        }
+    }
+    share_frame();
+    int total = min(found, TAIL);
+    const int current = 1 + total;
+
+    // The block itself is the first seed, and both directions start from these.
+    int start[MAX_SEEDS];
+    start[0] = on ? pack_xy(o.x, o.y) : -1;
+    [[unroll]] for (int k = 1; k < MAX_SEEDS; ++k) {
+        start[k] = k < PS_NUM ? seed_of(best_err[k - 1], best_key[k - 1]) : -1;
+    }
+    [[unroll]] for (int k = 0; k < MAX_SEEDS; ++k) {
+        seeds[k] = start[k];
+    }
+
+    // RADIUS frames backward, then RADIUS forward. A frame that does not exist
+    // has no windows, so every lane takes every step and meets every barrier.
+    [[dont_unroll]] for (int step = 1; step <= 2 * RADIUS; ++step) {
+        const int off = step <= RADIUS ? -step : step - RADIUS;
+        const int f = pc.nmod + off;
+        const bool real = searching && f >= 0 && f < pc.nframes;
+        frame_key = step * PLANE;
+        frame_at = slot_base(RADIUS + off) * SLOT_STRIDE;
+        found = 0;
+        [[unroll]] for (int k = 0; k < MAX_SEEDS; ++k) {
+            const int s = step == RADIUS + 1 ? start[k] : seeds[k];
+            seeds[k] = real ? s : -1;
+            best_err[k] = FLT_MAX_;
+            best_key[k] = INT_MAX_;
+        }
+
+        const ivec4 w0 = window(seeds[0], PS_RANGE);
+        const ivec4 w1 = window(seeds[1], PS_RANGE);
+        merged = can_merge(w0, w1);
+        const int left = merged ? min(w0.x, w1.x) : w0.x;
+        const int cols = merged ? 1 : (w0.z - w0.x + TILE) / TILE;
+        const int own = min(w0.w - w0.y + 1, OWN_ROWS) * cols;
+        for (int it = lane; it < own; it += LANES) {
+            const int x = left + it % cols * TILE;
+            const int y = w0.y + it / cols;
+            float err[TILE];
+            distances(ref, frame_at + y * STRIDE + x, err);
+            offer(err, first_seen(0, x, y), x, y);
+        }
+
+        ivec3 tile;
+        const int mine = pool_tile(seeds, 0, tile);
+        barrier();
+        if (lane == 0) {
+            pool_count[block] = mine;
+            [[unroll]] for (int k = 0; k < MAX_SEEDS; ++k) {
+                if (k < PS_NUM) {
+                    pool_seeds[block][k] = seeds[k];
+                }
+            }
+        }
+        barrier();
+        int first = 0;
+        int pooled = 0;
+        for (int b = 0; b < BLOCKS; ++b) {
+            first += b < block ? pool_count[b] : 0;
+            pooled += pool_count[b];
+        }
+        // Every lane has summed the same counts, so all take the same rounds.
+        [[dont_unroll]] for (int base = 0; base < pooled; base += THREADS) {
+            if (base + lid < pooled) {
+                int b = 0;
+                int k = base + lid;
+                for (int i = 0; i < BLOCKS - 1; ++i) {
+                    if (k >= pool_count[b]) {
+                        k -= pool_count[b];
+                        ++b;
+                    }
+                }
+                int s[MAX_SEEDS];
+                [[unroll]] for (int i = 0; i < MAX_SEEDS; ++i) {
+                    s[i] = i < PS_NUM ? pool_seeds[b][min(i, PS_NUM - 1)] : -1;
+                }
+                pool_tile(s, k, tile);
+                bool unused;
+                const ivec2 p = block_origin(b, unused);
+                float err[TILE];
+                distances(centre + p.y * STRIDE + p.x,
+                          frame_at + tile.y * STRIDE + tile.x, err);
+                [[unroll]] for (int c = 0; c < TILE; ++c) {
+                    pool_err[lid * TILE + c] = err[c];
+                }
+            }
+            barrier();
+            const int end = min(mine, base + THREADS - first);
+            for (int k = max(base - first, 0) + lane; k < end; k += LANES) {
+                pool_tile(seeds, k, tile);
+                float err[TILE];
+                [[unroll]] for (int c = 0; c < TILE; ++c) {
+                    err[c] = pool_err[(first + k - base) * TILE + c];
+                }
+                offer(err, first_seen(tile.z, tile.x, tile.y), tile.x, tile.y);
+            }
+            barrier();
+        }
+
+        share_frame();
+        [[unroll]] for (int k = 0; k < MAX_SEEDS; ++k) {
+            seeds[k] = k < PS_NUM ? seed_of(best_err[k], best_key[k]) : -1;
+        }
+        found = min(found, 8);
+        total += found;
+        if (TRACE != 0 && on && lane == 0 && pack_xy(o.x, o.y) == pc.trace_xy) {
+            trace[36 + 2 * step] = uint(found);
+            trace[37 + 2 * step] = uint(min(PS_NUM, found));
+        }
+    }
+
+    float err[TAIL];
+    int key[TAIL];
+    [[unroll]] for (int k = 0; k < TAIL; ++k) {
+        err[k] = subgroupShuffleXor(tail_err[k], 1u);
+        key[k] = subgroupShuffleXor(tail_key[k], 1u);
+    }
+    [[unroll]] for (int k = 0; k < TAIL; ++k) {
+        keep_tail(err[k], key[k]);
+    }
+    if (!on || lane != 0) {
+        return;
+    }
+
+    const int n = 1 + min(total, TAIL);
+    const int bid = int(gl_WorkGroupID.y) * MATCH_COLS +
+                    int(gl_WorkGroupID.x) * BLOCKS + block;
+    const int at = MATCH_MEM_OFF + bid * 16;
+    match_words[bid] = uint(n);
+    match_words[at] = uint(pack_xy(o.x, o.y));
+    match_words[at + 1] = uint(RADIUS);
+    const bool traced = TRACE != 0 && pack_xy(o.x, o.y) == pc.trace_xy;
+    if (traced) {
+        trace[0] = 0x0B3D0001u;
+        trace[1] = uint(n);
+        trace[2] = uint(n);
+        trace[3] = total > TAIL ? 1u : 0u;
+        trace[4] = uint(current);
+        trace[5] = uint(min(PS_NUM, current));
+        trace[6] = uint(o.x);
+        trace[7] = uint(o.y);
+        trace[8] = uint(RADIUS);
+        trace[9] = 0u;
+    }
+    int order[TAIL];
+    [[unroll]] for (int k = 0; k < TAIL; ++k) {
+        order[k] = tail_key[k] / PLANE;
+    }
+    [[unroll]] for (int k = 0; k < TAIL; ++k) {
+        // The CPU only sorts a group that has to drop something: until then it is
+        // in the order it was found, by frame and then by error.
+        int place = 0;
+        [[unroll]] for (int i = 0; i < TAIL; ++i) {
+            const bool before = order[i] < order[k] ||
+                                (order[i] == order[k] && i < k);
+            place += i < n - 1 && before ? 1 : 0;
+        }
+        place = total <= TAIL ? place : k;
+        if (k < n - 1) {
+            const int p = tail_key[k] - order[k] * PLANE;
+            const int x = p % STRIDE;
+            const int y = p / STRIDE;
+            const int z = order[k] <= RADIUS ? RADIUS - order[k] : order[k];
+            match_words[at + 2 + 2 * place] = uint(pack_xy(x, y));
+            match_words[at + 3 + 2 * place] = uint(z);
+            if (traced) {
+                trace[10 + 4 * place] = uint(x);
+                trace[11 + 4 * place] = uint(y);
+                trace[12 + 4 * place] = uint(z);
+                trace[13 + 4 * place] = floatBitsToUint(tail_err[k]);
+            }
+        }
+    }
+}

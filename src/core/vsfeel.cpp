@@ -805,17 +805,11 @@ vsfeel_devices::Tuning vsfeel_tuning(const GPUDevice & gpu) {
     t.wnnm_lane_window = env_int("VSFEEL_WNNM_LANE_WINDOW", t.wnnm_lane_window);
 
     // These read an empty value as unset, so a stray
-    // `export VSFEEL_BM3D_EST_LDS=` does not force the other arm.
+    // `export VSFEEL_BM3D_SPLIT_KERNEL=` does not force the other arm.
     const auto knob = [](const char * env, bool fallback) {
         return vsfeel_gate_override(env) ? env_flag(env) : fallback;
     };
-    t.bm3d_patch_lds = knob("VSFEEL_BM3D_PATCH_LDS", t.bm3d_patch_lds);
     t.bm3d_split_kernel = knob("VSFEEL_BM3D_SPLIT_KERNEL", t.bm3d_split_kernel);
-    // The LDS estimate rides its parent, the split; the four-row item builds
-    // with either patch arm.
-    t.bm3d_est_lds =
-        t.bm3d_split_kernel && knob("VSFEEL_BM3D_EST_LDS", t.bm3d_est_lds);
-    t.bm3d_match4 = knob("VSFEEL_BM3D_MATCH4", t.bm3d_match4);
     t.wnnm_match_coh = knob("VSFEEL_WNNM_MATCH_COH", t.wnnm_match_coh);
     return t;
 }

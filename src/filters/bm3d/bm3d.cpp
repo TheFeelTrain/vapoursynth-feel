@@ -146,12 +146,14 @@ struct Bm3dGroup {
     // this is that plane's radius; a joint entry shares one window and runs at
     // the widest of its processed planes.
     int radius {};
+    // The fused kernel, or the filter half of the split; the matcher only exists
+    // with the split.
     VkPipeline bm3d_pipeline {};
-    // The split's two halves (VSFEEL_BM3D_SPLIT_KERNEL); unused when fused.
     VkPipeline bm3d_match_pipeline {};
-    VkPipeline bm3d_filter_pipeline {};
     uint32_t bm3d_grid_x {};
     uint32_t bm3d_grid_y {};
+    uint32_t
+        match_grid_x {}; // its groups hold more blocks; the rows are the same
     // The copy-and-widen dispatch for this entry's plane extent, folded into X
     // and Y because one dimension's workgroup count can exceed the device's
     // limit at 4K and above.
@@ -366,11 +368,6 @@ struct BM3DData {
     float th_mse { 0.0f };
     bool
         cas_atomics {}; // aggregate with the CAS kernel (no float32 add atomics)
-    // Stage the group's reference patch in shared memory instead of 64 registers
-    // per lane: a backend that promotes the array cannot afford the LDS traffic,
-    // one that leaves it in scratch cannot afford the reads. See the driver rule
-    // in BM3DCreate and bm3d.comp.
-    bool patch_lds {};
     // chroma=True: one joint entry over the clip's three 4:4:4 planes, whose
     // groups come from luma (the references' "chroma" mode).
     bool joint {};
@@ -423,15 +420,6 @@ struct BM3DData {
     // Match/filter split: the group handoff (one count word per reference block
     // plus 16 words of members per block) and the flag that selects it.
     bool split_kernel {};
-    // Four vertically adjacent candidates per lane step (the GR4_ROW shape in
-    // bm3d.comp); only the shared-patch arm builds it.
-    bool match_grp4 {};
-    // The split filter's group uses shared memory instead of per-lane registers.
-    bool est_lds {};
-    // One 32-lane warp per reference block (the MATCH_WARP build in
-    // bm3d.comp): the window's items are dealt over all 32 lanes and the
-    // per-lane lists merge 32-wide. Needs the split search and the shared patch.
-    bool match_warp {};
     GpuBuffer matches {};
     uint64_t match_words {};
     int nframes {};
@@ -581,7 +569,7 @@ struct BM3DData {
         }
         profile.destroy();
         std::vector<VkPipeline> pipelines { copy_pipeline };
-        pipelines.reserve(3 + groups.size() * 3 + planes.size());
+        pipelines.reserve(3 + groups.size() * 2 + planes.size());
         pipelines.push_back(opp_in_pipeline);
         pipelines.push_back(opp_out_pipeline);
         for (auto & g : groups) {
@@ -591,7 +579,6 @@ struct BM3DData {
             gpu_destroy_buffer(*gpu, g.src);
             pipelines.push_back(g.bm3d_pipeline);
             pipelines.push_back(g.bm3d_match_pipeline);
-            pipelines.push_back(g.bm3d_filter_pipeline);
         }
         for (auto & p : planes) {
             pipelines.push_back(p.agg_pipeline);
@@ -642,42 +629,20 @@ choose_subgroup(const GPUDevice & gpu) {
 }
 
 // The estimation kernels launch GROUPS independent 8-lane groups per
-// workgroup. Two waves is the floor: at one wave the CU's workgroup slots can
-// run out before the register file does, while the per-group shared arrays grow
-// with the launch, so a larger CTA does not add resident groups once the
-// shared-memory budget binds. The cap still comes from the device: its
-// invocations, its subgroup budget and the 256-thread ceiling the shader's
-// group table is sized for.
-static uint32_t choose_workgroup(const GPUDevice & gpu, uint32_t subgroup,
-                                 bool patch_lds) {
+// workgroup: 32 threads, or one subgroup where that is wider. A larger launch
+// does not add resident groups once the shared-memory budget binds.
+static uint32_t choose_workgroup(const GPUDevice & gpu, uint32_t subgroup) {
     if (const int forced = env_int("VSFEEL_BM3D_WORKGROUP", 0); forced > 0) {
         return static_cast<uint32_t>(forced);
     }
-    const uint32_t sg = subgroup != 0 ? subgroup : gpu.subgroup_size;
-    // Four 8-int seed rows and, staging the patch, 72 floats per group.
-    const uint32_t per_group = 4u * 8u * 4u + (patch_lds ? 72u * 4u : 0u);
-    uint32_t cap = std::min<uint32_t>({
-        gpu.limits.maxComputeWorkGroupInvocations,
-        gpu.limits.maxComputeWorkGroupSize[0],
-        sg * std::max(gpu.max_compute_workgroup_subgroups, 1u),
-        256u,
-    });
-    cap = std::max(cap / sg * sg, sg);
-    uint32_t wg = std::min(std::max(32u, sg), cap);
-    // A small-shared-memory part shrinks a subgroup at a time rather than
-    // failing pipeline creation.
-    while (wg > sg &&
-           (wg / 8u) * per_group > gpu.limits.maxComputeSharedMemorySize) {
-        wg -= sg;
-    }
-    return wg;
+    return std::max(32u, subgroup != 0 ? subgroup : gpu.subgroup_size);
 }
 
 static std::variant<VkPipeline, std::string>
 create_bm3d_pipeline(const GPUDevice & gpu, const BM3DData & d,
                      const Bm3dGroup & group, const uint32_t * code,
-                     size_t code_size, VkPipelineLayout layout, bool patch_lds,
-                     bool seeds, uint32_t launch = 0) {
+                     size_t code_size, VkPipelineLayout layout,
+                     uint32_t shared_bytes) {
 
     // One entry's planes share their geometry, and the search parameters are
     // the first plane's (the reference's joint entry does the same); only the
@@ -686,10 +651,6 @@ create_bm3d_pipeline(const GPUDevice & gpu, const BM3DData & d,
     const auto group_sigma = [&](int i) {
         return i < group.n_planes ? d.planes[group.planes[i]].sigma : 0.0f;
     };
-    // The warp matcher launches more threads per group than the estimate does
-    // (32 lanes against 8), and both are keyed on the same GROUPS, so the two
-    // launch shapes differ only in the local size.
-    const uint32_t threads = launch != 0 ? launch : d.workgroup;
     // The block below is the shader's spec-constant ids in order: 0..13 are the
     // original single-plane block, 14..16 the joint-entry additions, 17 the
     // matching threshold, 18 the match trace, and 22 selects the ringed
@@ -727,7 +688,7 @@ create_bm3d_pipeline(const GPUDevice & gpu, const BM3DData & d,
              group.n_planes,
              d.th_sse,
              d.trace_frame >= 0 ? 1 : 0,
-             static_cast<int32_t>(threads),
+             static_cast<int32_t>(d.workgroup),
              static_cast<int32_t>(d.groups_per_wg),
              static_cast<int32_t>(group.res_cap),
              d.max_radius > 0 ? 1 : 0 };
@@ -758,21 +719,8 @@ create_bm3d_pipeline(const GPUDevice & gpu, const BM3DData & d,
     } };
     // The subgroup width and the launch size are chosen once in BM3DCreate so
     // the grid, the split's handoff and every pipeline agree on them.
-    const uint32_t groups = d.groups_per_wg;
-    // LDS: s_x/s_y/s0_x/s0_y hold the prediction seeds of each 8-lane group
-    // (four arrays of 8 entries per group), plus the group's reference patch
-    // when it is staged there (72 floats; the stride is a multiple of 16 bytes
-    // so a patch row reads as vector loads, and it keeps the groups in
-    // different banks). The per-lane candidate lists live in registers, so
-    // nothing else is shared. The split's filter half uses neither, and
-    // declaring LDS it does not use would cost workgroups per SM.
-    const uint32_t patch_bytes = patch_lds ? groups * 72 * 4 : 0;
-    const uint32_t seed_bytes = seeds ? groups * 8 * 4 * 4 : 0;
-    const uint32_t rect_bytes =
-        seeds && !d.match_grp4 && !d.match_warp ? groups * 2 * 4 * 4 * 4 : 0;
-    const GpuWorkgroup workgroup { .x = threads,
-                                   .shared_bytes =
-                                       seed_bytes + rect_bytes + patch_bytes };
+    const GpuWorkgroup workgroup { .x = d.workgroup,
+                                   .shared_bytes = shared_bytes };
     return gpu_create_pipeline(gpu, code, code_size, layout, entries.data(),
                                &spec, static_cast<uint32_t>(entries.size()),
                                sizeof(spec), "bm3d", d.subgroup_size,
@@ -1010,6 +958,27 @@ static void bm3d_compute_barrier(const GPUDevice & gpu, VkCommandBuffer cmd) {
     gpu.vk->vkCmdPipelineBarrier2(cmd, &dep);
 }
 
+// Dispatch one entry's estimation on the bindings and push constants already
+// recorded; the split's halves share them.
+static void record_estimate(BM3DData * d, const Bm3dGroup & g,
+                            VkCommandBuffer cmd) {
+    if (d->split_kernel) {
+        d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                      g.bm3d_match_pipeline);
+        const auto timer = d->profile.begin(cmd, "BM3D blockMatch");
+        d->gpu->vk->vkCmdDispatch(cmd, g.match_grid_x, g.bm3d_grid_y, 1);
+        d->profile.end(cmd, timer);
+        // The groups must be visible to the filter: this is the whole handoff.
+        bm3d_compute_barrier(*d->gpu, cmd);
+    }
+    d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                  g.bm3d_pipeline);
+    const auto timer = d->profile.begin(
+        cmd, d->split_kernel ? "BM3D filter" : "BM3D blockMatch+filter");
+    d->gpu->vk->vkCmdDispatch(cmd, g.bm3d_grid_x, g.bm3d_grid_y, 1);
+    d->profile.end(cmd, timer);
+}
+
 // Zero-fill one entry's result slot and dispatch its estimation kernel. Separate
 // so each recomputed position can be recorded into its own command buffer: a
 // frame's estimation is the search run over every window position it is missing,
@@ -1072,9 +1041,6 @@ static void record_est_position(BM3DData * d, const Bm3dFrame & fr,
     // two dispatches.
     const VkBuffer aux_bind =
         d->split_kernel ? d->matches.buffer : g.src.buffer;
-    d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                  d->split_kernel ? g.bm3d_match_pipeline
-                                                  : g.bm3d_pipeline);
     // The estimation kernel reads only the estimate stacks and the source ring;
     // the destination binding carries the output plane and is unused here.
     bm3d_bind(*d->gpu, cmd, d->pipeline_layout, g.src.buffer, g.res.buffer,
@@ -1092,20 +1058,7 @@ static void record_est_position(BM3DData * d, const Bm3dFrame & fr,
         gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, pushes,
                            sizeof(pushes));
     }
-    const auto est_timer = d->profile.begin(
-        cmd, d->split_kernel ? "BM3D blockMatch" : "BM3D blockMatch+filter");
-    d->gpu->vk->vkCmdDispatch(cmd, g.bm3d_grid_x, g.bm3d_grid_y, 1);
-    d->profile.end(cmd, est_timer);
-    if (d->split_kernel) {
-        // The groups the search half wrote must be visible to the filter half:
-        // the barrier is the whole handoff.
-        bm3d_compute_barrier(*d->gpu, cmd);
-        d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                      g.bm3d_filter_pipeline);
-        const auto filter_timer = d->profile.begin(cmd, "BM3D filter");
-        d->gpu->vk->vkCmdDispatch(cmd, g.bm3d_grid_x, g.bm3d_grid_y, 1);
-        d->profile.end(cmd, filter_timer);
-    }
+    record_estimate(d, g, cmd);
 }
 
 // The input planes one source frame contributes to the ring copy: the frame
@@ -1596,9 +1549,6 @@ static void record_center_cmd(BM3DData * d, VkCommandBuffer cmd, int m,
         const auto & g = d->groups[gi];
         const VkBuffer src_buf = isolated ? g.scratch_src.buffer : g.src.buffer;
         const VkBuffer acc_buf = isolated ? g.scratch_acc.buffer : g.res.buffer;
-        d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                      d->split_kernel ? g.bm3d_match_pipeline
-                                                      : g.bm3d_pipeline);
         bm3d_bind(*d->gpu, cmd, d->pipeline_layout, src_buf, acc_buf, dst_bind,
                   aux_bind);
         const int32_t pushes[7] {
@@ -1608,19 +1558,7 @@ static void record_center_cmd(BM3DData * d, VkCommandBuffer cmd, int m,
         };
         gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, pushes,
                            sizeof(pushes));
-        const auto est_timer =
-            d->profile.begin(cmd, d->split_kernel ? "BM3D blockMatch"
-                                                  : "BM3D blockMatch+filter");
-        d->gpu->vk->vkCmdDispatch(cmd, g.bm3d_grid_x, g.bm3d_grid_y, 1);
-        d->profile.end(cmd, est_timer);
-        if (d->split_kernel) {
-            bm3d_compute_barrier(*d->gpu, cmd);
-            d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                          g.bm3d_filter_pipeline);
-            const auto filter_timer = d->profile.begin(cmd, "BM3D filter");
-            d->gpu->vk->vkCmdDispatch(cmd, g.bm3d_grid_x, g.bm3d_grid_y, 1);
-            d->profile.end(cmd, filter_timer);
-        }
+        record_estimate(d, g, cmd);
     }
     converted = lastFrame + 1;
 }
@@ -3029,23 +2967,12 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     // atom_add_f CAS loop. VSFEEL_BM3D_CAS forces the CAS build.
     d->cas_atomics =
         env_flag("VSFEEL_BM3D_CAS") || !d->gpu->feat_atomic_float32_add;
-    // The kernel arms are measured per GPU (src/core/vsfeel_devices.h);
-    // vsfeel_tuning() has already applied the VSFEEL_BM3D_* knobs.
+    // Fused or split is measured per GPU (src/core/vsfeel_devices.h);
+    // vsfeel_tuning() has already applied VSFEEL_BM3D_SPLIT_KERNEL.
     const vsfeel_devices::Tuning tuning = vsfeel_tuning(*d->gpu);
-    d->patch_lds = tuning.bm3d_patch_lds;
     d->split_kernel = tuning.bm3d_split_kernel;
-    d->est_lds = tuning.bm3d_est_lds;
-    d->match_grp4 = tuning.bm3d_match4;
-    // The warp matcher needs the split search (its estimate half is still eight
-    // lanes per group) and the shared patch (its walk reads cur_s), so a build
-    // with either off keeps the group arm. Dev knob: off unless asked for.
-    d->match_warp =
-        env_flag("VSFEEL_BM3D_MATCH_WARP") && d->split_kernel && d->patch_lds;
     // Name the source, not just the choice: a reader has to be able to tell a
     // GPU's measured default from an env-forced arm.
-    const char * patch_policy = vsfeel_gate_override("VSFEEL_BM3D_PATCH_LDS")
-                                    ? "VSFEEL_BM3D_PATCH_LDS"
-                                    : tuning.name;
     const char * split_policy = vsfeel_gate_override("VSFEEL_BM3D_SPLIT_KERNEL")
                                     ? "VSFEEL_BM3D_SPLIT_KERNEL"
                                     : tuning.name;
@@ -3056,28 +2983,11 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
         return set_error(std::get<std::string>(subgroup));
     }
     d->subgroup_size = std::get<uint32_t>(subgroup);
-    d->workgroup = choose_workgroup(*d->gpu, d->subgroup_size, d->patch_lds);
+    d->workgroup = choose_workgroup(*d->gpu, d->subgroup_size);
     if (d->workgroup % 8 != 0) {
         return set_error("VSFEEL_BM3D_WORKGROUP must be a multiple of 8.");
     }
     d->groups_per_wg = d->workgroup / 8;
-    if (d->match_warp) {
-        const uint32_t lanes =
-            d->subgroup_size != 0 ? d->subgroup_size : d->gpu->subgroup_size;
-        if (lanes < 32) {
-            return set_error(
-                "VSFEEL_BM3D_MATCH_WARP needs a subgroup of at least 32 lanes "
-                "(its per-lane lists merge 32-wide); this device's is " +
-                std::to_string(lanes) + ".");
-        }
-        // The warp search gives each block 32 lanes, so its four groups are 128
-        // threads. The filter half stays at eight lanes per group and both
-        // halves index the handoff and the grid by groups_per_wg, so the block
-        // count per workgroup has to agree: fixing it at four is what lets the
-        // two launch shapes share one grid.
-        d->workgroup = 32;
-        d->groups_per_wg = 4;
-    }
     if (vsfeel_device_info_enabled()) {
         fprintf(stderr, "[bm3d] aggregation: %s\n",
                 d->cas_atomics ? "CAS loop (atom_add_f fallback)"
@@ -3086,29 +2996,8 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
                 d->split_kernel ? "match + filter split"
                                 : "fused match/estimate",
                 split_policy, d->gpu->driver_id);
-        fprintf(stderr, "[bm3d] reference patch: %s (policy: %s)\n",
-                d->patch_lds ? "shared memory" : "per-lane registers",
-                patch_policy);
-        fprintf(stderr, "[bm3d] match window: %s (policy: %s)\n",
-                d->match_grp4 ? "four-row item" : "per-candidate scan",
-                vsfeel_gate_override("VSFEEL_BM3D_MATCH4")
-                    ? "VSFEEL_BM3D_MATCH4"
-                    : tuning.name);
-        if (d->split_kernel) {
-            fprintf(stderr, "[bm3d] estimate group: %s (policy: %s)\n",
-                    d->est_lds ? "shared memory" : "per-lane registers",
-                    vsfeel_gate_override("VSFEEL_BM3D_EST_LDS")
-                        ? "VSFEEL_BM3D_EST_LDS"
-                        : tuning.name);
-        }
         fprintf(stderr, "[bm3d] workgroup: %u threads, %u groups\n",
                 d->workgroup, d->groups_per_wg);
-        if (d->match_warp) {
-            fprintf(stderr,
-                    "[bm3d] match: one 32-lane warp per block, launched %u at "
-                    "a time\n",
-                    d->groups_per_wg * 32);
-        }
         fprintf(stderr,
                 "[bm3d] color matrix: %s (norms y=%.6f u=%.6f v=%.6f)\n",
                 matrix_name, matrix_norm[0], matrix_norm[1], matrix_norm[2]);
@@ -3718,118 +3607,65 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
         auto & g = d->groups[gi];
         const auto & first = d->planes[g.planes[0]];
         {
-            // A one-plane entry gets the loop-free build (a one-trip loop over
+            // A one-plane entry gets the loop-free build: a one-trip loop over
             // the NPLANES spec constant still costs a backend that will not
-            // hoist the body out of it about 2x), and the arm the driver rule
-            // picked decides whether the reference patch is staged. See
-            // bm3d.comp for both.
+            // hoist the body out of it about 2x.
             const bool one_plane = g.n_planes == 1;
+            const bool cas = d->cas_atomics;
+            const int blocks = static_cast<int>(d->workgroup) / 2;
             if (d->split_kernel) {
-                // The search half stages the patch but has no estimate stack;
-                // the filter half is the other way round. That asymmetry is the
-                // point, so the two are built from different arms.
-                const uint32_t * mcode = bm3d_match_spv;
-                size_t msize = bm3d_match_spv_size;
-                if (d->match_warp) {
-                    mcode = bm3d_match_lds_w_spv;
-                    msize = bm3d_match_lds_w_spv_size;
-                } else if (d->match_grp4) {
-                    if (d->patch_lds) {
-                        mcode = bm3d_match_lds_m4_spv;
-                        msize = bm3d_match_lds_m4_spv_size;
-                    } else {
-                        mcode = bm3d_match_m4_spv;
-                        msize = bm3d_match_m4_spv_size;
-                    }
-                } else if (d->patch_lds) {
-                    mcode = bm3d_match_lds_spv;
-                    msize = bm3d_match_lds_spv_size;
+                // The matcher's pool: each block's seeds and tile count, and
+                // ten distances per thread.
+                const auto result = create_bm3d_pipeline(
+                    *d->gpu, *d, g, bm3d_match_spv, bm3d_match_spv_size,
+                    d->pipeline_layout,
+                    static_cast<uint32_t>(blocks * (first.ps_num + 1)) * 4 +
+                        d->workgroup * 10 * 4);
+                if (std::holds_alternative<std::string>(result)) {
+                    return set_error(std::get<std::string>(result));
                 }
-                // The warp matcher runs 32 lanes per block against the estimate
-                // half's 8, on the same groups_per_wg (that is what keeps the
-                // handoff and the grid shared).
-                const auto mres = create_bm3d_pipeline(
-                    *d->gpu, *d, g, mcode, msize, d->pipeline_layout,
-                    d->patch_lds, true,
-                    d->match_warp ? d->groups_per_wg * 32 : 0);
-                if (std::holds_alternative<std::string>(mres)) {
-                    return set_error(std::get<std::string>(mres));
+                g.bm3d_match_pipeline = std::get<VkPipeline>(result);
+                const uint32_t * code =
+                    cas ? (one_plane ? bm3d_filter_cas_1plane_spv
+                                     : bm3d_filter_cas_spv)
+                        : (one_plane ? bm3d_filter_1plane_spv
+                                     : bm3d_filter_spv);
+                const size_t code_size =
+                    cas ? (one_plane ? bm3d_filter_cas_1plane_spv_size
+                                     : bm3d_filter_cas_spv_size)
+                        : (one_plane ? bm3d_filter_1plane_spv_size
+                                     : bm3d_filter_spv_size);
+                // Two members of every group on their way through a transpose.
+                const auto filter = create_bm3d_pipeline(
+                    *d->gpu, *d, g, code, code_size, d->pipeline_layout,
+                    2 * 8 * (d->workgroup + 1) * 4);
+                if (std::holds_alternative<std::string>(filter)) {
+                    return set_error(std::get<std::string>(filter));
                 }
-                g.bm3d_match_pipeline = std::get<VkPipeline>(mres);
-
-                const uint32_t * fcode = nullptr;
-                size_t fsize = 0;
-                if (d->cas_atomics) {
-                    fcode = one_plane ? bm3d_filter_cas_1plane_spv
-                                      : bm3d_filter_cas_spv;
-                    fsize = one_plane ? bm3d_filter_cas_1plane_spv_size
-                                      : bm3d_filter_cas_spv_size;
-                } else if (d->est_lds && !d->final) {
-                    fcode = one_plane ? bm3d_filter_lds_nw_1plane_spv
-                                      : bm3d_filter_lds_nw_spv;
-                    fsize = one_plane ? bm3d_filter_lds_nw_1plane_spv_size
-                                      : bm3d_filter_lds_nw_spv_size;
-                } else if (d->est_lds) {
-                    fcode = one_plane ? bm3d_filter_lds_1plane_spv
-                                      : bm3d_filter_lds_spv;
-                    fsize = one_plane ? bm3d_filter_lds_1plane_spv_size
-                                      : bm3d_filter_lds_spv_size;
-                } else {
-                    fcode =
-                        one_plane ? bm3d_filter_1plane_spv : bm3d_filter_spv;
-                    fsize = one_plane ? bm3d_filter_1plane_spv_size
-                                      : bm3d_filter_spv_size;
-                }
-                const auto fres =
-                    create_bm3d_pipeline(*d->gpu, *d, g, fcode, fsize,
-                                         d->pipeline_layout, false, false);
-                if (std::holds_alternative<std::string>(fres)) {
-                    return set_error(std::get<std::string>(fres));
-                }
-                g.bm3d_filter_pipeline = std::get<VkPipeline>(fres);
+                g.bm3d_pipeline = std::get<VkPipeline>(filter);
             } else {
-                const uint32_t * code = nullptr;
-                size_t code_size = 0;
-                if (d->cas_atomics) {
-                    code = d->patch_lds ? (one_plane ? bm3d_cas_lds_1plane_spv
-                                                     : bm3d_cas_lds_spv)
-                                        : (one_plane ? bm3d_cas_1plane_spv
-                                                     : bm3d_cas_spv);
-                    code_size = d->patch_lds
-                                    ? (one_plane ? bm3d_cas_lds_1plane_spv_size
-                                                 : bm3d_cas_lds_spv_size)
-                                    : (one_plane ? bm3d_cas_1plane_spv_size
-                                                 : bm3d_cas_spv_size);
-                } else {
-                    if (d->match_grp4) {
-                        if (d->patch_lds) {
-                            code = one_plane ? bm3d_lds_m4_1plane_spv
-                                             : bm3d_lds_m4_spv;
-                            code_size = one_plane ? bm3d_lds_m4_1plane_spv_size
-                                                  : bm3d_lds_m4_spv_size;
-                        } else {
-                            code = one_plane ? bm3d_m4_1plane_spv : bm3d_m4_spv;
-                            code_size = one_plane ? bm3d_m4_1plane_spv_size
-                                                  : bm3d_m4_spv_size;
-                        }
-                    } else if (d->patch_lds) {
-                        code = one_plane ? bm3d_lds_1plane_spv : bm3d_lds_spv;
-                        code_size = one_plane ? bm3d_lds_1plane_spv_size
-                                              : bm3d_lds_spv_size;
-                    } else {
-                        code = one_plane ? bm3d_1plane_spv : bm3d_spv;
-                        code_size =
-                            one_plane ? bm3d_1plane_spv_size : bm3d_spv_size;
-                    }
-                }
+                const uint32_t * code =
+                    cas ? (one_plane ? bm3d_cas_1plane_spv : bm3d_cas_spv)
+                        : (one_plane ? bm3d_1plane_spv : bm3d_spv);
+                const size_t code_size =
+                    cas ? (one_plane ? bm3d_cas_1plane_spv_size
+                                     : bm3d_cas_spv_size)
+                        : (one_plane ? bm3d_1plane_spv_size : bm3d_spv_size);
+                // Per group, four rows of eight seeds and the reference patch:
+                // 72 floats, a multiple of 16 bytes so a patch row reads as
+                // vector loads, which also keeps the groups in different banks.
                 const auto result = create_bm3d_pipeline(
                     *d->gpu, *d, g, code, code_size, d->pipeline_layout,
-                    d->patch_lds, true);
+                    d->groups_per_wg * (4 * 8 + 72) * 4);
                 if (std::holds_alternative<std::string>(result)) {
                     return set_error(std::get<std::string>(result));
                 }
                 g.bm3d_pipeline = std::get<VkPipeline>(result);
             }
+            // Two lanes own a block in the matcher, eight in the estimate.
+            g.match_grid_x = static_cast<uint32_t>(
+                (first.width + blocks * first.block_step - 1) /
+                (blocks * first.block_step));
         }
         const int groups = static_cast<int>(d->groups_per_wg);
         g.bm3d_grid_x = static_cast<uint32_t>(

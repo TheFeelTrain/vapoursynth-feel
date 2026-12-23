@@ -295,26 +295,6 @@ def test_bm3d_cas_bound_rejects_oversized_search_range(clip_grays):
     )
 
 
-def test_bm3d_shared_reference_patch_matches_registers(clip_grays, monkeypatch):
-    """The reference-patch arm a non-RADV driver gets must match the other.
-
-    `VSFEEL_BM3D_PATCH_LDS` moves the group's reference patch between 64
-    registers per lane and one shared row per group. Only the storage differs,
-    so both arms subtract the same values in the same order; the comparison
-    floor is the aggregation's atomic order, the same one the determinism test
-    bounds (measured 2.98e-7 at frames 0/11/23, |max| ~ 1).
-    """
-    monkeypatch.setenv("VSFEEL_BM3D_PATCH_LDS", "0")
-    registers = _run(clip_grays, radius=2)
-    monkeypatch.setenv("VSFEEL_BM3D_PATCH_LDS", "1")
-    lds = _run(clip_grays, radius=2)
-    for n in (0, 11, 23):
-        a = frame_to_ndarray(registers.get_frame(n))
-        b = frame_to_ndarray(lds.get_frame(n))
-        assert np.isfinite(b).all(), f"non-finite shared-patch output at frame {n}"
-        assert np.abs(a - b).max() < 1e-5, f"shared patch vs registers at frame {n}"
-
-
 def test_bm3d_disjoint_first_estimates_keep_slice_witnesses(clip_grays):
     """Concurrent opposite-end windows must not clear each other's tags."""
     import threading
@@ -878,17 +858,12 @@ def _policy_banner(env=None):
 
 
 def test_bm3d_codegen_policy_comes_from_the_device_table():
-    """src/core/vsfeel_devices.h picks every BM3D kernel arm.
+    """src/core/vsfeel_devices.h picks the fused or the split kernel.
 
     It is the only place a measured default lives. The banner names the GPU
     group whose values were used, and the VSFEEL_LIMIT_* identity seam pins any
     group and compiler on one machine.
     """
-
-    def _knob(stderr, what):
-        found = re.search(rf"\[bm3d\] {what}: (.+) \(policy: ([^)]+)\)", stderr)
-        assert found, stderr[-2000:]
-        return found.group(1), found.group(2)
 
     def _estimation(stderr):
         found = re.search(r"\[bm3d\] estimation: (.+) \(policy: ([^,]+), driver (\d+)\)", stderr)
@@ -904,54 +879,21 @@ def test_bm3d_codegen_policy_comes_from_the_device_table():
             env["VSFEEL_LIMIT_DRIVER_ID"] = str(driver)
         return _policy_banner(env)
 
-    # AMD on RADV is the 7900 XTX baseline: fused estimation, the shared patch
-    # and the four-row item, the fastest pair measured there. Driver 3 is RADV.
+    # AMD on RADV is the 7900 XTX baseline: the fused kernel. Driver 3 is RADV.
     amd = _row(4098, 29772, 3)  # NAVI31, RX 7900 XTX
     assert _estimation(amd) == ("fused match/estimate", "AMD RADV 7900 XTX baseline")
-    assert _knob(amd, "reference patch") == (
-        "shared memory",
-        "AMD RADV 7900 XTX baseline",
-    )
-    assert _knob(amd, "match window") == (
-        "four-row item",
-        "AMD RADV 7900 XTX baseline",
-    )
 
     # The same part on another AMD compiler (driver 1, proprietary) is
-    # unmeasured, because the AMD values were measured on RADV. It keeps the
-    # conservative pair rather than inheriting the XTX measurement.
+    # unmeasured, because the AMD values were measured on RADV.
     amd_prop = _row(4098, 29772, 1)
     assert _estimation(amd_prop) == ("match + filter split", "unmeasured")
-    assert _knob(amd_prop, "reference patch") == ("shared memory", "unmeasured")
-    assert _knob(amd_prop, "estimate group") == ("per-lane registers", "unmeasured")
-    assert _knob(amd_prop, "match window") == ("per-candidate scan", "unmeasured")
 
-    # Ampere, Ada and Blackwell measured the same: the shared patch, the split,
-    # the LDS estimate and the four-row window item. 0x2d05 is the desktop 5060
-    # and 0x2d19 the 5060 Laptop, which once had their own choice.
-    name = "Ampere/Ada/Blackwell"
+    # Every NVIDIA part takes the split. Turing and Hopper (0x2330, between the
+    # GA10x ranges) have no row of their own.
     for device in (0x2208, 0x2786, 0x2C55, 0x2D05, 0x2D19):
-        row = _row(4318, device)
-        assert _estimation(row) == ("match + filter split", name)
-        assert _knob(row, "reference patch") == ("shared memory", name)
-        assert _knob(row, "estimate group") == ("shared memory", name)
-        assert _knob(row, "match window") == ("four-row item", name)
-
-    # Turing (TU102, 0x1e04) was measured on a 2080 Ti: registers for the
-    # reference patch and LDS for the estimate group, the split kept. Hopper
-    # (0x2330, between the GA10x ranges) is unlisted and keeps the conservative
-    # pair.
-    turing = _row(4318, 0x1E04)
-    assert _estimation(turing) == ("match + filter split", "Turing")
-    assert _knob(turing, "reference patch") == ("per-lane registers", "Turing")
-    assert _knob(turing, "estimate group") == ("shared memory", "Turing")
-    assert _knob(turing, "match window") == ("per-candidate scan", "Turing")
-
-    unlisted = _row(4318, 0x2330)
-    assert _estimation(unlisted) == ("match + filter split", "unlisted NVIDIA")
-    assert _knob(unlisted, "reference patch") == ("shared memory", "unlisted NVIDIA")
-    assert _knob(unlisted, "estimate group") == ("per-lane registers", "unlisted NVIDIA")
-    assert _knob(unlisted, "match window") == ("per-candidate scan", "unlisted NVIDIA")
+        assert _estimation(_row(4318, device)) == ("match + filter split", "Ampere/Ada/Blackwell")
+    for device in (0x1E04, 0x2330):
+        assert _estimation(_row(4318, device)) == ("match + filter split", "unlisted NVIDIA")
 
     # The unforced default is whatever this box identifies as; the banner must
     # name a real group either way.
@@ -961,22 +903,13 @@ def test_bm3d_codegen_policy_comes_from_the_device_table():
         "unmeasured",
         "AMD RADV 7900 XTX baseline",
         "Ampere/Ada/Blackwell",
-        "Turing",
         "unlisted NVIDIA",
     )
 
-    # Every knob can still be forced, and the banner names the knob as the
+    # The choice can still be forced, and the banner names the knob as the
     # source rather than the GPU group.
-    forced = _policy_banner({"VSFEEL_BM3D_SPLIT_KERNEL": "0", "VSFEEL_BM3D_PATCH_LDS": "0"})
+    forced = _policy_banner({"VSFEEL_BM3D_SPLIT_KERNEL": "0"})
     assert _estimation(forced) == ("fused match/estimate", "VSFEEL_BM3D_SPLIT_KERNEL")
-    assert _knob(forced, "reference patch") == (
-        "per-lane registers",
-        "VSFEEL_BM3D_PATCH_LDS",
-    )
-    m4 = _policy_banner({"VSFEEL_BM3D_PATCH_LDS": "1", "VSFEEL_BM3D_MATCH4": "1"})
-    assert _knob(m4, "match window") == ("four-row item", "VSFEEL_BM3D_MATCH4")
-    est = _policy_banner({"VSFEEL_BM3D_SPLIT_KERNEL": "1", "VSFEEL_BM3D_EST_LDS": "1"})
-    assert _knob(est, "estimate group") == ("shared memory", "VSFEEL_BM3D_EST_LDS")
 
 
 def test_bm3d_rejects_an_unknown_matrix():

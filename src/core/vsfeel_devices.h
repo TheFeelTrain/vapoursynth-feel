@@ -28,22 +28,13 @@ struct Tuning {
     bool nlmeans_weight_preload = false;
     bool nnedi3_stage_field = false;
 
-    bool bm3d_patch_lds = true;
     bool bm3d_split_kernel = true;
-    bool bm3d_est_lds = false; // only with bm3d_split_kernel
-    bool bm3d_match4 = false;
 
     bool wnnm_match_coh = false;
     // Largest spatial search window, in samples, that WNNM stages once per
     // 32-lane subgroup; 128 threads share a larger one.
     int wnnm_lane_window = 1024;
 };
-
-// TU10x and TU11x: GTX 16 and RTX 20.
-constexpr bool is_turing(uint32_t device) {
-    return (device >= 0x1e00 && device <= 0x1fff) ||
-           (device >= 0x2180 && device <= 0x21ff);
-}
 
 // GA10x, AD10x and GB20x: RTX 30, 40 and 50. Hopper (0x2321-0x2340) sits in
 // the first gap and is unmeasured.
@@ -62,7 +53,6 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t device, uint32_t driver) {
         // differently, so it stays unmeasured.
         t.name = "AMD RADV 7900 XTX baseline";
         t.bm3d_split_kernel = false;
-        t.bm3d_match4 = true;
     } else if (vendor == 0x10de) {
         // The match cohorts are +10.7% (RTX 3060, notes/WNNM.md).
         t.name = "unlisted NVIDIA";
@@ -71,17 +61,9 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t device, uint32_t driver) {
         t.nlmeans_weight_preload = true;
         t.nnedi3_stage_field = true;
         t.wnnm_match_coh = true;
-        if (is_turing(device)) {
-            // Measured on a 2080 Ti (notes/BM3D.md).
-            t.name = "Turing";
-            t.bm3d_patch_lds = false;
-            t.bm3d_est_lds = true;
-        } else if (is_ampere_ada_blackwell(device)) {
-            // Measured on all three generations; one set of values since they
-            // agreed (notes/BM3D.md). WNNM's window is from Blackwell only.
+        if (is_ampere_ada_blackwell(device)) {
+            // WNNM's window is from Blackwell only.
             t.name = "Ampere/Ada/Blackwell";
-            t.bm3d_est_lds = true;
-            t.bm3d_match4 = true;
             t.wnnm_lane_window = 4096;
         }
     }
@@ -89,14 +71,19 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t device, uint32_t driver) {
 }
 
 // A few real parts, so a wrong id range fails the build.
-static_assert(tuning_for(0x10de, 0x2b85, 0).bm3d_match4, "RTX 5090");
-static_assert(tuning_for(0x10de, 0x2d05, 0).bm3d_match4, "RTX 5060");
-static_assert(tuning_for(0x10de, 0x2684, 0).bm3d_match4, "RTX 4090");
-static_assert(tuning_for(0x10de, 0x2204, 0).bm3d_match4, "RTX 3090");
-static_assert(!tuning_for(0x10de, 0x1e07, 0).bm3d_patch_lds, "RTX 2080 Ti");
-static_assert(!tuning_for(0x10de, 0x2184, 0).bm3d_patch_lds, "GTX 1660");
-static_assert(tuning_for(0x10de, 0x2330, 0).bm3d_patch_lds &&
-                  !tuning_for(0x10de, 0x2330, 0).bm3d_est_lds,
+static_assert(tuning_for(0x10de, 0x2b85, 0).wnnm_lane_window == 4096,
+              "RTX 5090");
+static_assert(tuning_for(0x10de, 0x2d05, 0).wnnm_lane_window == 4096,
+              "RTX 5060");
+static_assert(tuning_for(0x10de, 0x2684, 0).wnnm_lane_window == 4096,
+              "RTX 4090");
+static_assert(tuning_for(0x10de, 0x2204, 0).wnnm_lane_window == 4096,
+              "RTX 3090");
+static_assert(tuning_for(0x10de, 0x1e07, 0).wnnm_lane_window == 1024,
+              "RTX 2080 Ti");
+static_assert(tuning_for(0x10de, 0x2184, 0).wnnm_lane_window == 1024,
+              "GTX 1660");
+static_assert(tuning_for(0x10de, 0x2330, 0).wnnm_lane_window == 1024,
               "H100 takes the unlisted NVIDIA values");
 static_assert(!tuning_for(0x1002, 0x744c, kDriverRadv).bm3d_split_kernel &&
                   tuning_for(0x1002, 0x744c, 0).bm3d_split_kernel,
