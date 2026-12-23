@@ -107,11 +107,13 @@ np.savez(sys.argv[3], **planes)
 """
 
 # One of each filter in creation order: exercises the cross-filter ledger
-# rather than three copies of the same claim size.
+# rather than three copies of the same claim size. The thread count is pinned
+# because WNNM's rings grow with it: a small CPU's rings fit the tight capacity.
 _MIXED_SCRIPT = r"""
 import vapoursynth as vs
 
 core = vs.core
+core.num_threads = 32
 clip = core.std.BlankClip(width=1280, height=720, format=vs.YUV420P16, length=5)
 node = core.vsfeel.BM3D(clip, radius=1)
 node = core.vsfeel.WNNM(node, radius=2)
@@ -438,9 +440,8 @@ def test_mixed_graph_shares_one_capacity():
     assert _wnnm_caches(roomy) == [(1, 1)], roomy[-2000:]
     assert len(_dfttest_rings(roomy)) == 1, roomy[-2000:]
     # The tight graph still builds, and at least one of the caches behind
-    # BM3D gives way (which one depends on the ring sizes this core's thread
-    # count produces). BM3D claims first and its five frames fit, so it keeps
-    # its plan.
+    # BM3D gives way (which one depends on the ring sizes). BM3D claims first
+    # and its five frames fit, so it keeps its plan.
     assert _emitted_caps(tight, 1) == [5], tight[-2000:]
     tight_caches = _wnnm_caches(tight)
     assert len(tight_caches) == 1, tight[-2000:]

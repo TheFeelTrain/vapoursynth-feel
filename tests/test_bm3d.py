@@ -1303,9 +1303,11 @@ def test_bm3d_rgb_matches_reference():
     bm3d_opp.comp reproduces the reference's OPP conversion, but vsfeel filters
     the three OPP planes in per-plane mode while the reference groups all three
     on luma's blocks. That grouping difference, not only tie order, is why the
-    bound is 8e-3 (measured 0.0057).
+    bound is 8e-3 (measured 0.0057), and why the mean is not checked.
     """
-    payload = _reference_compare(dict(BASE_KWARGS, radius=0), stage="image", clip="rgbs")
+    payload = _reference_compare(
+        dict(BASE_KWARGS, radius=0), stage="image", clip="rgbs", check_mean=False
+    )
     assert payload["maxdiff"] < 8e-3, f"RGB vs the reference: {payload} (measured 0.0057)"
 
 
@@ -1949,7 +1951,10 @@ def u16_range(p):
 
 def stored_ref(v, p):
     # Map an f32 reference into the u16 output's domain: the integer store's
-    # clamp, range scale and rounding, expressed as samples over 65535.
+    # clamp, range scale and rounding, expressed as samples over 65535. A half
+    # store only rounds.
+    if f16_sample:
+        return v.astype(np.float16).astype(np.float64)
     if not u16_sample:
         return v
     gain, neutral = u16_range(p)
@@ -2126,6 +2131,7 @@ print("REF ok", flush=True)
 my_node = vsfeel(feel_clip, **dict(feel, **({"ref": guide} if stage == "final" else {})))
 worst = 0.0
 per_plane = [0.0] * len(planes)
+mean = [0.0] * len(planes)
 for i, n in enumerate(frames):
     my_planes = read_all(my_node, n)
     for p, (a, b) in enumerate(zip(my_planes, ref_frames[i])):
@@ -2136,15 +2142,22 @@ for i, n in enumerate(frames):
         d = np.abs(a.astype(np.float64) - b.astype(np.float64))
         if border:
             d = d[border:-border, border:-border]
+        mean[p] = max(mean[p], float(d.mean()))
         d = float(d.max())
         per_plane[p] = max(per_plane[p], d)
         worst = max(worst, d)
-print("RESULT " + json.dumps({"maxdiff": worst, "per_plane": per_plane}),
+print("RESULT " + json.dumps({"maxdiff": worst, "per_plane": per_plane, "mean": mean}),
       flush=True)
 """
 )
 
 _REFERENCE_AVAILABLE = hasattr(vs.core, "bm3dvk2") and hasattr(vs.core.bm3dvk2, "BM3D")
+
+# Bound on a plane's mean difference, per unit of its sigma. The largest
+# difference is one flipped block match, so it hides a wrong strength: with
+# sigma 10% low it went down and every case passed. Measured at most 8.4e-5
+# (4:4:4 luma) on an RTX 5090 and on lavapipe.
+MEAN_PER_SIGMA = 1e-4
 
 
 def _reference_compare(
@@ -2155,8 +2168,12 @@ def _reference_compare(
     sample="float",
     range_value=None,
     border=0,
+    check_mean=True,
 ):
-    """Worst per-plane diff against bm3dvk2, in a subprocess."""
+    """Worst per-plane diff against bm3dvk2, in a subprocess.
+
+    The mean is checked here, for every caller; the caller bounds the largest.
+    """
     if not _REFERENCE_AVAILABLE:
         skip_or_fail_reference("no bm3dvk2 reference plugin")
     spec = {
@@ -2170,7 +2187,15 @@ def _reference_compare(
         "range": range_value,
         "border": border,
     }
-    return run_compare_subprocess(_REF_SCRIPT, [json.dumps(spec)], timeout=1800)
+    payload = run_compare_subprocess(_REF_SCRIPT, [json.dumps(spec)], timeout=1800)
+    if check_mean:
+        sigma = kwargs["sigma"]
+        for p, mean in enumerate(payload["mean"]):
+            strength = sigma[min(p, len(sigma) - 1)] if isinstance(sigma, list) else sigma
+            assert mean <= MEAN_PER_SIGMA * strength, (
+                f"mean diff of plane {p} vs the reference: {payload} (sigma {strength})"
+            )
+    return payload
 
 
 BASE_KWARGS = dict(sigma=0.7, radius=2, bm_range=16, ps_range=7, block_step=4)
