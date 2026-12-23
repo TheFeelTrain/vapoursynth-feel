@@ -796,14 +796,13 @@ create_agg_pipeline(const GPUDevice & gpu, const Bm3dPlane & plane,
         { 3, 12, sizeof(int32_t) },
         { 4, 16, sizeof(int32_t) },
     } };
-    // Normalize is a 16x16 tile kernel: it needs a shared tile of the block
-    // weights around the output tile for the separable box sum.
-    constexpr uint32_t kSpan = 16 + 8 - 1;
-    constexpr uint32_t kShared = (kSpan * kSpan + kSpan * 16) * 4;
+    // A 32x32 tile, four pixels to a thread, with the row sums of the weights in
+    // it and in the seven rows above.
+    constexpr uint32_t kShared = (32 + 8 - 1) * 32 * 4;
     return gpu_create_pipeline(
         gpu, code, code_size, layout, entries.data(), &spec,
         static_cast<uint32_t>(entries.size()), sizeof(spec), "bm3d_agg", 0,
-        GpuWorkgroup { .x = 16, .y = 16, .shared_bytes = kShared });
+        GpuWorkgroup { .x = 8, .y = 32, .shared_bytes = kShared });
 }
 
 // The copy-and-widen kernel an integer input needs: one linear range per source
@@ -3863,8 +3862,8 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
                 return set_error(std::get<std::string>(result));
             }
             p.agg_pipeline = std::get<VkPipeline>(result);
-            p.agg_grid_x = static_cast<uint32_t>((p.stride + 15) / 16);
-            p.agg_grid_y = static_cast<uint32_t>((p.height + 15) / 16);
+            p.agg_grid_x = static_cast<uint32_t>((p.stride + 31) / 32);
+            p.agg_grid_y = static_cast<uint32_t>((p.height + 31) / 32);
         }
     }
 
