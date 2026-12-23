@@ -803,8 +803,6 @@ vsfeel_devices::Tuning vsfeel_tuning(const GPUDevice & gpu) {
     t.nnedi3_stage_field =
         env_flag_or("VSFEEL_NNEDI3_STAGE_FIELD", t.nnedi3_stage_field);
     t.wnnm_lane_window = env_int("VSFEEL_WNNM_LANE_WINDOW", t.wnnm_lane_window);
-    t.dfttest_stage = env_flag_or("VSFEEL_DFT_STAGE",
-                                  env_flag_or("VSFEEL_STAGE", t.dfttest_stage));
 
     // These read an empty value as unset, so a stray
     // `export VSFEEL_BM3D_EST_LDS=` does not force the other arm.

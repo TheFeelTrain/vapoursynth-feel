@@ -1173,12 +1173,11 @@ inline void gpu_destroy_buffer(const GPUDevice & g, GpuBuffer & b) {
 
 // --- Input staging -----------------------------------------------------------
 //
-// A frame plane the core produced is not always cheap to read: on an RTX 5060,
-// reading one in place measured 1.2x-5.7x slower than reading a private
-// device-local copy of the same bytes across seven filters (1080p16). The
-// mechanism is not named; what is measured is that a bulk copy into
-// filter-owned memory makes the kernel's reads fast again, which is also what
-// the reference plugins do with their own uploads.
+// Off by default: the copy costs up to 3.2x and gains nothing on RTX 3060, 5060,
+// 5070, 5070 Ti Laptop and 5090. In November 2026 an RTX 5060 did read frame
+// planes in place 1.2x-5.7x slower than a private copy. That is what VapourSynth
+// before R82 did to some NVIDIA setups (its changelog: "gpu filters running at
+// pcie speed"), but it is not confirmed as the cause.
 //
 // `gpu_stage_plane` records that copy and returns the buffer to bind in place of
 // the plane's; `gpu_stage_barrier` orders every staged copy against the compute
@@ -1267,10 +1266,7 @@ inline std::string gpu_stage_field(const GPUDevice & g, VSCore * core,
     return {};
 }
 
-// Whether a filter stages its input by default. The copy is 1.2x-5.7x faster
-// where the input read was the tax (seven filters on an RTX 5060, 1080p16) and
-// up to 13.8% slower on the RX 7900 XTX, so the default follows the device
-// table rather than the platform. Each filter keeps its own
+// Whether a filter stages its input by default. Each filter keeps its own
 // VSFEEL_<FILTER>_STAGE switch on top; VSFEEL_STAGE sets the default for every
 // filter at once and is already folded in here.
 inline bool vsfeel_stage_default(const GPUDevice & gpu) {

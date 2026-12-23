@@ -191,5 +191,5 @@ Knobs in `nnedi3.cpp`; `VSFEEL_DEBUG`/`VSFEEL_TRACE` global.
 - `VSFEEL_NNEDI3_GPUTRACE=<frame>` — stamps (stage/pre/pred/publish; default 100;
   gated on `timestampValidBits`; `VSFEEL_NNEDI3_TSTAMP` alias works).
   `VSFEEL_NNEDI3_TIMING=1` — host split.
-- `VSFEEL_NNEDI3_STAGE=1|0` (device row), `VSFEEL_NNEDI3_STAGE_FIELD=1|0` (compact
-  field; needs STAGE), `VSFEEL_NNEDI3_OSTAGE=1|0` (private publish copy; device row).
+- `VSFEEL_NNEDI3_STAGE=1|0` (default 0), `VSFEEL_NNEDI3_STAGE_FIELD=1|0` (compact
+  field; needs STAGE), `VSFEEL_NNEDI3_OSTAGE=1|0` (private publish copy; default 0).

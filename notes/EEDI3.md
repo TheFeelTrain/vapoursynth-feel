@@ -39,8 +39,7 @@ Benchmark (`--filter eedi3`, the README's config; field=3, mdis=20, vcheck=2):
 | EEDI3H u16 | 1053 / 2703 / 1563 | 1152 / 2655 / 1533 |
 | EEDI3AA u16 | 166 / 430 / 257 | 161 / 423 / 150 |
 
-- **NVIDIA stages inputs once per batch** (see Implementation); EEDI3H stays
-  in place. hp doubles the direction set and widens the relax to ±2.
+- hp doubles the direction set and widens the relax to ±2.
 
 ## Implementation
 
@@ -559,8 +558,6 @@ non-obvious traps are repeated here.)
 
 - **Lane use**: mdis=20 has 21 pairs for 32 lanes. Three rows on two subgroups
   would fill 63 of 64, at the price of masks that differ between the rows.
-- **EEDI3H/EEDI3AA output staging** ships on NVIDIA (+43%/+24%); the vertical
-  BLIT is flat and stays direct. `VSFEEL_EEDI3_OSTAGE` overrides the default.
 - **f16's remaining levers**: half `dst`/`vout` and packed `f16vec2`
   cost windows both lose exactness; the non-limiter side.
 - **Fuse the vcheck across planes** (one launch, `gl_WorkGroupID.y = plane`, as
@@ -685,9 +682,9 @@ non-obvious traps are repeated here.)
   layout, spec constants per geometry.
 - `VSFEEL_EEDI3_TIMING` — per-frame host stage split (acquire/alloc/record/submit).
 - `VSFEEL_EEDI3_STAGE=1|0` — stage the clip, sclip and mask planes, or read
-  them in place (default: the device row, EEDI3H excepted; `VSFEEL_STAGE`).
+  them in place (default; `VSFEEL_STAGE`).
 - `VSFEEL_EEDI3_OSTAGE=1|0` — publish the output through a private copy, or
-  write the plane directly (default: the device row, EEDI3H and EEDI3AA only).
+  write the plane directly (default).
 - `VSFEEL_EEDI3_SYNC` — additionally wait each submission out and report its
   wall time (serializes the pipeline; for GPU-time measurements at depth 1).
 - `VSFEEL_EEDI3_POISON` — EEDI3AA only: `<hex>[:<region>]` overlays a pattern on

@@ -200,11 +200,6 @@ probes (listed in git history).
 
 ## Open work
 
-- Input staging is off on the RTX 5090 and 5070 Ti Laptop, where the copy only
-  cost time, also for frames fresh from an upload. It stays on for the other
-  NVIDIA parts until one is measured with this kernel: a plane is now read once,
-  but on the RTX 5060 it was the first read that was slow. Compare `pad` in
-  `VSFEEL_DFTTEST_GPUTRACE=20` under `VSFEEL_DFT_STAGE=0` and `1`.
 - An integer accumulator like vszip's would remove the handoff and `col2im`, but
   changes the rounding of every sample.
 - Transforming the real input over time first saves spatial transforms at tbsize
@@ -248,7 +243,7 @@ Earlier:
 - `VSFEEL_DFTTEST_GPUTRACE=<frame>` — warm GPU timings (pad + first stripe;
   `total` covers those only; default frame 100; needs timestamp bits).
 - `VSFEEL_DFTTEST_TIMING=1` — host stage averages. `VSFEEL_DFT_STAGE=1|0` —
-  stage temporal sources or read in place (device row default; `VSFEEL_STAGE` global).
+  stage temporal sources or read in place (in place by default; `VSFEEL_STAGE` global).
   `VSFEEL_DFT_STAGECACHE=1|0` — persistent ring vs per-frame copies.
 - `VSFEEL_DFTTEST_TRACE=1` — per-frame line + creation ring/stripe plan.
   `VSFEEL_DFTTEST_L2_TARGET=<bytes>` — ring budget override.

@@ -160,10 +160,9 @@ at 3); at 32 ACO keeps a rolled loop — a regime of its own.
 ## Open work
 
 - **Staging is a narrow win on the XTX (+19% at 4 rounds, negative elsewhere)
-  and unmeasured on NVIDIA.** At 4 rounds the tap footprint (~43 KiB/block at
+  and a loss on NVIDIA.** At 4 rounds the tap footprint (~43 KiB/block at
   radius 16) sits just past 32 KiB L1, where a private copy pays; the mechanism
-  is inferred, not proven. Default stays the device row until measured on
-  NVIDIA. Tiling has no reuse to exploit (taps are random).
+  is inferred, not proven. Off by default. Tiling has no reuse to exploit (taps are random).
 - **Workgroup shape** is 32x8, the invocation floor; a shape matching the
   gather footprint could still matter, but the sweep says not through aspect
   or wave size.
@@ -180,6 +179,6 @@ at 3); at 32 ACO keeps a rolled loop — a regime of its own.
 ## Debug env vars
 
 - `VSFEEL_DEBAND_STAGE=1|0` — force the per-frame input staging copy on/off
-  (default: the device row). On the XTX worth +19% only at 4 rounds.
+  (default: off). On the XTX worth +19% only at 4 rounds.
 - `VSFEEL_DEBUG=1` — creation banner (rank, geometry, rounds, grain switch,
   scaled params, kernel count); `=2`/`VSFEEL_TRACE=1|2` — shared trace/trail.

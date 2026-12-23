@@ -1039,12 +1039,11 @@ def test_source_ring_spans_the_in_flight_frames():
 
     One slot per window frame covers only two frames in flight, which re-copies
     a slice every frame at the core's real depth; the banner is the only place
-    the ring's size is visible. Skipped where staging is off (the ring is
-    NVIDIA-only).
+    the ring's size is visible. Staging is forced on: most GPUs do without it.
     """
     sizes = {}
+    env = {**os.environ, "MANGOHUD": "0", "VSFEEL_WNNM_DEBUG": "1", "VSFEEL_WNNM_STAGE": "1"}
     for threads in (2, 16):
-        env = {**os.environ, "MANGOHUD": "0", "VSFEEL_WNNM_DEBUG": "1"}
         proc = subprocess.run(
             [sys.executable, "-c", _SRC_RING_SCRIPT, str(threads)],
             capture_output=True,
@@ -1056,9 +1055,7 @@ def test_source_ring_spans_the_in_flight_frames():
         match = re.search(r"src ring=([\d.]+) MiB", proc.stderr)
         assert match, proc.stderr[-2000:]
         sizes[threads] = float(match.group(1))
-    if sizes[2] == 0.0:
-        pytest.skip("source ring is off (staging defaults to NVIDIA only)")
-    assert sizes[16] > sizes[2], sizes
+    assert sizes[16] > sizes[2] > 0.0, sizes
 
 
 _PER_BUFFER_LIMIT_SCRIPT = r"""
