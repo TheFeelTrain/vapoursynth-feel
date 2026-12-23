@@ -1982,7 +1982,7 @@ static const VSFrame * VS_CC Eedi3AaGetFrame(
         const int fh0 = d->field & 1, fh1 = 1 - fh0;
 
         GpuBuffer scratch;
-        // TRANSFER_DST: the scratch is filled (cleared) below.
+        // TRANSFER_DST: VSFEEL_EEDI3_POISON fills the scratch below.
         if (const std::string e =
                 gpu_make_buffer(*d->gpu, core, d->scratch_bytes, scratch,
                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0,
@@ -1993,12 +1993,6 @@ static const VSFrame * VS_CC Eedi3AaGetFrame(
         }
         d->gpu->api->gpuExecUsesBuffer(ctx, scratch.handle);
 
-        // Recycled pool memory: clear it so a pass reading a region it never
-        // wrote gets 0, the benign value for every flag in it, rather than
-        // another submission's contents. VSFEEL_EEDI3_NOCLEAR=1 skips this.
-        if (!env_flag("VSFEEL_EEDI3_NOCLEAR")) {
-            eedi3_fill_scratch(*d, cmd, scratch.buffer, 0, d->scratch_bytes, 0);
-        }
         {
             const char * poison = env_str("VSFEEL_EEDI3_POISON");
             if (poison) {

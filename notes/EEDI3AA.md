@@ -31,8 +31,8 @@ Semantics measured, not assumed:
   `kPrep/kHp/kRow/kVcheck/kTail`, one `Eedi3Job`/frame/sub-pass. One CB for the
   batch: v0, v1, h0, h1 groups with barriers; all share one scratch (`v` region
   feeds horizontal; no host gather). Output fresh GPU frame or shared
-  unprocessed planes. Scratch zero-filled once/frame (`NOCLEAR` opts out,
-  `POISON` overlays; `eedi3_fill_scratch`). AA geometry: vertical in `planes`,
+  unprocessed planes. The scratch is not cleared: no output depends on what it held
+  (`POISON` fills it to prove that; `eedi3_fill_scratch`). AA geometry: vertical in `planes`,
   transposed in `aplanes`, shared regions aliased at `max(V,H)`.
 - `vsaa.py`: `EEDI3.antialias` emits one `EEDI3AA` when
   `_fusable_geometry`/`_fusable_format` pass, else `super()`. Benchmark
@@ -154,6 +154,6 @@ All `VSFEEL_EEDI3_*` (no AA namespacing); shared knobs in `notes/EEDI3.md`.
   `..._VPARA=<n>` (0 serial, 1..6 Jacobi, default 6). `..._VCLDS=1` LDS vcheck
   (needs `VPARA=0`). `..._STAGE`/`..._OSTAGE` staging (device row). `..._SYNC`,
   `..._TIMING`, `..._TRACE` banner.
-- `..._NOCLEAR=1` — skip scratch clear. `..._POISON=<hex>[:<region>]` — overlay
+- `..._POISON=<hex>[:<region>]` — overlay
   pattern to expose unwritten-region dependence (changes output).
 - `EEDI3_PROBE` / `EEDI3_MAXW` — CMake ablation / LDS max width (see EEDI3 note).

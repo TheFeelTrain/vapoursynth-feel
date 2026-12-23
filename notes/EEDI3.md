@@ -648,8 +648,6 @@ non-obvious traps are repeated here.)
   write the plane directly (default: the device row, EEDI3H and EEDI3AA only).
 - `VSFEEL_EEDI3_SYNC` — additionally wait each submission out and report its
   wall time (serializes the pipeline; for GPU-time measurements at depth 1).
-- `VSFEEL_EEDI3_NOCLEAR` — EEDI3AA's frame path only: skip the per-submission
-  scratch clear (0 fill).
 - `VSFEEL_EEDI3_POISON` — EEDI3AA only: `<hex>[:<region>]` overlays a pattern on
   the scratch, or one named region, before the passes. Changes output by design.
 - `EEDI3_PROBE` — CMake cache var: ablation level 0–10, 12–19, 22 (11 and
