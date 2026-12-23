@@ -8,6 +8,7 @@
 #endif
 #extension GL_EXT_buffer_reference : require
 #extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_memory_scope_semantics : require
 #extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_control_flow_attributes : require
@@ -74,9 +75,16 @@
         subgroupMemoryBarrierShared();                                         \
         subgroupBarrier();                                                     \
     }
+#define SYNC_BUF() SYNC() // subgroupBarrier covers buffers too
 #else
 #define CID 0
 #define SYNC() barrier()
+// barrier() orders shared memory only. Where one lane reads what another wrote
+// to a buffer, the buffer has to be coherent and the barrier this one.
+#define SYNC_BUF()                                                             \
+    controlBarrier(gl_ScopeWorkgroup, gl_ScopeWorkgroup,                       \
+                   gl_StorageSemanticsBuffer | gl_StorageSemanticsShared,      \
+                   gl_SemanticsAcquireRelease)
 #endif
 #define LANE (COH > 1 ? int(gl_SubgroupInvocationID)                              \
                       : int(gl_LocalInvocationIndex) % LANES)
@@ -197,7 +205,7 @@ layout(std430, binding = 1) coherent buffer AccBuf { float acc[]; };
 #else
 layout(std430, binding = 1) coherent buffer AccBuf { uint acc_u[]; };
 #endif
-layout(std430, binding = 2) buffer LocsBuf { uint locs[]; };
+layout(std430, binding = 2) coherent buffer LocsBuf { uint locs[]; };
 layout(std430, binding = 3) buffer PatchBuf { float pmat[]; };
 #if defined(IO_U16)
 layout(std430, binding = 4) writeonly buffer DstBuf { uint16_t dst[]; };
@@ -1287,7 +1295,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                         loc_n = generate_locs(int(wg), active_ps, loc_base);
                         fr_n = 0;
                     }
-                    SYNC();
+                    SYNC_BUF();
                     const int nl = loc_n;
                     if (lane_sel) {
                         float le[8];
@@ -1326,7 +1334,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                             fr_n = ln;
                             top_merge(t_idx);
                         }
-                        SYNC();
+                        SYNC_BUF();
                     } else {
                         for (int base = 0; base < nl; base += TFULL) {
                             const int span = min(TFULL, nl - base);
@@ -1347,7 +1355,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                         if (tid == 0) {
                             top_merge(t_idx);
                         }
-                        SYNC();
+                        SYNC_BUF();
                     }
                 }
             }

@@ -290,6 +290,10 @@ Chronological. One or two bullets per round; mechanisms and replacements, not
 totals. Correctness-only rounds whose lesson is in `src/` comments or pinned by
 tests get at most a pointer.
 
+- **2026-12-23 — the search locations crossed threads without a guarantee.**
+  Lane 0 writes `locs` and the others read it after `barrier()`, which orders
+  shared memory only. `locs` is now `coherent`, and `SYNC_BUF` adds buffer memory
+  to the barriers around it. No cost on a Radeon 8060S (within 1%).
 - **2026-12-19 — coalesced matcher loads and a solve convergence exit
   (+15.7%, RTX 3060).** One temporal candidate per lane at consecutive scan
   indices replaces the `2*tid` layout whose loads staggered every other float
