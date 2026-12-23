@@ -7,8 +7,8 @@ matcher (32 threads/centre) into a per-centre cache, then the same three
 kernels. `group_size > 8` estimates in one kernel, a thread per matrix row
 (`ENTRY_ROWS`). `radius` is per plane like `sigma` (short list repeats last, first defaults to 0). A
 **u16/f16 clip** widens into a persistent f32 ring at the edge and narrows at the
-finish (`depth`-exact, `_Range`-aware); on NVIDIA the window planes are staged
-device-side, re-copied only on a slot miss (see Implementation).
+finish (`depth`-exact, `_Range`-aware). With staging forced on, the window planes
+are copied device-side, again only on a slot miss (see Implementation).
 
 | config (jpbd 1080p, `sigma=3`, 5 s medians) | vsfeel | vszip |
 |---|---|---|
@@ -391,8 +391,8 @@ tests get at most a pointer.
   the source's copy instead of staging the same plane twice, and the 2-byte path
   stages `c.src` for its widening pass the same way (copies recorded before the
   widening dispatches, so one COPY->COMPUTE barrier covers them). The copy costs
-  ~3.5% on an XTX, so staging is NVIDIA-only by default (see `notes/BILATERAL.md`).
-  `VSFEEL_WNNM_STAGE=0` restores the in-place read.
+  ~3.5% on an XTX. Off everywhere since 2026-12-23: with VapourSynth R82 it gains
+  nothing on NVIDIA either.
 - **2026-11-12 — the aggregation weight moves to the block origin (+2.0% /
   +7.7%).** The scatter's cost was not the atomic type: replacing both atomics
   with a plain store had measured flat and was read as "do not den box-sum", but
@@ -650,7 +650,7 @@ tests get at most a pointer.
 - `VSFEEL_WNNM_NOCACHE=1` — no per-centre match cache: one record per fold per
   frame (the fallback path, and the A/B arm for the cache).
 - `VSFEEL_WNNM_STAGE=1|0` — stage the window's planes per frame, or read them
-  in place (default: the device row; `VSFEEL_STAGE` sets it for every filter).
+  in place (default; `VSFEEL_STAGE` sets it for every filter).
 - `VSFEEL_WNNM_STAGECACHE=1|0` — re-copy only window slots that fell out of the
   ring, or re-stage every plane per frame (default: on where staging is on).
 - `VSFEEL_WNNM_NORING=1` — forces the match-ring allocation to fail, so the

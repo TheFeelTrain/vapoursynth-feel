@@ -153,7 +153,7 @@ All `VSFEEL_EEDI3_*` (no AA namespacing); shared knobs in `notes/EEDI3.md`.
 - `..._BATCH=<n>` (default `vram/12` plan; `=1` A/B control). `..._GPUTRACE=1`
   per-phase stamps (diagnostic; `_GPUTIME` alias). `..._SKIP=<kernels>` ablation.
   `..._VPARA=<n>` (0 serial, 1..6 Jacobi, default 6). `..._VCLDS=1` LDS vcheck
-  (needs `VPARA=0`). `..._STAGE`/`..._OSTAGE` staging (device row). `..._SYNC`,
+  (needs `VPARA=0`). `..._STAGE`/`..._OSTAGE` staging (off). `..._SYNC`,
   `..._TIMING`, `..._TRACE` banner.
 - `..._POISON=<hex>[:<region>]` — overlay
   pattern to expose unwritten-region dependence (changes output).

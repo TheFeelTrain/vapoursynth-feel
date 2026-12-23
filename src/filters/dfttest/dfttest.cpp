@@ -1656,7 +1656,7 @@ static void VS_CC DftCreate(const VSMap * in, VSMap * out,
         d->gpu = std::get<std::shared_ptr<GPUDevice>>(result);
     }
 
-    d->stage = vsfeel_tuning(*d->gpu).dfttest_stage;
+    d->stage = env_flag_or("VSFEEL_DFT_STAGE", vsfeel_stage_default(*d->gpu));
 
     // The stripe ring's budget, before the per-plane geometry that sizes the
     // ring from it, bounded by a sixteenth of the VRAM allowance and by one

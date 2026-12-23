@@ -374,8 +374,8 @@ def test_every_u16_code_survives_the_round_trip():
 def test_staged_input_matches_the_in_place_path(clip_gray16, monkeypatch):
     """The per-frame staging copy may not move a sample.
 
-    Staging defaults on for NVIDIA and off elsewhere, so on this box the copy is
-    only ever exercised when a test forces it; both arms are pinned here.
+    It is off by default, so only a test that forces it runs it; both arms are
+    pinned here.
     """
     monkeypatch.setenv("VSFEEL_DEBAND_STAGE", "0")
     in_place = _run(clip_gray16, iterations=2, threshold=10.0)

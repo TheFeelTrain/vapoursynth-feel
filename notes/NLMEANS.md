@@ -152,7 +152,7 @@ Flags are `VSFEEL_NLMEANS_<FLAG>`.
 - `VSFEEL_NLMEANS_PACK=N` — entries per round (default largest fitting target;
   clamped 1..16384 and device Z). `VSFEEL_NLMEANS_VRAM=1` — creation banner (all buffers).
   `VSFEEL_NLMEANS_RING_TARGET=<MiB>` — round target override (tuned 96 capped by cache table).
-- `VSFEEL_NLMEANS_STAGE=1|0` — stage window planes or read in place (default per GPU).
+- `VSFEEL_NLMEANS_STAGE=1|0` — stage window planes or read in place (default).
   `..._WINCACHE=1|0` — ring misses only vs full compose (A/B + fallback).
   `..._PAIR=1|0` — UV pair tiles vs scalar. `VSFEEL_NLMEANS_PAIR_X2=1|0` — two pixels/thread.
   `VSFEEL_NLMEANS_WEIGHT_PRELOAD=1|0` — register preload vs reload (default NVIDIA).

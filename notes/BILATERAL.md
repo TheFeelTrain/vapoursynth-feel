@@ -3,9 +3,9 @@
 Status: **shipped on the R80 GPU API.** `clip`/`ref` are `vnode:gpu`, output
 `ffGPUOutput`; the filter owns only its pipelines and one exec pool. Output is
 the core's own plane written in place; only uncoalesced tiers (one-column/plain,
-or an unalignable pair) publish through a per-frame private copy, and only where
-the vendor default asks (NVIDIA, `gpu_out_stage_*`). Source/guide read in place
-or from a per-frame private copy on NVIDIA (`gpu_stage_plane`, Historical).
+or an unalignable pair) can publish through a per-frame private copy
+(`gpu_out_stage_*`). Source and guide are read in place. Both copies are off by
+default (`gpu_stage_plane`, Historical).
 
 Design:
 - Three tiers per plane, chosen at creation: two-column shared (`-DCOLS2`,
@@ -194,7 +194,7 @@ Benchmark: `MANGOHUD=0 uv run tools/benchmark.py --filter bilateral
 
 - `VSFEEL_BILAT_TIMING=1` — host stage averages at destruction.
 - `VSFEEL_BILAT_STAGE=1|0` — stage source/guide per frame or read in place
-  (default: per GPU; `VSFEEL_STAGE` global).
+  (default: in place; `VSFEEL_STAGE` global).
 - `VSFEEL_BILAT_OSTAGE=1|0` — force output through a private copy or never
   (default: NVIDIA, uncoalesced planes only; see `pair_store`).
 - `VSFEEL_BILAT_PAIR_STORE=1|0` — take/refuse the pair store (refusing also

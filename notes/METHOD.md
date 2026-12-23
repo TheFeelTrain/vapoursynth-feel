@@ -218,9 +218,10 @@ Lessons from porting DFTTest and NLMeans that go beyond the method above:
   a same-session sweep of the real binary** — ten lines, and both arms are
   measured under identical conditions. Reach for the scratch C program only to
   rule a mechanism *out*, never to pick a winner.
-- **Price an input read before pricing a kernel.** A core frame plane measured
-  1.2x-5.7x slower to read than a private copy on an RTX 5060, while the copy
-  cost 1.7-13.8% on an RX 7900 XTX, so `gpu_stage_plane` follows the GPU's tuning.
+- **Price an input read before pricing a kernel, and again after a core update.**
+  In November 2026 a core frame plane was 1.2x-5.7x slower to read than a private
+  copy on an RTX 5060; in December, with R82, the copy only cost on all five
+  NVIDIA cards tried, another RTX 5060 included.
   Gate a device workaround on the vendor, part and compiler in
   `src/core/vsfeel_devices.h`, never the OS.
 - **Minimize bytes moved, then minimize copies — and count reads per source

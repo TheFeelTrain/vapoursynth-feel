@@ -54,12 +54,10 @@ zsmooth's `initFromCenterMirrored` reflects in an unsigned type and reads past
 the plane, while the selects clamp to its only sample. Deliberate; do not copy.
 
 No output staging: stores are already coalesced, and `gpu_out_stage_commit` adds
-a full plane copy that lost 7% on coalesced stores. Inputs are staged per frame
-by default where the row asks (`VSFEEL_REPAIR_STAGE`, `vsfeel_stage_default`),
-because a core frame plane is allocated host-visible-preferred and reading one
-in place measured 1.2x-5.7x slower there across seven filters. The copy costs
-36% here (1080p u16 mode 3, cache-resident: 43.2k → 27.4k on the XTX), so the
-default follows the row; Repair's own NVIDIA number is unmeasured.
+a full plane copy that lost 7% on coalesced stores. No input staging either
+(`VSFEEL_REPAIR_STAGE` forces it): the copy costs 36% on the XTX (1080p u16 mode
+3, cache-resident: 43.2k → 27.4k) and half the speed on an RTX 5090 (57.7k →
+31.8k).
 
 ## Performance
 
@@ -114,7 +112,6 @@ it, and grade kernel work with `--repeat` medians or a chained-node slope
 
 ## Debug env vars
 
-- `VSFEEL_REPAIR_STAGE=0|1` — force the per-frame input copy (default: the
-  per GPU, `vsfeel_stage_default`).
+- `VSFEEL_REPAIR_STAGE=0|1` — force the per-frame input copy (default: 0).
 - `VSFEEL_DEBUG=1` — prints `[repair] depth=... planes=... kernels=...` and one
   line per processed plane (geometry, centre flag, rank).

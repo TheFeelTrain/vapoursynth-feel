@@ -17,7 +17,8 @@ struct Tuning {
     const char * name = "unmeasured";
 
     // Copy each input plane to private VRAM before reading it, and write each
-    // output plane there before copying it out.
+    // output plane there before copying it out. A loss on every GPU measured
+    // with VapourSynth R82; VSFEEL_STAGE and VSFEEL_OSTAGE switch it on.
     bool stage = false;
     bool ostage = false;
 
@@ -36,9 +37,6 @@ struct Tuning {
     // Largest spatial search window, in samples, that WNNM stages once per
     // 32-lane subgroup; 128 threads share a larger one.
     int wnnm_lane_window = 1024;
-
-    // DFTTest's own copy of its source planes, which it reads once per frame.
-    bool dfttest_stage = false;
 };
 
 // TU10x and TU11x: GTX 16 and RTX 20.
@@ -57,12 +55,6 @@ constexpr bool is_ampere_ada_blackwell(uint32_t device) {
            (device >= 0x2b00 && device <= 0x2fff);
 }
 
-// The chips of the RTX 5090 and of the RTX 5070 and 5070 Ti Laptop.
-constexpr bool is_gb202_or_gb205(uint32_t device) {
-    return (device >= 0x2b80 && device <= 0x2bff) ||
-           (device >= 0x2f00 && device <= 0x2fff);
-}
-
 constexpr Tuning tuning_for(uint32_t vendor, uint32_t device, uint32_t driver) {
     Tuning t;
     if (vendor == 0x1002 && driver == kDriverRadv) {
@@ -72,25 +64,16 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t device, uint32_t driver) {
         t.bm3d_split_kernel = false;
         t.bm3d_match4 = true;
     } else if (vendor == 0x10de) {
-        // Reading a core plane in place is 1.2x-5.7x slower than a private
-        // copy (RTX 5060); the cohorts are +10.7% (RTX 3060, notes/WNNM.md).
+        // The match cohorts are +10.7% (RTX 3060, notes/WNNM.md).
         t.name = "unlisted NVIDIA";
-        t.stage = true;
-        t.ostage = true;
         // Two passes overtake one near a radius of 40 (RTX 5070 Ti Laptop).
         t.gauss_large_threshold = 40;
         t.nlmeans_weight_preload = true;
         t.nnedi3_stage_field = true;
         t.wnnm_match_coh = true;
-        t.dfttest_stage = true;
         if (is_turing(device)) {
-            // Measured on a 2080 Ti, where every staging copy lost: GaussBlur
-            // 18% in and 27% out, the others 2-5%. notes/BM3D.md and
-            // notes/GAUSSBLUR.md have the rest.
+            // Measured on a 2080 Ti (notes/BM3D.md).
             t.name = "Turing";
-            t.stage = false;
-            t.ostage = false;
-            t.dfttest_stage = false;
             t.bm3d_patch_lds = false;
             t.bm3d_est_lds = true;
         } else if (is_ampere_ada_blackwell(device)) {
@@ -100,11 +83,6 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t device, uint32_t driver) {
             t.bm3d_est_lds = true;
             t.bm3d_match4 = true;
             t.wnnm_lane_window = 4096;
-            if (is_gb202_or_gb205(device)) {
-                // Reading in place was cheaper there even for a frame fresh
-                // from an upload: 5-22% on a 5090, 2-6% on a 5070 Ti Laptop.
-                t.dfttest_stage = false;
-            }
         }
     }
     return t;
@@ -113,14 +91,11 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t device, uint32_t driver) {
 // A few real parts, so a wrong id range fails the build.
 static_assert(tuning_for(0x10de, 0x2b85, 0).bm3d_match4, "RTX 5090");
 static_assert(tuning_for(0x10de, 0x2d05, 0).bm3d_match4, "RTX 5060");
-static_assert(!tuning_for(0x10de, 0x2b85, 0).dfttest_stage &&
-                  tuning_for(0x10de, 0x2d05, 0).dfttest_stage,
-              "DFTTest's copy is off only where it measured as a loss");
 static_assert(tuning_for(0x10de, 0x2684, 0).bm3d_match4, "RTX 4090");
 static_assert(tuning_for(0x10de, 0x2204, 0).bm3d_match4, "RTX 3090");
-static_assert(!tuning_for(0x10de, 0x1e07, 0).stage, "RTX 2080 Ti");
-static_assert(!tuning_for(0x10de, 0x2184, 0).stage, "GTX 1660");
-static_assert(tuning_for(0x10de, 0x2330, 0).stage &&
+static_assert(!tuning_for(0x10de, 0x1e07, 0).bm3d_patch_lds, "RTX 2080 Ti");
+static_assert(!tuning_for(0x10de, 0x2184, 0).bm3d_patch_lds, "GTX 1660");
+static_assert(tuning_for(0x10de, 0x2330, 0).bm3d_patch_lds &&
                   !tuning_for(0x10de, 0x2330, 0).bm3d_est_lds,
               "H100 takes the unlisted NVIDIA values");
 static_assert(!tuning_for(0x1002, 0x744c, kDriverRadv).bm3d_split_kernel &&

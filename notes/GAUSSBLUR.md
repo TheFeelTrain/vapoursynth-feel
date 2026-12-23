@@ -119,7 +119,7 @@ Bench: `MANGOHUD=0 uv run tools/benchmark.py --filter gaussblur
 
 - `VSFEEL_GAUSS_TIMING=1` — host stages at destruction (summed over concurrent
   frames: read as split, not absolute).
-- `VSFEEL_GAUSS_STAGE=1|0` (default per GPU; `VSFEEL_STAGE` global) — input copy.
+- `VSFEEL_GAUSS_STAGE=1|0` (off by default; `VSFEEL_STAGE` global) — input copy.
   `VSFEEL_GAUSS_OSTAGE=1` (off by default) — output copy.
 - `VSFEEL_GAUSS_GPUTRACE=<n>` / `VSFEEL_GAUSS_GPUTRACE_RANGE=<n>` (default 100/40;
   in-CB stamps, printed at destruction; 0 disables; needs timestamp bits). `k0` is

@@ -82,16 +82,13 @@ All filters share an inline (zero-overhead, C++20) plumbing layer in
 - **Input staging**: `gpu_stage_plane` records one `vkCmdCopyBuffer2` per input
   plane per frame into filter-owned device-local memory, and
   `gpu_stage_barrier` orders the copies before the first reader; bind the copy
-  instead of the core plane. The device table defaults it on where it measured
-  a win and off elsewhere (`VSFEEL_STAGE`; Turing measured a loss): reading a
-  core plane measured 1.2x-5.7x slower there, while the copy costs up to 13.8%
-  on an RX 7900 XTX. Record every copy before the barrier.
+  instead of the core plane. Off by default (`VSFEEL_STAGE`), because the copy only
+  costs on every GPU measured. Record every copy before the barrier.
 - **Output staging**: `gpu_out_stage_begin` hands a plane-sized private buffer
   and `gpu_out_stage_commit` orders the consumer's stores, then bulk-copies it
   into the core plane. Use it only where the stores are not coalesced (it lost
   7% on coalesced `col2im` stores and won up to 76% on strided ones), and
-  commit after the last write. The device table defaults it on for most NVIDIA
-  parts (`VSFEEL_OSTAGE`).
+  commit after the last write. Off by default (`VSFEEL_OSTAGE`).
 - **Device data lives in two data headers**: `src/core/vsfeel_devices.h` holds
   the measured speed choices per GPU; `src/core/vsfeel_cache_sizes.h` is the
   exact-device last-level cache catalogue. A `Tuning` starts with the safe
