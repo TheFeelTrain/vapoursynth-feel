@@ -52,7 +52,7 @@ finiteness + bit-exact centre fallback), half-vs-f32-narrowed oracle, plus
 - **Round sizing is cache residency.** Round live set sized to 96 MiB (Infinity
   Cache): batch 3 luma / 19 chroma at 1080p (old 128 MiB gave 8/2 rounds and
   re-read 133 MiB weights from DRAM): Y 249 → 330, UV 1042 → 1271 fps. Target
-  derived per part via `vsfeel_llc_budget` (capped by cache table, tuned plan
+  derived per part via `vsfeel_gpu_llc_bytes` (capped by cache table, tuned plan
   on miss — the 32 MiB floor is superseded), `VSFEEL_NLMEANS_RING_TARGET` + VRAM/16 on top.
 - **Weight tile 32x48 (`VRT_RESULT=6`)**: halo overfetch falls (ladder 294 →
   322 fps at 6; 7+ loses occupancy). `s>=2` horizontal box sum shares four
@@ -99,7 +99,7 @@ finiteness + bit-exact centre fallback), half-vs-f32-narrowed oracle, plus
   XTX, NVIDIA-only default, `notes/BILATERAL.md`).
 - **2026-11-07 — live set and sweep tables bounded at creation** (round ≤
   VRAM/8 fails naming components; tables ≤ VRAM/32 cap 64 MiB; banner names
-  every buffer). Round target follows part cache via `vsfeel_llc_budget`
+  every buffer). Round target follows part cache via `vsfeel_gpu_llc_bytes`
   (32 MiB part planned 96 MiB and streamed — the failure sizing exists to fix).
 - **2026-11-07 — 24-row tile measured and rejected** (extra halo outweighs
   occupancy; design floor is now 32 KiB; its A/B surfaced the `precise` fix).

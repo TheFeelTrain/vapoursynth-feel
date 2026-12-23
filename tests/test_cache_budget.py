@@ -77,7 +77,7 @@ gc.collect()
 third = build()
 """
 
-# DFTTest's staged-source ring is a copy cache, so it is the one optional cache
+# DFTTest's padded-source ring is a copy cache, so it is the one optional cache
 # whose removal must be invisible in the output.
 _RING_SCRIPT = r"""
 import ctypes
@@ -286,7 +286,7 @@ os.environ["VSFEEL_CACHE_ALLOCATED"] = str(1 << 40)
 node.get_frame(1)
 """
 
-# The staged-source ring is a pure copy cache: retiring it under pressure must
+# The padded-source ring is a pure copy cache: retiring it under pressure must
 # leave every sample unchanged.
 _DFT_PRESSURE_SCRIPT = r"""
 import ctypes
@@ -375,8 +375,8 @@ def _wnnm_caches(stderr):
 
 
 def _dfttest_rings(stderr):
-    """The staged-source ring slot counts, in creation order."""
-    return [int(m) for m in re.findall(r"staged-source ring: (\d+) slots", stderr)]
+    """The padded-source ring slot counts, in creation order."""
+    return [int(m) for m in re.findall(r"padded-source ring: (\d+) slots", stderr)]
 
 
 def test_later_instances_plan_smaller_than_they_would_alone():
@@ -412,7 +412,7 @@ def test_a_dropped_cache_does_not_change_output(tmp_path):
             env["VSFEEL_CACHE_BUDGET"] = str(budget)
         out = tmp_path / f"{name}.npz"
         stderr = _run(_RING_SCRIPT, CLIP_PATH, str(CLIP_FRAMES), str(out), env=env)
-        ring[name] = bool(re.search(r"staged-source ring: \d+ slots", stderr))
+        ring[name] = bool(re.search(r"padded-source ring: \d+ slots", stderr))
         with np.load(out) as saved:
             frames = {key: saved[key] for key in saved.files}
         if name == "roomy":
@@ -422,7 +422,7 @@ def test_a_dropped_cache_does_not_change_output(tmp_path):
             for key, a in roomy.items():
                 assert np.array_equal(a, frames[key]), key
 
-    assert ring["roomy"], "the roomy arm did not use the staged-source ring"
+    assert ring["roomy"], "the roomy arm did not use the padded-source ring"
     assert not ring["tight"], "the tight arm did not fall back"
 
 
@@ -465,7 +465,7 @@ def test_a_claim_sized_under_its_grant_funds_the_next_filter():
 def test_wnnm_dropped_caches_do_not_change_output(tmp_path):
     """WNNM with no affordable cache must match the cached frame to a code.
 
-    Unlike DFTTest's staged-source ring (a pure copy cache), the WNNM rings
+    Unlike DFTTest's padded-source ring (a pure copy cache), the WNNM rings
     memoize solved values the fallback recomputes in a different regrouping,
     so the suite's usual one-code bound applies, not bit-identity.
     """
@@ -590,7 +590,7 @@ def test_a_cache_responds_to_the_cores_own_allocation():
 
 
 def test_retiring_the_dfttest_ring_does_not_change_output(tmp_path):
-    """The staged-source ring is a copy cache, so a pressure retirement must
+    """The padded-source ring is a copy cache, so a pressure retirement must
     leave every sample bit-identical to the run that kept it."""
     frames = {}
     retired = {}

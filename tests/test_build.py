@@ -220,6 +220,42 @@ def test_shader_limits_check_fails_on_an_unattributable_module(tmp_path):
     assert limits.check(str(src), {"removed_variant": module}, set()) == 0
 
 
+def test_shader_limits_check_reads_kernel_table_rows(tmp_path):
+    """A table row that names its modules and their workgroup is compared too.
+
+    DFTTest picks a row at runtime, so no pipeline call names the modules; the
+    named constant and the literal are the two ways its rows give the workgroup.
+    """
+    limits = _load_module("shader_limits", SHADER_LIMITS)
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "filter.cpp").write_text("""
+        constexpr GpuWorkgroup kPad { .x = 8, .y = 16 };
+        constexpr uint32_t kBlocks = 8;
+        static const Kernel kKernels[2] {
+            { { { pad_u16_spv, pad_u16_spv_size }, { pad_f32_spv, pad_f32_spv_size } }, kPad, true },
+            { { { fused_spv, fused_spv_size } },
+              { .x = kBlocks * 16, .shared_bytes = kBlocks * (16 * 9 + 4) }, false }
+        };
+    """)
+
+    def module(local_size, shared):
+        mock = MagicMock()
+        mock.local_size = local_size
+        mock.shared_bytes.return_value = (shared, False)
+        return mock
+
+    good = {
+        "pad_u16": module((8, 16, 1), 0),
+        "pad_f32": module((8, 16, 1), 0),
+        "fused": module((128, 1, 1), 1184),
+    }
+    assert limits.check(str(src), good, set(good)) == 0
+    for stem, wrong in (("pad_f32", module((8, 8, 1), 0)), ("fused", module((128, 1, 1), 1188))):
+        bad = {**good, stem: wrong}
+        assert limits.check(str(src), bad, set(bad)) == 1, stem
+
+
 def test_benchmark_synthetic_scripts_compile_and_eval(monkeypatch):
     """Every ``--synthetic`` vpy the benchmark can emit must compile and run.
 
