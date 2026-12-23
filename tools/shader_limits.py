@@ -268,7 +268,6 @@ RUNTIME_SELECTED = frozenset(
     {
         "wnnm_copy_f16",
         "wnnm_copy_u16",
-        "wnnm_dist",
         "wnnm_finish8",
         "wnnm_finish8_f16",
         "wnnm_finish8_u16",
@@ -314,8 +313,9 @@ RUNTIME_SELECTED = frozenset(
         "wnnm_group_q32_wg64_cas",
         "wnnm_group_q32_wg64_nm",
         "wnnm_group_q32_wg64_nm_cas",
-        "wnnm_select",
         "wnnm_spatial",
+        "wnnm_spatial_far",
+        "wnnm_spatial_wide",
         "wnnm_tile_g2_r2_s1",
         "wnnm_tile_g2_r3_s1",
         "wnnm_tile_g2_r4_s1",

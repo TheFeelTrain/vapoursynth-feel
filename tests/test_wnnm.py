@@ -274,7 +274,8 @@ def test_narrow_plane_window_matches_fused(clip_grays, monkeypatch, bm_range):
 
 @pytest.mark.parametrize("bm_range", [12, 13, 20])
 def test_narrow_plane_window_matches_vszip(bm_range):
-    """bm_range=12 fills win[] exactly; 13 and 20 must take the global path."""
+    """The staged window is clamped by the width but not the height: 32x32 at
+    bm_range=12, which one subgroup stages, up to 32x48 for the wider shape."""
     payload = _ref_payload(
         "grays",
         (0,),
@@ -312,18 +313,19 @@ def test_temporal_matches_vszip(clip_grays, radius, frames):
 
 
 @pytest.mark.parametrize(
-    ("params", "cohorts"),
+    ("params", "env"),
     [
-        (dict(), "0"),
-        (dict(bm_range=15), "0"),
-        (dict(radius=2), "0"),
-        (dict(radius=2), "1"),
-        (dict(radius=1, group_size=4, ps_num=8), "0"),
-        (dict(radius=1, group_size=4, ps_num=8), "1"),
+        (dict(), {}),
+        (dict(bm_range=15), {}),
+        (dict(bm_range=15), {"VSFEEL_LIMIT_SHARED_MEMORY": "6144"}),
+        (dict(radius=2), {"VSFEEL_WNNM_MATCH_COH": "0"}),
+        (dict(radius=2), {"VSFEEL_WNNM_MATCH_COH": "1"}),
+        (dict(radius=1, group_size=4, ps_num=8), {"VSFEEL_WNNM_MATCH_COH": "0"}),
+        (dict(radius=1, group_size=4, ps_num=8), {"VSFEEL_WNNM_MATCH_COH": "1"}),
     ],
     ids=str,
 )
-def test_equal_distances_match_vszip(params, cohorts):
+def test_equal_distances_match_vszip(params, env):
     """Equal distances resolve in scan order in every matcher, and a seed list
     longer than the group is searched in full: one wrong block shows here."""
     payload = _ref_payload(
@@ -332,7 +334,7 @@ def test_equal_distances_match_vszip(params, cohorts):
         dict(sigma=3, **params),
         nframes=3,
         diff_tol=1e-5,
-        env={"VSFEEL_WNNM_MATCH_COH": cohorts},
+        env=env,
     )
     assert payload["maxdiff"] <= SELF_TOL, f"max abs diff {payload['maxdiff']:.3e} ({params})"
 
@@ -796,6 +798,8 @@ src = core.std.Crop(src, left=0, top=0, right=608, bottom=328)  # 32x32
 clip = core.std.ShufflePlanes(src, 0, vs.GRAY)
 clip = core.fmtc.bitdepth(clip, bits=32, fulls=True, fulld=True)
 clip = core.std.Trim(clip, length=3)
+if len(sys.argv) > 4:
+    clip = core.std.Expr(clip, sys.argv[4])
 node = core.vsfeel.WNNM(clip, **json.loads(sys.argv[1]))
 out = core.std.GPUDownload(clip=node)
 for n in range(int(sys.argv[2]) + 1):
@@ -803,7 +807,7 @@ for n in range(int(sys.argv[2]) + 1):
 """
 
 
-def _dump_records(params, frame, env=None):
+def _dump_records(params, frame, env=None, expr=None):
     """Parse VSFEEL_WNNM_DUMP for one frame: (p, gx, gy, td) -> fields."""
     run_env = {
         **os.environ,
@@ -813,7 +817,8 @@ def _dump_records(params, frame, env=None):
         **(env or {}),
     }
     proc = subprocess.run(
-        [sys.executable, "-c", _DUMP_SCRIPT, json.dumps(params), str(frame), CLIP_PATH],
+        [sys.executable, "-c", _DUMP_SCRIPT, json.dumps(params), str(frame), CLIP_PATH]
+        + ([expr] if expr else []),
         capture_output=True,
         text=True,
         env=run_env,
@@ -874,6 +879,39 @@ def test_dump_split_spatial_matches_fused():
         _check_dump_record(rec, 4, 4)
         assert rec["nl"] == 0
         assert rec == fused[key], key
+
+
+@pytest.mark.parametrize(
+    ("params", "env"),
+    [
+        (dict(), {}),
+        (dict(), {"VSFEEL_WNNM_NOSPATIAL": "1"}),
+        (dict(block_step=4), {}),
+        (dict(radius=1), {}),
+        (dict(radius=1), {"VSFEEL_WNNM_MATCH_COH": "1"}),
+        # Fewer blocks than slots in a corner's window: other frames fill them.
+        (dict(radius=1, bm_range=1), {}),
+        (dict(radius=2, bm_range=1), {"VSFEEL_WNNM_MATCH_COH": "1"}),
+        (dict(radius=1, group_size=4, ps_num=8), {}),
+        (dict(group_size=16), {}),
+        (dict(radius=1, group_size=16), {}),
+    ],
+    ids=str,
+)
+def test_non_finite_samples_keep_matches_in_the_search_window(params, env):
+    """Blocks full of NaN leave fewer candidates than group slots. The estimate
+    reads and scatters at every slot's position, so each must still be a block
+    the search could reach; the split estimate is skipped, in case one is not."""
+    skip = {f"VSFEEL_WNNM_{x}": "1" for x in ("NOGRAM", "NOSOLVE", "NOAPPLY")}
+    records = _dump_records(dict(sigma=3, **params), 0, {**env, **skip}, expr="0 0 /")
+    assert records
+    step = params.get("block_step", 8)
+    # bm_range, then ps_range per frame.
+    reach = params.get("bm_range", 7) + 4 * params.get("radius", 0)
+    for (_, gx, gy, _), rec in records.items():
+        for _, xy, _ in rec["top"]:
+            for at, block in ((xy & 0xFFFF, gx * step), (xy >> 16, gy * step)):
+                assert at <= 24 and abs(at - block) <= reach, (gx, gy, hex(xy))
 
 
 def test_dump_temporal_cache_matches_nocache():
@@ -1231,6 +1269,30 @@ def test_overlapping_step_selects_tile_matcher():
     )
 
 
+def test_spatial_matcher_shape_follows_the_window():
+    """One subgroup per block for a small window, 128 threads sharing a wider
+    one, and 128 reading the plane when it does not fit in shared memory."""
+    radeon = {"VSFEEL_LIMIT_VENDOR_ID": str(0x1002)}
+    rtx_5090 = {"VSFEEL_LIMIT_VENDOR_ID": str(0x10DE), "VSFEEL_LIMIT_DEVICE_ID": str(0x2B85)}
+    rtx_2080_ti = {"VSFEEL_LIMIT_VENDOR_ID": str(0x10DE), "VSFEEL_LIMIT_DEVICE_ID": str(0x1E07)}
+    small = {**radeon, "VSFEEL_LIMIT_SHARED_MEMORY": "8192"}
+    # Neither a requested nor a native 32-lane subgroup.
+    no_wave32 = {"VSFEEL_LIMIT_SUBGROUP_STAGES": "0", "VSFEEL_LIMIT_SUBGROUP_SIZE": "16"}
+    for bm_range, env, shape in (
+        (12, radeon, "local=32x1x1 lds=4096"),
+        (13, radeon, "local=128x1x1 lds=5712"),
+        (13, rtx_2080_ti, "local=128x1x1 lds=5712"),
+        (28, rtx_5090, "local=32x1x1 lds=16384"),
+        (29, rtx_5090, "local=128x1x1 lds=18512"),
+        (60, radeon, "local=128x1x1 lds=1088"),
+        (20, small, "local=128x1x1 lds=1088"),
+        (7, no_wave32, "local=128x1x1 lds=3024"),
+    ):
+        err = _creation_stderr(f"dict(sigma=3, bm_range={bm_range})", env)
+        line = next(x for x in err.splitlines() if "pipeline wnnm spatial p0 subgroup" in x)
+        assert shape in line, (bm_range, env, line)
+
+
 def test_tiled_matcher_clamped_edges_matches_vszip():
     """636x356 leaves temp_c and temp_r 4 mod 8, exercising the clamped edge
     passes of the 16x16 tile matcher."""
@@ -1267,19 +1329,16 @@ except vs.Error as e:
 def test_pipeline_failure_stops_creation_at_the_first_error():
     """A failed pipeline must release the input nodes once and return.
 
-    A 3 KiB workgroup-memory cap passes Gram, the eigen step, the scatter and
-    the finish (2340 B at this geometry) and makes the old distance kernel's
-    4 KiB tile fail. It is forced onto that distance/selection arm so the second
-    pipeline after the failure (selection) exists to catch a missing early
-    return, which would call set_error again and free the already-freed input
-    nodes.
+    A 2100 B workgroup-memory cap passes Gram, the eigen step, the scatter and
+    the spatial matcher's window (1936 B) and makes the finish's 2340 B tile
+    fail. The spatial pipeline comes after it, so a missing early return would
+    create it, call set_error again and free the already-freed input nodes.
     """
     env = {
         **os.environ,
         "MANGOHUD": "0",
         "VSFEEL_DEBUG": "1",
-        "VSFEEL_LIMIT_SHARED_MEMORY": "3000",
-        "VSFEEL_WNNM_NOSPATIAL": "1",
+        "VSFEEL_LIMIT_SHARED_MEMORY": "2100",
     }
     proc = subprocess.run(
         [sys.executable, "-c", _FIRST_PIPELINE_FAILURE_SCRIPT],
@@ -1290,8 +1349,8 @@ def test_pipeline_failure_stops_creation_at_the_first_error():
     )
     assert proc.returncode == 0, proc.stderr[-2000:]
     assert "ERROR:" in proc.stdout, proc.stderr[-2000:]
-    assert "dist" in proc.stdout, proc.stdout[-2000:]
-    assert "wnnm select p0" not in proc.stderr, "creation continued past the first failure"
+    assert "finish" in proc.stdout, proc.stdout[-2000:]
+    assert "wnnm spatial p0" not in proc.stderr, "creation continued past the first failure"
 
 
 @pytest.mark.parametrize(

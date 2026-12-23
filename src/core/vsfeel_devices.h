@@ -34,6 +34,9 @@ struct Tuning {
     bool bm3d_match4 = false;
 
     bool wnnm_match_coh = false;
+    // Largest spatial search window, in samples, that WNNM stages once per
+    // 32-lane subgroup; 128 threads share a larger one.
+    int wnnm_lane_window = 1024;
 };
 
 // TU10x and TU11x: GTX 16 and RTX 20.
@@ -82,10 +85,11 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t device, uint32_t driver) {
             t.bm3d_est_lds = true;
         } else if (is_ampere_ada_blackwell(device)) {
             // Measured on all three generations; one set of values since they
-            // agreed (notes/BM3D.md).
+            // agreed (notes/BM3D.md). WNNM's window is from Blackwell only.
             t.name = "Ampere/Ada/Blackwell";
             t.bm3d_est_lds = true;
             t.bm3d_match4 = true;
+            t.wnnm_lane_window = 4096;
         }
     }
     return t;

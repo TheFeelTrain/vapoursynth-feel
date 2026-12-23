@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Repair is 9-20% faster depending on the mode
 - WNNM is up to 2.4x faster with a `group_size` above 8
 - WNNM is about 16% faster at `radius=0` and uses less VRAM for the same output
+- WNNM at `radius=0` with a `bm_range` of 13 or more uses much less VRAM for the same output, and is about 3x faster on a Radeon 8060S
 - WNNM is about 50% faster on NVIDIA GPUs and about 30% faster on AMD GPUs
 - WNNM is up to 46% faster with overlapping spatial blocks
 
@@ -40,6 +41,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Half-float output now rounds to nearest even on NVIDIA GPUs, which previously truncated it a half step low
 - WNNM at `radius=0` picks the same blocks as vszip when several match equally well, which slightly changes the output on clean or 8-bit sources
 - WNNM is faster and closer to vszip with an odd `group_size` above 8, or when a small `bm_range` or `block_size` limits a group to an odd size above 8
+- WNNM no longer spreads NaN or infinite samples to distant parts of the picture
+- WNNM with `radius` above 0 passes search positions between GPU threads in a way Vulkan guarantees. Before, a driver could match wrong blocks or hang.
 - BM3D through vs-jetpack's `backend=vsfeel.Backend` works with vs-jetpack 3.0
 - EEDI3, EEDI3H, and EEDI3AA apply `mclip` to the right part of the chroma planes on 4:2:0 and 4:2:2 clips
 - DFTTest rejects `slocation`, `ssx`, `ssy`, and `sst` curves that do not start at frequency 0, which corrupted the picture

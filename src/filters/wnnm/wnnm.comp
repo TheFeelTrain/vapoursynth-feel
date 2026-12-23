@@ -8,6 +8,7 @@
 #endif
 #extension GL_EXT_buffer_reference : require
 #extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_memory_scope_semantics : require
 #extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_control_flow_attributes : require
@@ -74,9 +75,16 @@
         subgroupMemoryBarrierShared();                                         \
         subgroupBarrier();                                                     \
     }
+#define SYNC_BUF() SYNC() // subgroupBarrier covers buffers too
 #else
 #define CID 0
 #define SYNC() barrier()
+// barrier() orders shared memory only. Where one lane reads what another wrote
+// to a buffer, the buffer has to be coherent and the barrier this one.
+#define SYNC_BUF()                                                             \
+    controlBarrier(gl_ScopeWorkgroup, gl_ScopeWorkgroup,                       \
+                   gl_StorageSemanticsBuffer | gl_StorageSemanticsShared,      \
+                   gl_SemanticsAcquireRelease)
 #endif
 #define LANE (COH > 1 ? int(gl_SubgroupInvocationID)                              \
                       : int(gl_LocalInvocationIndex) % LANES)
@@ -142,16 +150,15 @@ layout(constant_id = 20) const int TRBASE = 0;
 layout(constant_id = 21) const int PMAT_STRIDE = 0;
 // Element offset of this plane's per-group search-location region.
 layout(constant_id = 22) const int LOCS_BASE = 0;
-// Element offsets of this plane's regions in the distance and match buffers.
-layout(constant_id = 23) const int DIST_BASE = 0;
-layout(constant_id = 24) const int MATCH_BASE = 0;
+// Element offset of this plane's region in the match buffer.
+layout(constant_id = 23) const int MATCH_BASE = 0;
 // Slots per group in the match buffer, and whether they are a per-centre cache
 // shared by the frames that consume that centre (temporal) or one set per
 // output frame. RING is the fold count either way, so the two layouts differ
 // only in which slot a fold reads.
-layout(constant_id = 25) const int RING = 1;
-layout(constant_id = 26) const int CACHE = 0;
-layout(constant_id = 27) const int EST_BASE = -1;
+layout(constant_id = 24) const int RING = 1;
+layout(constant_id = 25) const int CACHE = 0;
+layout(constant_id = 26) const int EST_BASE = -1;
 
 #define M (BS * BS)
 #define TEMP_C (W - BS)
@@ -180,9 +187,6 @@ shared float fin_w[FIN_SPAN_W * FIN_SPAN_H];
 shared float fin_row[FIN_TILE_W * FIN_SPAN_H];
 #endif
 
-// Candidates per group of the largest window (the distance array's stride).
-#define DIST_STRIDE                                                           \
-    (min(2 * BM_RANGE + 1, TEMP_R + 1) * min(2 * BM_RANGE + 1, TEMP_C + 1))
 #define WL (4 * RADIUS + 1)
 #define SRC_BASE WL
 
@@ -201,7 +205,7 @@ layout(std430, binding = 1) coherent buffer AccBuf { float acc[]; };
 #else
 layout(std430, binding = 1) coherent buffer AccBuf { uint acc_u[]; };
 #endif
-layout(std430, binding = 2) buffer LocsBuf { uint locs[]; };
+layout(std430, binding = 2) coherent buffer LocsBuf { uint locs[]; };
 layout(std430, binding = 3) buffer PatchBuf { float pmat[]; };
 #if defined(IO_U16)
 layout(std430, binding = 4) writeonly buffer DstBuf { uint16_t dst[]; };
@@ -211,20 +215,17 @@ layout(std430, binding = 4) writeonly buffer DstBuf { float16_t dst[]; };
 layout(std430, binding = 4) writeonly buffer DstBuf { float dst[]; };
 #endif
 layout(std430, binding = 5) buffer TraceBuf { uint trace[]; };
-// Block matching's two halves (radius 0, group_size <= 8): every candidate's
-// SSD per group, then the selected group per group.
-layout(std430, binding = 6) buffer DistBuf { float dists[]; };
-#if defined(ENTRY_SELECT) || defined(ENTRY_SPATIAL) || defined(ENTRY_TILE) || defined(MATCH_ONLY)
-layout(std430, binding = 7) buffer MatchBuf { uint matches[]; };
+#if defined(ENTRY_SPATIAL) || defined(ENTRY_TILE) || defined(MATCH_ONLY)
+layout(std430, binding = 6) buffer MatchBuf { uint matches[]; };
 #else
-layout(std430, binding = 7) readonly buffer MatchBuf { uint matches[]; };
+layout(std430, binding = 6) readonly buffer MatchBuf { uint matches[]; };
 #endif
 // Per-centre solved M (8x8) and weight for the split path's cached folds.
 // EST_BASE is -1 when the cache is disabled for this instance.
-// binding 8: the solved-M ring, one 68-float record per centre (64 matrix
+// binding 7: the solved-M ring, one 68-float record per centre (64 matrix
 // floats + weight + padding), i.e. exactly 17 vec4s — the vector view the
 // solve/apply paths use.
-layout(std430, binding = 8) buffer EstBuf { vec4 est4[]; };
+layout(std430, binding = 7) buffer EstBuf { vec4 est4[]; };
 
 // Temporal mode only: the output frame and the clip length, for the reference's
 // VAggregate fold (its slab index is clamped at the clip boundaries, so the
@@ -314,11 +315,10 @@ shared int seed_order_c[COH][KMAXL];
 shared float jcs[QMAX + 2];
 shared int jflag;
 
-// The split matcher's search window, staged once per group. The row stride is
-// clamped by the plane width but the staged height by its height, so a narrow
-// plane can need more rows than WIN_W (32x200, bm 13 stages 32x34): guard the
-// real size, not WIN_W^2. Both expressions are spec constants, so this folds.
-#define WIN_MAX 1024
+// The fused spatial matcher's search window, staged once per group. The row
+// stride is clamped by the plane width but the staged height by its height, so
+// a narrow plane can need more rows than WIN_W (32x200, bm 13 stages 32x34).
+// Both expressions are spec constants, so this folds.
 // Ternary rather than min(): the spatial matcher sizes its shared window from
 // these, and an array length has to fold to a constant expression.
 #define WIN_W ((((2 * BM_RANGE + BS) < (TEMP_C + BS)) ? (2 * BM_RANGE + BS)    \
@@ -328,8 +328,6 @@ shared int jflag;
 #if defined(ENTRY_SPATIAL)
 shared float win_c[COH][WIN_W * WIN_H];
 #define win win_c[CID]
-#else
-shared float win[WIN_MAX];
 #endif
 #if defined(ENTRY_TILE)
 // One tile distance per thread of the 16x16 tile grid; double buffered so the
@@ -384,11 +382,10 @@ shared int seed_order[KMAXL];
 shared float jcs[QMAX + 2];
 shared int jflag;
 
-// The split matcher's search window, staged once per group. The row stride is
-// clamped by the plane width but the staged height by its height, so a narrow
-// plane can need more rows than WIN_W (32x200, bm 13 stages 32x34): guard the
-// real size, not WIN_W^2. Both expressions are spec constants, so this folds.
-#define WIN_MAX 1024
+// The fused spatial matcher's search window, staged once per group. The row
+// stride is clamped by the plane width but the staged height by its height, so
+// a narrow plane can need more rows than WIN_W (32x200, bm 13 stages 32x34).
+// Both expressions are spec constants, so this folds.
 // Ternary rather than min(): the spatial matcher sizes its shared window from
 // these, and an array length has to fold to a constant expression.
 #define WIN_W ((((2 * BM_RANGE + BS) < (TEMP_C + BS)) ? (2 * BM_RANGE + BS)    \
@@ -396,9 +393,17 @@ shared int jflag;
 #define WIN_H (((((2 * BM_RANGE + 1) < (TEMP_R + 1)) ? (2 * BM_RANGE + 1)      \
                                                      : (TEMP_R + 1)) + BS - 1))
 #if defined(ENTRY_SPATIAL)
+#ifndef NO_WINDOW
 shared float win[WIN_W * WIN_H];
-#else
-shared float win[WIN_MAX];
+#endif
+#if WG > 32
+// Every subgroup's sorted best, at most 128 / 8 subgroups of 8, and the
+// group's final list in rank order.
+shared float part_e[WG];
+shared uint part_i[WG];
+shared float sel_e[8];
+shared uint sel_i[8];
+#endif
 #endif
 #if defined(ENTRY_TILE)
 // One tile distance per thread of the 16x16 tile grid; double buffered so the
@@ -413,7 +418,9 @@ shared float tpart[2][16][17];
 shared float refblk[BS * BS];
 #endif
 
-// SSD of the packed centre block against the block at (bx, by) of `rt`.
+// SSD of the packed centre block against the block at (bx, by) of `rt`, in the
+// reference's row-major order. `precise` keeps the multiply and the add
+// separate: an ulp here flips which of two near-equal blocks is selected.
 float block_dist_ref(PlaneRef rt, int bx, int by) {
     float acc = 0.0;
     for (int py = 0; py < BS; ++py) {
@@ -425,7 +432,9 @@ float block_dist_ref(PlaneRef rt, int bx, int by) {
             acc = acc + dd;
         }
     }
-    return acc;
+    // A NaN has no rank, so a non-finite distance counts as the largest one.
+    // Compared as bits: a driver may assume that a float is never NaN.
+    return uintBitsToFloat(min(floatBitsToUint(acc), 0x7f7fffffu));
 }
 
 // Two candidates of `rt` at once, against the packed centre block: the same
@@ -452,22 +461,26 @@ void block_dist_ref2(PlaneRef rt, int bx0, int by0, int bx1, int by1,
     out1 = acc1;
 }
 
-// SSD of two blocks inside `win`, both given by their top-left LDS offset.
-float block_dist_win(int aw, int ax, int ay, int bx, int by) {
+#if defined(NO_WINDOW)
+// SSD of the block at (cx, cy) against the one at (bx, by), both read from the
+// plane: every lane loads the same reference pixel, which a shared-memory copy
+// would serialize on one bank.
+float block_dist(PlaneRef rc, int cx, int cy, int bx, int by) {
     float acc = 0.0;
     for (int py = 0; py < BS; ++py) {
-        const int ar = (ay + py) * aw + ax;
-        const int br = (by + py) * aw + bx;
+        const int rr = (cy + py) * STRIDE + cx;
+        const int br = (by + py) * STRIDE + bx;
         for (int px = 0; px < BS; ++px) {
-            precise float d = win[ar + px] - win[br + px];
+            precise float d = rc.v[rr + px] - rc.v[br + px];
             precise float dd = d * d;
             acc = acc + dd;
         }
     }
     return acc;
 }
-
-// Two candidates at once: the reference's per-candidate sum is one long
+#elif defined(ENTRY_SPATIAL)
+// SSD of two candidates inside `win` against the centre block, all given by
+// their top-left LDS offset: the reference's per-candidate sum is one long
 // dependency chain, so a second independent accumulator fills the gaps.
 void block_dist_win2(int aw, int ax, int ay, int bx0, int by0, int bx1,
                      int by1, out float out0, out float out1) {
@@ -489,27 +502,32 @@ void block_dist_win2(int aw, int ax, int ay, int bx0, int by0, int bx1,
     out0 = acc0;
     out1 = acc1;
 }
+#endif
 
 #if !defined(NOMATCH) || defined(ENTRY_SPATIAL)
 // Stable insertion into a lane's sorted top-8; strict < keeps the earlier scan
-// position ahead on ties. Every slot compares the new error, not the carried
-// entry's, or a pushed-down entry would slide past its own equals.
+// position ahead on ties. Shifting from the back carries no entry down the
+// list, which keeps the slots independent and equal entries in order.
 #define TOP_INSERT(E, IDX)                                                     \
     {                                                                          \
         const float _e = (E);                                                  \
         if (_e < le[7]) {                                                      \
-            float ce = _e;                                                     \
-            uint cidx = (IDX);                                                 \
-            [[unroll]] for (int s = 0; s < 8; ++s) {                           \
-                const bool up = _e < le[s];                                    \
-                const float te = le[s];                                        \
-                const uint ti = lidx[s];                                       \
-                le[s] = up ? ce : le[s];                                       \
-                lidx[s] = up ? cidx : lidx[s];                                 \
-                ce = up ? te : ce;                                             \
-                cidx = up ? ti : cidx;                                         \
+            const uint _i = (IDX);                                             \
+            [[unroll]] for (int s = 7; s > 0; --s) {                           \
+                const bool dn = _e < le[s - 1];                                \
+                lidx[s] = dn ? lidx[s - 1] : (_e < le[s] ? _i : lidx[s]);      \
+                le[s] = min(le[s], max(le[s - 1], _e));                        \
             }                                                                  \
+            lidx[0] = _e < le[0] ? _i : lidx[0];                               \
+            le[0] = min(le[0], _e);                                            \
         }                                                                      \
+    }
+// An empty list. Non-finite samples can leave fewer candidates than slots, and
+// every slot is read as a position, so EMPTY must be a real candidate's index.
+#define TOP_CLEAR(EMPTY)                                                       \
+    [[unroll]] for (int s = 0; s < 8; ++s) {                                   \
+        le[s] = 3.402823466e38f;                                               \
+        lidx[s] = (EMPTY);                                                     \
     }
 // The lane-local list's head across the workgroup's single subgroup, in
 // (error, scan index) order like TOP_INSERT.
@@ -525,14 +543,14 @@ void block_dist_win2(int aw, int ax, int ay, int bx0, int by0, int bx1,
         }                                                                      \
     }
 // Retire the head the reduction returned from the lane that owns it.
-#define TOP_TAKE(MI)                                                           \
+#define TOP_TAKE(MI, EMPTY)                                                    \
     if (lidx[0] == (MI)) {                                                     \
         [[unroll]] for (int s = 0; s < 7; ++s) {                               \
             le[s] = le[s + 1];                                                 \
             lidx[s] = lidx[s + 1];                                             \
         }                                                                      \
         le[7] = 3.402823466e38f;                                               \
-        lidx[7] = ~0u;                                                         \
+        lidx[7] = (EMPTY);                                                     \
     }
 #endif
 
@@ -1040,26 +1058,6 @@ void top_ensure_center(int x, int y, int t) {
     }
 }
 
-#endif
-// Sequential f32 SSD, in the reference's p order (row-major patch).
-float block_dist(PlaneRef rc, PlaneRef rt, int cx, int cy, int bx, int by) {
-    // `precise` keeps the multiply and the add separate: the reference
-    // accumulates d*d sequentially in f32 and contracts nothing, and an ulp
-    // here flips which of two near-equal blocks is selected.
-    float acc = 0.0;
-    for (int py = 0; py < BS; ++py) {
-        const int rcrow = (cy + py) * STRIDE + cx;
-        const int rtrow = (by + py) * STRIDE + bx;
-        for (int px = 0; px < BS; ++px) {
-            precise float d = rc.v[rcrow + px] - rt.v[rtrow + px];
-            precise float dd = d * d;
-            acc = acc + dd;
-        }
-    }
-    return acc;
-}
-
-#if !defined(NOMATCH)
 // Union of the clipped (2*PS_RANGE+1)^2 windows around the first
 // min(PS_NUM, window area) seeds, enumerated in (y, x) order exactly like
 // generateSearchLocations. Thread 0 only; returns the point count.
@@ -1177,10 +1175,9 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
 #endif
 
 #if defined(NOMATCH)
-    // This arm starts at the estimate: another kernel already matched (see
-    // ENTRY_DIST/ENTRY_SELECT for a spatial plane, and ENTRY_GROUP's MATCH_ONLY
-    // arm for a cached centre). A record out of the match cache also carries
-    // each match's layer, which the scatter compares against this fold's slab.
+    // This arm starts at the estimate: the MATCH_ONLY arm already matched. A
+    // record out of the match cache also carries each match's layer, which the
+    // scatter compares against this fold's slab.
     {
         if (tid == 0) {
             const uint slot = CACHE != 0
@@ -1220,12 +1217,10 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
         GS <= 8 && PS_NUM <= GS && gl_SubgroupSize == uint(LANES);
     SYNC();
     if (lane_sel) {
+        const uint center_idx = uint((y - wtop) * cx + (x - wleft));
         float le[8];
         uint lidx[8];
-        [[unroll]] for (int s = 0; s < 8; ++s) {
-            le[s] = 3.402823466e38f;
-            lidx[s] = ~0u;
-        }
+        TOP_CLEAR(center_idx)
         // One candidate per lane, consecutive scan indices.
         for (int base = 0; base < area; base += LANES) {
             const int i0 = base + tid;
@@ -1250,7 +1245,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                 top_t[r] = RADIUS;
                 ctr_xy[r] = xy;
             }
-            TOP_TAKE(mi);
+            TOP_TAKE(mi, center_idx);
         }
         SYNC();
     } else {
@@ -1300,15 +1295,12 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                         loc_n = generate_locs(int(wg), active_ps, loc_base);
                         fr_n = 0;
                     }
-                    SYNC();
+                    SYNC_BUF();
                     const int nl = loc_n;
                     if (lane_sel) {
                         float le[8];
                         uint lidx[8];
-                        [[unroll]] for (int s = 0; s < 8; ++s) {
-                            le[s] = 3.402823466e38f;
-                            lidx[s] = ~0u;
-                        }
+                        TOP_CLEAR(0u)
                         // One candidate per lane, consecutive scan indices:
                         // adjacent lanes read adjacent pixels, so the warp's
                         // 64-pixel block loads coalesce into one sector run
@@ -1331,7 +1323,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                                 tile_e[r] = me;
                                 tile_xy[r] = locs[loc_base + mi];
                             }
-                            TOP_TAKE(mi);
+                            TOP_TAKE(mi, 0u);
                         }
                         SYNC();
                         if (tid == 0) {
@@ -1342,7 +1334,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                             fr_n = ln;
                             top_merge(t_idx);
                         }
-                        SYNC();
+                        SYNC_BUF();
                     } else {
                         for (int base = 0; base < nl; base += TFULL) {
                             const int span = min(TFULL, nl - base);
@@ -1363,7 +1355,7 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
                         if (tid == 0) {
                             top_merge(t_idx);
                         }
-                        SYNC();
+                        SYNC_BUF();
                     }
                 }
             }
@@ -1866,149 +1858,12 @@ int fold_dest(uint slot) {
     }
 #endif
 
-// One SSD per (group, candidate), lane-per-candidate as in the fused kernel, so
-// the match phase runs without any of the group kernel's state.
 void main() {
-#if defined(ENTRY_DIST)
-    const uint wg = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
-    if (wg >= uint(NG)) {
-        return;
-    }
-    const int tid = int(gl_LocalInvocationIndex);
-    const int gx = int(wg) % GX;
-    const int gy = int(wg) / GX;
-    const int x = min(gx * STEP, TEMP_C);
-    const int y = min(gy * STEP, TEMP_R);
-    const int wtop = max(y - BM_RANGE, 0);
-    const int wbottom = min(y + BM_RANGE, TEMP_R);
-    const int wleft = max(x - BM_RANGE, 0);
-    const int wright = min(x + BM_RANGE, TEMP_C);
-    const int cx = wright - wleft + 1;
-    const int area = (wbottom - wtop + 1) * cx;
-    const uint base = uint(DIST_BASE) + wg * uint(DIST_STRIDE);
-    PlaneRef refc = addr.img[ADDR_BASE];
-    // Two candidates per thread, two independent accumulators: the reference's
-    // sequential per-candidate sum is a 64-long dependency chain, and the
-    // second candidate's chain fills it.
-    if (WIN_W * WIN_H <= WIN_MAX) {
-        // Stage the whole (clamped) window once: every SSD term then reads LDS
-        // instead of the same 2 KB through L1. ww never exceeds WIN_W, and
-        // WIN_H bounds the rows, so this is the exact staged size.
-        const int ww = wright - wleft + BS;
-        const int wh = wbottom - wtop + BS;
-        for (int i = tid; i < ww * wh; i += WG) {
-            const int ry = i / ww;
-            const int rx = i - ry * ww;
-            win[ry * WIN_W + rx] = refc.v[(wtop + ry) * STRIDE + wleft + rx];
-        }
-        SYNC();
-        const int ax = x - wleft;
-        const int ay = y - wtop;
-        for (int i = tid; i < area; i += 2 * WG) {
-            const int bx0 = i % cx;
-            const int by0 = i / cx;
-            dists[base + uint(i)] = block_dist_win(WIN_W, ax, ay, bx0, by0);
-            const int j = i + WG;
-            if (j < area) {
-                const int bx1 = j % cx;
-                const int by1 = j / cx;
-                dists[base + uint(j)] =
-                    block_dist_win(WIN_W, ax, ay, bx1, by1);
-            }
-        }
-    } else {
-        for (int i = tid; i < area; i += 2 * WG) {
-            const int bx0 = wleft + i % cx;
-            const int by0 = wtop + i / cx;
-            dists[base + uint(i)] = block_dist(refc, refc, x, y, bx0, by0);
-            const int j = i + WG;
-            if (j < area) {
-                const int bx1 = wleft + j % cx;
-                const int by1 = wtop + j / cx;
-                dists[base + uint(j)] =
-                    block_dist(refc, refc, x, y, bx1, by1);
-            }
-        }
-    }
-#elif defined(ENTRY_SELECT)
-    // One thread per group, a register top-K in (error, scan index) order. A
-    // warp sorts 32 groups at once, so the selection no longer costs a serial
-    // pass per group.
-    const int g = int(gl_WorkGroupID.x) * WG + int(gl_LocalInvocationIndex);
-    if (g >= NG) {
-        return;
-    }
-    const int gx = g % GX;
-    const int gy = g / GX;
-    const int x = min(gx * STEP, TEMP_C);
-    const int y = min(gy * STEP, TEMP_R);
-    const int wtop = max(y - BM_RANGE, 0);
-    const int wbottom = min(y + BM_RANGE, TEMP_R);
-    const int wleft = max(x - BM_RANGE, 0);
-    const int wright = min(x + BM_RANGE, TEMP_C);
-    const uint base = uint(DIST_BASE) + uint(g) * uint(DIST_STRIDE);
-    float be[8];
-    uint bxy[8];
-    for (int i = 0; i < 8; ++i) {
-        be[i] = 3.402823466e38f;
-        bxy[i] = 0u;
-    }
-    int idx = 0;
-    for (int yy = wtop; yy <= wbottom; ++yy) {
-        for (int xx = wleft; xx <= wright; ++xx, ++idx) {
-            const float e = dists[base + uint(idx)];
-            if (e < be[7]) {
-                // Shift-insert: strictly-smaller entries move up, so an equal
-                // error keeps the earlier scan position ahead (the reference's
-                // stable selection). Compare e, not ce: see TOP_INSERT.
-                float ce = e;
-                uint cx2 = pack_xy(xx, yy);
-                for (int s = 0; s < 8; ++s) {
-                    const bool up = e < be[s];
-                    const float te = be[s];
-                    const uint tx = bxy[s];
-                    be[s] = up ? ce : be[s];
-                    bxy[s] = up ? cx2 : bxy[s];
-                    ce = up ? te : ce;
-                    cx2 = up ? tx : cx2;
-                }
-            }
-        }
-    }
-    const int kept_n = min(GS, (wbottom - wtop + 1) * (wright - wleft + 1));
-    const int slot = 1 + 2 * GS;
-    // The centre block is always in the group: overwrite the best entry when
-    // the stable selection dropped it.
-    bool has = false;
-    for (int i = 0; i < kept_n; ++i) {
-        has = has || (unpack_x(bxy[i]) == x && unpack_y(bxy[i]) == y);
-    }
-    if (!has) {
-        be[0] = 0.f;
-        bxy[0] = pack_xy(x, y);
-    }
-    matches[uint(MATCH_BASE) + uint(g) * uint(slot)] = uint(kept_n);
-    for (int i = 0; i < kept_n; ++i) {
-        matches[uint(MATCH_BASE) + uint(g) * uint(slot) + uint(1 + 2 * i)] =
-            bxy[i];
-        matches[uint(MATCH_BASE) + uint(g) * uint(slot) + uint(2 + 2 * i)] = 0u;
-    }
-    if (TRACE != 0) {
-        const int tb = TRBASE + (int(g) * (2 * RADIUS + 1)) * 28;
-        trace[tb + 0] = uint(kept_n);
-        trace[tb + 3] = 0u;
-        for (int i = 0; i < 8; ++i) {
-            trace[tb + 4 + i * 3 + 0] =
-                i < kept_n ? floatBitsToUint(be[i]) : 0u;
-            trace[tb + 4 + i * 3 + 1] = i < kept_n ? bxy[i] : 0u;
-            trace[tb + 4 + i * 3 + 2] = 0u;
-        }
-    }
-#elif defined(ENTRY_SPATIAL)
-    // One 32-lane subgroup per reference block: the whole spatial match runs in
-    // one kernel, with each lane keeping its own sorted top-8 and the subgroup
-    // reducing the lanes' heads. That removes the distance buffer and the
-    // separate selection dispatch.
+#if defined(ENTRY_SPATIAL)
+    // The whole spatial match runs in one kernel, with each lane keeping its own
+    // sorted top-8 and the subgroup reducing the lanes' heads. WG=32 is one
+    // subgroup per reference block; WG=128 shares one staged window among
+    // subgroups of any width, or with NO_WINDOW reads the plane instead.
     const uint wg =
         (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * uint(COH) +
         uint(CID);
@@ -2036,18 +1891,25 @@ void main() {
     const int ww = wright - wleft + BS;
     const int wh = wbottom - wtop + BS;
     PlaneRef refc = addr.img[ADDR_BASE];
+#ifndef NO_WINDOW
     for (int i = tid; i < ww * wh; i += LANES) {
         const int ry = i / ww;
         const int rx = i - ry * ww;
         win[ry * WIN_W + rx] = refc.v[(wtop + ry) * STRIDE + wleft + rx];
     }
     SYNC();
+#endif
+    const int center_idx = (y - wtop) * cx + (x - wleft);
     float le[8];
     uint lidx[8];
-    [[unroll]] for (int s = 0; s < 8; ++s) {
-        le[s] = 3.402823466e38f;
-        lidx[s] = ~0u;
+    TOP_CLEAR(uint(center_idx))
+#ifdef NO_WINDOW
+    // One candidate per lane at consecutive scan indices, so the loads coalesce.
+    for (int i = tid; i < area; i += LANES) {
+        TOP_INSERT(block_dist(refc, x, y, wleft + i % cx, wtop + i / cx),
+                   uint(i));
     }
+#else
     // Two candidates per lane, `LANES` apart: the loads are LDS reads, so
     // bank-conflict-free lanes beat coalescing; two independent accumulators
     // fill the 64-long sum chain, and the per-candidate order is unchanged.
@@ -2070,10 +1932,84 @@ void main() {
             TOP_INSERT(e1, uint(idx1));
         }
     }
+#endif
     const int kept_n = min(GS, area);
     const int slot = 1 + 2 * GS;
     const uint mbase = uint(MATCH_BASE) + wg * uint(slot);
-    const int center_idx = (y - wtop) * cx + (x - wleft);
+#if WG > 32
+    // Each subgroup publishes its own best, then every published entry ranks
+    // itself among all of them; (error, scan index) is a total order, so the
+    // subgroups' widths and lane assignment cannot change the result.
+    for (int r = 0; r < kept_n; ++r) {
+        float me = le[0];
+        uint mi = lidx[0];
+        for (uint off = gl_SubgroupSize / 2u; off > 0u; off >>= 1) {
+            const float oe = subgroupShuffleXor(me, off);
+            const uint oi = subgroupShuffleXor(mi, off);
+            if (oe < me || (oe == me && oi < mi)) {
+                me = oe;
+                mi = oi;
+            }
+        }
+        if (gl_SubgroupInvocationID == 0u) {
+            const int e = int(gl_SubgroupID) * kept_n + r;
+            part_e[e] = me;
+            part_i[e] = mi;
+        }
+        TOP_TAKE(mi, uint(center_idx));
+    }
+    // Empty entries all rank alike, so they stay out and these defaults remain.
+    if (tid < kept_n) {
+        sel_e[tid] = 3.402823466e38f;
+        sel_i[tid] = uint(center_idx);
+    }
+    SYNC();
+    const int entries = int(gl_NumSubgroups) * kept_n;
+    if (tid < entries) {
+        const float e = part_e[tid];
+        const uint i = part_i[tid];
+        int rank = 0;
+        for (int j = 0; j < entries; ++j) {
+            rank += (part_e[j] < e || (part_e[j] == e && part_i[j] < i)) ? 1 : 0;
+        }
+        if (rank < kept_n && e < 3.402823466e38f) {
+            sel_e[rank] = e;
+            sel_i[rank] = i;
+        }
+    }
+    SYNC();
+    if (tid == 0) {
+        bool has_center = false;
+        for (int r = 0; r < kept_n; ++r) {
+            has_center = has_center || int(sel_i[r]) == center_idx;
+        }
+        if (!has_center) {
+            sel_e[0] = 0.0;
+            sel_i[0] = uint(center_idx);
+        }
+        matches[mbase] = uint(kept_n);
+        const int tb = TRBASE + (int(wg) * (2 * RADIUS + 1)) * 28;
+        if (TRACE != 0) {
+            trace[tb + 0] = uint(kept_n);
+            trace[tb + 3] = 0u;
+        }
+        for (int r = 0; r < 8; ++r) {
+            const uint i = r < kept_n ? sel_i[r] : 0u;
+            const uint xy =
+                pack_xy(wleft + int(i) % cx, wtop + int(i) / cx);
+            if (r < kept_n) {
+                matches[mbase + uint(1 + 2 * r)] = xy;
+                matches[mbase + uint(2 + 2 * r)] = 0u;
+            }
+            if (TRACE != 0) {
+                trace[tb + 4 + r * 3 + 0] =
+                    r < kept_n ? floatBitsToUint(sel_e[r]) : 0u;
+                trace[tb + 4 + r * 3 + 1] = r < kept_n ? xy : 0u;
+                trace[tb + 4 + r * 3 + 2] = 0u;
+            }
+        }
+    }
+#else
     bool has_center = false;
     for (int r = 0; r < 8; ++r) {
         float me = 0.0;
@@ -2095,14 +2031,7 @@ void main() {
                 matches[mbase + uint(2 + 2 * r)] = 0u;
                 has_center = has_center || (int(mi) == center_idx);
             }
-            if (lidx[0] == mi) {
-                [[unroll]] for (int s = 0; s < 7; ++s) {
-                    le[s] = le[s + 1];
-                    lidx[s] = lidx[s + 1];
-                }
-                le[7] = 3.402823466e38f;
-                lidx[7] = ~0u;
-            }
+            TOP_TAKE(mi, uint(center_idx));
         }
         if (TRACE != 0 && tid == 0) {
             const int tb = TRBASE + (int(wg) * (2 * RADIUS + 1)) * 28;
@@ -2128,6 +2057,7 @@ void main() {
             trace[tb + 3] = 0u;
         }
     }
+#endif
 #elif defined(ENTRY_TILE)
 #if TILE_G < 2 || TILE_G > 4 || TILE_R < 2 || TILE_R > 4 || TILE_S < 1 || \
     TILE_S >= TILE_R
@@ -2175,7 +2105,8 @@ void main() {
     uint txy[8];
     for (int s = 0; s < 8; ++s) {
         te[s] = 3.402823466e38f;
-        txy[s] = ~0u;
+        // Kept only when non-finite samples leave fewer candidates than slots.
+        txy[s] = pack_xy(x0, y0);
     }
     int buf = 0;
     for (int dx = -BM_RANGE; dx <= BM_RANGE; ++dx) {

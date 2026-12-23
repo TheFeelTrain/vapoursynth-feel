@@ -2,7 +2,7 @@
 
 Status: **shipped** (performance work continues). Port of `reference/vapoursynth-zip`;
 vszipcl/vszipcu never had a GPU WNNM. Everything is **f32**: three-kernel estimate
-(Gram, eigen, scatter), spatial match (`ENTRY_DIST` + register top-8), temporal
+(Gram, eigen, scatter), spatial match (`ENTRY_SPATIAL`, register top-8), temporal
 fused matcher (32 threads/centre) into a per-centre cache, then the same three
 kernels. `group_size > 8` runs the fused solver on the cached records. `radius`
 is per plane like `sigma` (short list repeats last, first defaults to 0). A
@@ -44,15 +44,22 @@ The port is f32 end to end.
   f32 internally. One workgroup per reference block on a `step` lattice at
   `min(k*step, W-bs)` on both axes (the reference's lattice walk). A u16/f16
   clip is widened at the edge (banner).
-- **Spatial match (radius 0)**: one fused kernel (`ENTRY_SPATIAL`), one
-  32-lane subgroup per reference block: stages the window in LDS
-  (`WIN_W * WIN_H`), keeps a sorted top-8 per lane (strict-`<` shift-insert
-  matching `selectTopIdx`'s stable `(error, scan index)` order), extracts the
-  list with subgroup shuffles, and forces the centre block into slot 0. Each
-  lane takes two candidates `LANES` apart (LDS reads, no coalescing benefit;
-  two accumulators), per-candidate sum order unchanged. `NOSPATIAL=1`, no
-  32-lane subgroup, or a window above 1024 floats takes `ENTRY_DIST` +
-  `ENTRY_SELECT`.
+- **Spatial match (radius 0)**: one fused kernel (`ENTRY_SPATIAL`) keeps a
+  sorted top-8 per lane (strict-`<` insert matching `selectTopIdx`'s stable
+  `(error, scan index)` order), extracts the list with subgroup shuffles, and
+  forces the centre block into slot 0. Three shapes (`SpatialKind`), one
+  per-candidate sum order, so the choice cannot change a selection:
+  - up to `wnnm_lane_window` floats of window (device table): one 32-lane
+    subgroup per block stages it, two candidates per lane, `LANES` apart.
+  - wider: 128 threads share one staged window (`wnnm_spatial_wide`); a private
+    one per subgroup leaves too few groups in flight. Any subgroup of 8 lanes
+    or more works: the subgroups' lists are merged by rank. A device without
+    32-lane subgroups, or `NOSPATIAL=1`, takes it for small windows too.
+  - past shared memory, or 128 floats per block pixel: 128 threads read the
+    plane (`wnnm_spatial_far`), the reference operand included. A staged
+    reference block makes every lane hit one LDS bank (6-32% slower here,
+    although the temporal matcher is 15% slower without it).
+  - A slot that NaN or Inf leaves empty holds a real index: `~0u` hung two GPUs.
 - **Overlapping spatial blocks** (`block_step <= block_size/2`, G divides block
   and step, 2..4 block tiles/side): `ENTRY_TILE` (`-DTILE_G/_R/_S`) gives a
   16x16 thread grid of GxG tiles, shares distances across containing
@@ -232,9 +239,14 @@ Current-frame mechanisms only; superseded rounds are in Historical.
   read fix took it to 505, spanning the request depth to 839, and occupancy
   plus phase-major to **984** (38% of vspipe frames arrive out of order).
 - **The spatial match is one fused kernel and +16% end to end** (ABBA `.so`,
-  1080p f32, `sigma=[0,3,3]`, `radius=[0]`: 2698 vs 2323 fps). It removes the
-  per-frame distance buffer (14.7 MiB at 1080p chroma) and the selection
-  dispatch.
+  1080p f32, `sigma=[0,3,3]`, `radius=[0]`: 2698 vs 2323 fps): no distance
+  buffer and no selection dispatch.
+- **Wide windows share one staged copy among 128 threads** (match us, 1080p
+  luma f32, GPU timestamps on a Radeon 8060S, distance + selection pair -> now):
+  `bm_range` 13 5064 -> 1468, 20 11337 -> 3224, 32 28777 -> 10074; `block_size`
+  4 (bm 16) 21142 -> 4457, 32 (bm 20) 4738 -> 2500. The pair's buffer was 125 MB
+  per frame at `bm_range=15`. The temporal matcher at radius 0 instead: up to 3x
+  slower at `block_size=64`. On an RTX 5090 the 32-lane shape wins up to 4096.
 - **The tiled matcher wins across overlapping shapes** (ABBA `.so` A/B, 1080p
   f32 `clip.mkv`, `sigma=[0,3,3]`, `radius=[0]`: 8/4 1279 vs 922 fps (+39%),
   16/8 1534 vs 1255 (+18%), 8/2 +34%, 16/4 +46%, 12/4 +34%, 6/3 +28%; 8/6 -25%
@@ -278,6 +290,10 @@ Chronological. One or two bullets per round; mechanisms and replacements, not
 totals. Correctness-only rounds whose lesson is in `src/` comments or pinned by
 tests get at most a pointer.
 
+- **2026-12-23 — the search locations crossed threads without a guarantee.**
+  Lane 0 writes `locs` and the others read it after `barrier()`, which orders
+  shared memory only. `locs` is now `coherent`, and `SYNC_BUF` adds buffer memory
+  to the barriers around it. No cost on a Radeon 8060S (within 1%).
 - **2026-12-19 — coalesced matcher loads and a solve convergence exit
   (+15.7%, RTX 3060).** One temporal candidate per lane at consecutive scan
   indices replaces the `2*tid` layout whose loads staggered every other float
@@ -585,9 +601,8 @@ tests get at most a pointer.
   full BS x BS SSD (64 scalar loads, one long chain) against scattered
   candidates, while `nss_vk` puts 8 lanes on one candidate (one block column
   per lane, a shuffle-tree sum) with row-shift reuse and a bit-key top-k.
-  `bm_range` > 12 still takes the 128-thread `ENTRY_DIST`/`ENTRY_SELECT` pair
-  (0.24x at `bm_range=15` on the 3060), and the estimate half trails
-  (`group_size=16` at 0.21x).
+  The estimate half trails too (`group_size=16` at 0.21x), and `bm_range` > 12
+  (0.24x with the old kernels) has not been measured there since.
 - **The depth-sized f32 ring assumes consecutive frame numbers** (vspipe's fifo
   order, not a guarantee); its win is inferred from tag eviction, not logged.
 - **The eigen step is latency-bound.** One thread per group means ~2 waves/SIMD
@@ -664,7 +679,8 @@ tests get at most a pointer.
   Feed the filter device-resident frames or the number is the upload.
 - `VSFEEL_WNNM_NOSPLIT=1` — take the fused kernel for the split path's configs
   too (the `group_size > 8` code path).
-- `VSFEEL_WNNM_NOSPATIAL=1` — use the old distance/selection spatial matcher.
+- `VSFEEL_WNNM_LANE_WINDOW=<floats>` (32-lane limit), `VSFEEL_WNNM_NOSPATIAL=1`
+  — the 128-thread spatial matcher for every window, tiled shapes included.
 - `VSFEEL_WNNM_SKIPMATCH=1` / `VSFEEL_WNNM_SKIPGROUP=1` — ablations: skip the
   match phase or the estimate phase (output is garbage, timing only).
 - `VSFEEL_WNNM_NOGRAM=1` / `VSFEEL_WNNM_NOSOLVE=1` / `VSFEEL_WNNM_NOAPPLY=1` —
