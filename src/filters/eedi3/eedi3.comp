@@ -159,8 +159,10 @@ float half_rne(float x) {
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_KHR_shader_subgroup_shuffle_relative : require
-#extension GL_KHR_memory_scope_semantics : require
 #pragma use_vulkan_memory_model
+#endif
+#if defined(ENTRY_ROW) || defined(ENTRY_VCHECK)
+#extension GL_KHR_memory_scope_semantics : require
 #endif
 
 const float FLT_MAX_09 = 3.0616170017461927e+38f;  // FLT_MAX * 0.9
@@ -381,7 +383,13 @@ layout(std430, binding = 2) writeonly buffer BlitOut { IO_TYPE blit_out[]; };
 // bit-identical to the f32 pad.
 layout(std430, binding = 0) readonly buffer PadBuf { PAD_T pad[]; };
 layout(std430, binding = 1) buffer DstBuf { SCRATCH_T dst[]; };
+// A thread sees what another wrote to a buffer only if the buffer is coherent:
+// the backtrack reads the other lanes' pbt, the serial walk the previous row.
+#if defined(ENTRY_ROW)
+layout(std430, binding = 2) subgroupcoherent buffer PbtBuf { int8_t pbt[]; };
+#else
 layout(std430, binding = 2) buffer PbtBuf { int8_t pbt[]; };
+#endif
 layout(std430, binding = 3) buffer DmapBuf { int8_t dmap[]; };
 // Packed dilated mask row (one u32 per 32 columns), built by ENTRY_MASKDILATE.
 layout(std430, binding = 4) readonly buffer BmaskBuf { uint bmask[]; };
@@ -390,7 +398,11 @@ layout(std430, binding = 4) readonly buffer BmaskBuf { uint bmask[]; };
 // selects, and the base is then r*WIDTH+x).
 layout(std430, binding = 5) readonly buffer SclipBuf { IO_TYPE sclip[]; };
 layout(std430, binding = 6) buffer CintBuf { SCRATCH_T cint[]; };
+#if defined(ENTRY_VCHECK) && !VCHECK_PARA && !VCHECK_LDS
+layout(std430, binding = 7) coherent buffer VoutBuf { SCRATCH_T vout[]; };
+#else
 layout(std430, binding = 7) buffer VoutBuf { SCRATCH_T vout[]; };
+#endif
 // Half-pel rows (hp only), built by ENTRY_HPFILL; WIDTH elements per pad row.
 layout(std430, binding = 8) readonly buffer HpBuf { HP_T hp[]; };
 // EEDI3AA vertical merge fused into the vcheck (asm mode != 0 in the push
@@ -1923,8 +1935,10 @@ void main() {
             }
         }
 #endif
-        groupMemoryBarrier();
-        barrier();
+        // barrier() alone orders shared memory only.
+        controlBarrier(gl_ScopeWorkgroup, gl_ScopeWorkgroup,
+                       gl_StorageSemanticsBuffer | gl_StorageSemanticsShared,
+                       gl_SemanticsAcquireRelease);
     }
 #if VCHECK_LDS
     if (pc.rows >= 1) {
