@@ -49,6 +49,12 @@ Measured on a Ryzen 9 7950X + RX 7900 XTX system with 1080p input.
 
 ## Filters
 
+Every filter takes 16-bit integer, 16-bit float, or 32-bit float clips and rejects any other depth. Convert other clips first, for example 8-bit 4:2:0:
+
+```python
+clip = core.resize.Point(clip, format=vs.YUV420P16)
+```
+
 ### Bilateral
 
 Vulkan port of [VapourSynth-BilateralGPU](https://github.com/WolframRhodium/VapourSynth-BilateralGPU) by WolframRhodium.
@@ -120,6 +126,8 @@ core.vsfeel.Deband(clip clip[,
 
 Each setting can be set once for all planes, or separately for each plane.
 
+When porting from vs-placebo, check `planes`. There it is a bit mask that defaults to luma only, so `planes=1` means luma. Here it is a list of plane numbers that defaults to all planes, so on a YUV clip `planes=1` means U and luma only is `planes=0`.
+
 ### DFTTest
 
 Vulkan port of [VapourSynth-DFTTest](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-DFTTest) by HolyWu. Original Avisynth version by tritical.
@@ -186,7 +194,24 @@ core.vsfeel.EEDI3(clip clip, int field[,   # and EEDI3H, same args, horizontal
     clip    sclip,                  # source for the vcheck comparison
     clip    mclip])                 # edge mask; fully-masked spans are skipped
 ```
-`field` 2/3 are the double-rate variants (not allowed with `dh=True`).
+`field=0` keeps the bottom field (the odd lines) and interpolates the top one, and `field=1` keeps the top field (the even lines). With `dh=True` every source line is kept, on the odd output lines for 0 and the even ones for 1. EEDI3H does the same with columns.
+
+`field` 2/3 are the double-rate variants (not allowed with `dh=True`). They return two frames per input frame, 2 starting with `field=0` and 3 with `field=1`.
+
+A `_FieldBased` frame property of 1 (bottom field first) or 2 (top field first) overrides `field`, whatever its value: 0 and 1 become the field that comes first, and 2 and 3 start with it.
+
+### EEDI3AA
+
+EEDI3 antialiasing in one call, as used by `vsfeel.feel_aa`.
+
+EEDI3AA runs double-rate EEDI3 and averages each pair of frames, then does the same with EEDI3H. The output matches those separate calls and keeps the size and frame rate of the input.
+
+```python
+core.vsfeel.EEDI3AA(clip clip, int field[, ...,  # same args, order, and defaults as EEDI3
+    clip    sclip,                  # same format and size as clip, with two frames for each input frame
+    clip    mclip])                 # Gray edge mask; same size and frame count as clip
+```
+`field` must be 2 or 3, and `dh` is not supported. Both values give the same picture (within float rounding) unless the two `sclip` frames of a pair differ. Processed planes need an even width and height.
 
 ### GaussBlur
 
@@ -239,7 +264,9 @@ core.vsfeel.NNEDI3(clip clip, int field[,
                                     #   1=original, 2..4=new levels 0..2 (higher = fewer pixels
                                     #   left to cubic interpolation: slower, slightly better)
 ```
-`field` 2/3 are the double-rate variants (not allowed with `dh=True`).
+`field` means the same as in EEDI3, and 2/3 are the double-rate variants (not allowed with `dh=True`).
+
+Frame properties override it differently from EEDI3. `_FieldBased` only sets which field comes first for `field` 2/3, and never changes 0/1. With `dh=True`, a `_Field` property of 0 acts as `field=1`, and 1 acts as `field=0`.
 
 ### Repair
 
@@ -288,37 +315,45 @@ vs-jetpack is an optional dependency, only needed at runtime when you use these 
 ```python
 from vsrgtools import bilateral, gauss_blur
 from vsdenoise import bm3d, DFTTest, nl_means
+from vstools import core, depth
 
 import vsfeel
 
+# Upload first: vsfeel returns clips in GPU memory, and calls such as nl_means on chroma
+# fail when they join those with a clip in CPU memory. The bm3d wrapper also needs 32-bit float.
+src = core.std.GPUUpload(depth(clip, 32))
+ref = core.std.GPUUpload(depth(ref, 32))
+
 # Bilateral
-blurred = bilateral(clip, ref, 3.0, 0.02, backend=vsfeel.Backend)
+blurred = bilateral(src, ref, 3.0, 0.02, backend=vsfeel.Backend)
 
 # BM3D
-denoised = bm3d(clip, 0.7, tr=2, profile=bm3d.Profile.NORMAL, ref=ref, planes=0, backend=vsfeel.Backend)
+denoised = bm3d(src, 0.7, tr=2, profile=bm3d.Profile.NORMAL, ref=ref, planes=0, backend=vsfeel.Backend)
 
 # DFTTest
-dft = DFTTest(clip, backend=vsfeel.Backend).denoise({0.0: 16.0, 0.5: 8.0, 1.0: 0.0}, tr=1)
+dft = DFTTest(src, backend=vsfeel.Backend).denoise({0.0: 16.0, 0.5: 8.0, 1.0: 0.0}, tr=1)
 
 # GaussBlur
-smooth = gauss_blur(clip, 1.5, backend=vsfeel.Backend)
+smooth = gauss_blur(src, 1.5, backend=vsfeel.Backend)
 
 # NLMeans
-denoised = nl_means(clip, h=0.2, tr=2, a=2, s=4, ref=ref, planes=[1, 2], backend=vsfeel.Backend)
+denoised = nl_means(src, h=0.2, tr=2, a=2, s=4, ref=ref, planes=[1, 2], backend=vsfeel.Backend)
 ```
 
-To route the *internal* filters vs-jetpack calls on its own (e.g. the bilateral postfilter inside `vsaa.based_aa`), use the backend as a context manager:
+To route the *internal* filters vs-jetpack calls on its own (e.g. the bilateral postfilter inside `vsaa.based_aa`), use the backend as a context manager. Here `clip` has to be in CPU memory, because `based_aa` joins it with clips it has brought back to the CPU:
 
 ```python
 from vsaa import based_aa
 
 with vsfeel.Backend():
-    based = based_aa(clip, antialiaser=vsfeel.EEDI3())
+    based = based_aa(clip, supersampler=vsfeel.NNEDI3(), antialiaser=vsfeel.EEDI3())
 ```
 
 There are also GPU versions of vs-jetpack functions. Output matches within rounding.
 
 ```python
+from vsrgtools import fine_sharp
+
 # based_aa with the upscale, mask, antialiasing, and downscale on the GPU
 aa = vsfeel.feel_aa(clip, supersampler=vsfeel.NNEDI3())
 
