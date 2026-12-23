@@ -64,16 +64,31 @@ exactly on a sample centre (613→306, 613→612 measured). Growing falls out of
 the same loop (`step` clamped to 1: single tap, nearest-neighbour with zimg's
 tie rule, division by 1). Each plane has its own x/y tables — subsampled
 planes have their own dimensions, and ratio equality with luma is an accident
-of the format, not something the kernel should depend on. An output size a
-subsampled format cannot store is rejected at creation (the stride-probe frame
-is allocated at the requested size and the core treats an illegal subsampled
-size as fatal). Pass flags are `run_vert`/`run_horiz` per plane; strides are
-read off scratch frames at creation; six SPIR-V variants (two passes × three
-depths, half is `stFloat`+16).
+of the format, not something the kernel should depend on.
+
+**Subsampled chroma follows `_ChromaLocation`.** zimg keeps a chroma sample at
+the same place in its luma group on both sides of the scale, so the window
+moves by `s - s / scale`, `s = 0.5 - 0.5 / 2^subsampling` for left and top (0.25
+in 4:2:0, 0.375 in 4:1:1), `-s` for bottom, 0 for centre. A missing or negative
+property is left, above 5 is a frame error, both as resize2. The property is per
+frame, so a subsampled axis gets one table per siting at creation and the frame
+picks its table offset (a push constant). At large enough ratios (3x down in
+4:2:0) a shifted window crosses one edge; zimg mirrors it, so edge samples count
+twice. The table keeps those taps out of range and the shader mirrors them behind the
+`MIRROR` specialization constant, which is 0 (compiled out) for every pass where
+no window crosses. At exactly 2x every siting picks the same samples as centre.
+
+An output size a subsampled format cannot store is rejected at creation (the
+stride-probe frame is allocated at the requested size and the core treats an
+illegal subsampled size as fatal). Pass flags are `run_vert`/`run_horiz` per
+plane; strides are read off scratch frames at creation; six SPIR-V variants (two
+passes × three depths, half is `stFloat`+16).
 
 ### Tests
 `tests/test_box.py` — reference comparison per downscale ratio × depth and per
-colour family, the same sweep for upscales (bit-exact), mixed up/down axes,
+colour family, the same sweep for upscales (bit-exact), every chroma siting
+(per frame, on four subsamplings; the fixtures themselves are centre-sited, which
+hides a missing shift), mixed up/down axes,
 boundary ratios on cropped/odd sources (613→306/612/614), subsampled-dimension
 validation (subprocess: the pre-fix path aborted the interpreter), width-only/
 height-only, tiny legal targets, parallel load, residency, identity,

@@ -400,6 +400,42 @@ def test_u16_residual_is_the_reference_coefficient_quantization(ratio):
     assert worst <= HIGH_CONTRAST_BOUNDS[ratio], f"{ratio}: max|d|={worst}"
 
 
+@pytest.mark.parametrize("width,height", [(48, 24), (288, 144), (960, 480), (48, 96)])
+@pytest.mark.parametrize("fmt", ["420p16", "422p16", "440p16", "411p16", "420ph", "420ps"])
+def test_chroma_siting_matches_resize2(clip_yuv444p16, fmt, width, height):
+    """Subsampled chroma follows ``_ChromaLocation``, which can change per frame.
+
+    The fixtures are all centre-sited, where the plane scales like a gray clip.
+    Frame 0 has no property (resize2 assumes left). At 4x down and 5x up the
+    shifted window crosses the plane's edge, on either side for top and bottom.
+    """
+    subsampling = {"420": (1, 1), "422": (1, 0), "440": (0, 1), "411": (2, 0)}[fmt[:3]]
+    sample_type, bits, read = {
+        "p16": (vs.INTEGER, 16, _px),
+        "ph": (vs.FLOAT, 16, _pxf),
+        "ps": (vs.FLOAT, 32, _pxf32),
+    }[fmt[3:]]
+    target = vs.core.query_video_format(vs.YUV, sample_type, bits, *subsampling)
+    clip = clip_yuv444p16.std.CropAbs(192, 96, 200, 100)[0].resize.Bicubic(format=target.id)
+    clip = vs.core.std.Splice(
+        [clip.std.RemoveFrameProps("_ChromaLocation")]
+        + [clip.std.SetFrameProps(_ChromaLocation=loc) for loc in range(6)]
+    )
+    out, ref = _box(clip, width, height), _ref(clip, width, height)
+    bound = 1.2e-7 if fmt[3:] == "ps" else 0
+    for n in range(clip.num_frames):
+        for p in (1, 2):
+            d = np.abs(read(out, p, n) - read(ref, p, n)).max()
+            assert d <= bound, f"frame {n} plane {p}: max|d|={d}"
+
+
+def test_rejects_unknown_chroma_location(clip_yuv420p16):
+    """A value outside the six sitings is a frame error, as in resize2."""
+    clip = clip_yuv420p16.std.SetFrameProps(_ChromaLocation=6)
+    with pytest.raises(vs.Error, match="_ChromaLocation"):
+        _box(clip, 320, 180).get_frame(0)
+
+
 def test_chroma_planes_are_scaled(clip_yuv420p16):
     """A subsampled plane is averaged on its own lattice, not the luma's."""
     w, h = clip_yuv420p16.width // 2, clip_yuv420p16.height // 2

@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -39,18 +38,36 @@ constexpr int kBlkXFallback = 16;
 constexpr int kBlkXFull = 64;
 
 // (first source tap, tap count) for one output position. See the shader header
-// and notes/BOX.md for why this is a table and not a formula.
+// and notes/BOX.md for why this is a table and not a formula. A shifted chroma
+// window can start before the plane or end past it; the shader mirrors those.
 struct BoxTaps {
     int32_t first {};
     int32_t count {};
 };
+
+// Which side of its luma group a chroma sample sits on, per axis: 0 is left or
+// top, 1 the centre, 2 the bottom. Indexed by `_ChromaLocation`.
+struct BoxSiting {
+    int x {}, y {};
+};
+constexpr std::array<BoxSiting, 6> kBoxSitings { {
+    { 0, 1 }, // left
+    { 1, 1 }, // center
+    { 0, 0 }, // top left
+    { 1, 0 }, // top
+    { 0, 2 }, // bottom left
+    { 1, 2 }, // bottom
+} };
 
 struct BoxPlaneConfig {
     int src_w {}, dst_w {}, dst_h {};
     int src_stride {}, dst_stride {};
     VkPipeline v_pipeline {}, h_pipeline {};
     uint32_t v_grid_x {}, v_grid_y {}, h_grid_x {}, h_grid_y {};
-    uint32_t x_tap_base {}, y_tap_base {}; // this plane's two tables
+    // This plane's tables, one per siting (all the same one on an axis that is
+    // not subsampled).
+    std::array<uint32_t, 2> x_tap_base {};
+    std::array<uint32_t, 3> y_tap_base {};
     uint32_t mid_elem {}; // element offset of this plane's scratch
     // Which passes this plane runs. A pass is skipped only when its axis is
     // unchanged *and* the other one does the work: an identity plane still
@@ -75,7 +92,7 @@ struct BoxData {
     std::array<BoxPlaneConfig, 3> planes {};
 
     VkDeviceSize mid_total {}; // bytes of per-frame two-pass scratch
-    GpuBuffer taps {};         // per plane: x table then y table
+    GpuBuffer taps {};         // per plane: x tables then y tables
     VSGPUExecPool * pool {};
 
     ~BoxData() {
@@ -127,28 +144,33 @@ struct BoxData {
 // rule. The same loop produces that case, which is why one table serves both
 // directions.
 //
+// `siting` is where the plane's samples sit relative to the centre of their
+// luma group, in this plane's pixels. zimg keeps them there on both sides of
+// the scale, which moves the window by `siting - siting / scale`.
+//
 // Included taps all have weight 1 and are contiguous, so the table can stay the
-// shader's `(first, count)` pair. `ok` goes false if that ever stops being true
-// (for example a mirrored tap landing on an already-counted sample), which is a
-// creation error rather than a silently wrong average.
+// shader's `(first, count)` pair. A shifted window can cross one edge of the
+// plane, where zimg mirrors it and the edge samples count twice: those taps stay
+// out of range here and the shader mirrors them. `ok` goes false on an empty
+// window, which is a creation error rather than a silently wrong average.
 static double round_halfup(double x) noexcept {
     // zimg's rounding, including the epsilon that preserves
     // round(x - 1) == round(x) - 1 on the pixel grid.
     return x < 0.0 ? std::floor(x + 0.5) : std::floor(x + 0.49999999999999994);
 }
 
-static std::vector<BoxTaps> box_taps(int src, int dst, bool & ok) {
+static std::vector<BoxTaps> box_taps(int src, int dst, double siting,
+                                     bool & ok) {
     std::vector<BoxTaps> out(static_cast<size_t>(dst));
     const double scale = static_cast<double>(dst) / static_cast<double>(src);
+    const double shift = siting - siting / scale;
     const double step = std::min(scale, 1.0);
     const double support = 1.0 / step;
     const unsigned filter_size =
         std::max(static_cast<unsigned>(std::ceil(support)) * 2U, 1U);
-    const double last_pos = std::nextafter(
-        static_cast<double>(src), -std::numeric_limits<double>::infinity());
 
     for (int i = 0; i < dst; ++i) {
-        const double pos = (static_cast<double>(i) + 0.5) / scale;
+        const double pos = (static_cast<double>(i) + 0.5) / scale + shift;
         const double begin =
             round_halfup(pos - static_cast<double>(filter_size) / 2.0) + 0.5;
         int first = 0;
@@ -159,26 +181,13 @@ static std::vector<BoxTaps> box_taps(int src, int dst, bool & ok) {
             if (w < -0.5 || w >= 0.5) {
                 continue; // outside the box kernel
             }
-            // A box window never reaches past the image at either scale (the
-            // first and last output sit half a window inside), so zimg's mirror
-            // never runs; the clamp only covers a rounding edge at a boundary
-            // sample.
-            const double real = std::clamp(xpos, 0.0, last_pos);
-            const int idx = static_cast<int>(std::floor(real));
             if (count == 0) {
-                first = idx;
-                count = 1;
-            } else if (idx == first + count) {
-                ++count;
-            } else {
-                ok =
-                    false; // a gap or a duplicate: equal weights no longer hold
+                first = static_cast<int>(std::floor(xpos));
             }
+            ++count;
         }
         if (count == 0) {
             ok = false;
-            first = std::clamp(static_cast<int>(std::floor(pos)), 0, src - 1);
-            count = 1;
         }
         out[static_cast<size_t>(i)] = { first, count };
     }
@@ -195,14 +204,16 @@ struct BoxSpecData {
     int32_t dst_h;
     int32_t src_stride;
     int32_t dst_stride;
+    int32_t mirror; // source extent on the pass's axis, 0 if no window crosses
 };
 
-static constexpr std::array<VkSpecializationMapEntry, 5> spec_entries { {
+static constexpr std::array<VkSpecializationMapEntry, 6> spec_entries { {
     { 0, 0, sizeof(int32_t) },
     { 1, 4, sizeof(int32_t) },
     { 2, 8, sizeof(int32_t) },
     { 3, 12, sizeof(int32_t) },
     { 4, 16, sizeof(int32_t) },
+    { 5, 20, sizeof(int32_t) },
 } };
 
 static std::variant<VkPipeline, std::string>
@@ -267,6 +278,20 @@ static const VSFrame * box_gpu_frame(BoxData * d, int n,
         return fail("could not acquire a recording context: "s + errbuf);
     }
 
+    // Like resize2: a missing or negative property means left.
+    BoxSiting siting = kBoxSitings[0];
+    if (d->vi->format.subSamplingW > 0 || d->vi->format.subSamplingH > 0) {
+        int err = 0;
+        const int64_t loc = vsapi->mapGetInt(vsapi->getFramePropertiesRO(src),
+                                             "_ChromaLocation", 0, &err);
+        if (!err && loc >= static_cast<int64_t>(kBoxSitings.size())) {
+            return fail("bad _ChromaLocation value: " + std::to_string(loc));
+        }
+        if (!err && loc >= 0) {
+            siting = kBoxSitings[static_cast<size_t>(loc)];
+        }
+    }
+
     // One transient scratch per frame, retired by the submission.
     GpuBuffer mid {};
     if (d->mid_total > 0) {
@@ -310,7 +335,8 @@ static const VSFrame * box_gpu_frame(BoxData * d, int n,
 
         if (cfg.run_vert) {
             const int32_t push[4] { 0, 0, static_cast<int32_t>(cfg.mid_elem),
-                                    static_cast<int32_t>(cfg.y_tap_base) };
+                                    static_cast<int32_t>(
+                                        cfg.y_tap_base[siting.y]) };
             gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, push,
                                sizeof(push));
             d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -323,7 +349,8 @@ static const VSFrame * box_gpu_frame(BoxData * d, int n,
 
         if (cfg.run_horiz) {
             const int32_t push[4] { 0, 0, static_cast<int32_t>(cfg.mid_elem),
-                                    static_cast<int32_t>(cfg.x_tap_base) };
+                                    static_cast<int32_t>(
+                                        cfg.x_tap_base[siting.x]) };
             gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, push,
                                sizeof(push));
             d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -463,9 +490,12 @@ static void VS_CC BoxCreate(const VSMap * in, VSMap * out,
     // Per-plane geometry and tap tables: a subsampled plane is filtered on its
     // own lattice. The luma ratio happens to equal a legal chroma plane's, but
     // only because frame dimensions are multiples of the subsampling factor;
-    // a table per plane keeps the kernel independent of that.
+    // a table per plane keeps the kernel independent of that. The siting is a
+    // frame property, so a subsampled axis gets one table per possible value and
+    // the frame path picks.
     struct BoxPlaneGeom {
         int src_w {}, src_h {}, dst_w {}, dst_h {};
+        int sub_w {}, sub_h {};
     };
     std::array<BoxPlaneGeom, 3> geom {};
     int64_t tap_total = 0;
@@ -473,7 +503,9 @@ static void VS_CC BoxCreate(const VSMap * in, VSMap * out,
         geom[p] = { .src_w = p == 0 ? d->vi->width : d->vi->width >> subW,
                     .src_h = p == 0 ? d->vi->height : d->vi->height >> subH,
                     .dst_w = p == 0 ? out_w : out_w >> subW,
-                    .dst_h = p == 0 ? out_h : out_h >> subH };
+                    .dst_h = p == 0 ? out_h : out_h >> subH,
+                    .sub_w = p == 0 ? 0 : subW,
+                    .sub_h = p == 0 ? 0 : subH };
         // The stride probe below allocates a frame at the output size, and the
         // tables are one entry per output position. Reject an output the device
         // cannot store before either allocation exists; width * height is a
@@ -486,10 +518,12 @@ static void VS_CC BoxCreate(const VSMap * in, VSMap * out,
             !e.empty()) {
             return set_error(e);
         }
-        tap_total += static_cast<int64_t>(geom[p].dst_w) + geom[p].dst_h;
+        tap_total +=
+            static_cast<int64_t>(geom[p].dst_w) * (geom[p].sub_w > 0 ? 2 : 1) +
+            static_cast<int64_t>(geom[p].dst_h) * (geom[p].sub_h > 0 ? 3 : 1);
     }
 
-    // Tap buffer: every plane's two tables concatenated, host visible so
+    // Tap buffer: every plane's tables concatenated, host visible so
     // creation fills it directly and the kernels read it every dispatch. Size
     // it before building the tables so a device that cannot hold them fails
     // before the host-side work starts.
@@ -509,32 +543,48 @@ static void VS_CC BoxCreate(const VSMap * in, VSMap * out,
         }
     }
 
-    bool taps_ok = true;
-    std::array<std::vector<BoxTaps>, 3> x_taps {}, y_taps {};
-    int64_t tap_elements = 0;
-    for (int p = 0; p < fmt.numPlanes; ++p) {
-        x_taps[p] = box_taps(geom[p].src_w, geom[p].dst_w, taps_ok);
-        y_taps[p] = box_taps(geom[p].src_h, geom[p].dst_h, taps_ok);
-        d->planes[p].x_tap_base = static_cast<uint32_t>(tap_elements);
-        tap_elements += static_cast<int64_t>(x_taps[p].size());
-        d->planes[p].y_tap_base = static_cast<uint32_t>(tap_elements);
-        tap_elements += static_cast<int64_t>(y_taps[p].size());
-    }
-    if (!taps_ok) {
-        return set_error(
-            "could not express the box tap window as one equal-weight run");
-    }
-    if (tap_elements > INT32_MAX) {
+    if (tap_total > INT32_MAX) {
         return set_error(
             "the tap tables are too large for the kernel's 32-bit addressing");
     }
+    bool taps_ok = true;
+    std::array<int32_t, 3> x_mirror {}, y_mirror {};
     {
         auto * map = static_cast<BoxTaps *>(d->taps.mapped);
+        uint32_t base = 0;
+        // Fills one axis of one plane; returns the source extent when a window
+        // crosses the edge, which is what makes its pass compile the mirror in.
+        const auto fill = [&](int src, int dst, int sub, auto & bases) {
+            const double offset = 0.5 - 0.5 / static_cast<double>(1 << sub);
+            const std::array<double, 3> sitings { offset, 0.0, -offset };
+            int32_t mirror = 0;
+            for (size_t i = 0; i < bases.size(); ++i) {
+                if (sub == 0 && i > 0) {
+                    bases[i] = bases[0];
+                    continue;
+                }
+                const auto table = box_taps(src, dst, sitings[i], taps_ok);
+                for (const BoxTaps & t : table) {
+                    if (t.first < 0 || t.first + t.count > src) {
+                        mirror = src;
+                    }
+                }
+                std::memcpy(map + base, table.data(),
+                            table.size() * sizeof(BoxTaps));
+                bases[i] = base;
+                base += static_cast<uint32_t>(table.size());
+            }
+            return mirror;
+        };
         for (int p = 0; p < fmt.numPlanes; ++p) {
-            std::memcpy(map + d->planes[p].x_tap_base, x_taps[p].data(),
-                        x_taps[p].size() * sizeof(BoxTaps));
-            std::memcpy(map + d->planes[p].y_tap_base, y_taps[p].data(),
-                        y_taps[p].size() * sizeof(BoxTaps));
+            x_mirror[p] = fill(geom[p].src_w, geom[p].dst_w, geom[p].sub_w,
+                               d->planes[p].x_tap_base);
+            y_mirror[p] = fill(geom[p].src_h, geom[p].dst_h, geom[p].sub_h,
+                               d->planes[p].y_tap_base);
+        }
+        if (!taps_ok) {
+            return set_error(
+                "could not express the box tap window as one equal-weight run");
         }
         // The buffer may have landed in the host-visible VRAM BAR, whose
         // mapping is write-combining: the first submission must not read a
@@ -781,11 +831,12 @@ static void VS_CC BoxCreate(const VSMap * in, VSMap * out,
         cfg.h_grid_x = static_cast<uint32_t>(h_x);
         cfg.h_grid_y = static_cast<uint32_t>(h_y);
 
-        const BoxSpecData spec { .src_w = cfg.src_w,
-                                 .dst_w = cfg.dst_w,
-                                 .dst_h = cfg.dst_h,
-                                 .src_stride = cfg.src_stride,
-                                 .dst_stride = cfg.dst_stride };
+        BoxSpecData spec { .src_w = cfg.src_w,
+                           .dst_w = cfg.dst_w,
+                           .dst_h = cfg.dst_h,
+                           .src_stride = cfg.src_stride,
+                           .dst_stride = cfg.dst_stride,
+                           .mirror = y_mirror[plane] };
 
         if (cfg.run_vert) {
             const auto result =
@@ -797,6 +848,7 @@ static void VS_CC BoxCreate(const VSMap * in, VSMap * out,
             cfg.v_pipeline = std::get<VkPipeline>(result);
         }
         if (cfg.run_horiz) {
+            spec.mirror = x_mirror[plane];
             const auto result =
                 create_pipeline(*d->gpu, d->pipeline_layout, horiz_code,
                                 horiz_size, spec, d->blk_x, d->blk_y);
