@@ -87,15 +87,16 @@ The port is f32 end to end.
   override.
 - **Per-centre match cache (radius > 0)**: a centre's selection serves all
   `2r+1` outputs that consume it, so `CACHE`/`RING` key match records by centre
-  frame in a persistent ring spanning the in-flight requests (`numThreads +
-  2folds`, rounded to a power of two). The host tags slots (`centre or
+  frame in a persistent ring of `2*folds` slots (a power of two), whatever the
+  thread count: the waiting frame nearest to the last one records next
+  (`FrameTurn`), so neighbours follow each other. The host tags slots (`centre or
   INT_MIN`) and dispatches only missing centres, each with its own `locs`
   region so those dispatches overlap behind one barrier. Records store the
   position in the centre's own window and consumers rebase it
   (`layer_base_of`); tags publish after the submit and a cached frame starts
   with a whole-queue barrier, so record order is submission order. Its
-  budget is claimed from the graph (`vsfeel_cache_claim`, `vram/8` cap — see
-  Historical) and halves the ring when records do not fit;
+  budget is claimed from the graph (`vsfeel_cache_claim`, `vram/8` cap), and the
+  ring halves, down to `folds+1`, until the solved-M cache fits too;
   `VSFEEL_WNNM_NOCACHE` drops it. One accessor, `match_rec(slot)`, is the
   record's address for *every* read (count, positions, layers; shader comment
   in `wnnm.comp`): reading the count from the linear slot is invisible while
@@ -223,9 +224,10 @@ Current-frame mechanisms only; superseded rounds are in Historical.
   win is larger than the search removed. GPUTRACE at 360p prices the cached
   matcher at 374 us against the estimate's 3332 (q16) / 37130 (q32).
 - **The solved-M cache is worth ~19.6% where it fits (1284 vs 1074 fps) and
-  its budget scales with the device allowance (up to 512 MiB)**, so 1080p
-  keeps it too; it removes the cached folds' Gram and Solve, and shrinking the
-  match ring to make room loses more (see Historical).
+  its budget scales with the device allowance (up to 512 MiB)**; it removes the
+  cached folds' Gram and Solve.
+- **Near frames record together** (Radeon 8060S, 1080p luma, 32 threads): `radius=1`
+  244 -> 312 fps, 3 87 -> 154. Lowest-first starved the second of two readers.
 - **The matcher's LDS footprint was the occupancy limiter (839 -> 917 fps).**
   Fused-path per-group arrays cost 3 KB of a CU's 32 KB LDS; the split variant
   needs only `top_*` at `GS` and a `BS*BS` refblk (2 KB, 11 -> 16
@@ -429,10 +431,6 @@ tests get at most a pointer.
   budget is now `min(512 MiB, max(320 MiB, limit/8))` before its `vram/8` cap
   landed (2026-11-10), so a small device keeps the old target; the chroma
   default already fit and is unchanged.
-- **2026-10-30 — shrinking the match ring to keep the M cache does not pay.**
-  Ring 64 with the cache 1284 fps, without it 1074 (-19.6%); ring 32 with the
-  cache 1108, without 968; at three planes the lost match hits cancel the
-  estimate gain, so the budget, not the ring, was the lever (see Performance).
 - **2026-10-30 — compacting the temporal location scratch is not worth it.**
   Inflating the per-frame locs allocation 2x/4x without touching its bytes left
   the default arm flat, so only the allocation size changes and nothing
@@ -526,15 +524,9 @@ tests get at most a pointer.
   change, so the arithmetic stayed as it was), and moving the cross-frame queue
   barrier after the matcher (unsafe once the ring no longer spans the in-flight
   window).
-- **2026-10-24 — the cache ring spans the request depth (505 -> 839 fps).** The
-  ring held two folds' worth of slots (8), but the core keeps one request per
-  thread in flight (32 here), so a centre's tag was evicted before the
-  neighbouring frame that would hit it ran and every frame dispatched the
-  matcher for all folds. Sizing it from `numThreads + 2folds` (64 slots) gives
-  the hits (see Implementation); a budget halves the ring when the records do
-  not fit, which keeps a partial cache instead of dropping to per-frame slots.
-  The live-decode screen had hidden this because the decoder limits how many
-  frames are queued; `vspipe -r 8` reproduces the fast arm, `-r 32` the slow.
+- **2026-10-24 — the cache ring spans the request depth (505 -> 839 fps).** With 32
+  requests in flight in any order, 8 slots evicted a centre before its neighbours
+  ran, so the ring took one slot per thread until frames recorded in order.
 - **2026-10-24 — the temporal matcher looks a centre up once (270 -> 505 fps).**
   Three changes, each measured A/B on the default arm: 32 threads and a
   32-candidate tile for the temporal matcher (the fused matcher ran 128 threads
@@ -669,8 +661,6 @@ tests get at most a pointer.
 - `VSFEEL_WNNM_NOCOH=1` / `VSFEEL_WNNM_MATCH_COH=0|1` — force the cohort
   matcher off/on instead of taking the device row's gate; the A/B knobs for
   the four-cohort packing.
-- `VSFEEL_WNNM_RING=<n>` — cap the match ring at the next power of two (below
-  one fold pair's slots the cache is dropped); the ring-size A/B knob.
 - `VSFEEL_WNNM_NOEST=1` — keep the match cache but recompute every fold's M;
   the A/B arm for the solved-M cache.
 - `VSFEEL_WNNM_ESTBUDGET=<MiB>` — override the solved-M cache budget.

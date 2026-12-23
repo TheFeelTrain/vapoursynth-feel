@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - WNNM is up to 2.4x faster with a `group_size` above 8
 - WNNM is about 16% faster at `radius=0` and uses less VRAM for the same output
 - WNNM at `radius=0` with a `bm_range` of 13 or more uses much less VRAM for the same output, and is about 3x faster on a Radeon 8060S
+- WNNM with `radius` above 0 no longer slows down with many threads, and its caches use less VRAM at 1080p. With 32 threads on a Radeon 8060S it is about 1.3x faster at `radius=1` and 1.6x at `radius=3`.
 - WNNM is about 50% faster on NVIDIA GPUs and about 30% faster on AMD GPUs
 - WNNM is up to 46% faster with overlapping spatial blocks
 

@@ -107,13 +107,11 @@ np.savez(sys.argv[3], **planes)
 """
 
 # One of each filter in creation order: exercises the cross-filter ledger
-# rather than three copies of the same claim size. The thread count is pinned
-# because WNNM's rings grow with it: a small CPU's rings fit the tight capacity.
+# rather than three copies of the same claim size.
 _MIXED_SCRIPT = r"""
 import vapoursynth as vs
 
 core = vs.core
-core.num_threads = 32
 clip = core.std.BlankClip(width=1280, height=720, format=vs.YUV420P16, length=5)
 node = core.vsfeel.BM3D(clip, radius=1)
 node = core.vsfeel.WNNM(node, radius=2)
@@ -121,9 +119,9 @@ node = core.vsfeel.DFTTest(node, tbsize=3, sigma=5.0)
 node.get_frame(0)
 """
 
-# 105 MiB funds the 89.6 MiB centre ring a 32-thread core plans and leaves
-# 15.4 MiB: the 10.5 MiB DFTTest ring behind it fits only because the sized
-# centre ring handed back the difference between its grant and its bytes.
+# 105 MiB funds the 22.4 MiB centre ring and leaves 82.6 MiB, too little for the
+# 89.6 MiB estimate cache: the 10.5 MiB DFTTest ring behind them fits only because
+# the ring handed back the difference between its grant and its bytes.
 _TRUEUP_SCRIPT = r"""
 import vapoursynth as vs
 
@@ -432,7 +430,7 @@ def test_mixed_graph_shares_one_capacity():
     """BM3D, WNNM and DFTTest in one graph draw on the same capacity."""
     env = {"VSFEEL_DFT_STAGE": "1", "VSFEEL_DFTTEST_TRACE": "1"}
     roomy = _run(_MIXED_SCRIPT, env=env)
-    env_tight = dict(env, VSFEEL_CACHE_BUDGET=str(_TIGHT))
+    env_tight = dict(env, VSFEEL_CACHE_BUDGET=str(100 << 20))
     tight = _run(_MIXED_SCRIPT, env=env_tight)
     # The roomy graph fits everything: full BM3D cache, both WNNM caches and
     # the DFTTest ring.
@@ -458,9 +456,8 @@ def test_a_claim_sized_under_its_grant_funds_the_next_filter():
         "VSFEEL_CACHE_BUDGET": str(105 << 20),
     }
     stderr = _run(_TRUEUP_SCRIPT, env=env)
-    # The centre ring fits and keeps the cache; the estimate cache cannot (it
-    # wants ~1.4 GiB) and releases its grant, which is what leaves the DFTTest
-    # ring its 10.5 MiB.
+    # The centre ring fits and keeps the cache; the estimate cache does not and
+    # releases its grant, which is what leaves the DFTTest ring its 10.5 MiB.
     assert _wnnm_caches(stderr) == [(1, 0)], stderr[-2000:]
     assert len(_dfttest_rings(stderr)) == 1, stderr[-2000:]
 

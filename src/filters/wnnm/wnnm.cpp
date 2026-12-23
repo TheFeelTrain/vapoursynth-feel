@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <bit>
 #include <chrono>
@@ -11,8 +12,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <list>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -211,6 +214,57 @@ struct WnnmPlane {
     uint32_t finish_y {};
 };
 
+// The lock from record to submit, handed to the waiting frame nearest to the last
+// one: neighbours that record in a row find each other's centres in a small ring.
+// Only a frame whose inputs are ready waits, so a missing one holds up nobody.
+class FrameTurn {
+    struct Waiter {
+        int n {};
+        uint64_t due {};
+        std::condition_variable ready {};
+        bool go {};
+    };
+    // Newer frames that may overtake a waiting one before it goes first, so two
+    // readers at different places in the clip both advance.
+    static constexpr uint64_t kPatience = 8;
+    std::mutex lock_;
+    std::list<Waiter> waiting_;
+    uint64_t turns_ {};
+    int last_ {};
+    bool busy_ {};
+
+  public:
+    void take(int n) {
+        std::unique_lock<std::mutex> l(lock_);
+        if (busy_) {
+            const auto self = waiting_.emplace(
+                waiting_.end(), n, turns_ + waiting_.size() + kPatience);
+            self->ready.wait(l, [&] { return self->go; });
+            waiting_.erase(self);
+        }
+        busy_ = true;
+        last_ = n;
+    }
+    void give() {
+        const std::lock_guard<std::mutex> l(lock_);
+        ++turns_;
+        const auto rank = [this](const Waiter & w) {
+            return std::tuple(turns_ <= w.due, std::abs(w.n - last_), w.n);
+        };
+        const auto next =
+            std::min_element(waiting_.begin(), waiting_.end(),
+                             [&](const Waiter & a, const Waiter & b) {
+                                 return rank(a) < rank(b);
+                             });
+        if (next == waiting_.end()) {
+            busy_ = false;
+            return;
+        }
+        next->go = true;
+        next->ready.notify_one();
+    }
+};
+
 // VSFEEL_WNNM_GPUTRACE=<frame>: one-shot per-kernel GPU timings on that frame.
 // Only created when the compute queue family can timestamp at all (writing one
 // where timestampValidBits is 0 can hang the engine).
@@ -254,7 +308,9 @@ struct GPUWNNM {
     // non-residual, cached path uses it.
     GpuBuffer est_ring;
     int64_t est_bytes {};
-    std::mutex cache_lock;
+    FrameTurn turn;
+    // Set once at creation: `stage_ring` can go off while other frames read this.
+    bool takes_turns {};
     // Capacity each optional cache was planned against, released with the
     // instance.
     CacheClaim cache_claim {};
@@ -837,6 +893,24 @@ static const VSFrame * wnnm_frame(GPUWNNM * d, int n, VSFrameContext * frameCtx,
     vsfeel_trace_frame_begin();
     vsfeel_trace_mark("acquire");
 
+    // The cache's ring and the source rings are written by earlier submissions
+    // and read here, so every frame on either path starts behind everything
+    // already queued (the BM3D ring uses the same handoff). Holding the turn
+    // from here to the submit is what makes record order the submission order
+    // the rings need; without it a later frame can enqueue its copy before the
+    // frame whose slot it overwrites.
+    struct Turn {
+        FrameTurn * turn {};
+        ~Turn() {
+            if (turn) {
+                turn->give();
+            }
+        }
+    } turn;
+    if (d->takes_turns) {
+        d->turn.take(n);
+        turn.turn = &d->turn;
+    }
     char errbuf[512] {};
     VSGPUExecContext * ctx =
         d->gpu->api->gpuExecAcquire(d->pool, errbuf, sizeof(errbuf));
@@ -878,19 +952,9 @@ static const VSFrame * wnnm_frame(GPUWNNM * d, int n, VSFrameContext * frameCtx,
 
     GpuBuffer acc_buf {}, pmat_buf {}, locs_buf {}, addr_buf {}, tr_buf {},
         match_buf {};
-    // The cache's ring and the 16-bit source ring are written by earlier
-    // submissions and read here, so every frame on either path starts behind
-    // everything already queued (the BM3D ring uses the same handoff). Holding
-    // the lock from here to the submit is what makes record order the
-    // submission order the ring needs; without it a later frame can enqueue
-    // its copy before the frame whose slot it overwrites.
-    std::unique_lock<std::mutex> submit_guard(d->cache_lock, std::defer_lock);
-    if (d->cache || d->stage_ring || d->elem_bytes == 2) {
-        submit_guard.lock();
-    }
     // The f32 source ring is a pure copy cache: under pressure, hand its buffer
     // to this recording (the pool destroys it once the submission completes)
-    // and let the per-frame staging path take over. Holding the lock across
+    // and let the per-frame staging path take over. Holding the turn across
     // record-to-submit orders this after every submission that still reads it.
     if (d->stage_ring && vsfeel_cache_poll(d->src_claim, *d->gpu, core) <
                              VkDeviceSize(d->src_ring_bytes)) {
@@ -2007,13 +2071,10 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
     // Geometry and per-plane scratch. The kernel's group lattice is the
     // reference's `min(_x, temp_c)` walk. The layout runs again when the
     // centre cache's ring has to shrink to its budget.
-    // The ring is persistent, not per-frame scratch, and spans the request
-    // depth rather than 2r+1 slots, so it gets a budget of its own: 160 MiB
-    // fits the depth-sized ring at 1080p luma and 4K chroma (the old 2r+1 ring
-    // held under 20 MiB there). A device's maxStorageBufferRange is also a
-    // hard cap on the ring buffer, and the same eighth of the VRAM allowance
-    // that bounds the per-frame scratch bounds this one, or a small device
-    // plans a cache that competes with the core's frame cache.
+    // The ring is persistent, not per-frame scratch, so it gets a budget of its
+    // own. A device's maxStorageBufferRange is also a hard cap on the buffer,
+    // and an eighth of the VRAM allowance keeps a small device's cache from
+    // competing with the core's frame cache.
     constexpr int64_t kCacheBudget = INT64_C(160) << 20;
     const int64_t vram = static_cast<int64_t>(vsfeel_vram_limit(*d->gpu, core));
     int64_t cache_budget = std::min<int64_t>(
@@ -2031,37 +2092,16 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         cache_budget = static_cast<int64_t>(std::min<VkDeviceSize>(
             VkDeviceSize(cache_budget), d->cache_claim.granted));
     }
-    // A centre's record is only published when its own frame is submitted, so
-    // the ring has to span the frames the core keeps in flight: a smaller ring
-    // evicts a tag before the neighbouring frame that would hit it reads it,
-    // and every frame re-searches all folds (0.95 of 3 cached instead of 2 at
-    // the default request depth of 32, ~3x the matcher's time). There is no
-    // literal slot cap: a core with more threads gets the ring its request
-    // depth asks for, and the budget above decides whether it fits.
-    int depth = 2 * d->max_folds;
-    {
-        VSCoreInfo info {};
-        vsapi->getCoreInfo(core, &info);
-        depth += std::max(0, info.numThreads);
-    }
-    d->ring = d->cache ? round_up_pow2(depth) : d->max_folds;
-    if (const int cap = env_int("VSFEEL_WNNM_RING", 0); cap > 0 && d->cache) {
-        // Debug knob: force the request-spanning ring smaller so the cache
-        // budget's trade-offs can be swept on this device.
-        const int floor_ring = round_up_pow2(2 * d->max_folds);
-        const int r = std::min(d->ring, round_up_pow2(cap));
-        if (r < floor_ring) {
-            d->cache = false;
-            d->ring = d->max_folds;
-        } else {
-            d->ring = r;
-        }
-    }
+    // Frames record in order (FrameTurn), so a centre is needed again within the
+    // next folds. Twice that keeps the hits when the order slips; the folds and
+    // one more is the least that reuses anything.
+    const int least_ring = round_up_pow2(d->max_folds + 1);
+    d->ring = d->cache ? round_up_pow2(2 * d->max_folds) : d->max_folds;
     // The split estimate's per-group stride: the mean vector is M floats once
     // residual strips it (the fused path's M*(gs+1) layout is unchanged).
     const int sstride = split_stride(m, d->residual);
     auto layout = [&] {
-        int64_t acc_off = 0, pmat_off = 0, locs_off = 0;
+        int64_t acc_off = 0, pmat_off = 0, locs_off = 0, est_off = 0;
         // Match records are split by the buffer they live in: the persistent
         // per-centre ring, or the frame's own buffer.
         int64_t ring_match_off = 0, frame_match_off = 0, addr_off = 0;
@@ -2291,6 +2331,8 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
             if (pl.match_ring) {
                 pl.match_base = ring_match_off;
                 ring_match_off += (pl.match_elems + 7) & ~int64_t(7);
+                pl.est_base = est_off;
+                est_off += int64_t(d->ring) * int64_t(pl.ng) * 68;
             } else {
                 pl.match_base = frame_match_off;
                 frame_match_off += (pl.match_elems + 7) & ~int64_t(7);
@@ -2303,6 +2345,7 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         d->acc_bytes = acc_off * sizeof(float);
         d->pmat_bytes = pmat_off * sizeof(float);
         d->locs_bytes = locs_off * sizeof(uint32_t);
+        d->est_bytes = est_off * int64_t(sizeof(float));
         if (d->split_match) {
             // A cached ring is persistent, not per-frame scratch.
             d->ring_bytes =
@@ -2323,37 +2366,41 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
     if (auto e = layout(); !e.empty()) {
         return set_error(e);
     }
-    if (d->cache && d->ring_bytes > cache_budget) {
-        // Records over budget: halve the ring while it still spans more than
-        // one centre's folds. A smaller ring keeps the hits it can, which beats
-        // dropping to per-frame slots; below the fold count there is no reuse
-        // left to keep and the cache goes away entirely. Settled before the
-        // source ring below is claimed, so the shrink hands room to it.
-        const int floor_ring = round_up_pow2(2 * d->max_folds);
-        while (d->ring > floor_ring && d->ring_bytes > cache_budget) {
+    // The solved-M cache shares the match ring's slots, so a ring that fits both
+    // beats a longer one that fits only the matches. It takes at most 512 MiB,
+    // and like the per-frame scratch never more than limit/8.
+    constexpr int64_t kEstimateBudget = INT64_C(512) << 20;
+    int64_t est_budget =
+        vram > 0 ? std::min(kEstimateBudget, vram / 8) : kEstimateBudget;
+    if (const int cap = env_int("VSFEEL_WNNM_ESTBUDGET", 0); cap > 0) {
+        // Debug knob: the budget is what decides whether the M cache exists at
+        // all, so it has to be sweepable on this device.
+        est_budget = int64_t(cap) << 20;
+    }
+    if (d->cache) {
+        d->est_cache = d->split_est && !d->residual &&
+                       !env_flag("VSFEEL_WNNM_NOEST") &&
+                       d->est_bytes / d->ring * least_ring <= est_budget;
+        while (d->ring > least_ring &&
+               (d->ring_bytes > cache_budget ||
+                (d->est_cache && d->est_bytes > est_budget))) {
             d->ring /= 2;
             if (auto e = layout(); !e.empty()) {
                 return set_error(e);
             }
         }
         if (d->ring_bytes > cache_budget) {
+            // Below that there is no reuse left to keep.
             d->cache = false;
             d->ring = d->max_folds;
             if (auto e = layout(); !e.empty()) {
                 return set_error(e);
             }
         }
-        if (d->cache) {
-            vsfeel_cache_shrink(d->cache_claim, VkDeviceSize(std::max<int64_t>(
-                                                    d->ring_bytes, 0)));
-        } else {
-            d->cache_claim = CacheClaim {};
-        }
-    } else if (d->cache) {
         // Claimed the budget cap, sized smaller: hand the difference back so
         // the source and estimate rings claimed below see it.
         vsfeel_cache_shrink(d->cache_claim,
-                            VkDeviceSize(std::max<int64_t>(d->ring_bytes, 0)));
+                            d->cache ? VkDeviceSize(d->ring_bytes) : 0);
     }
     // Native 16-bit transport: widen the window's planes into a persistent f32
     // ring, because the matcher and the estimate each read a source sample more
@@ -2485,64 +2532,21 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         // No ring to hold the capacity it was planned for.
         d->cache_claim = CacheClaim {};
     }
-    // Per-centre solved-M cache: the match ring already knows which centres
-    // are published, so the estimate cache uses the same slot and depth. It is
-    // a persistent buffer with its own budget; when it does not fit, Gram and
-    // Solve run for every fold exactly as before. At most 512 MiB, and never
-    // more than the core's allowance covers (limit/8, the fraction the
-    // per-frame scratch is held to): 1080p with three processed planes needs
-    // ~404 MiB at a 32-slot ring, and dropping the cache there cost 16.1%. A
-    // fixed floor would plan that much on a device whose whole allowance is
-    // smaller, so the allowance is the only lower bound.
-    constexpr int64_t kEstimateBudget = INT64_C(512) << 20;
-    int64_t est_budget =
-        vram > 0 ? std::min(kEstimateBudget, vram / 8) : kEstimateBudget;
-    if (const int cap = env_int("VSFEEL_WNNM_ESTBUDGET", 0); cap > 0) {
-        // Debug knob: the budget is what decides whether the M cache exists at
-        // all, so it has to be sweepable on this device.
-        est_budget = int64_t(cap) << 20;
-    }
-    d->est_cache = d->split_est && d->cache && !d->residual &&
-                   !env_flag("VSFEEL_WNNM_NOEST");
-    d->est_bytes = 0;
-    // Optional like the centre ring, and claimed before it is sized: a smaller
-    // grant turns it off below rather than shrinking its slots.
+    // Optional like the match ring: when it does not fit, Gram and Solve run for
+    // every fold.
+    d->est_cache = d->est_cache && d->cache;
     if (d->est_cache) {
         d->est_claim =
-            vsfeel_cache_claim(*d->gpu, core, VkDeviceSize(est_budget));
-        est_budget = static_cast<int64_t>(std::min<VkDeviceSize>(
-            VkDeviceSize(est_budget), d->est_claim.granted));
+            vsfeel_cache_claim(*d->gpu, core, VkDeviceSize(d->est_bytes));
+        d->est_cache =
+            d->est_claim.granted >= VkDeviceSize(d->est_bytes) &&
+            gpu_make_buffer(*d->gpu, core, VkDeviceSize(d->est_bytes),
+                            d->est_ring, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+                .empty();
     }
-    if (d->est_cache) {
-        int64_t elems = 0;
-        for (auto & p : d->plane) {
-            // A spatial plane has no centre to cache its M for.
-            if (!p.process || p.radius == 0) {
-                continue;
-            }
-            p.est_base = elems;
-            elems += int64_t(d->ring) * int64_t(p.ng) * 68;
-        }
-        if (elems > est_budget / 4) {
-            d->est_cache = false;
-        } else {
-            d->est_bytes = elems * 4;
-            if (auto e = gpu_make_buffer(
-                    *d->gpu, core, VkDeviceSize(d->est_bytes), d->est_ring,
-                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-                !e.empty()) {
-                d->est_cache = false;
-                d->est_bytes = 0;
-            }
-        }
-        if (!d->est_cache) {
-            d->est_claim = CacheClaim {};
-        } else {
-            // Claimed the budget cap, sized smaller: hand the difference back.
-            // No later claim needs it, but the next filter in the graph does.
-            vsfeel_cache_shrink(
-                d->est_claim, VkDeviceSize(std::max<int64_t>(d->est_bytes, 0)));
-        }
+    if (!d->est_cache) {
+        d->est_bytes = 0;
+        d->est_claim = CacheClaim {};
     }
     if (d->dump_frame >= 0) {
         int64_t tr = 0;
@@ -2971,6 +2975,7 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
             double(d->src_ring_bytes) / 1048576.0);
     }
 
+    d->takes_turns = d->cache || d->stage_ring || d->elem_bytes == 2;
     GPUWNNM * data = d.release();
     const VSRequestPattern policy =
         data->max_radius > 0 ? rpGeneral : rpStrictSpatial;
