@@ -1,9 +1,7 @@
 #version 450
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
-#if defined(IO_F16)
-#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
-#endif
+#extension GL_EXT_control_flow_attributes : require
 
 /*
  * Repair — zsmooth's Repair for the square order-statistic modes.
@@ -15,73 +13,70 @@
  *                   sorted, and the bounds are min(RANK-th lowest, centre) and
  *                   max(RANK-th highest, centre).
  *
- * RANK 0 (modes 1 and 11) clamps to the two extremes, so it compiles to a
- * min/max tree -- the reference's own form -- instead of the sort.
+ * Two neighbouring windows share two of their three columns, so a thread takes a
+ * group of samples and sorts each column once. Only a few of the sorted samples
+ * can hold the rank asked for; picking them is a min/max network, proven by all
+ * 0/1 inputs.
  *
  * Everything is a selection among samples that already exist, so there is no
  * arithmetic on them at all: the sorted values are the input codes (or the
  * input floats) and a store is exact. That is also why the working type only
- * exists to compare -- int for integer input, float for half and f32, both of
- * which hold their samples exactly.
+ * exists to compare -- 16-bit integers in pairs, float for half and f32, which
+ * hold their samples exactly.
  *
  * The border is zsmooth's single-fold mirror (`-i` past the low edge,
  * `2*(n-1)-i` past the high one), not the core's replicate, so the result
  * matches the reference at the frame edge as well as inside it.
  *
  * Buffers: clip/dst are the core's own GPU frame planes, `repair` the
- * reference plane. RANK is a specialization constant (one module per
- * INCLUDE_CENTER shape covers all four ranks); IO variants: -DIO_U16 /
- * -DIO_F16 / -DIO_F32.
+ * reference plane, read in groups of 16 bytes. The row pitch is a multiple of 32
+ * bytes, so the last group of a row reaches into its padding at most. RANK is a
+ * specialization constant (one module per INCLUDE_CENTER shape covers all four
+ * ranks); IO variants: -DIO_U16 / -DIO_F16 / -DIO_F32.
  */
 
-#if !defined(IO_U16) && !defined(IO_F16) && !defined(IO_F32)
-#define IO_U16 1
-#endif
-
+// PAIR holds two neighbouring samples, a group is PAIRS of them in 16 bytes.
 #if defined(IO_U16)
 #define IO_TYPE uint16_t
-#define WORK_T int
-#define LOAD(x) int(x)
-#define STORE(slot, v) (slot) = IO_TYPE(uint(v))
+#define PAIR    u16vec2
+#define PAIRS   4
+#define UNPACK(g, i) unpack16(g[i])
+#define PACK(p, i)   pack32(p[i])
 #elif defined(IO_F16)
 #define IO_TYPE float16_t
-#define WORK_T float
-#define LOAD(x) float(x)
-#define STORE(slot, v) (slot) = IO_TYPE(v)
+#define PAIR    vec2
+#define PAIRS   4
+#define UNPACK(g, i) unpackHalf2x16(g[i])
+#define PACK(p, i)   packHalf2x16(p[i])
 #else
 #define IO_TYPE float
-#define WORK_T float
-#define LOAD(x) (x)
-#define STORE(slot, v) (slot) = IO_TYPE(v)
+#define PAIR    vec2
+#define PAIRS   2
+#define UNPACK(g, i) uintBitsToFloat(uvec2(g[2 * i], g[2 * i + 1]))
 #endif
 
 layout(constant_id = 0) const int RANK = 0;
+layout(constant_id = 1) const int WIDTH = 1920;
+layout(constant_id = 2) const int HEIGHT = 1080;
 
-layout(std430, binding = 0) readonly buffer ClipBuf { IO_TYPE clip[]; };
-layout(std430, binding = 1) readonly buffer RefBuf { IO_TYPE refp[]; };
-layout(std430, binding = 2) writeonly buffer DstBuf { IO_TYPE dst[]; };
+layout(std430, binding = 0) readonly buffer ClipBuf { uvec4 clip[]; };
+layout(std430, binding = 1) readonly buffer RefBuf { uvec4 refp[]; };
+layout(std430, binding = 1) readonly buffer RefSamples { IO_TYPE ref_sample[]; };
+layout(std430, binding = 2) writeonly buffer DstBuf { uvec4 dst[]; };
 
 layout(push_constant) uniform PushConstants {
-    int width;
-    int height;
-    int clip_stride;
+    int clip_stride; // in samples
     int ref_stride;
     int dst_stride;
 } pc;
 
-#ifndef BLK_X
-#define BLK_X 32
-#endif
-#ifndef BLK_Y
-#define BLK_Y 8
-#endif
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
 
-layout(local_size_x = BLK_X, local_size_y = BLK_Y, local_size_z = 1) in;
+const int GROUP = 2 * PAIRS;
 
 // The neighbour one step below and above, folded like zsmooth's mirror but
-// specialized for a +/-1 offset: two selects per axis instead of the general
-// path's six operations. Exact for a plane of two samples or more; `min`/`max`
-// keep a one-sample plane at its only sample, where the fold underflows.
+// specialized for a +/-1 offset. `min`/`max` keep a one-sample plane at its only
+// sample, where the fold underflows.
 int step_lo(int i, int n) {
     return i > 0 ? i - 1 : min(1, n - 1);
 }
@@ -89,139 +84,110 @@ int step_hi(int i, int n) {
     return i + 1 < n ? i + 1 : max(n - 2, 0);
 }
 
-// Two compare-exchanges of a sorting network, branch free.
-#define CE(a, b)                                                               \
-    {                                                                          \
-        WORK_T lo = min(a, b);                                                  \
-        WORK_T hi = max(a, b);                                                  \
-        a = lo;                                                                 \
-        b = hi;                                                                 \
+PAIR lowest(PAIR a, PAIR b, PAIR c) {
+    return min(min(a, b), c);
+}
+PAIR highest(PAIR a, PAIR b, PAIR c) {
+    return max(max(a, b), c);
+}
+PAIR middle(PAIR a, PAIR b, PAIR c) {
+    return max(min(a, b), min(max(a, b), c));
+}
+
+// The RANK-th lowest of a window: `l` and `m` hold the lowest and the middle
+// sample of its three columns, `h0` is the smallest of their highest ones.
+PAIR rank_low(PAIR l[3], PAIR m[3], PAIR h0) {
+    if (RANK == 0) return lowest(l[0], l[1], l[2]);
+    const PAIR l1 = middle(l[0], l[1], l[2]);
+    const PAIR m0 = lowest(m[0], m[1], m[2]);
+    if (RANK == 1) return min(l1, m0);
+    const PAIR l2 = highest(l[0], l[1], l[2]);
+    if (RANK == 2) return min(max(l1, m0), min(l2, h0));
+    return min(min(max(l2, m0), max(l1, h0)), middle(m[0], m[1], m[2]));
+}
+// The RANK-th highest, the same upside down.
+PAIR rank_high(PAIR h[3], PAIR m[3], PAIR l2) {
+    if (RANK == 0) return highest(h[0], h[1], h[2]);
+    const PAIR h1 = middle(h[0], h[1], h[2]);
+    const PAIR m2 = highest(m[0], m[1], m[2]);
+    if (RANK == 1) return max(h1, m2);
+    const PAIR h0 = lowest(h[0], h[1], h[2]);
+    if (RANK == 2) return max(min(h1, m2), max(h0, l2));
+    return max(max(min(h0, m2), min(h1, l2)), middle(m[0], m[1], m[2]));
+}
+
+// A row's group, with the sample before it and the one after it as the last
+// pair. A picture that ends inside the group gets its mirrored sample there.
+void load_row(int y, int x, out PAIR row[PAIRS + 1]) {
+    const int base = y * pc.ref_stride;
+    const uvec4 g = refp[(base + x) / GROUP];
+    [[unroll]] for (int i = 0; i < PAIRS; ++i) row[i] = UNPACK(g, i);
+    row[PAIRS] = PAIR(ref_sample[base + step_lo(x, WIDTH)],
+                      ref_sample[base + step_hi(x + GROUP - 1, WIDTH)]);
+    if (WIDTH % GROUP != 0 && x + GROUP > WIDTH) {
+        const PAIR edge = PAIR(ref_sample[base + max(WIDTH - 2, 0)]);
+        [[unroll]] for (int i = 0; i < PAIRS; ++i)
+            row[i] = PAIR(x + 2 * i == WIDTH ? edge.x : row[i].x,
+                          x + 2 * i + 1 == WIDTH ? edge.y : row[i].y);
     }
+}
+
+// Pair `i` of a row shifted by one sample to either side.
+#define BEFORE(c, i) PAIR(i > 0 ? c[max(i - 1, 0)].y : c[PAIRS].x, c[i].x)
+#define AFTER(c, i)  PAIR(c[i].y, i + 1 < PAIRS ? c[i + 1].x : c[PAIRS].y)
 
 void main() {
-    const int x = int(gl_GlobalInvocationID.x);
+    const int x = int(gl_GlobalInvocationID.x) * GROUP;
     const int y = int(gl_GlobalInvocationID.y);
-    if (x >= pc.width || y >= pc.height) {
+    if (x >= WIDTH || y >= HEIGHT) {
         return;
     }
 
-    const int left = step_lo(x, pc.width);
-    const int right = step_hi(x, pc.width);
-    const int up = step_lo(y, pc.height);
-    const int down = step_hi(y, pc.height);
+    PAIR up[PAIRS + 1], mid[PAIRS + 1], down[PAIRS + 1];
+    load_row(step_lo(y, HEIGHT), x, up);
+    load_row(y, x, mid);
+    load_row(step_hi(y, HEIGHT), x, down);
 
-    const int r = pc.ref_stride;
-    const int row_up = up * r;
-    const int row_mid = y * r;
-    const int row_down = down * r;
+    // Each column sorted: first the outer two samples, then all three.
+    PAIR lo[PAIRS + 1], hi[PAIRS + 1];
+    PAIR low[PAIRS + 1], med[PAIRS + 1], top[PAIRS + 1];
+    [[unroll]] for (int i = 0; i <= PAIRS; ++i) {
+        lo[i] = min(up[i], down[i]);
+        hi[i] = max(up[i], down[i]);
+        low[i] = min(lo[i], mid[i]);
+        med[i] = max(lo[i], min(hi[i], mid[i]));
+        top[i] = max(hi[i], mid[i]);
+    }
 
-    WORK_T v[9];
-    WORK_T low;
-    WORK_T high;
-
+    const uvec4 value = clip[(y * pc.clip_stride + x) / GROUP];
+    PAIR result[PAIRS];
+    [[unroll]] for (int i = 0; i < PAIRS; ++i) {
+        const PAIR low_l = BEFORE(low, i), low_r = AFTER(low, i);
+        const PAIR med_l = BEFORE(med, i), med_r = AFTER(med, i);
+        const PAIR top_l = BEFORE(top, i), top_r = AFTER(top, i);
 #if defined(INCLUDE_CENTER)
-    v[0] = LOAD(refp[row_up + left]);
-    v[1] = LOAD(refp[row_up + x]);
-    v[2] = LOAD(refp[row_up + right]);
-    v[3] = LOAD(refp[row_mid + left]);
-    v[4] = LOAD(refp[row_mid + x]);
-    v[5] = LOAD(refp[row_mid + right]);
-    v[6] = LOAD(refp[row_down + left]);
-    v[7] = LOAD(refp[row_down + x]);
-    v[8] = LOAD(refp[row_down + right]);
-
-    if (RANK == 0) {
-        // Mode 1 wants the two extremes only: eight min and eight max against
-        // the sort's 56, and the same values the sorted ends would hold.
-        const WORK_T lo4 = min(min(v[0], v[1]), min(v[2], v[3]));
-        const WORK_T lo8 = min(min(v[4], v[5]), min(v[6], v[7]));
-        const WORK_T hi4 = max(max(v[0], v[1]), max(v[2], v[3]));
-        const WORK_T hi8 = max(max(v[4], v[5]), max(v[6], v[7]));
-        low = min(min(lo4, lo8), v[8]);
-        high = max(max(hi4, hi8), v[8]);
-    } else {
-        // Batcher's odd-even merge network for nine inputs: 28
-        // compare-exchanges, every index a literal so the array stays in
-        // registers.
-        CE(v[0], v[1]);
-        CE(v[2], v[3]);
-        CE(v[0], v[2]);
-        CE(v[1], v[3]);
-        CE(v[1], v[2]);
-        CE(v[4], v[5]);
-        CE(v[6], v[7]);
-        CE(v[4], v[6]);
-        CE(v[5], v[7]);
-        CE(v[5], v[6]);
-        CE(v[0], v[4]);
-        CE(v[2], v[6]);
-        CE(v[2], v[4]);
-        CE(v[1], v[5]);
-        CE(v[3], v[7]);
-        CE(v[3], v[5]);
-        CE(v[1], v[2]);
-        CE(v[3], v[4]);
-        CE(v[5], v[6]);
-        CE(v[0], v[8]);
-        CE(v[4], v[8]);
-        CE(v[2], v[4]);
-        CE(v[6], v[8]);
-        CE(v[3], v[5]);
-        CE(v[1], v[2]);
-        CE(v[3], v[4]);
-        CE(v[5], v[6]);
-        CE(v[7], v[8]);
-
-        low = RANK == 1 ? v[1] : (RANK == 2 ? v[2] : v[3]);
-        high = RANK == 1 ? v[7] : (RANK == 2 ? v[6] : v[5]);
-    }
+        const PAIR m[3] = PAIR[3](med_l, med[i], med_r);
+        const PAIR least = rank_low(PAIR[3](low_l, low[i], low_r), m,
+                                    lowest(top_l, top[i], top_r));
+        const PAIR most = rank_high(PAIR[3](top_l, top[i], top_r), m,
+                                    highest(low_l, low[i], low_r));
 #else
-    // The eight neighbours, row-major with the centre cell skipped.
-    v[0] = LOAD(refp[row_up + left]);
-    v[1] = LOAD(refp[row_up + x]);
-    v[2] = LOAD(refp[row_up + right]);
-    v[3] = LOAD(refp[row_mid + left]);
-    v[4] = LOAD(refp[row_mid + right]);
-    v[5] = LOAD(refp[row_down + left]);
-    v[6] = LOAD(refp[row_down + x]);
-    v[7] = LOAD(refp[row_down + right]);
-
-    const WORK_T centre = LOAD(refp[row_mid + x]);
-    if (RANK == 0) {
-        // Mode 11 is mode 1 over the eight neighbours.
-        const WORK_T lo4 = min(min(v[0], v[1]), min(v[2], v[3]));
-        const WORK_T lo8 = min(min(v[4], v[5]), min(v[6], v[7]));
-        const WORK_T hi4 = max(max(v[0], v[1]), max(v[2], v[3]));
-        const WORK_T hi8 = max(max(v[4], v[5]), max(v[6], v[7]));
-        low = min(min(lo4, lo8), centre);
-        high = max(max(hi4, hi8), centre);
-    } else {
-        // The same network without the ninth input: 19 compare-exchanges.
-        CE(v[0], v[1]);
-        CE(v[2], v[3]);
-        CE(v[0], v[2]);
-        CE(v[1], v[3]);
-        CE(v[1], v[2]);
-        CE(v[4], v[5]);
-        CE(v[6], v[7]);
-        CE(v[4], v[6]);
-        CE(v[5], v[7]);
-        CE(v[5], v[6]);
-        CE(v[0], v[4]);
-        CE(v[2], v[6]);
-        CE(v[2], v[4]);
-        CE(v[1], v[5]);
-        CE(v[3], v[7]);
-        CE(v[3], v[5]);
-        CE(v[1], v[2]);
-        CE(v[3], v[4]);
-        CE(v[5], v[6]);
-
-        low = min(RANK == 1 ? v[1] : (RANK == 2 ? v[2] : v[3]), centre);
-        high = max(RANK == 1 ? v[6] : (RANK == 2 ? v[5] : v[4]), centre);
-    }
+        // The middle column has two samples. The missing one never is the
+        // answer: it counts as the highest for one end, the lowest for the other.
+        const PAIR least = min(rank_low(PAIR[3](low_l, lo[i], low_r),
+                                        PAIR[3](med_l, hi[i], med_r),
+                                        min(top_l, top_r)), mid[i]);
+        const PAIR most = max(rank_high(PAIR[3](top_l, hi[i], top_r),
+                                        PAIR[3](med_l, lo[i], med_r),
+                                        max(low_l, low_r)), mid[i]);
 #endif
-
-    const WORK_T value = LOAD(clip[y * pc.clip_stride + x]);
-    STORE(dst[y * pc.dst_stride + x], clamp(value, low, high));
+        result[i] = min(max(UNPACK(value, i), least), most);
+    }
+#if defined(IO_F32)
+    dst[(y * pc.dst_stride + x) / GROUP] =
+        floatBitsToUint(vec4(result[0], result[1]));
+#else
+    dst[(y * pc.dst_stride + x) / GROUP] =
+        uvec4(PACK(result, 0), PACK(result, 1), PACK(result, 2), PACK(result, 3));
+#endif
 }

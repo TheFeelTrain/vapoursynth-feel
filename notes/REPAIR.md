@@ -2,11 +2,24 @@
 
 **Shipped.** `core.vsfeel.Repair(clip, repair, mode)` clamps a clip between two
 order statistics of the reference's 3x3 neighbourhood, for zsmooth's square
-modes (1-4 and 11-14). One dispatch per processed plane, one sample per thread,
+modes (1-4 and 11-14). One dispatch per processed plane, 16 bytes per thread,
 Gray/YUV/RGB at u16, f16 or f32. Every ported mode is bit-exact against
 `zsmooth.Repair` at every depth on the fixture, the frame edge included.
 
-| 1080p16, cached-frame harness, 3x5 s windows | vsfeel | zsmooth | ratio |
+1080p, RTX 5070 Ti Laptop (615.78.08), against the kernels before. The two were
+timed in alternation, and the last column is the median of those paired ratios,
+not of the fps beside it; u16 is the middle of three such runs:
+
+| | before, fps | now, fps | median paired ratio |
+|---|---:|---:|---:|
+| u16, mode 1 | 23 161 | 29 004 | 1.29 |
+| u16, mode 3 | 21 414 | 29 363 | 1.31 |
+| f32, mode 3 | 15 849 | 16 024 | 1.00 |
+
+On a Radeon 8060S (RADV 26.2.4) the GPU time per u16 frame drops by 4-7%; f32 is
+unchanged within the noise.
+
+| RX 7900 XTX, 1080p16, kernels before 2026-12-23 | vsfeel | zsmooth | ratio |
 |---|---:|---:|---:|
 | Repair, mode 3 (default) | 43.0k | 1408 | 30.5x |
 | Repair, mode 1 | 45.9k | 1404 | 32.7x |
@@ -29,25 +42,31 @@ side is conservative; three single-window runs, not graded medians.
 
 ## Implementation
 
-`src/filters/repair/repair.cpp` and `src/filters/repair/repair.comp` (header
-comment there carries the mode shapes). The kernel loads the reference's 3x3
-neighbourhood into registers and clamps the clip's own sample between the rank
-pair: modes 1 and 11 need only the extremes, so they compile to a min/max tree
-(the reference's own form), and the other six ranks sort with Batcher's odd-even
-merge network (28 compare-exchanges with the centre cell, 19 without). The
-output is always one of the input samples, so no store can round and the same
-code serves every integer depth. Two modules per element type
-(`-DINCLUDE_CENTER` and not); rank is a specialization constant, so the four
-order statistics each shape serves need no extra module and a per-plane mode
-list costs at most three pipelines.
+`src/filters/repair/repair.cpp` and `src/filters/repair/repair.comp`. A thread
+filters a group of 16 bytes, 8 samples or 4 of f32: one load per row, plus the
+sample on either side.
+
+- **Each column is sorted once** and serves the three windows it lies in: the
+  outer two samples first, which is also the middle column without its centre,
+  then all three.
+- **Few of the sorted samples can hold the rank asked for.** The 2nd lowest is the
+  lowest median or the middle minimum; ranks 3 and 4 need two and three more
+  comparisons. The networks are min/max only, so checking all 0/1 inputs proves
+  them (512 with the centre, 256 without, every rank).
+- **u16 works in 16-bit pairs**, two samples per instruction where the GPU has it;
+  half and f32 compare as float.
+- The output is always one of the input samples, so no store can round. Two
+  modules per element type (`-DINCLUDE_CENTER` and not); rank, width and height
+  are specialization constants, so equal planes share a pipeline.
 
 `mode` is a per-plane list like every other vsfeel array argument: only the
 planes the clip has are read, so a longer list is accepted and its extra entries
 are inert (zsmooth rejects those; vsfeel does not copy that stricter validation).
 
 The border is zsmooth's single-fold mirror (`step_lo`/`step_hi`: `-i` past the
-low edge, `2*(n-1)-i` past the high one), applied as two selects per axis — what
-makes the comparison exact at the frame edge. `std.Convolution`, and the
+low edge, `2*(n-1)-i` past the high one). A width that is not a whole number of
+groups gets its mirrored sample patched into the last one; other widths compile
+that out. `std.Convolution`, and the
 `std.Minimum`/`std.Maximum` shortcut `feel_dehalo` uses for mode 1, replicate
 there instead. A one-sample plane is where vsfeel leaves the reference:
 zsmooth's `initFromCenterMirrored` reflects in an unsigned type and reads past
@@ -63,19 +82,15 @@ default follows the row; Repair's own NVIDIA number is unmeasured.
 
 ## Performance
 
-Mixed, not bandwidth-bound. At 1080p u16 mode 3 the kernel is 110 ISA
-instructions at 43.0k fps (23.3 µs/frame incl. the harness's ~5.5 µs floor; its
-own ~17.8 µs cover 12.44 MB logical traffic, ~700 GB/s, ~42% of peak issue).
-Both levers move it, depending on the arm: the min/max tree (86 vs 110 instr.)
-bought 12.7% with aliased clips, ~6% with a distinct reference frame (45.9k vs
-43.0k). The arm is cache-resident, so it grades instruction throughput more
-than memory: do not tune memory behaviour (staging, prefetch, block shape) on
-it, and grade kernel work with `--repeat` medians or a chained-node slope
-(N = 1/2/4 over one cached frame, which cancels the floor). Workgroup is the
-32x8 floor shape; only the rank is specialized.
+**Memory-bound with these kernels.** 1080p u16 moves 12.4 MB per frame and f32
+24.9. A plain copy of the plane runs at 474 and 382 GB/s on an RTX 5070 Ti Laptop,
+which puts the floor at 26 and 65 us; f32 is there already, before and after. The
+one-sample kernel took 56 min/max and ten loads per sample for mode 3, about 48 us.
 
 ## Historical
 
+- **2026-12-23 — groups of samples instead of one.** Replaces the 28-comparator
+  Batcher sort of each window and its ten loads per sample.
 - **2026-11-28 — the Python rank emulation.** Before the kernel, the contra
   helpers built the order statistics from eight `std.Convolution` shifts plus
   one `std.Expr` (a closed-form min-of-max over 84 triples): exact away from
@@ -102,15 +117,6 @@ it, and grade kernel work with `--repeat` medians or a chained-node slope
   difference in a pre-sharpened clip into a visible one at tied pixels, which is
   why `feel_sharp` is within two codes rather than exact: one-pass 3x3 mean
   against vszip's two-pass box blur.
-- Two pixels per thread: adjacent samples share six of nine reference loads
-  (-33% loads, -50% load-address arithmetic); f16 could sort in `f16vec2`. It
-  doubles registers and complicates the right-edge fold, so it wants its own A/B.
-- An interior fast path (branch on the four edge tests, fold only in the branch)
-  was worth trying while the fold was 28 instructions; at two selects per axis
-  there is much less left to remove.
-- A selection network producing only the two needed order statistics should be
-  smaller than the 28-comparator sort for some ranks. Prove it by exhaustive
-  0/1 evaluation first; the tree-vs-sort gap (24 instructions, ~6%) bounds it.
 
 ## Debug env vars
 

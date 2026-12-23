@@ -25,14 +25,15 @@ using namespace std::string_literals;
 // Repair ports zsmooth's square order-statistic modes: every output sample is
 // one of the clip's or the reference's own samples (an order statistic of the
 // reference's 3x3 neighbourhood, used to clamp the clip), so no arithmetic runs
-// on the pixels and no store can round. One dispatch per processed plane, one
-// sample per thread. The only per-plane compile-time choice is the rank, and
-// that folds out of a specialization constant, so three planes cost at most
-// three pipelines over two modules (with and without the centre cell).
+// on the pixels and no store can round. One dispatch per processed plane, a
+// group of neighbouring samples per thread. The rank and the plane's size are
+// specialization constants, so three planes cost at most three pipelines over
+// two modules (with and without the centre cell).
 
-// One sample per thread, 32x8 = the 256-invocation floor Vulkan 1.4 guarantees.
-constexpr int kBlkX = 32;
+constexpr int kBlkX = 16;
 constexpr int kBlkY = 8;
+constexpr int kGroupBytes =
+    16; // what one thread filters: 8 samples, or 4 of f32
 
 // The modes with a kernel: the square order statistics. zsmooth's four-pair
 // clipping modes (5-9, 15-24) and its closest-pixel mode (10) are not ported.
@@ -98,16 +99,12 @@ struct RepairData {
     }
 };
 
-// 20 bytes, all 4-byte fields: the shader's push block, field for field.
+// The shader's push block, field for field.
 struct RepairPush {
-    int32_t width;
-    int32_t height;
     int32_t clip_stride;
     int32_t ref_stride;
     int32_t dst_stride;
 };
-static_assert(sizeof(RepairPush) == 20u,
-              "the Repair push block must stay 20 bytes");
 
 // ---------------------------------------------------------------------------
 // Pipeline creation
@@ -115,10 +112,14 @@ static_assert(sizeof(RepairPush) == 20u,
 
 struct RepairSpec {
     int32_t rank;
+    int32_t width;
+    int32_t height;
 };
 
-static constexpr std::array<VkSpecializationMapEntry, 1> spec_entries { {
+static constexpr std::array<VkSpecializationMapEntry, 3> spec_entries { {
     { 0, 0, sizeof(int32_t) },
+    { 1, 4, sizeof(int32_t) },
+    { 2, 8, sizeof(int32_t) },
 } };
 
 static std::variant<VkPipeline, std::string>
@@ -297,8 +298,6 @@ static const VSFrame * repair_gpu_frame(RepairData * d, int n,
         }
         const RepairPlane & cfg = d->planes[p];
         const RepairPush push {
-            .width = cfg.w,
-            .height = cfg.h,
             .clip_stride = src_stride[p],
             .ref_stride = ref_stride[p],
             .dst_stride = dst_stride[p],
@@ -514,7 +513,8 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
                 "plane " + std::to_string(p) +
                 " is too large for the kernel's 32-bit addressing");
         }
-        const int64_t gx = (static_cast<int64_t>(cfg.w) + kBlkX - 1) / kBlkX;
+        const int64_t span = kBlkX * (kGroupBytes / d->elem_bytes);
+        const int64_t gx = (cfg.w + span - 1) / span;
         const int64_t gy = (static_cast<int64_t>(cfg.h) + kBlkY - 1) / kBlkY;
         if (gx > d->gpu->limits.maxComputeWorkGroupCount[0] ||
             gy > d->gpu->limits.maxComputeWorkGroupCount[1]) {
@@ -578,14 +578,14 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
             continue;
         }
         RepairPlane & cfg = d->planes[p];
-        // A plane whose (rank, centre) matches an already built kernel shares
-        // it: those are the only per-plane compile-time values.
+        // Planes that agree in every compile-time value share a kernel.
         for (int q = 0; q < p; ++q) {
             if (!d->process[q]) {
                 continue;
             }
             if (d->planes[q].centre == cfg.centre &&
-                d->planes[q].rank == cfg.rank) {
+                d->planes[q].rank == cfg.rank && d->planes[q].w == cfg.w &&
+                d->planes[q].h == cfg.h) {
                 cfg.pipeline = d->planes[q].pipeline;
                 break;
             }
@@ -595,7 +595,9 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
         }
         const uint32_t * code = cfg.centre ? code_centre : code_ring;
         const size_t code_size = cfg.centre ? code_centre_size : code_ring_size;
-        const RepairSpec spec { .rank = cfg.rank };
+        const RepairSpec spec { .rank = cfg.rank,
+                                .width = cfg.w,
+                                .height = cfg.h };
         const auto result =
             create_pipeline(*d->gpu, d->pipeline_layout, code, code_size, spec);
         if (std::holds_alternative<std::string>(result)) {
