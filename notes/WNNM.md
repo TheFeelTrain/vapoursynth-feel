@@ -170,6 +170,9 @@ The port is f32 end to end.
     the same values through shared memory and two barriers.
   - A shuffle reads only lanes that are active, so it must stand outside any
     choice a single lane makes.
+  - With the solved-M cache on, the same dispatch loads the M of a centre an
+    earlier frame solved, and solves and stores the others. M is symmetric, so a
+    record is the weight and its lower triangle.
 - `residual` subtracts each pixel's mean over the group (sequential f32 sum,
   then divide) and adds it back in the scatter. Temporal (`radius > 0`)
   reproduces the VAggregate fold's `(frame, slab)` pairs including the clipped
@@ -226,9 +229,10 @@ Current-frame mechanisms only; superseded rounds are in Historical.
   324 ms, cause unknown; fewer live registers in the scatter did not help on
   RADV). `-DSHARED_ROWS` gains 7% at 16 and 72% at 32; at 8 and below it is
   25-50% slower than before, which only subgroups under 8 lanes would run.
-- **The solved-M cache is worth ~19.6% where it fits (1284 vs 1074 fps) and
-  its budget scales with the device allowance (up to 512 MiB)**; it removes the
-  cached folds' Gram and Solve.
+- **The solved-M cache removes the cached folds' solve: ~19.6% where it fits
+  (1284 vs 1074 fps)**, and with `radius=1` `group_size` 16 11.6 -> 6.4 ms, 32
+  51 -> 21 (Radeon 8060S, 1080p luma). It takes up to 512 MiB; the shortest ring
+  of matrices wider than 16 may take `limit/8`.
 - **Near frames record together** (Radeon 8060S, 1080p luma, 32 threads): `radius=1`
   244 -> 312 fps, 3 87 -> 154. Lowest-first starved the second of two readers.
 - **The matcher's LDS footprint was the occupancy limiter (839 -> 917 fps).**
@@ -604,9 +608,6 @@ tests get at most a pointer.
   whatever the group count, mostly a dependency chain. A warp-per-group LDS
   Jacobi measured slower; a 4-lane-per-group shape (8 groups per warp) is the
   only lever. Apply (~0.18 ms) is second.
-- **A wide group's estimate is not cached.** Reusing a centre's solved M needs a
-  `q*q + 1` float record per group per centre (8.5 MB/centre/plane at 1080p
-  chroma q16).
 - q > 32 is rejected (a row per lane of one subgroup); the reference allows 64.
 
 ## Do not retry

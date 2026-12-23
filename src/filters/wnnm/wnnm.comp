@@ -201,12 +201,15 @@ layout(std430, binding = 6) buffer MatchBuf { uint matches[]; };
 #else
 layout(std430, binding = 6) readonly buffer MatchBuf { uint matches[]; };
 #endif
-// Per-centre solved M (8x8) and weight for the split path's cached folds.
-// EST_BASE is -1 when the cache is disabled for this instance.
-// binding 7: the solved-M ring, one 68-float record per centre (64 matrix
-// floats + weight + padding), i.e. exactly 17 vec4s — the vector view the
-// solve/apply paths use.
+// The solved-M ring, one record per centre and group; EST_BASE is -1 without it.
+#if defined(ENTRY_ROWS)
+// The weight, then the lower triangle of the symmetric M.
+layout(std430, binding = 7) buffer EstBuf { float est[]; };
+#else
+// The 8x8 M, its weight and padding: exactly 17 vec4s, the view the solve and
+// apply kernels use.
 layout(std430, binding = 7) buffer EstBuf { vec4 est4[]; };
+#endif
 
 // Temporal mode only: the output frame and the clip length, for the reference's
 // VAggregate fold (its slab index is clamped at the clip boundaries, so the
@@ -950,6 +953,16 @@ int centre_of(int fold) {
     return clamp(pc.pn - RADIUS + fold, 0, pc.frames - 1);
 }
 
+// Whether no earlier fold has the same centre: at the clip's ends several do, and
+// only one of them may write its record.
+bool first_of_centre(int fold) {
+    bool first = true;
+    for (int k = 0; k < fold; ++k) {
+        first = first && centre_of(k) != centre_of(fold);
+    }
+    return first;
+}
+
 // Layer of the centre frame's first temporal position in this frame's address
 // table (which covers 4*RADIUS+1 frames, n-2r..n+2r, for any fold).
 int layer_base_of(int fold) {
@@ -1295,9 +1308,11 @@ shared float box_row[WG * WG];
 #define READ_ROW_FROM(R, J, I) subgroupShuffle(R[J], uint(I))
 #endif
 
-// This thread's row of the Gram matrix and of the eigenvectors.
+// This thread's row of the Gram matrix, of the eigenvectors and of the matrix M
+// that maps the group to its estimate.
 float g[RK];
 float v[RK];
+float rec[RK];
 // A row by [column][thread], for a column only known at run time. No thread
 // reads another's entries.
 shared float parked[RK * RK];
@@ -1406,21 +1421,9 @@ void jacobi_rows(int tid, float floor_abs) {
     }
 }
 
-// The whole estimate of a slot: Gram matrix, eigenvectors, shrinkage (WNNM's
-// weights for the singular values) and the weighted scatter.
-void solve_rows(uint slot) {
-    const int tid = TID;
-    const int n = int(min(match_count(slot), uint(GS)));
-    const int dest = fold_dest(slot);
-    const bool row = tid < (BY_PATCH ? n : ROWS);
-    // The mean over the patches at this thread's pixel, where a row is a pixel.
-    float row_mean = 0.0;
-    if (RESIDUAL != 0 && !BY_PATCH && row) {
-        for (int j = 0; j < n; ++j) {
-            row_mean += patch_pixel(slot, n, j, tid);
-        }
-        row_mean /= float(n);
-    }
+// Gram matrix, eigenvectors and shrinkage (WNNM's weights for the singular
+// values): leaves M in rec and returns the group's weight.
+float solve_rows(uint slot, int tid, int n, bool row, float row_mean) {
     [[unroll]] for (int j = 0; j < RK; ++j) {
         g[j] = 0.0;
         v[j] = tid == j ? 1.0 : 0.0;
@@ -1479,8 +1482,7 @@ void solve_rows(uint slot) {
     }
     gain = RESIDUAL == 0 && tid == first ? 1.0 : gain;
     POST(box_a, gain)
-    // This thread's row of V diag(gain) V^T.
-    float rec[RK];
+    // M = V diag(gain) V^T.
     [[unroll]] for (int j = 0; j < RK; ++j) {
         rec[j] = 0.0;
     }
@@ -1498,19 +1500,62 @@ void solve_rows(uint slot) {
         }
     }
     const float wgt = (ADAPTIVE != 0 && kept > 0) ? 1.0 / float(kept) : 1.0;
+    if (TRACE != 0 && tid == 0) {
+        const int fold = fold_of(slot);
+        const int tb =
+            TRBASE + ((int(slot) - fold * NG) * (2 * RADIUS + 1) + fold) * 28;
+        trace[tb + 1] = uint(kept);
+        trace[tb + 2] = floatBitsToUint(wgt);
+    }
+    return wgt;
+}
+
+// The estimate of a slot, solved here or by the frame that needed its centre
+// first, and the weighted scatter.
+void estimate_rows(uint slot) {
+    const int tid = TID;
+    const int n = int(min(match_count(slot), uint(GS)));
+    const int dest = fold_dest(slot);
+    const bool row = tid < (BY_PATCH ? n : ROWS);
+    // The mean over the patches at this thread's pixel, where a row is a pixel.
+    float row_mean = 0.0;
+    if (RESIDUAL != 0 && !BY_PATCH && row) {
+        for (int j = 0; j < n; ++j) {
+            row_mean += patch_pixel(slot, n, j, tid);
+        }
+        row_mean /= float(n);
+    }
+    const int fold = fold_of(slot);
+    const uint at = uint(EST_BASE) +
+                    (uint(centre_of(fold) & (RING - 1)) * uint(NG) +
+                     uint(int(slot) - fold * NG)) *
+                        uint(1 + ROWS * (ROWS + 1) / 2);
+    float wgt;
+    if (EST_BASE >= 0 && (pc.cached & (1u << fold)) != 0) {
+        wgt = est[at];
+        [[unroll]] for (int j = 0; j < ROWS; ++j) {
+            const int hi = max(tid, j);
+            rec[j] = row ? est[at + uint(1 + hi * (hi + 1) / 2 + min(tid, j))] : 0.0;
+        }
+    } else {
+        wgt = solve_rows(slot, tid, n, row, row_mean);
+        if (EST_BASE >= 0 && first_of_centre(fold) && tid < ROWS) {
+            [[unroll]] for (int j = 0; j < ROWS; ++j) {
+                if (j <= tid) {
+                    est[at + uint(1 + tid * (tid + 1) / 2 + j)] = rec[j];
+                }
+            }
+            if (tid == 0) {
+                est[at] = wgt;
+            }
+        }
+    }
     if (tid == 0) {
         // One weight per patch, at its origin; the finish kernel sums them.
         for (int j = 0; j < n; ++j) {
             if (dest < 0 || match_layer(slot, j, n) == dest) {
                 add_acc(W * H + match_out(slot, j, n), wgt);
             }
-        }
-        if (TRACE != 0) {
-            const int fold = fold_of(slot);
-            const int tb =
-                TRBASE + ((int(slot) - fold * NG) * (2 * RADIUS + 1) + fold) * 28;
-            trace[tb + 1] = uint(kept);
-            trace[tb + 2] = floatBitsToUint(wgt);
         }
     }
     if (!BY_PATCH) {
@@ -2292,13 +2337,8 @@ void main() {
     const float weight = (ADAPTIVE != 0 && kept > 0.0) ? 1.0 / kept : 1.0;
     pmat[gbase + uint(MAT_WEIGHT)] = weight;
     if (EST_BASE >= 0) {
-        // One record per centre; duplicate boundary folds must not race on it.
         const int sc = centre_of(sfold);
-        bool primary = true;
-        for (int k = 0; k < sfold; ++k) {
-            primary = primary && (centre_of(k) != sc);
-        }
-        if (primary) {
+        if (first_of_centre(sfold)) {
             // EST_BASE accumulates ring*ng*68 per plane (always a multiple of
             // 4), so the vec4 view is exact.
             const uint eb4 =
@@ -2484,7 +2524,7 @@ void main() {
     const uint wg = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     if (wg < uint(NG)) {
         for (int i = 0; i <= 2 * RADIUS; ++i) {
-            solve_rows(uint(i * NG) + wg);
+            estimate_rows(uint(i * NG) + wg);
         }
     }
 #elif defined(ENTRY_FINISH)
