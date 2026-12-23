@@ -23,17 +23,10 @@ HEIGHT = 360
 # on a tie can flip one step when the f32 result jitters).
 F16_STEP = 4.8828125e-4
 
-# NNEDI3's f16 agreement with the reference: both run a half GEMV, but their
-# half FMA/reduction lowering differs, so it is 1-5 half ulp, not exact
-# (measured up to 1.95e-3 on GRAYH, 2.44e-3 on RGBH; 2.51e-3 against vsfeel's
-# own f32 path). Shared by test_nnedi3 and test_rgb.
-F16_PACKED_MAX = 2.6e-3
-
-# The storage-only f16 path against the reference's f16 output is the loosest
-# pair: it stores one rounded f16 sample (F16_STEP) from an f32 result the
-# reference's half GEMV can already be F16_PACKED_MAX away from. Measured
-# 3.05e-3 at nsize=3 against nnedi3vk's plain f32 kernel.
-F16_STORAGE_MAX = 3.5e-3
+# NNEDI3's f16 output against the reference's: one rounded sample (F16_STEP) from
+# an f32 result that the reference's half accumulation is itself up to 2.6e-3
+# away from. Measured 3.05e-3 at nsize=3. Shared by test_nnedi3 and test_rgb.
+F16_REFERENCE_MAX = 3.5e-3
 
 
 def _source(path, frames=CLIP_FRAMES):
@@ -534,6 +527,15 @@ def build_clip(spec):
         # distance is a small multiple of 2^-12, so most candidates tie.
         clip = core.std.Lut(gray(), function=lambda x: x & 1)
         clip = core.std.Expr(clip, "x 64 /", vs.GRAYS)
+    elif kind == "grays_dither_edge":
+        # One line of 10-bit dither on a flat that ends at a black bar. The
+        # variance of an 8x6 window at (64, 5) is 1.1903e-7.
+        flat = lambda w, h, v: core.std.BlankClip(
+            width=w, height=h, format=vs.GRAYS, length=nframes, color=v / 1023)
+        clip = core.std.StackHorizontal([
+            core.std.StackVertical([flat(68, 4, 920), flat(68, 1, 921),
+                                    flat(68, 11, 920)]),
+            flat(1, 16, 920), flat(59, 16, 0)])
     elif kind == "grayh":
         # a half clip built from the one the f32 tests use, so the two rows of a
         # comparison carry the same content

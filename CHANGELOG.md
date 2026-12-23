@@ -30,6 +30,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - EEDI3, EEDI3H, and EEDI3AA compute one frame instead of up to eight for a seek, so scrubbing is faster and uses less VRAM
 - GaussBlur is up to 1.7x faster on the RTX 5070 Ti Laptop and 5090, and 1.6x to 3.9x on a Radeon 8060S. It uses less VRAM up to a sigma of 27, or 13 on NVIDIA. The output is the same, except that a few 16-bit float samples round the other way.
 - Repair is 9-20% faster depending on the mode
+- NNEDI3 is 1.5-2x faster at 1080p on NVIDIA GPUs and 1.3-1.9x on AMD GPUs, and 1.8-2.7x with its default network. The output differs only by rounding.
+- NNEDI3 is more exact in 16-bit float: samples move by up to 0.0024 on real footage
+- NNEDI3 works on GPU drivers without 32-wide subgroups
 - WNNM with a `group_size` above 8 uses less VRAM and is much faster: on a Radeon 8060S more than 2x at 16 and 8x at 32, and 3x and 15x with `radius=1`
 - WNNM is about 16% faster at `radius=0` and uses less VRAM for the same output
 - WNNM at `radius=0` with a `bm_range` of 13 or more uses much less VRAM for the same output, and is about 3x faster on a Radeon 8060S
