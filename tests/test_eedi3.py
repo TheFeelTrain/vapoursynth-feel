@@ -140,8 +140,7 @@ def right_half_mask(width, height, length, bits):
 
 def left_off_mask(width, height, length, bits):
     # Mask OFF on the left: the first DP column (xmin) sits far right, so the
-    # reference walks the masked tail column by column where vsfeel uses its
-    # analytic seed.
+    # reference walks the masked tail column by column where vsfeel skips it.
     half = width // 2
     black = core.std.BlankClip(format=vs.GRAY8, width=half, height=height,
                                length=length, color=[0])
@@ -149,6 +148,20 @@ def left_off_mask(width, height, length, bits):
                                height=height, length=length, color=[255])
     mask8 = core.std.StackHorizontal([black, white])
     return core.fmtc.bitdepth(mask8, bits=bits, fulls=True, fulld=True)
+
+
+def runs_mask(width, height, length):
+    # One mask sample every 151 columns, one column further on each row: short
+    # runs and long gaps that start at every alignment (hence the odd period).
+    def mk(n, f):
+        out = f.copy()
+        y, x = np.mgrid[0:height, 0:width]
+        np.asarray(out[0])[:] = np.where((x + y) % 151 == 0, 65535, 0)
+        return out
+
+    base = core.std.BlankClip(format=vs.GRAY16, width=width, height=height,
+                              length=length)
+    return base.std.ModifyFrame(base, mk)
 
 
 def interp_rows(h, n, field):
@@ -179,6 +192,8 @@ if spec.get("mclip"):
     mask_kind = spec.get("mask", "right")
     if mask_kind == "left":
         mask = left_off_mask(clip.width, clip.height, clip.num_frames, 16)
+    elif mask_kind == "runs":
+        mask = runs_mask(clip.width, clip.height, clip.num_frames)
     elif mask_kind == "all":
         mask = core.std.BlankClip(format=vs.GRAY16, width=clip.width,
                                   height=clip.height, length=clip.num_frames,
@@ -975,9 +990,8 @@ def test_eedi3_mclip_dh_matches_vk2(clip_gray16):
 @pytest.mark.parametrize("bits", [16, 32], ids=["u16", "f32"])
 def test_eedi3_hp_mclip_matches_vk2(bits, mask):
     """hp + mclip on the three mask shapes that select different mask paths:
-    right = the DP starts at column 0, left = a long masked left tail (the row
-    kernel jumps over it with the analytic seed, whose hp fixups the reference
-    applies column by column), all = the mask is on everywhere."""
+    right = the DP starts at column 0, left = a long masked left tail, all = the
+    mask is on everywhere."""
     kw = dict(field=1, hp=1, mdis=5, nrad=1, vcheck=2)
     payload = _mc_compare(bits, (0, 11), kw, mclip=True, mask=mask)
     if bits == 16:
@@ -986,16 +1000,22 @@ def test_eedi3_hp_mclip_matches_vk2(bits, mask):
         assert payload["maxdiff"] < 1e-6, f"hp mclip({mask}) mismatch"
 
 
-def test_eedi3_hp_mclip_long_prefix_matches_vk2(clip_gray16):
-    """The masked left tail (xmin far right) at a larger mdis, where the hp
-    fixup lanes and the tail's ramp geometry differ most from full-pel."""
-    kw = dict(field=1, hp=1, mdis=20, nrad=3, vcheck=2)
-    payload = _mc_compare(16, (0, 11), kw, mclip=True, mask="left")
-    assert payload["maxdiff"] == 0, "hp mclip long prefix mismatch"
+@pytest.mark.parametrize("mask,hp", [("left", 1), ("runs", 0), ("runs", 1)])
+def test_eedi3_mclip_long_gaps_match_vk2(mask, hp):
+    """Masked stretches longer than a table block, whose steps are not stored.
+
+    left = the masked left tail, where the hp fixup lanes and the tail's ramp
+    differ most from full-pel; runs = gaps between short runs. A block may only
+    be left out when the pixel at its lower end is masked too. One row in 32
+    puts the end of a run there.
+    """
+    kw = dict(field=1, hp=hp, mdis=20, nrad=3, vcheck=2)
+    payload = _mc_compare(16, (0, 11), kw, mclip=True, mask=mask)
+    assert payload["maxdiff"] == 0, f"mclip {mask} hp={hp} mismatch"
 
 
 def test_eedi3_hp_mclip_dh_matches_vk2(clip_gray16):
-    """hp + mclip + dh (a doubled, transposed-geometry pad with hp rows)."""
+    """hp + mclip + dh (doubled rows with hp rows)."""
     kw = dict(field=1, hp=1, dh=1, mdis=5, nrad=1, vcheck=2)
     payload = _mc_compare(16, (0, 11), kw, mclip=True, mask="left")
     assert payload["height"] == 2 * HEIGHT
@@ -1300,11 +1320,11 @@ def test_eedi3_rejects_non_finite_params(clip_gray16, name):
 def test_eedi3_rejects_scratch_over_two_gib():
     """Every scratch region base is an int32 push constant and the kernels
     index with int, so a frame whose per-frame scratch passes 2 GiB must be
-    refused at creation (8192x8000 at mdis=40 measures ~2970 MiB) instead of
-    wrapping the addressing."""
+    refused at creation (8192x8000 with hp at mdis=40 measures ~5.1 GiB) instead
+    of wrapping the addressing."""
     clip = vs.core.std.BlankClip(width=8192, height=8000, format=vs.GRAY16, length=1)
     with pytest.raises(vs.Error):
-        vs.core.vsfeel.EEDI3(clip, field=1, mdis=40)
+        vs.core.vsfeel.EEDI3(clip, field=1, mdis=40, hp=1)
 
 
 def test_eedi3_rejects_mclip_not_gray(clip_gray16):
@@ -1502,16 +1522,17 @@ def _eedi3_pipeline_tags(name, mclip, hp=False):
 def test_eedi3_creates_only_the_pipelines_a_variant_dispatches():
     """Gate creation on the key's variant, not d->horiz.
 
-    A vertical EEDI3 can never bind xpose/compose/assemble, EEDI3H never binds
-    blit, and only horizontal keys build the transposed mask pair -- creating
+    A vertical EEDI3 can never bind xpose/compose/assemble, only one without a
+    vcheck binds blit, and only horizontal keys build the transposed mask pair -- creating
     them all for every key paid first-run compile time and VRAM for kernels the
     invocation cannot dispatch. The AA cases are the trap: EEDI3AA has
     horiz == false yet needs xpose/compose for its transposed keys, so the gate
     must read the key's `horiz`.
     """
     v = _eedi3_pipeline_tags("EEDI3", False)
-    assert {"eedi3-row", "eedi3-vcheck", "eedi3-pad", "eedi3-blit"} <= v
+    assert {"eedi3-row", "eedi3-vcheck"} <= v
     assert not v & {
+        "eedi3-blit",
         "eedi3-xpose",
         "eedi3-compose",
         "eedi3-assemblev",
@@ -1551,8 +1572,8 @@ def test_eedi3_creates_the_hpfill_pipeline_only_for_hp():
 # f16 (half): a storage width, not a precision
 # ---------------------------------------------------------------------------
 #
-# The half path keeps only the io frames, the pad, the transposed copies and
-# EEDI3AA's intermediate planes natively half; every arithmetic buffer stays
+# The half path keeps only the io frames, the transposed copies and EEDI3AA's
+# intermediate planes natively half; every arithmetic buffer stays
 # f32 and a half -> float widen is exact, so the f16 result is the f32 result
 # rounded once to half. The oracle is therefore the same call on the widened
 # clip (a half -> float Point resize is an exact container change). Measured
@@ -1859,12 +1880,12 @@ _F16_REGION_SCRIPT = textwrap.dedent("""\
         clip = core.resize.Point(
             core.fmtc.bitdepth(g, bits=32, fulls=True, fulld=True),
             format=vs.GRAYH)
-    core.vsfeel.EEDI3(clip, field=1, mdis=5, nrad=1)
+    core.vsfeel.EEDI3H(clip, field=1, mdis=5, nrad=1)
 """)
 
 
-def _eedi3_region_mib(fmt):
-    """(scratch, pad) MiB from the TRACE banner for one io format."""
+def _eedi3h_scratch_mib(fmt):
+    """Scratch MiB from the TRACE banner for one io format."""
     env = {**os.environ, "MANGOHUD": "0", "VSFEEL_EEDI3_TRACE": "1"}
     proc = subprocess.run(
         [sys.executable, "-c", _F16_REGION_SCRIPT, str(CLIP_PATH), fmt],
@@ -1874,27 +1895,19 @@ def _eedi3_region_mib(fmt):
         env=env,
     )
     assert proc.returncode == 0, proc.stderr[-2000:]
-    m = re.search(
-        r"\[eedi3\] plane \d+ w=\d+ rows=\d+ scratch=([\d.]+) MiB pbt=[\d.]+ MiB pad=([\d.]+) MiB",
-        proc.stderr,
-    )
+    m = re.search(r"\[eedi3\] plane \d+ w=\d+ rows=\d+ scratch=([\d.]+) MiB", proc.stderr)
     assert m, proc.stderr[-2000:]
-    return float(m.group(1)), float(m.group(2))
+    return float(m.group(1))
 
 
-def test_eedi3_f16_uses_the_half_pad_and_f32_scratch():
+def test_eedi3h_f16_uses_half_copies_and_f32_scratch():
     """The f16 storage variant is invisible in the pixels, so pin it from the
-    creation banner's own region sizes: the pad is the native half one (equal to
-    u16's, narrower than f32's) while the arithmetic scratch stays the f32 one
-    (wider than u16's), i.e. the half path did not silently build the f32 blobs.
+    creation banner: the transposed copies are the native half ones (narrower
+    than f32's) while the arithmetic scratch stays the f32 one (wider than
+    u16's), i.e. the half path did not silently build the f32 or u16 blobs.
     """
-    s16, p16 = _eedi3_region_mib("u16")
-    sf16, pf16 = _eedi3_region_mib("f16")
-    s32, p32 = _eedi3_region_mib("f32")
-    assert pf16 == p16, "f16 pad is not the native half pad"
-    assert pf16 < p32, "f16 pad is not narrower than the f32 pad"
-    assert sf16 > s16, "f16 arithmetic scratch is not the f32 one"
-    assert sf16 < s32, "f16 scratch is not narrower than the f32 scratch"
+    u16, f16, f32 = (_eedi3h_scratch_mib(fmt) for fmt in ("u16", "f16", "f32"))
+    assert u16 < f16 < f32, (u16, f16, f32)
 
 
 def test_eedi3_staged_output_matches_the_direct_path(clip_gray16, clip_grayh, monkeypatch):

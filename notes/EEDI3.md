@@ -2,12 +2,13 @@
 
 Status: **shipped** — family-A semantics (eedi3m/eedi3vk2). u16/f32 bit-exact
 vs eedi3vk2 (k-order re-summed rolling sums, `precise` cost/relax/vcheck/cubic).
-f16 is **storage-only** (half pad/copies/AA, f32 arithmetic); `hp` live and
+f16 is **storage-only** (half copies/AA, f32 arithmetic); `hp` live and
 bit-exact. EEDI3/EEDI3H/EEDI3AA share kernels/geometry/pipelines on the **R80
 GPU API** (`vnode:gpu` in, `ffGPUOutput` out); parallel vcheck default.
 
 Benchmark (`--filter eedi3`, the README's config; field=3, mdis=20, vcheck=2):
-1080p jpbd, mask, benchmark args, 5 s medians of 3 (README differs):
+1080p jpbd, mask, benchmark args, 5 s medians of 3 on an RX 7900 XTX, before the
+2026-12-23 row kernel (README differs):
 
 | depth | vsfeel | eedi3vk2 | ratio |
 |---|---|---|---|
@@ -19,15 +20,27 @@ Benchmark (`--filter eedi3`, the README's config; field=3, mdis=20, vcheck=2):
   — a third of the core's quarter-limit in-flight budget (EEDI3AA plans fewer from
   the same cap). The 2026-10 byte targets planned 2 frames at 2160p and cost 45%
   there and 5.7% at 1080p f32; those knees are stale on this build.
-- **`pbt` is 2-bit packed** when a lane owns exactly two directions (TPITCH
-  33..63, i.e. mdis 16..31, which includes the default 20): each lane builds a
-  nibble and only even lanes store, combining their odd neighbour's nibble
-  through a `subgroupShuffleXor`, so no barrier and no write race. Column stride
-  41 → 16 bytes, per-frame scratch at 2x2160p 225 → 120 MiB. Bit-exact on the
-  whole 16-config sweep (mdis 5/20/40 cover K=1/2/3); hp cannot pack (±2 deltas).
+- **Radeon 8060S with the 2026-12-23 kernels** (same benchmark, medians of 2, vszip
+  25 is the fastest rival there; EEDI3AA runs at 2x the source size):
+
+| fps | main before | now | vszip |
+|---|---|---|---|
+| EEDI3 u16 / f16 / f32 | 956 / 989 / 466 | 2372 / 2437 / 1950 | 918 / 871 / 763 |
+| EEDI3H u16 / f32 | 991 / 556 | 2101 / 1712 | 773 / 585 |
+| EEDI3AA u16 / f32 | 48.9 / 27.3 | 157 / 104 | 49.7 / 27.1 |
+
+- **RTX 5070 with the 2026-12-23 kernels** (GB205, input read in place, a 360p clip
+  scaled up, medians of 3, fps main / now / vszip; EEDI3AA at 2160p, the rest at 1080p):
+
+| mask | 615.78.08 | 620.85.02 |
+|---|---|---|
+| EEDI3 u16 | 1049 / 3000 / 1651 | 931 / 2937 / 700 |
+| EEDI3 u16, no mask | 506 / 1658 / 1130 | 630 / 1660 / 1119 |
+| EEDI3H u16 | 1053 / 2703 / 1563 | 1152 / 2655 / 1533 |
+| EEDI3AA u16 | 166 / 430 / 257 | 161 / 423 / 150 |
+
 - **NVIDIA stages inputs once per batch** (see Implementation); EEDI3H stays
-  in place. The hp direction set doubles the kernel's work (TPITCH 41 → 81,
-  K 2 → 3), widens the relax to ±2 and grows `pbt` 16 → 81 bytes.
+  in place. hp doubles the direction set and widens the relax to ±2.
 
 ## Implementation
 
@@ -35,50 +48,66 @@ Benchmark: `tools/benchmark.py --filter eedi3` (add `eedi3h`/`eedi3aa`, or
 `--eedi3-args "hp=1"`).
 
 Per plane the R80 path uploads nothing: it reads the core's GPU planes directly
-and records mask predicate/dilation (+ transpose for EEDI3H), xpose, pad (+hpfill),
-row, vcheck/vcopy and tail blit/compose/assemble (3-6 dispatches).
+and records mask predicate/dilation (+ transpose for EEDI3H), xpose, (hpfill),
+row, vcheck/vcopy and tail blit/compose/assemble (2-6 dispatches).
 EEDI3H adds `ENTRY_XPOSE` (16x16 tiled transpose, clip → R', sclip → B') and
 `ENTRY_COMPOSE`; EEDI3AA adds `ENTRY_ASSEMBLEV` (vertical merge of the two
 sub-frames) and reuses `ENTRY_COMPOSE` with a `comp_fuse` constant.
 
-- **f16 is storage-only** (a third io depth): pad, xpose copies (R'/B'),
+- **f16 is storage-only** (a third io depth): xpose copies (R'/B'),
   EEDI3AA's intermediate `v`/O_0 and the mask predicate (`MASK_HALF`) are native
-  half; `dst`/`cint`/`vout`/`hp` stay f32, so the result is the f32 result
+  half; `dst`/`vout`/`hp` stay f32, so the result is the f32 result
   rounded once at the io store. **The AA merge spells out the chain's half
   rounding**: `ENTRY_ASSEMBLEV`/`merge_avg` narrow *before* `v1+(v2-v1)*0.5` via
   integer `half_rne` — the compiler folds a `float16_t` round trip away when it
   only feeds f32 arithmetic, and that drifted one half ulp (~2% of pixels after
   the horizontal DP). With it EEDI3AA f16 is bit-exact against the chain.
-- **hp (half-pel)** doubles the direction set (spec constant 8 `HPF` = 2: TPITCH/
-  CENTER in half-pel units; s1/s2 windows and gates take the half-pel direction,
-  s0 windows the half-pel rows for odd `u` and the kept rows at half the offset
-  for even `u`, relax ±2 with halved gamma, even/odd 2-/4-tap interpolate and
-  vcheck). `ENTRY_HPFILL` (one workgroup per written pad row, between pad and
-  row) precomputes the half-pel rows into region `hp` (binding 8); hp's `pbt`
-  deltas span ±2, so its columns stay full `TPITCH`.
-- **`ENTRY_ROW` is a subgroup-register DP**: one 32-lane workgroup per interp
-  row, each lane owning `K = ceil(TPITCH/SGSIZE)` consecutive directions in
-  private registers, the ±1 relax window read from neighbouring lanes via
-  `subgroupShuffleUp/Down` (zero per-column barriers). `pbt` stores **relative**
-  predecessor deltas, so backtracking accumulates
-  (`fpath[x] = fpath[x+1] + pbt[...]`). The row kernel needs exactly 32-lane
-  subgroups plus shuffle/shuffle-relative at creation (`eedi3.cpp` checks both).
-  Rolling window sums: a column advance costs one
-  new leading term instead of ~90 loads; state dies at a masked column and
-  reseeds at the next interior one. Span-skip: lane 0 scans the packed mask
-  words for the first set bit into shared `rowXmin`; a fully-masked row takes a
-  parallel cubic loop, else the DP starts at `max(1,xmin)` with an analytic
-  predecessor seed and the walk stops left of `xmin`.
-- **Memory path (R80)**: every input plane is read at its own pitch from the
-  core's GPU frame and every kernel writes into the output frame's own memory;
-  the mask predicate/dilation and the horizontal transpose are GPU kernels too.
-  The per-frame scratch (pad, hp, dst, pbt, dmap, cint, vout, bits, R', B', v,
-  o0, rempty) is one `createGPUBuffer` per frame handed to the exec context with
-  `gpuExecUsesBuffer`, so the pool reclaims it when the submission completes.
-  One `Eedi3Job` per frame per sub-pass feeds `record_pass`, split into
-  `kPrep`/`kHp`/`kRow`/`kVcheck`/`kTail` so a batch's frames are recorded with
-  no barrier between their row dispatches. Output frames are batched
-  (`d->batch_size`, `VSFEEL_EEDI3_BATCH`) and cached for sibling `getFrame`
+- **hp (half-pel)** doubles the direction set (spec constant 8 `HPF` = 2: `CENTER`
+  in half-pel units; s1/s2 windows and gates take the half-pel direction, s0
+  windows the half-pel rows for odd `u` and the kept rows at half the offset for
+  even `u`, relax ±2 with halved gamma, even/odd 2-/4-tap interpolate and vcheck).
+  `ENTRY_HPFILL` (one workgroup per kept row, before row) precomputes the half-pel
+  rows into region `hp` (binding 8). The reference's hp fixups on masked columns
+  take steps beyond ±2, so hp's table keeps 8 bits per step, and they can leave a
+  direction whose tap lies a column or two outside the plane: `tap_col` mirrors it.
+- **`ENTRY_ROW` is a subgroup-register DP**: one 32-lane workgroup per interp row.
+  A lane owns `K = ceil((CENTER+1)/32)` pairs of opposite directions ±p, which read
+  the same samples; the relax reads its neighbours' path costs with
+  `subgroupShuffleUp/Down`, so the column loop has no barrier. It needs exactly
+  32-lane subgroups plus shuffle/shuffle-relative at creation (`eedi3.cpp` checks).
+- **No wrong value makes `ENTRY_ROW` run longer.** Every loop has a constant count
+  (tiles of 32 columns, `2*CENTER` steps for a skipped stretch), and the barriers sit
+  between tiles. A lane's own condition selects values and never skips a shuffle or
+  barrier; only the mask branches around shuffles, on words that are the same
+  in all. As main did, the kernel still relies on the lanes rejoining after the stores
+  that not all of them make (table word, output pixel): Vulkan promises that only
+  with maximal reconvergence or subgroup-uniform control flow, which are not
+  requested. The walk clamps the direction after every step, before it picks a lane, and
+  full-pel to the columns in reach before the taps: noise in the table and the mask
+  costs wrong pixels only (checked with GPU-assisted validation).
+- **Costs**: each source sample is staged once per tile of columns in shared memory
+  (`cols`, the four kept rows as a vec4), mirrored there, so there is no padded
+  plane. A column adds one term to each of the three windows. A lane keeps the
+  partial sums of the `2*NRAD` windows still open rather than their terms: the
+  same additions in the same order as the reference's k-order sum, without a ring
+  to shift. A run of unmasked columns starts `2*NRAD` columns early.
+- **`pbt`** holds each direction's step to its predecessor, 2 bits (8 with hp), in
+  one u32 per pair and 8 columns (2), and a row holds whole tiles of 32 columns
+  because the walk loads those. The lane that wrote a word loads it back and hands
+  it to the others with a shuffle when the walk is at its direction. 32 columns that are masked, together with
+  the one at their lower end, are not stored: their steps repeat the ones to their
+  left (`pb_skipped`, asked by the DP and the walk alike).
+- **Memory path (R80)**: every input plane is read at its own pitch from the core's
+  GPU frame and every kernel writes into the output frame's own memory; the mask
+  predicate/dilation and the horizontal transpose are GPU kernels too. The per-frame
+  scratch (hp, dst, pbt, dmap, vout, bits, R', B', v, o0, rempty) is one
+  `createGPUBuffer` per frame handed to the exec context with `gpuExecUsesBuffer`,
+  so the pool reclaims it when the submission completes. One `Eedi3Job` per frame
+  per sub-pass feeds `record_pass`, split into
+  `kPrep`/`kHp`/`kRow`/`kVcheck`/`kTail` so a batch's frames are recorded with no
+  barrier between their row dispatches. EEDI3's parallel vcheck writes the output
+  plane itself, kept rows included (`fuse_out`: no vout, no blit). Output frames are
+  batched (`d->batch_size`, `VSFEEL_EEDI3_BATCH`) and cached for sibling `getFrame`
   calls (`eedi3_take_or_claim` takes-or-claims under one lock — the gap used to
   return NULL with no error).
 - **Only sequential access is batched** (`eedi3_plan`). A frame is served alone,
@@ -102,16 +131,16 @@ sub-frames) and reuses `ENTRY_COMPOSE` with a `comp_fuse` constant.
 
 ### vcheck contract (family A)
 
-Runs once per plane **after** all interp rows exist (masked rows = cubic). Pad
-rows `y=MARGIN_V+field .. height-MARGIN_V` step 2 → dst row `dy=y-MARGIN_V`
-steps 2; the pad-row write gate ≡ `dy ∈ [2, dstH-3]`.
+Runs once per plane **after** all interp rows exist (masked rows = cubic), on the
+dst rows `dy = field` step 2; it writes `dy ∈ [2, dstH-3]` and passes the others on.
 
 Taps at column x for interp row dy: `dst2p` = dst dy-2; `dst1p/dst1n` = dst
-dy∓1 (kept source rows); `dst3p/dst3n` = source kept rows dy∓3 (from pad);
+dy∓1 (kept source rows); `dst3p/dst3n` = source kept rows dy∓3;
 `dst2n` = dst dy+2 (next interp row, still plain); `dmap[x±width]` = neighbour
 interp rows' dmap.
 
-`cint = sclip ? scpp[x] : cubic(dst1p,dst1n,dst3p,dst3n)`; u16 cubic
+`cint = sclip ? scpp[x] : cubic(dst1p,dst1n,dst3p,dst3n)`, which at `dirc==0` is the
+stored dst value itself, so only rejected directions evaluate it; u16 cubic
 `(9*(dst1p+dst1n)-(dst3p+dst3n)+8)/16` clamped [0,peak], floats unclamped.
 `tline[x]=cint` directly if `dirc==0`, `max(dirc*dirt,dirc*dirb)<0`, or
 `dirt==dirb==0`. Else the reference's inverse-distance blend (`d0..d3` from two
@@ -119,7 +148,9 @@ midpoint taps and three gradient sums, paired per mode, then
 `a=min(max(mdiff0*rcpVthresh0, mdiff1*rcpVthresh1, max((vthresh2-|dirc|)*rcpVthresh2,0)),1)`,
 `tline=(1-a)*dstp[x]+a*cint`); u16 stores round half-up into `vout`, floats
 unclamped, then memcpy to dst. Tap expressions are `ENTRY_VCHECK` in
-`src/filters/eedi3/eedi3.comp`.
+`src/filters/eedi3/eedi3.comp`. The kept rows (`g_kept`) are
+found once per row: mirrored in every tap, they made the kernel three times as large
+on NVIDIA (24 to 77 KB, 1.2 MB with hp).
 
 **Serial vs parallel.** The contract above is the serial walk
 (`VSFEEL_EEDI3_VPARA=0`), where `dst2p` is the already-vchecked previous row.
@@ -167,8 +198,7 @@ family-gap sanity bound only (`eedi3h_vszipcl_loose`).
 - `eedi3m` DP/backtrack: `z=(double)ppT[mdis+v] + (double)(gamma*|u-v|)` capped
   `FLT_MAX*0.9` on the f32 store; `fpath[x]=pbackt[tpitch*x+mdis+fpath[x+1]]`
   (column x's pbackt written during column x+1's DP); `copyMask` = per interp
-  line last-scan dilation, `minmdis=min(W,mdis)`. vsfeel: MARGIN_H=12,
-  MARGIN_V=4, BT_TILE=32, `RING_CAP=7` — `src/filters/eedi3/eedi3.comp`.
+  line last-scan dilation, `minmdis=min(W,mdis)`.
 - **Mask predicate matches the reference Gray8 conversion exactly** (shader
   comment on `mask_bit`): u16 nonzero-after-conversion iff `v >= 129`;
   float (f32 and `MASK_HALF`) iff `v > 0.5/255` strict (`>=` is off by one ULP);
@@ -182,22 +212,19 @@ family-gap sanity bound only (`eedi3h_vszipcl_loose`).
 ## Performance
 
 `VSFEEL_EEDI3_GPUTRACE=1` timestamps the phases inside the submission (it waits
-each submission out: a diagnostic, never a benchmark config). 2x2160p u16,
-GPU-resident, per frame: prep 0.40 ms, **row 1.61**, vcheck 0.03, blit 0.03,
-hp ~0 — the row kernel is ~2/3 of that frame. Its PROBE ladder at gc3
-(µs/batch, 3195.8 shipped): 13 (no pad load/cvt) **16.6%**, 14 (one leading term)
-**8.2%**, 15 (no ring shift) **12.0%**, 16 (one-term ring_sum) **3.3%** — so it
-is **ALU-issue bound (~1 IPC), not load bound**: f32 io (drops the converts,
-doubles the pad bytes) is 27% *slower*. The ring shift is the largest
-addressable item; the three-window redundancy (8.2%) needs a 2|u|-deep delay
-line (~90 registers).
+each submission out: a diagnostic, never a benchmark config).
 
-- **f16 is +23%/+14%/+28% over f32 (EEDI3/EEDI3H/EEDI3AA)**: same-session
-  u16/f16/f32 medians 618/603/489, 748/719/630, 176/161/125 fps, from the halved
-  pad/copy/io bytes; it stays under u16 because the f32 scratch is 2x the u16
-  one. Full half arithmetic would only lose accuracy (vk2's own f16: 0.044, ~20%
-  of pixels vs its f32).
-
+- **Memory traffic, not arithmetic, decided f32 against u16.** The old row kernel
+  took the same GPU time in both on a Radeon 8060S, but f32 lost 34% once its
+  scratch no longer fitted the 4 GiB of real VRAM, and vszip lost nothing. It read
+  14 pad samples per direction and column. Now f32 loses under 3% there.
+- **Shared memory limits the rows in flight.** A row takes 2 KB at mdis=20. A delay
+  ring that computes one window per direction (`s0/s1/s2` are one window at delays
+  0, u and 2u) saves about 20% of the arithmetic but took 5 KB and a 44-column
+  warm-up per run. Three windows are 12-15% faster than the ring with a mask, 56% at
+  mdis=40, and 4% slower without a mask (Radeon 8060S, 1080p).
+- The mask dilation reads each mask sample once, through shared memory (it was five
+  times, 1.0 ms of an 8-frame f32 batch).
 - `eedi3h_vszipcl_loose` is a family-gap sanity bound, not a tolerance: 0.06 /
   16384 on this clip (3.9-4.0% differ, p99.9 ≤ 294 LSB). Only gross errors
   (wrong axis, broken composition) blow the fraction toward ~1.0.
@@ -208,12 +235,35 @@ Chronological. Perf totals from rounds 2–13 are **void** (zero-mask harness,
 below); the correctness fixes, accuracy proofs and mechanisms in those rounds
 survive. Superseded detail is deleted, not archived.
 
+- **2026-12-23 — the row kernel is rebuilt around its memory traffic, output
+  bit-identical.** It replaces the padded plane, the per-term window rings, the
+  byte-wise `pbt` with its load per walked column, the analytic seed for a masked
+  left tail, the separate cubic plane `cint` and the `PROBE` ladder. Per-frame
+  scratch at 1080p f32: 36.8 -> 15.3 MiB, EEDI3AA 64.5 -> 47.0 MiB. EEDI3AA's
+  per-frame scratch clear is gone too: no output depends on unwritten scratch
+  (`POISON`, 57 random configurations), and it cost about 10%. The `PROBE` numbers
+  in the rounds below describe the old kernel.
+- **2026-12-23 — its first form hung an RTX 5070 Ti laptop (Xid 109, 615.78.08).** That
+  driver compiles a variable index into a vector inside an array wrongly (`four[j][b]`
+  in the walk): a 60-line shader with only the walk is wrong there and right on
+  580.105.08 and 620.85.02. The wrong step led far outside the plane, which NVIDIA
+  reports as a timeout and nothing else. `word_of` picks the word by comparisons.
+  **Compare the output on NVIDIA; a kernel that finishes proves nothing.**
+- **2026-12-23 — the barrier before the row kernel drains the GPU (NVIDIA 620.85.02).**
+  There a workgroup of at most 64 threads that uses shared memory runs far below its
+  usual count after a kernel with less of it, or a long one without any, and stays so
+  until the end of the command buffer: the row kernel took up to 2.8x as long after the
+  mask dilation or the transpose. 128 threads and more are not affected, and neither is
+  615.78.08. A plain barrier does not help; one that also waits for indirect reads
+  (`gpu_barrier(..., true)`) does, and costs nothing on a Radeon 8060S. RTX 5070, u16
+  with a mask: EEDI3 1403 -> 2937 fps, EEDI3H 1314 -> 2655.
 - **2026-12-23 — two kernels read a buffer other threads wrote, without a
-  guarantee.** The row kernel's backtrack reads the other lanes' `pbt`, so it is
+  guarantee.** The row kernel's backtrack read the other lanes' `pbt`, so that is
   `subgroupcoherent`. The serial vcheck reads the previous row's `vout`, so that is
   `coherent`, and its barrier now covers buffers: `groupMemoryBarrier(); barrier()`
-  left the reads after it unordered. Output is unchanged. On a Radeon 8060S the one
-  `pbt` load of the walk now skips the first-level cache (+1.8% GPU time at 1080p).
+  left the reads after it unordered.
+  Output is unchanged. On a Radeon 8060S the one `pbt` load of the walk now skips
+  the first-level cache (+1.8% GPU time at 1080p).
 - **2026-11-18 — jobs sharing a plane in one submission share its staged copy
   (+18% EEDI3, +10% EEDI3AA, 1080p16).** Field doubling halves `sn` across a
   pair, and the AA chain stages the same source planes for both vertical
@@ -507,23 +557,11 @@ non-obvious traps are repeated here.)
 
 ## Open work
 
-- **Row kernel register pressure**: `RING_CAP` is not it. Trimming the fixed
-  bound to `2*NRAD+1` leaves the compiled row kernel **byte-identical** at
-  nrad=1/2/3 (VGPR 96/96/120, 16/16/12 subgroups/SIMD, no spills): the
-  `if (k >= RN) break` guard is dead once the driver specializes `NRAD`, the ring
-  is register state, not LDS (1 024 B), and at nrad=3 `RING_CAP == RN` exactly, so
-  the lever is the `K=2` direction state. (Spec constants *can* size arrays here —
-  `notes/NLMEANS.md` ships it.) ACO raises VGPRs for load ILP deliberately: a
-  lower count with new spills or schedule damage is a regression.
-- **hp's row cost**: an 81-byte pbt column (±2 deltas would fit 3 bits), 69
-  ring registers per lane at K=3, and hpfill's own phase.
-- **The three-window redundancy** (PROBE=14: 8.2%) needs a 2|u|-deep delay line;
-  ~90 registers at K=2 vs 96 today, so only if something else gives up first.
+- **Lane use**: mdis=20 has 21 pairs for 32 lanes. Three rows on two subgroups
+  would fill 63 of 64, at the price of masks that differ between the rows.
 - **EEDI3H/EEDI3AA output staging** ships on NVIDIA (+43%/+24%); the vertical
   BLIT is flat and stays direct. `VSFEEL_EEDI3_OSTAGE` overrides the default.
-- `ENTRY_PAD`/`VCOPY`/`BLIT` div/mod by `pad_stride`/`WIDTH`: a 2D dispatch
-  removes them (per-plane passes, not the row kernel).
-- **f16's remaining levers**: half `dst`/`cint`/`vout` and packed `f16vec2`
+- **f16's remaining levers**: half `dst`/`vout` and packed `f16vec2`
   cost windows both lose exactness; the non-limiter side.
 - **Fuse the vcheck across planes** (one launch, `gl_WorkGroupID.y = plane`, as
   vszipcl does) — YUV-only, cannot move the Gray flagship, real for color AA.
@@ -547,13 +585,14 @@ non-obvious traps are repeated here.)
   tree**: a copied `CMakeCache.txt` can point at the main checkout, so both arms
   become the same binary.
 - **An isolated microbenchmark proposes; only an in-situ same-session A/B decides.**
-- **Prove the stage split with the ablation ladder, not theory**, and make each
-  rung reproduce what the consumer reads (PROBE=2/5 leave `dmap` stale → cheaper
-  vcheck → overstated row kernel). Additive costs of similar size mean a shared
-  memory path; one dominant item means a loop. `VSFEEL_EEDI3_SKIP` is the live
-  ladder; `VSFEEL_EEDI3_GPUTRACE` reads the per-phase GPU split directly.
-- **Before trusting any `PROBE` number, `stat -c %s build/vk_spv/eedi3_u16_row.spv`**:
-  a `>=` guard once compiled 4-7 to an empty kernel (1656 B).
+- **Prove the stage split with an ablation, not theory**, and make each rung
+  reproduce what the consumer reads. `VSFEEL_EEDI3_SKIP` is the live ladder;
+  `VSFEEL_EEDI3_GPUTRACE` reads the per-phase GPU split directly.
+- **Time with the VRAM full as well** (idle frames held first): that is where the
+  f32 loss was, and an almost empty card hides it.
+- **A change to the masked paths needs masks with a run end on every column.** Masks
+  with one edge missed two bugs here; `runs_mask` in the tests has an odd period for
+  that reason.
 - **The benchmark's EEDI3 mask follows the clip's depth, like based_aa**; both
   depths take the same no-conversion path, with one deliberate documented
   divergence (floats above ~8.42e6).
@@ -567,6 +606,9 @@ non-obvious traps are repeated here.)
 
 ## Do not retry
 
+- **Rotating the open windows' slots instead of moving them** (the 2026-12-23
+  kernel, loop unrolled by `2*NRAD`): 17-22% slower at mdis=20 on a Radeon 8060S.
+  RADV keeps the loop and indexes the registers.
 - **Killing the ring-shift register with a phased ring.** Three bit-exact
   implementations measured **-16.8%, -9.3% and -6.0%** on an RTX 5060 (1080p16,
   field=3, mdis=20, nrad=2, ABBA, 18/18 below base): the shift movs are
@@ -628,9 +670,9 @@ non-obvious traps are repeated here.)
 - `VSFEEL_EEDI3_GPUTRACE` — `=1` stamps each phase inside the submission's command
   buffer and reports the split. It waits each submission out, so it serializes the
   pipeline: a diagnostic, never a benchmark config. Formerly `_GPUTIME`.
-- `VSFEEL_EEDI3_SKIP` — comma-separated `mask,pad,row,vcheck,tail` to leave a
-  kernel out of the recording. Changes the output by design; the GPU-cost
-  ablation ladder.
+- `VSFEEL_EEDI3_SKIP` — comma-separated `mask,row,vcheck,tail` to leave a kernel
+  out of the recording (EEDI3's tail is part of its vcheck). Changes the output by
+  design; the GPU-cost ablation ladder.
 - `VSFEEL_EEDI3_VPARA` — vcheck form: 0 = serial row walk (A/B control), 1..6 =
   parallel with that many Jacobi steps. Default 6 (bit-exact on the test surface).
 - `VSFEEL_EEDI3_BATCH` — most output frames recorded per submission (default: what
@@ -648,16 +690,11 @@ non-obvious traps are repeated here.)
   write the plane directly (default: the device row, EEDI3H and EEDI3AA only).
 - `VSFEEL_EEDI3_SYNC` — additionally wait each submission out and report its
   wall time (serializes the pipeline; for GPU-time measurements at depth 1).
-- `VSFEEL_EEDI3_NOCLEAR` — EEDI3AA's frame path only: skip the per-submission
-  scratch clear (0 fill).
 - `VSFEEL_EEDI3_POISON` — EEDI3AA only: `<hex>[:<region>]` overlays a pattern on
   the scratch, or one named region, before the passes. Changes output by design.
-- `EEDI3_PROBE` — CMake cache var: ablation level 0–10, 12–19, 22 (11 and
-  20–21 unused).
 - `EEDI3_MAXW` — CMake cache var: LDS vcheck max width -> `-DMAXW` +
   `-DEEDI3_MAXW_LDS` (default 4096).
 
 The other tuned numbers are checked, so there is nothing to sweep: `SGSIZE` 32
-and the 256-invocation helpers (pad, blit, vcopy, assemble, hpfill, xpose,
-compose) are enforced at creation, `lsz_vcheck` is derived from the device, and
-`MAXW_LDS`/`BT_TILE`/`RING_CAP`/`MAX_PLANES` are build-time or format bounds.
+and the 256-invocation helpers (blit, vcopy, assemble, hpfill, xpose, compose) are enforced at creation, `lsz_vcheck` is derived from the device, and
+`MAXW_LDS`/`MAX_PLANES` are build-time or format bounds.

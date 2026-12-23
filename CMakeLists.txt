@@ -211,7 +211,7 @@ endforeach()
 #
 # Each rule also DEPENDS on a per-variant command stamp. Ninja tracks the
 # command line itself, but the default Unix Makefiles generator does not:
-# without the stamp a -D, a PROBE/MAXW cache change, a different target env, a
+# without the stamp a -D, a MAXW cache change, a different target env, a
 # new glslc or a changed fixed flag leaves a stale .spv behind and silently
 # ships the old kernel. The stamp holds the complete command (compiler and
 # version, fixed flags, variant flags, source), and is written with

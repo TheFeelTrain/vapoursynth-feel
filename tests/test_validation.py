@@ -368,7 +368,7 @@ _LEAK_SCRIPT = textwrap.dedent("""\
     name = sys.argv[1]
     try:
         if name == "EEDI3":
-            core.vsfeel.EEDI3(clip, field=1, mdis=5, nrad=1)
+            core.vsfeel.EEDI3(clip, field=1, mdis=5, nrad=1, hp=1)
         elif name == "NNEDI3":
             core.vsfeel.NNEDI3(clip, field=1, nsize=3, nns=3)
         else:
@@ -381,7 +381,7 @@ _LEAK_SCRIPT = textwrap.dedent("""\
 """)
 
 # The knob that makes a *later* kernel fail, after the earlier ones were built:
-# EEDI3's pad is fixed at 256 invocations while its row and vcheck kernels fit
+# EEDI3's hpfill is fixed at 256 invocations while its row and vcheck kernels fit
 # 128 (a simulated device: no 1.4 driver reports it), and NNEDI3's 48x6
 # predictor needs 18 KiB after the prescreen (the real floor).
 _LEAK_LIMITS = {
@@ -398,7 +398,7 @@ def test_failed_creation_does_not_leak_pipelines(filter_name):
     before the 18 KiB predictor, a real Vulkan 1.4 floor. EEDI3 has no
     late-failing pipeline at any limit a 1.4 device may report, so its case
     simulates a 128-invocation device (``VSFEEL_LIMIT_INVOCATIONS``) purely to
-    make pad fail after row, vcheck and blit were built; no driver reports it.
+    make hpfill fail after row and vcheck were built; no driver reports it.
     Either way an abandoned partial set is exactly the pipelines already
     built -- which the validation layer names at ``vkDestroyDevice``
     (``VUID-vkDestroyDevice-device-05137``).

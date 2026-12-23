@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - BM3D is about 10% faster on the RX 7900 XTX and 18% faster on the RTX 5060
 - Deband skips planes that cannot change and is up to 4% faster with grain off or at 8 or more rounds
 - DFTTest is about 2x faster, up to 2.5x at `tbsize=7`. The output differs only by rounding.
+- EEDI3, EEDI3H, and EEDI3AA are 2x to 4x faster on a Radeon 8060S and 2.2x to 3.6x on an RTX 5090, and use less VRAM, with the same output
 - EEDI3, EEDI3H, and EEDI3AA compute one frame instead of up to eight for a seek, so scrubbing is faster and uses less VRAM
 - Repair is 9-20% faster depending on the mode
 - WNNM with a `group_size` above 8 uses less VRAM and is much faster: on a Radeon 8060S more than 2x at 16 and 8x at 32, and 3x and 15x with `radius=1`

@@ -507,7 +507,7 @@ Every variant rule also depends on a generated `<out>.spv.flags` stamp holding
 the complete `glslc` command (compiler path and version, target environment,
 fixed and variant flags, source). Ninja would rebuild on a command change by
 itself, but the default Makefiles generator does not: without the stamp a
-changed `-D`, `PROBE`/`MAXW` cache value, target env or compiler leaves a stale
+changed `-D`, `MAXW` cache value, target env or compiler leaves a stale
 `.spv` in place and silently ships the old kernel (a stale probe kernel already
 invalidated a round of measurements once). The stamp is written with
 `file(GENERATE)` and content-hashed, so an unrelated `CMakeLists.txt` edit does

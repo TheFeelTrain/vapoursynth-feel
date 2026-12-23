@@ -1612,7 +1612,11 @@ inline void gpu_queue_barrier(const GPUDevice & g, VkCommandBuffer cmd) {
 // Compute-to-compute barrier with both scopes. Every pass that follows one that
 // wrote something it reads needs this; only genuinely disjoint passes may skip
 // it (record them as one dispatch instead).
-inline void gpu_barrier(const GPUDevice & g, VkCommandBuffer cmd) {
+//
+// `idle` also drains the GPU. Without that, NVIDIA's 620.85.02 runs a kernel with
+// shared memory and up to 64 threads per group up to 2.8x slower after another.
+inline void gpu_barrier(const GPUDevice & g, VkCommandBuffer cmd,
+                        bool idle = false) {
     VkMemoryBarrier2 mb {};
     mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
     mb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -1620,6 +1624,11 @@ inline void gpu_barrier(const GPUDevice & g, VkCommandBuffer cmd) {
     mb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     mb.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
                        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    if (idle) {
+        // Indirect arguments are read before anything can start.
+        mb.dstStageMask |= VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
+        mb.dstAccessMask |= VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+    }
     VkDependencyInfo dep {};
     dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
     dep.memoryBarrierCount = 1;

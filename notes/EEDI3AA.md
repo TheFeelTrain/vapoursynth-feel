@@ -31,8 +31,8 @@ Semantics measured, not assumed:
   `kPrep/kHp/kRow/kVcheck/kTail`, one `Eedi3Job`/frame/sub-pass. One CB for the
   batch: v0, v1, h0, h1 groups with barriers; all share one scratch (`v` region
   feeds horizontal; no host gather). Output fresh GPU frame or shared
-  unprocessed planes. Scratch zero-filled once/frame (`NOCLEAR` opts out,
-  `POISON` overlays; `eedi3_fill_scratch`). AA geometry: vertical in `planes`,
+  unprocessed planes. The scratch is not cleared: no output depends on what it held
+  (`POISON` fills it to prove that; `eedi3_fill_scratch`). AA geometry: vertical in `planes`,
   transposed in `aplanes`, shared regions aliased at `max(V,H)`.
 - `vsaa.py`: `EEDI3.antialias` emits one `EEDI3AA` when
   `_fusable_geometry`/`_fusable_format` pass, else `super()`. Benchmark
@@ -85,6 +85,9 @@ integer ratios unaffected).
 
 ## Historical
 
+- **2026-12-23 — 3.2x (u16) and 3.8x (f32) faster on a Radeon 8060S at 3840x2160,
+  output bit-identical**: the shared row kernel (`notes/EEDI3.md`), and no scratch
+  clear (about 10% of a 1080p f32 frame). The scoreboard and shares here are older.
 - **2026-11-19 — vertical merge fused into vcheck** (+1% 5060, +3.3% XTX):
   para vcheck writes merged rows directly, deleting a dispatch + vout trip;
   all-or-nothing, para-only, bit-identical merge math.
@@ -134,9 +137,7 @@ integer ratios unaffected).
 
 ## Open work
 
-- Row kernel is the lever (77% GPU, 39% graded; rest transfer): ring-shift
-  (`PROBE=15` ~12%) and three-window redundancy (`PROBE=14` 8.2%, 2|u| delay
-  line) in `notes/EEDI3.md`. Vcheck 3% cannot move the ratio. A win there speeds
+- Row kernel is the lever: its open items are in `notes/EEDI3.md`. A win there speeds
   the shared EEDI3/EEDI3H core by the same factor and leaves the ratio where it is.
 
 ## Do not retry
@@ -154,6 +155,6 @@ All `VSFEEL_EEDI3_*` (no AA namespacing); shared knobs in `notes/EEDI3.md`.
   `..._VPARA=<n>` (0 serial, 1..6 Jacobi, default 6). `..._VCLDS=1` LDS vcheck
   (needs `VPARA=0`). `..._STAGE`/`..._OSTAGE` staging (device row). `..._SYNC`,
   `..._TIMING`, `..._TRACE` banner.
-- `..._NOCLEAR=1` — skip scratch clear. `..._POISON=<hex>[:<region>]` — overlay
+- `..._POISON=<hex>[:<region>]` — overlay
   pattern to expose unwritten-region dependence (changes output).
-- `EEDI3_PROBE` / `EEDI3_MAXW` — CMake ablation / LDS max width (see EEDI3 note).
+- `EEDI3_MAXW` — CMake LDS max width (see EEDI3 note).
