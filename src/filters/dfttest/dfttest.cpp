@@ -649,6 +649,8 @@ struct DftData {
     std::array<VkDeviceSize, 3> src_slot_bytes {};
     int src_slots {};
     bool src_ring_on {};
+    // The last submission that used the ring.
+    uint64_t src_ring_value {};
     // Capacity the staged-source ring was planned against, released with the
     // instance.
     CacheClaim src_claim {};
@@ -927,18 +929,18 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
     std::unique_lock<std::mutex> stage_guard(d->stage_lock, std::defer_lock);
     if (d->src_ring_on) {
         stage_guard.lock();
-        // Under pressure the copy cache gives way: hand every slot to this
-        // recording (ownership transfers, and the pool destroys it once the
-        // submission completes) and let the per-frame staging path take over.
-        // The ring only holds copies, so the output does not change.
+        // Under pressure the copy cache gives way and the per-frame staging path
+        // takes over. Earlier frames still read the ring, so wait for them:
+        // handing the slots to this recording would free them at once if it
+        // failed. If the wait cannot tell, the ring stays. It only holds
+        // copies, so the output does not change.
         if (vsfeel_cache_poll(d->src_claim, *d->gpu, core) <
-            d->src_ring_total) {
+                d->src_ring_total &&
+            vsGPUDrainSafeToDestroy(d->gpu->api->gpuExecWaitValue(
+                d->pool, d->src_ring_value, errbuf, sizeof(errbuf)))) {
             for (auto & plane_ring : d->src_ring) {
                 for (auto & slot : plane_ring) {
-                    if (slot.handle) {
-                        d->gpu->api->gpuExecUsesBuffer(ctx, slot.handle);
-                        slot = {};
-                    }
+                    gpu_destroy_buffer(*d->gpu, slot);
                 }
                 plane_ring.clear();
             }
@@ -1302,6 +1304,9 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
     ctx = nullptr; // consumed either way
     if (submit_error) {
         return fail("submit failed: "s + errbuf);
+    }
+    if (stage_guard.owns_lock()) {
+        d->src_ring_value = signaled;
     }
     // Publish the slots only now: a failed submit must not claim bytes nobody
     // wrote, and from here the queue owns their contents.

@@ -41,7 +41,8 @@ it; a producer whose `bufferSize` differs takes a per-frame copy. Tags publish
 only after a good submit (record-through-submit mutex, leading queue barrier —
 the WNNM protocol). Off with `VSFEEL_DFT_STAGECACHE=0`; dropped on probe
 failure, `vram/8` overflow, or uncovered `vsfeel_cache_claim`; polled at frame
-boundaries, handing slots to the in-flight recording under pressure.
+boundaries. Retiring waits for the last submission before it frees the slots: a
+recording that takes them over frees them at once when it fails.
 
 Block-row ring (`dft_plan_spatial`): a full-frame block buffer is 136 MB at
 1080p (streams through VRAM past the 96 MB Infinity Cache — largest single
