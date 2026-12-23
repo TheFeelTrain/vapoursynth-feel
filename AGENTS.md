@@ -239,6 +239,9 @@ for one explicitly.
   agreement, parallel-load consistency).
 - The `tests/` folder has `conftest.py` with shared fixtures/helpers
   (`WIDTH`, `HEIGHT`, `CLIP_PATH`, `frame_to_ndarray`, ...).
+- `test_gaussblur.py` and `test_repair.py` are tables over `tests/harness.py`: a
+  new case is a row, and the harness already checks request order, staging
+  switches, skipped planes, frame properties and half storage.
 - **Work the test ladder below; never use the full suite as an edit loop.**
   Iterate on the narrowest failing case, then the affected files, and run the
   full gate once before hand-off.
