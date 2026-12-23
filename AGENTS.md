@@ -281,9 +281,10 @@ largest block of suite time, so it is opt-in: it runs when named explicitly,
 when an option contains `bm3d`, or with `--all`. `--lf` replays the last failures
 and never applies the skip. The full gate is required once
 before you report work complete, after shared plumbing changes, and after a new
-binary is installed. CI runs only the GPU-less tests, so there is no remote
-fallback. If a change spans several filters or the mapping is uncertain, use
-`--all` rather than the default run.
+binary is installed. CI runs the GPU-less tests and, on lavapipe (Mesa's CPU
+Vulkan driver), the table-driven filter files; the rest of the suite has no
+remote fallback. If a change spans several filters or the mapping is uncertain,
+use `--all` rather than the default run.
 
 ### What earns a test
 
