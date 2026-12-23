@@ -149,7 +149,8 @@ family-gap sanity bound only (`eedi3h_vszipcl_loose`).
   Non-finite `alpha`/`beta`/`gamma`/`vthresh*` are rejected first (NaN passes
   every range check). vsfeel's clips differ: `mclip` must be Gray at the clip's
   width/height/frame count, any Gray depth (8/16/f32/f16 native, 10/12-bit
-  converted via `SetFrameProps(_Range=1)` + Point); `sclip` must match the
+  converted via `SetFrameProps(_Range=1)` + Point), and a subsampled plane ORs
+  the mask block under each of its pixels (vszip's rule); `sclip` must match the
   **output** info (doubled frames/axis under field/dh) and is read only when
   vcheck>0; `cost3` picks the s1/s2 search windows with the s0 fallbacks
   (`src/filters/eedi3/eedi3.comp`). Dependencies are `rpGeneral` whenever a
@@ -160,7 +161,7 @@ family-gap sanity bound only (`eedi3h_vszipcl_loose`).
   line last-scan dilation, `minmdis=min(W,mdis)`. vsfeel: MARGIN_H=12,
   MARGIN_V=4, BT_TILE=32, `RING_CAP=7` — `src/filters/eedi3/eedi3.comp`.
 - **Mask predicate matches the reference Gray8 conversion exactly** (shader
-  comment in `ENTRY_MASKPACK`): u16 nonzero-after-conversion iff `v >= 129`;
+  comment on `mask_bit`): u16 nonzero-after-conversion iff `v >= 129`;
   float (f32 and `MASK_HALF`) iff `v > 0.5/255` strict (`>=` is off by one ULP);
   byte iff != 0. Native u16/f32/f16 masks are read directly with no conversion
   node; 10/12/14-bit masks keep the reference conversion. One deliberate

@@ -116,7 +116,7 @@ static_assert(sizeof(Eedi3PushConstants) == 31 * sizeof(int32_t),
               "push constants size");
 
 // Row/vcheck specialization block (constant ids 0-5 and the two local sizes,
-// plus 8 = HPF).
+// plus 8 = HPF and 9-10 = the mask kernels' log2 plane subsampling).
 struct Eedi3RowSpec {
     int32_t width;
     int32_t nrad;
@@ -127,9 +127,11 @@ struct Eedi3RowSpec {
     int32_t lsz_row;
     int32_t lsz_vcheck;
     int32_t hpf;
+    int32_t sub_w;
+    int32_t sub_h;
 };
 
-static constexpr std::array<VkSpecializationMapEntry, 9> row_entries { {
+static constexpr std::array<VkSpecializationMapEntry, 11> row_entries { {
     { 0, 0, sizeof(int32_t) },
     { 1, 4, sizeof(int32_t) },
     { 2, 8, sizeof(int32_t) },
@@ -139,6 +141,8 @@ static constexpr std::array<VkSpecializationMapEntry, 9> row_entries { {
     { 6, 24, sizeof(int32_t) },
     { 7, 28, sizeof(int32_t) },
     { 8, 32, sizeof(int32_t) },
+    { 9, 36, sizeof(int32_t) },
+    { 10, 40, sizeof(int32_t) },
 } };
 
 struct Eedi3Pipelines {
@@ -309,10 +313,11 @@ struct Eedi3Data {
     struct WidthKey {
         int width, rows, tpitch, pad_stride, pad_height;
         bool horiz;
+        int sub_w, sub_h;
         bool operator==(const WidthKey & o) const {
             return width == o.width && rows == o.rows && tpitch == o.tpitch &&
                    pad_stride == o.pad_stride && pad_height == o.pad_height &&
-                   horiz == o.horiz;
+                   horiz == o.horiz && sub_w == o.sub_w && sub_h == o.sub_h;
         }
     };
 
@@ -3102,7 +3107,8 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         }
         Eedi3RowSpec spec { key.width,        d->nrad,          d->mdis,
                             mclip_on ? 1 : 0, sclip_on ? 1 : 0, d->vcheck,
-                            SGSIZE,           lsz_vcheck,       d->hp ? 2 : 1 };
+                            SGSIZE,           lsz_vcheck,       d->hp ? 2 : 1,
+                            key.sub_w,        key.sub_h };
         if (d->trace) {
             fprintf(stderr,
                     "[eedi3] spec w=%d nrad=%d mdis=%d mclip=%d sclip=%d "
@@ -3242,16 +3248,20 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         if (!d->process[plane]) {
             continue;
         }
+        const int sub_w = plane > 0 ? d->vi->format.subSamplingW : 0;
+        const int sub_h = plane > 0 ? d->vi->format.subSamplingH : 0;
         auto & cfg = d->planes[plane];
         Eedi3Data::WidthKey key { cfg.width,      cfg.rows,       cfg.tpitch,
-                                  cfg.pad_stride, cfg.pad_height, d->horiz };
+                                  cfg.pad_stride, cfg.pad_height, d->horiz,
+                                  sub_w,          sub_h };
         if (auto e = get_pipes(key, cfg.pipes)) {
             return set_error(*e);
         }
         if (d->aa) {
             auto & a = d->aplanes[plane];
             Eedi3Data::WidthKey akey { a.width,      a.rows,       a.tpitch,
-                                       a.pad_stride, a.pad_height, true };
+                                       a.pad_stride, a.pad_height, true,
+                                       sub_w,        sub_h };
             if (auto e = get_pipes(akey, a.pipes)) {
                 return set_error(*e);
             }

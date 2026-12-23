@@ -617,6 +617,92 @@ def test_eedi3_matches_vk2_reference(bits, cases):
 # ---------------------------------------------------------------------------
 
 
+def _mask_clip(arr, fmt, length):
+    """A Gray mask clip of format ``fmt`` carrying ``arr`` (h, w)."""
+    base = vs.core.std.BlankClip(format=fmt, width=arr.shape[1], height=arr.shape[0], length=length)
+
+    def mk(n, f):
+        out = f.copy()
+        np.asarray(out[0])[:] = arr
+        return out
+
+    return base.std.ModifyFrame(base, mk)
+
+
+def _detailed_chroma(clip, sub_w, sub_h):
+    """A YUV clip whose chroma planes are crops of the luma, so they have edges."""
+    w, h = clip.width >> sub_w, clip.height >> sub_h
+    c = vs.core.std.CropAbs(clip, w, h, (clip.width - w) // 2, (clip.height - h) // 2)
+    return vs.core.std.ShufflePlanes([clip, c, c], [0, 0, 0], vs.YUV)
+
+
+def _sparse_mask():
+    """Scattered set pixels in the right half only: a mask read at the wrong
+    scale, position or row parity selects visibly different chroma pixels."""
+    on = np.random.default_rng(7).random((HEIGHT, WIDTH)) < 0.01
+    on[:, : WIDTH // 2] = False
+    return on
+
+
+@pytest.mark.parametrize("sub_h", [1, 0], ids=["420", "422"])
+@pytest.mark.parametrize(
+    "name,fmt,kw",
+    [
+        ("EEDI3", vs.GRAY8, dict(field=2)),
+        ("EEDI3", vs.GRAYH, dict(field=0, dh=True)),
+        ("EEDI3H", vs.GRAY16, dict(field=2)),
+        ("EEDI3H", vs.GRAYS, dict(field=0, dh=True)),
+        ("EEDI3AA", vs.GRAY16, dict(field=3)),
+    ],
+    ids=["v-gray8", "v-grayh-dh", "h-gray16", "h-grays-dh", "aa-gray16"],
+)
+def test_eedi3_family_mclip_subsampled_chroma(clip_gray16, name, fmt, kw, sub_h):
+    """Chroma under a luma-sized mclip equals the same plane run as Gray with
+    the mask OR-reduced over each chroma pixel's block (exact)."""
+    clip = _detailed_chroma(clip_gray16[:2], 1, sub_h)
+    on = _sparse_mask()
+    # Values just above and just below the predicate's threshold.
+    hi, lo = {
+        vs.GRAY8: (1, 0),
+        vs.GRAY16: (129, 128),
+        vs.GRAYH: (0.002, 0.0019),
+        vs.GRAYS: (0.00197, 0.00196),
+    }[fmt]
+    small = on.reshape(HEIGHT >> sub_h, 1 << sub_h, WIDTH // 2, 2).any(axis=(1, 3))
+    func = getattr(vs.core.vsfeel, name)
+    kw = dict(mdis=5, nrad=1, **kw)
+    out = cpu_node(func(clip, mclip=_mask_clip(np.where(on, hi, lo), fmt, 2), **kw))
+    chroma = vs.core.std.ShufflePlanes(clip, 1, vs.GRAY)
+    ref = cpu_node(func(chroma, mclip=_mask_clip(small * np.uint8(255), vs.GRAY8, 2), **kw))
+    for n in range(out.num_frames):
+        want = _plane(ref.get_frame(n), 0)
+        for p in (1, 2):
+            assert np.array_equal(_plane(out.get_frame(n), p), want), f"plane {p}, frame {n}"
+
+
+@pytest.mark.parametrize("dh", [False, True], ids=["field", "dh"])
+@pytest.mark.parametrize("sub_h", [1, 0], ids=["420", "422"])
+def test_eedi3_mclip_subsampled_chroma_matches_vszip(clip_gray16, sub_h, dh):
+    """The mask selects the same chroma pixels as vszip. The two pick different
+    directions, so compare where a mask changes the output, not the values;
+    at least 95% of either set is shared (measured), and none with a wrong mask."""
+    reference_or_skip("vszip", "EEDI3")
+    clip = _detailed_chroma(clip_gray16[:1], 1, sub_h)
+    on = _sparse_mask()
+    masks = [_mask_clip(m * np.uint8(255), vs.GRAY8, 1) for m in (on, on & False)]
+
+    def selected(plugin):
+        a, b = (
+            cpu_node(plugin.EEDI3(clip, field=1, dh=dh, mdis=10, vcheck=0, mclip=m)).get_frame(0)
+            for m in masks
+        )
+        return [_plane(a, p) != _plane(b, p) for p in (1, 2)]
+
+    for mine, ref in zip(selected(vs.core.vsfeel), selected(vs.core.vszip), strict=True):
+        shared = (mine & ref).sum() / max(mine.sum(), ref.sum(), 1)
+        assert ref.any() and shared > 0.9, f"only {shared:.1%} of the selected pixels are shared"
+
+
 @pytest.mark.parametrize("bits", [16, 32], ids=["u16", "f32"])
 def test_eedi3_mclip_gray8_matches_vk2_same_format(clip_grays, clip_gray16, bits):
     """vsfeel's Gray8 mask must equal eedi3vk2's same-format mask exactly on

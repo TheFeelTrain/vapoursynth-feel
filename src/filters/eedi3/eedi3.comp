@@ -176,6 +176,9 @@ layout(constant_id = 5) const int VCHECK_MODE = 2;
 // walks the direction set at half-pel steps and the s0 cost comes from the
 // half-pel rows ENTRY_HPFILL builds).
 layout(constant_id = 8) const int HPF = 1;
+// log2 size of the mask block one plane pixel covers (mask kernels only).
+layout(constant_id = 9) const int SUB_W = 0;
+layout(constant_id = 10) const int SUB_H = 0;
 
 const int TPITCH = 2 * MDIS * HPF + 1;
 const int CENTER = MDIS * HPF;
@@ -331,13 +334,13 @@ layout(std430, binding = 1) writeonly buffer PadOutBuf { PAD_T padOut[]; };
 // per 32 source rows per output row). ENTRY_MASKDILATE then dilates each row.
 layout(std430, binding = 0) readonly buffer MaskSrc {
 #if MASK_HALF
-    float16_t mskf[];
+    float16_t msk[];
 #elif MASK_BITS == 8
-    uint8_t msk8[];
+    uint8_t msk[];
 #elif MASK_BITS == 16
-    uint16_t msk16[];
+    uint16_t msk[];
 #else
-    float msk32[];
+    float msk[];
 #endif
 };
 layout(std430, binding = 1) writeonly buffer PredOut { uint predout[]; };
@@ -352,13 +355,13 @@ layout(std430, binding = 0) readonly buffer DilSrc {
     uint dilsrc_bits[];
 #else
 #if MASK_HALF
-    float16_t dilsrcf[];
+    float16_t msk[];
 #elif MASK_BITS == 8
-    uint8_t dilsrc8[];
+    uint8_t msk[];
 #elif MASK_BITS == 16
-    uint16_t dilsrc16[];
+    uint16_t msk[];
 #else
-    float dilsrc32[];
+    float msk[];
 #endif
 #endif
 };
@@ -2094,6 +2097,36 @@ void main() {
 
 #endif  // ENTRY_HPFILL
 
+#if defined(ENTRY_MASKPACK) || (defined(ENTRY_MASKDILATE) && MASK_TRANS == 0)
+
+// Mask predicate bit of plane pixel (x, y). The mask is luma-sized, so a pixel
+// of a subsampled plane ORs the block of mask pixels it covers, as vszip does.
+//
+// The predicate must match the reference Gray8 conversion exactly: a u16 mask
+// is nonzero-after-conversion iff v >= 129, a full-range float iff v > 0.5/255
+// (strict; >= is off by one ULP), a byte iff != 0.
+uint mask_bit(int x, int y) {
+    uint bit = 0u;
+    for (int dy = 0; dy < (1 << SUB_H); ++dy) {
+        for (int dx = 0; dx < (1 << SUB_W); ++dx) {
+            const int i =
+                ((y << SUB_H) + dy) * pc.src_stride + (x << SUB_W) + dx;
+#if MASK_HALF
+            bit |= uint(float(msk[i]) > (0.5f / 255.0f));
+#elif MASK_BITS == 8
+            bit |= uint(msk[i] != 0);
+#elif MASK_BITS == 16
+            bit |= uint(int(msk[i]) >= 129);
+#else
+            bit |= uint(msk[i] > (0.5f / 255.0f));
+#endif
+        }
+    }
+    return bit;
+}
+
+#endif
+
 #if defined(ENTRY_MASKPACK)
 
 // Horizontal mask preparation: the row kernel needs the mask dilated along the
@@ -2103,10 +2136,6 @@ void main() {
 // transposed word (bit ty = source row y0+ty). Only the columns of the interp
 // parity `src_first + src_step*k` map to output rows; the other columns'
 // threads do not store.
-//
-// The predicate must match the reference Gray8 conversion exactly: a u16 mask
-// is nonzero-after-conversion iff v >= 129, a full-range float iff v > 0.5/255
-// (strict; >= is off by one ULP), a byte iff != 0.
 layout(local_size_x = 32) in;
 
 shared uint tile[32];
@@ -2115,7 +2144,7 @@ void main() {
     const int tx = int(gl_LocalInvocationID.x);
     const int x0 = int(gl_WorkGroupID.x) * 32;
     const int y0 = int(gl_WorkGroupID.y) * 32;
-    const int mask_w = pc.rows * pc.src_step;   // == the mask plane's width
+    const int mask_w = pc.rows * pc.src_step;   // == the plane's width
     const int x = x0 + tx;
 
     if (tx == 0) {
@@ -2128,16 +2157,7 @@ void main() {
         const int y = y0 + ty;
         uint bit = 0u;
         if (x < mask_w && y < WIDTH) {
-            const int i = y * pc.src_stride + x;
-#if MASK_HALF
-            bit = (float(mskf[i]) > (0.5f / 255.0f)) ? 1u : 0u;
-#elif MASK_BITS == 8
-            bit = (msk8[i] != 0) ? 1u : 0u;
-#elif MASK_BITS == 16
-            bit = (int(msk16[i]) >= 129) ? 1u : 0u;
-#else
-            bit = (msk32[i] > (0.5f / 255.0f)) ? 1u : 0u;
-#endif
+            bit = mask_bit(x, y);
         }
         if (bit != 0u) atomicOr(tile[ty], 1u << tx);
     }
@@ -2182,19 +2202,11 @@ uint row_word(int r, int i) {
     return dilsrc_bits[pc.raw_base + r * ((WIDTH + 31) / 32) + i];
 #else
     uint w = 0u;
-    const int base = (pc.src_first + pc.src_step * r) * pc.src_stride + i * 32;
+    const int y = pc.src_first + pc.src_step * r;
     for (int b = 0; b < 32; ++b) {
         const int x = i * 32 + b;
         if (x >= WIDTH) break;
-#if MASK_HALF
-        if (float(dilsrcf[base + b]) > (0.5f / 255.0f)) w |= (1u << b);
-#elif MASK_BITS == 8
-        if (dilsrc8[base + b] != 0) w |= (1u << b);
-#elif MASK_BITS == 16
-        if (int(dilsrc16[base + b]) >= 129) w |= (1u << b);
-#else
-        if (dilsrc32[base + b] > (0.5f / 255.0f)) w |= (1u << b);
-#endif
+        w |= mask_bit(x, y) << b;
     }
     return w;
 #endif
