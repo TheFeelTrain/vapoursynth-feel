@@ -195,7 +195,7 @@ Benchmark: `MANGOHUD=0 uv run tools/benchmark.py --filter bilateral
 
 - `VSFEEL_BILAT_TIMING=1` — host stage averages at destruction.
 - `VSFEEL_BILAT_STAGE=1|0` — stage source/guide per frame or read in place
-  (default: device row; `VSFEEL_STAGE` global).
+  (default: per GPU; `VSFEEL_STAGE` global).
 - `VSFEEL_BILAT_OSTAGE=1|0` — force output through a private copy or never
   (default: NVIDIA, uncoalesced planes only; see `pair_store`).
 - `VSFEEL_BILAT_PAIR_STORE=1|0` — take/refuse the pair store (refusing also

@@ -115,6 +115,6 @@ it, and grade kernel work with `--repeat` medians or a chained-node slope
 ## Debug env vars
 
 - `VSFEEL_REPAIR_STAGE=0|1` — force the per-frame input copy (default: the
-  device row, `vsfeel_stage_default`).
+  per GPU, `vsfeel_stage_default`).
 - `VSFEEL_DEBUG=1` — prints `[repair] depth=... planes=... kernels=...` and one
   line per processed plane (geometry, centre flag, rank).

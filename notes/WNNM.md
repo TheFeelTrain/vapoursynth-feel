@@ -75,7 +75,7 @@ The port is f32 end to end.
   32-lane wave, `-DCOH=4 -DWG=128` (`wnnm_group_q8_mo4`) packs four references
   as four cohorts per workgroup with private shared slices and `subgroupBarrier`
   /`subgroupMemoryBarrierShared`; output and arithmetic are unchanged. The
-  device row's `wnnm_match_coh` gate (NVIDIA profiles only; AMD RADV and
+  device table's `wnnm_match_coh` (NVIDIA only; AMD RADV and
   unmeasured off) picks the arm; `VSFEEL_WNNM_NOCOH=1` / `MATCH_COH=0|1`
   override.
 - **Per-centre match cache (radius > 0)**: a centre's selection serves all

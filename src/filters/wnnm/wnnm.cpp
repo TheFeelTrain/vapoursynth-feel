@@ -2002,10 +2002,10 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
     // Four 32-lane cohorts per 128-thread workgroup: the match kernels run
     // several references per workgroup so a 32-thread single-subgroup shape
     // does not cap occupancy. Needs basic subgroup ops (barriers) and shuffles,
-    // and the device row's gate: +10.7% on an RTX 3060, -1.6% on the 7900 XTX.
+    // and the GPU's tuning: +10.7% on an RTX 3060, -1.6% on the 7900 XTX.
     bool coh_ok = false;
     uint32_t coh_subgroup_size = 0;
-    if (vsfeel_resolve_device(*d->gpu).profile.gates.wnnm_match_coh &&
+    if (vsfeel_tuning(*d->gpu).wnnm_match_coh &&
         !env_flag("VSFEEL_WNNM_NOCOH") &&
         d->gpu->has_subgroup_ops(VK_SUBGROUP_FEATURE_BASIC_BIT |
                                  VK_SUBGROUP_FEATURE_SHUFFLE_BIT)) {

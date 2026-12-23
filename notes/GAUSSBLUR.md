@@ -2,10 +2,10 @@
 
 Status: **shipped on the R80 GPU API** (XTX/RADV/ReBAR verified). Core owns
 transfers; filter owns pipelines, one weights buffer, one exec pool. Source
-read in place or from a per-frame private copy per device row (NVIDIA except
+read in place or from a per-frame private copy per GPU (NVIDIA except
 Turing). u16/f16/f32 by format (half = storage width, f32 arithmetic; fused
 bit-exact vs vszipcl f16, two-pass within one half ulp). Two paths: fused
-(radius ≤ profile crossover — 3, or 2 on Turing) and two-pass V/H. Crossover
+(radius ≤ the GPU's crossover — 3, or 2 on Turing) and two-pass V/H. Crossover
 is measured (radius 3 +17% fused, 4 -15%, sigma 5 6.2x). Shapes: vertical
 32x4/16-out, fused 64x2 `VRT=3`, horizontal 16x8/8-out with 16-byte stores
 (`uvec4` u16/f16, 2×vec4 f32); NVIDIA horizontal stages its span in skewed LDS
@@ -137,7 +137,7 @@ Bench: `MANGOHUD=0 uv run tools/benchmark.py --filter gaussblur
 
 - `VSFEEL_GAUSS_TIMING=1` — host stages at destruction (summed over concurrent
   frames: read as split, not absolute; record+submit ~23 µs).
-- `VSFEEL_GAUSS_STAGE=1|0` (profile default; `VSFEEL_STAGE` global).
+- `VSFEEL_GAUSS_STAGE=1|0` (default per GPU; `VSFEEL_STAGE` global).
   `VSFEEL_GAUSS_OSTAGE=1|0` (NVIDIA, scattered stores only by default).
   `VSFEEL_GAUSS_HORIZ_LDS=1|0` (NVIDIA default).
 - `VSFEEL_GAUSS_GPUTRACE=<n>` / `VSFEEL_GAUSS_GPUTRACE_RANGE=<n>` (default 100/40; in-CB stamps,

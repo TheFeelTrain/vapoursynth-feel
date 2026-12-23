@@ -1068,8 +1068,7 @@ static void VS_CC NLMeansCreate(const VSMap * in, VSMap * out,
     // Phase 3's register preload is a measured NVIDIA win and an RDNA3 loss,
     // so it comes from the device policy (src/core/vsfeel_devices.h) rather
     // than the OS.
-    d->weight_preload =
-        vsfeel_resolve_device(*d->gpu).profile.gates.nlmeans_weight_preload;
+    d->weight_preload = vsfeel_tuning(*d->gpu).nlmeans_weight_preload;
     // The pair tile packs the two chroma channels into one 32-bit element, so
     // it exists only on the UV path and only for the 16-bit io widths.
     // Measured flat on the RX 7900 XTX (+0.4%, inside the arm spread) and
