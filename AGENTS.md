@@ -92,21 +92,16 @@ All filters share an inline (zero-overhead, C++20) plumbing layer in
   7% on coalesced `col2im` stores and won up to 76% on strided ones), and
   commit after the last write. The device table defaults it on for most NVIDIA
   parts (`VSFEEL_OSTAGE`).
-- **Device data lives in two data headers**: `src/core/vsfeel_devices.h`
-  matches a (vendor, device, compiler) to a named, complete tuning profile;
-  `src/core/vsfeel_cache_sizes.h` is the exact-device last-level cache
-  catalogue. A profile lists every gate and the per-part values, and rows point
-  at one, so shared measurements are visible (Ada, Ampere and the rest of
-  Blackwell share a profile; the 5060 has its own) and there is no overlay to
-  merge. Add a family by adding a row and pointing it at the closest profile,
-  and a gate by adding a `Gates` field (named with its environment variable),
-  setting it in every profile, and reading it in the filter. The default is the
-  conservative profile, not the RX 7900 XTX; the AMD row carries the XTX
-  baseline and matches only RADV. A filter asks `vsfeel_resolve_device()` for
-  its row's profile with the `VSFEEL_*` overrides applied, and never reads a
-  policy gate from the environment or tests a vendor or device id itself; a
-  vendor-wide correctness gate uses `vsfeel_is_nvidia()`, which is a compiler
-  property and not a tuning choice.
+- **Device data lives in two data headers**: `src/core/vsfeel_devices.h` holds
+  the measured speed choices per GPU; `src/core/vsfeel_cache_sizes.h` is the
+  exact-device last-level cache catalogue. A `Tuning` starts with the safe
+  defaults and `tuning_for()` lists what each GPU family changes. To add a
+  choice, add a field with a safe default, set it for the families that measured
+  a win, and read its `VSFEEL_*` override in `vsfeel_tuning()` (`vsfeel.cpp`).
+  The default is deliberately not the RX 7900 XTX: that baseline applies to AMD
+  on RADV only. A filter reads `vsfeel_tuning()`, and never tests a vendor or
+  device id itself; a vendor-wide correctness gate uses `vsfeel_is_nvidia()`,
+  which is a compiler property and not a tuning choice.
 - **Cross-frame caches stay possible without owning a submission**: the slot's
   ready flag is *submitted*, not a timeline value, and a full
   `vkCmdPipelineBarrier` at the start of the reader's first command buffer

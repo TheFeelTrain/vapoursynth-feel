@@ -828,17 +828,11 @@ def _policy_banner(env=None):
 
 
 def test_bm3d_codegen_policy_comes_from_the_device_table():
-    """The row in src/core/vsfeel_devices.h picks every BM3D kernel arm.
+    """src/core/vsfeel_devices.h picks every BM3D kernel arm.
 
-    The table is the only place a measured default lives: AMD on RADV runs the
-    RX 7900 XTX baseline (shared patch, fused, four-row item), Ada, Ampere and
-    all of Blackwell including the 5060 (GB206) share the shared patch, the
-    split, the LDS estimate and the four-row window item, Turing (measured on
-    a 2080 Ti) takes the register patch with the split and the LDS estimate,
-    and an unlisted NVIDIA part keeps the conservative shared patch and split.
-    A part running another compiler matches no row and takes the conservative
-    default. The banner names the row, and the VSFEEL_LIMIT_* identity seam
-    pins any row and compiler on one machine.
+    It is the only place a measured default lives. The banner names the GPU
+    group whose values were used, and the VSFEEL_LIMIT_* identity seam pins any
+    group and compiler on one machine.
     """
 
     def _knob(stderr, what):
@@ -873,8 +867,8 @@ def test_bm3d_codegen_policy_comes_from_the_device_table():
         "AMD RADV 7900 XTX baseline",
     )
 
-    # The same part on another AMD compiler (driver 1, proprietary) matches no
-    # row, because the AMD row's values were measured on RADV. It keeps the
+    # The same part on another AMD compiler (driver 1, proprietary) is
+    # unmeasured, because the AMD values were measured on RADV. It keeps the
     # conservative pair rather than inheriting the XTX measurement.
     amd_prop = _row(4098, 29772, 1)
     assert _estimation(amd_prop) == ("match + filter split", "unmeasured")
@@ -882,26 +876,11 @@ def test_bm3d_codegen_policy_comes_from_the_device_table():
     assert _knob(amd_prop, "estimate group") == ("per-lane registers", "unmeasured")
     assert _knob(amd_prop, "match window") == ("per-candidate scan", "unmeasured")
 
-    # Blackwell was re-graded to the Ada/Ampere profile: the shared patch, the
-    # split, the LDS estimate and the four-row window item.
-    blackwell = _row(4318, 0x2C55)  # GB203
-    assert _estimation(blackwell) == ("match + filter split", "Blackwell")
-    assert _knob(blackwell, "reference patch") == ("shared memory", "Blackwell")
-    assert _knob(blackwell, "match window") == ("four-row item", "Blackwell")
-    assert _knob(blackwell, "estimate group") == ("shared memory", "Blackwell")
-
-    # The GB206 5060 ids were re-measured on the shared-patch four-row item
-    # (+17.9% over the register scan); they take the Blackwell profile now.
-    # 0x2d05 is the desktop 5060, 0x2d19 the 5060 Laptop.
-    for device in (0x2D05, 0x2D19):
-        row = _row(4318, device)
-        assert _estimation(row) == ("match + filter split", "Blackwell")
-        assert _knob(row, "reference patch") == ("shared memory", "Blackwell")
-        assert _knob(row, "estimate group") == ("shared memory", "Blackwell")
-        assert _knob(row, "match window") == ("four-row item", "Blackwell")
-
-    # Ampere and Ada take the whole measured pair.
-    for name, device in (("Ampere", 0x2208), ("Ada", 0x2786)):
+    # Ampere, Ada and Blackwell measured the same: the shared patch, the split,
+    # the LDS estimate and the four-row window item. 0x2d05 is the desktop 5060
+    # and 0x2d19 the 5060 Laptop, which once had their own choice.
+    name = "Ampere/Ada/Blackwell"
+    for device in (0x2208, 0x2786, 0x2C55, 0x2D05, 0x2D19):
         row = _row(4318, device)
         assert _estimation(row) == ("match + filter split", name)
         assert _knob(row, "reference patch") == ("shared memory", name)
@@ -924,22 +903,20 @@ def test_bm3d_codegen_policy_comes_from_the_device_table():
     assert _knob(unlisted, "estimate group") == ("per-lane registers", "unlisted NVIDIA")
     assert _knob(unlisted, "match window") == ("per-candidate scan", "unlisted NVIDIA")
 
-    # The unforced default is the row this box identifies as; the banner must
-    # name a real row either way.
+    # The unforced default is whatever this box identifies as; the banner must
+    # name a real group either way.
     default = _policy_banner()
     source = _estimation(default)[1]
     assert source in (
         "unmeasured",
         "AMD RADV 7900 XTX baseline",
-        "Blackwell",
-        "Ada",
-        "Ampere",
+        "Ampere/Ada/Blackwell",
         "Turing",
         "unlisted NVIDIA",
     )
 
     # Every knob can still be forced, and the banner names the knob as the
-    # source rather than the table row.
+    # source rather than the GPU group.
     forced = _policy_banner({"VSFEEL_BM3D_SPLIT_KERNEL": "0", "VSFEEL_BM3D_PATCH_LDS": "0"})
     assert _estimation(forced) == ("fused match/estimate", "VSFEEL_BM3D_SPLIT_KERNEL")
     assert _knob(forced, "reference patch") == (

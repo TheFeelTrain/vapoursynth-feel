@@ -3037,33 +3037,26 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     // atom_add_f CAS loop. VSFEEL_BM3D_CAS forces the CAS build.
     d->cas_atomics =
         env_flag("VSFEEL_BM3D_CAS") || !d->gpu->feat_atomic_float32_add;
-    // The estimation pair comes from the device table
-    // (src/core/vsfeel_devices.h). AMD on RADV takes the fused estimation, the
-    // shared patch and the four-row item; Blackwell keeps the split but
-    // measured the register patch +7.2%; Ampere and Ada take the shared patch,
-    // the split, the LDS estimate and the four-row window item. A part or
-    // compiler with no row gets the conservative pair. The resolver has already
-    // applied the VSFEEL_BM3D_* knobs.
-    const vsfeel_devices::ResolvedDevice device =
-        vsfeel_resolve_device(*d->gpu);
-    const vsfeel_devices::Gates & gates = device.profile.gates;
-    d->patch_lds = gates.bm3d_patch_lds;
-    d->split_kernel = gates.bm3d_split_kernel;
-    d->est_lds = gates.bm3d_est_lds;
-    d->match_grp4 = gates.bm3d_match4;
+    // The kernel arms are measured per GPU (src/core/vsfeel_devices.h);
+    // vsfeel_tuning() has already applied the VSFEEL_BM3D_* knobs.
+    const vsfeel_devices::Tuning tuning = vsfeel_tuning(*d->gpu);
+    d->patch_lds = tuning.bm3d_patch_lds;
+    d->split_kernel = tuning.bm3d_split_kernel;
+    d->est_lds = tuning.bm3d_est_lds;
+    d->match_grp4 = tuning.bm3d_match4;
     // The warp matcher needs the split search (its estimate half is still eight
     // lanes per group) and the shared patch (its walk reads cur_s), so a build
     // with either off keeps the group arm. Dev knob: off unless asked for.
     d->match_warp =
         env_flag("VSFEEL_BM3D_MATCH_WARP") && d->split_kernel && d->patch_lds;
-    // Name the source, not just the choice: a table row that silently changes a
-    // default is what a reader has to be able to tell from an env-forced arm.
+    // Name the source, not just the choice: a reader has to be able to tell a
+    // GPU's measured default from an env-forced arm.
     const char * patch_policy = vsfeel_gate_override("VSFEEL_BM3D_PATCH_LDS")
                                     ? "VSFEEL_BM3D_PATCH_LDS"
-                                    : device.name;
+                                    : tuning.name;
     const char * split_policy = vsfeel_gate_override("VSFEEL_BM3D_SPLIT_KERNEL")
                                     ? "VSFEEL_BM3D_SPLIT_KERNEL"
-                                    : device.name;
+                                    : tuning.name;
     // One launch shape for every pipeline of this instance: the split's
     // handoff and the per-plane grid are indexed by it.
     const auto subgroup = choose_subgroup(*d->gpu);
@@ -3097,9 +3090,6 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
         fprintf(stderr, "[bm3d] aggregation: %s\n",
                 d->cas_atomics ? "CAS loop (atom_add_f fallback)"
                                : "hardware buffer float atomics");
-        // Name the policy source, not just the choice: a table row that
-        // silently changes a default is exactly what a reader has to be able
-        // to tell from an env-forced arm.
         fprintf(stderr, "[bm3d] estimation: %s (policy: %s, driver %u)\n",
                 d->split_kernel ? "match + filter split"
                                 : "fused match/estimate",
@@ -3111,13 +3101,13 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
                 d->match_grp4 ? "four-row item" : "per-candidate scan",
                 vsfeel_gate_override("VSFEEL_BM3D_MATCH4")
                     ? "VSFEEL_BM3D_MATCH4"
-                    : device.name);
+                    : tuning.name);
         if (d->split_kernel) {
             fprintf(stderr, "[bm3d] estimate group: %s (policy: %s)\n",
                     d->est_lds ? "shared memory" : "per-lane registers",
                     vsfeel_gate_override("VSFEEL_BM3D_EST_LDS")
                         ? "VSFEEL_BM3D_EST_LDS"
-                        : device.name);
+                        : tuning.name);
         }
         fprintf(stderr, "[bm3d] workgroup: %u threads, %u groups\n",
                 d->workgroup, d->groups_per_wg);

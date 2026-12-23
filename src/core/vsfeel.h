@@ -1043,8 +1043,8 @@ inline CacheClaim::~CacheClaim() {
 }
 
 // The identity seam: VSFEEL_LIMIT_VENDOR_ID / VSFEEL_LIMIT_DEVICE_ID /
-// VSFEEL_LIMIT_DRIVER_ID force what the per-part tables see, so any policy row
-// or cache row can be pinned on any one machine. Nothing else moves: no
+// VSFEEL_LIMIT_DRIVER_ID force what the per-part tables see, so any GPU's
+// tuning or cache row can be pinned on any one machine. Nothing else moves: no
 // capability is affected.
 inline uint32_t vsfeel_limit_u32(const char * env, uint32_t value) {
     const int forced = env_int(env, static_cast<int>(value));
@@ -1062,21 +1062,14 @@ inline VkDeviceSize vsfeel_gpu_llc_bytes(uint32_t vendor_id,
     return vsfeel_cache_sizes::bytes(vendor_id, device_id);
 }
 
-// The device row this part matches in vsfeel_devices.h, by value, with the
-// identity seam and every VSFEEL_* gate override applied. This is the one door
-// to the policy table: a filter copies what it needs at creation and never
-// reads a policy gate from the environment.
-inline vsfeel_devices::ResolvedDevice
-vsfeel_resolve_device(const GPUDevice & gpu) {
-    return vsfeel_devices::resolve_device(
-        vsfeel_limit_u32("VSFEEL_LIMIT_VENDOR_ID", gpu.vendor_id),
-        vsfeel_limit_u32("VSFEEL_LIMIT_DEVICE_ID", gpu.device_id),
-        vsfeel_limit_u32("VSFEEL_LIMIT_DRIVER_ID", gpu.driver_id));
-}
+// This part's tuning from vsfeel_devices.h, with the identity seam and every
+// shared VSFEEL_* override applied. A filter copies what it needs at creation
+// and layers its own VSFEEL_<FILTER>_* switches on top.
+vsfeel_devices::Tuning vsfeel_tuning(const GPUDevice & gpu);
 
 // Whether a gate override was given a value, so a creation banner can name the
-// variable rather than the table row. The value itself comes from
-// vsfeel_resolve_device(), which applies the same rule.
+// variable rather than the GPU. The value itself comes from vsfeel_tuning(),
+// which applies the same rule.
 inline bool vsfeel_gate_override(const char * env) {
     const char * v = std::getenv(env);
     return v && *v;
@@ -1084,7 +1077,7 @@ inline bool vsfeel_gate_override(const char * env) {
 
 // Whether the part is NVIDIA, where the 16-byte half store packs with the same
 // rounding as the scalar store (RADV rounds toward zero). Correction, not
-// tuning, so it is not a policy-table field.
+// tuning, so it is not in vsfeel_devices.h.
 inline bool vsfeel_is_nvidia(const GPUDevice & gpu) {
     return vsfeel_limit_u32("VSFEEL_LIMIT_VENDOR_ID", gpu.vendor_id) == 0x10de;
 }
@@ -1300,14 +1293,14 @@ inline std::string gpu_stage_field(const GPUDevice & g, VSCore * core,
 // VSFEEL_<FILTER>_STAGE switch on top; VSFEEL_STAGE sets the default for every
 // filter at once and is already folded in here.
 inline bool vsfeel_stage_default(const GPUDevice & gpu) {
-    return vsfeel_resolve_device(gpu).profile.gates.stage;
+    return vsfeel_tuning(gpu).stage;
 }
 
 // Output staging's default: the same override chain, where VSFEEL_OSTAGE falls
 // back to VSFEEL_STAGE so one switch still decides both. Separate because a
 // caller A/B'ing an input-staging hypothesis must not move the write side too.
 inline bool vsfeel_ostage_default(const GPUDevice & gpu) {
-    return vsfeel_resolve_device(gpu).profile.gates.ostage;
+    return vsfeel_tuning(gpu).ostage;
 }
 
 // Whether the write side was asked for explicitly, by this filter's knob or by

@@ -782,62 +782,44 @@ GPUDevice::~GPUDevice() {
 }
 
 // ---------------------------------------------------------------------------
-// The device policy entry point
+// Device tuning
 // ---------------------------------------------------------------------------
 
-namespace vsfeel_devices {
+vsfeel_devices::Tuning vsfeel_tuning(const GPUDevice & gpu) {
+    vsfeel_devices::Tuning t = vsfeel_devices::tuning_for(
+        vsfeel_limit_u32("VSFEEL_LIMIT_VENDOR_ID", gpu.vendor_id),
+        vsfeel_limit_u32("VSFEEL_LIMIT_DEVICE_ID", gpu.device_id),
+        vsfeel_limit_u32("VSFEEL_LIMIT_DRIVER_ID", gpu.driver_id));
 
-// The matched row's profile with every shared VSFEEL_* override folded in. Each
-// filter's own VSFEEL_<FILTER>_* switch is layered on top of this by the filter,
-// so a value here is always "the row, unless one shared switch moved it".
-// Called at creation only, where reading the environment is free.
-ResolvedDevice resolve_device(uint32_t vendor, uint32_t device,
-                              uint32_t driver) {
-    const Device & row = device_for(vendor, device, driver);
-    ResolvedDevice resolved;
-    resolved.name = row.name;
-    resolved.profile = *row.profile;
-    Profile & profile = resolved.profile;
-    Gates & gates = profile.gates;
-
-    gates.stage = env_flag_or("VSFEEL_STAGE", gates.stage);
+    t.stage = env_flag_or("VSFEEL_STAGE", t.stage);
     // VSFEEL_OSTAGE falls back to VSFEEL_STAGE, so one switch still decides
     // both where a caller does not separate them.
-    gates.ostage =
-        env_flag_or("VSFEEL_OSTAGE", env_flag_or("VSFEEL_STAGE", gates.ostage));
-    gates.gauss_horiz_lds =
-        env_flag_or("VSFEEL_GAUSS_HORIZ_LDS", gates.gauss_horiz_lds);
-    gates.nlmeans_weight_preload = env_flag_or("VSFEEL_NLMEANS_WEIGHT_PRELOAD",
-                                               gates.nlmeans_weight_preload);
-    gates.nnedi3_stage_field =
-        env_flag_or("VSFEEL_NNEDI3_STAGE_FIELD", gates.nnedi3_stage_field);
+    t.ostage =
+        env_flag_or("VSFEEL_OSTAGE", env_flag_or("VSFEEL_STAGE", t.ostage));
+    t.gauss_large_threshold =
+        env_int("VSFEEL_GAUSS_THRESHOLD", t.gauss_large_threshold);
+    t.gauss_horiz_lds =
+        env_flag_or("VSFEEL_GAUSS_HORIZ_LDS", t.gauss_horiz_lds);
+    t.nlmeans_weight_preload =
+        env_flag_or("VSFEEL_NLMEANS_WEIGHT_PRELOAD", t.nlmeans_weight_preload);
+    t.nnedi3_stage_field =
+        env_flag_or("VSFEEL_NNEDI3_STAGE_FIELD", t.nnedi3_stage_field);
 
-    // The BM3D knobs read an empty value as unset, so a stray
-    // `export VSFEEL_BM3D_EST_LDS=` leaves the row's measurement alone instead
-    // of forcing the other arm.
-    const auto knob = [](const char * env, bool row_value) {
-        const char * v = std::getenv(env);
-        return (v && *v) ? env_flag(env) : row_value;
+    // These read an empty value as unset, so a stray
+    // `export VSFEEL_BM3D_EST_LDS=` does not force the other arm.
+    const auto knob = [](const char * env, bool fallback) {
+        return vsfeel_gate_override(env) ? env_flag(env) : fallback;
     };
-    gates.bm3d_patch_lds = knob("VSFEEL_BM3D_PATCH_LDS", gates.bm3d_patch_lds);
-    gates.bm3d_split_kernel =
-        knob("VSFEEL_BM3D_SPLIT_KERNEL", gates.bm3d_split_kernel);
+    t.bm3d_patch_lds = knob("VSFEEL_BM3D_PATCH_LDS", t.bm3d_patch_lds);
+    t.bm3d_split_kernel = knob("VSFEEL_BM3D_SPLIT_KERNEL", t.bm3d_split_kernel);
     // The LDS estimate rides its parent, the split; the four-row item builds
     // with either patch arm.
-    gates.bm3d_est_lds = gates.bm3d_split_kernel &&
-                         knob("VSFEEL_BM3D_EST_LDS", gates.bm3d_est_lds);
-    gates.bm3d_match4 = knob("VSFEEL_BM3D_MATCH4", gates.bm3d_match4);
-    gates.wnnm_match_coh = knob("VSFEEL_WNNM_MATCH_COH", gates.wnnm_match_coh);
-
-    // A crossover is a radius, so a negative override is not one; a filter
-    // clamps the result to what its own kernels can hold.
-    profile.gauss_large_threshold = static_cast<uint32_t>(
-        std::max(0, env_int("VSFEEL_GAUSS_THRESHOLD",
-                            static_cast<int>(profile.gauss_large_threshold))));
-    return resolved;
+    t.bm3d_est_lds =
+        t.bm3d_split_kernel && knob("VSFEEL_BM3D_EST_LDS", t.bm3d_est_lds);
+    t.bm3d_match4 = knob("VSFEEL_BM3D_MATCH4", t.bm3d_match4);
+    t.wnnm_match_coh = knob("VSFEEL_WNNM_MATCH_COH", t.wnnm_match_coh);
+    return t;
 }
-
-} // namespace vsfeel_devices
 
 std::variant<std::shared_ptr<GPUDevice>, std::string>
 get_gpu_device(VSCore * core, const VSAPI * vsapi) {

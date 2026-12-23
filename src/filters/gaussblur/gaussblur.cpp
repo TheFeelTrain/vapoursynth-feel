@@ -68,12 +68,8 @@ constexpr int LARGE_R_H = 8;  // horizontal outputs per thread
 // radius 3 (sigma 1.2: fused 32 051 vs 27 435 fps) and radius 4 (sigma 1.4:
 // fused 26 875 vs 30 969), so 4 and up run two-pass. The old 32 was never
 // measured at the switch and put sigma 2-10 on the slower path by up to 65%.
-// A profile may carry its own crossover (Turing measured 2); this constant is
-// the value the unmeasured profile carries.
-constexpr int LARGE_THRESHOLD = 3;
-static_assert(vsfeel_devices::kUnmeasured.gauss_large_threshold ==
-                  LARGE_THRESHOLD,
-              "the unmeasured profile must carry the compile-time crossover");
+// A GPU may have its own crossover (Turing measured 2, vsfeel_devices.h).
+constexpr int LARGE_THRESHOLD = vsfeel_devices::Tuning {}.gauss_large_threshold;
 
 // VSFEEL_GAUSS_GPUTRACE=<first frame> (default 100) with
 // VSFEEL_GAUSS_GPUTRACE_RANGE=<count> (default 40): each traced frame's
@@ -734,11 +730,10 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
 
     // This part's tuning, with the shared VSFEEL_* overrides applied; each
     // knob below is this filter's own switch layered on top.
-    const vsfeel_devices::ResolvedDevice device =
-        vsfeel_resolve_device(*d->gpu);
+    const vsfeel_devices::Tuning tuning = vsfeel_tuning(*d->gpu);
 
-    d->stage = env_flag_or("VSFEEL_GAUSS_STAGE", device.profile.gates.stage);
-    d->ostage = env_flag_or("VSFEEL_GAUSS_OSTAGE", device.profile.gates.ostage);
+    d->stage = env_flag_or("VSFEEL_GAUSS_STAGE", tuning.stage);
+    d->ostage = env_flag_or("VSFEEL_GAUSS_OSTAGE", tuning.ostage);
     d->ostage_forced = vsfeel_ostage_forced("VSFEEL_GAUSS_OSTAGE");
     // Stage the horizontal pass' input span in workgroup memory; the untiled
     // kernel is the A/B arm (VSFEEL_GAUSS_HORIZ_LDS=0) and the fallback for a
@@ -746,7 +741,7 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
     // win on an RTX 5060 (+10.4% with output staging) and 7-8% slower on an
     // RX 7900 XTX, so it comes from the device policy
     // (src/core/vsfeel_devices.h).
-    const bool horiz_lds = device.profile.gates.gauss_horiz_lds;
+    const bool horiz_lds = tuning.gauss_horiz_lds;
 
     // The plane geometry has to be the one the core's GPU frames carry, because
     // kernel addressing is STRIDE elements per row (see vsfeel_probe_strides).
@@ -840,22 +835,21 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
     const int n_cfg = static_cast<int>(keys.size());
 
     // Code path per config: the fused small path for radius <= the part's
-    // crossover, which its row carries (LARGE_THRESHOLD unless measured
-    // otherwise). Its tile is `vblur[VRT*BLK_Y][BLK_X + 2*RAD]` = 1 680 B at
-    // the compile-time value, far under the 16 KiB of workgroup memory Vulkan
-    // guarantees. The static_assert keeps that claim true; a row carrying a
-    // larger radius is bounded by the device's limit at pipeline creation.
+    // crossover, which is LARGE_THRESHOLD unless measured otherwise. Its tile
+    // is `vblur[VRT*BLK_Y][BLK_X + 2*RAD]` = 1 680 B at the compile-time value,
+    // far under the 16 KiB of workgroup memory Vulkan guarantees. The
+    // static_assert keeps that claim true; a larger crossover is bounded by the
+    // device's limit at pipeline creation.
     static_assert(
         VRT * BLK_Y * (BLK_X + 2 * LARGE_THRESHOLD) *
                 static_cast<int>(sizeof(float)) <=
             16384,
         "the fused small path must fit the guaranteed workgroup memory");
     // The crossover is what decides fused vs two-pass for every radius at or
-    // below it. The profile carries the measured value and the resolver has
-    // already applied VSFEEL_GAUSS_THRESHOLD; the clamp is the fused tile's
-    // own bound, which the device check below then confirms.
-    const int large_threshold = std::clamp(
-        static_cast<int>(device.profile.gauss_large_threshold), 0, 64);
+    // below it. vsfeel_tuning() has already applied VSFEEL_GAUSS_THRESHOLD; the
+    // clamp is the fused tile's own bound, which the device check below then
+    // confirms.
+    const int large_threshold = std::clamp(tuning.gauss_large_threshold, 0, 64);
     std::array<bool, 3> cfg_small {};
     for (int ci = 0; ci < n_cfg; ++ci) {
         cfg_small[ci] =

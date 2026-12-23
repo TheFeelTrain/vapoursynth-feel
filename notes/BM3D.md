@@ -135,7 +135,7 @@ here are in the code; this section records only what a reader cannot infer.
   / estimate-in-LDS / four-row item). AMD RADV: fused, shared patch, four-row item.
   Ada, Ampere, Blackwell: split, LDS estimate, shared patch, four-row item.
   Turing: register patch (+11.1%), split, LDS estimate. Unmatched parts keep the
-  conservative pair. `VSFEEL_BM3D_*` overrides follow the matched profile.
+  conservative pair. `VSFEEL_BM3D_*` overrides apply on top.
 - **`extractor_exp` rounding must stay under `precise`** (`bm3d.comp`): `(x + E) - E`
   pre-rounding per addend. RADV folds the pair to `x` when E is a known spec
   constant, so the `precise` qualifier is load-bearing; the 1-ulp SSD divergence
@@ -372,7 +372,7 @@ fixes are visible in `src/` and pinned by tests.
 
 All flags are `VSFEEL_BM3D_<FLAG>`, read through `vsfeel.h`'s helpers; `TRACE` and
 `DUMP` are cached at creation, not read per frame. Device-pair overrides
-(`PATCH_LDS`/`SPLIT_KERNEL`/`EST_LDS`/`MATCH4`) follow the matched profile in
+(`PATCH_LDS`/`SPLIT_KERNEL`/`EST_LDS`/`MATCH4`) follow
 `src/core/vsfeel_devices.h` when unset.
 
 - `VSFEEL_BM3D_TRACE=1` — acquire/submit/wait trace.
