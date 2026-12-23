@@ -199,6 +199,12 @@ Chronological. Perf totals from rounds 2–13 are **void** (zero-mask harness,
 below); the correctness fixes, accuracy proofs and mechanisms in those rounds
 survive. Superseded detail is deleted, not archived.
 
+- **2026-12-23 — two kernels read a buffer other threads wrote, without a
+  guarantee.** The row kernel's backtrack reads the other lanes' `pbt`, so it is
+  `subgroupcoherent`. The serial vcheck reads the previous row's `vout`, so that is
+  `coherent`, and its barrier now covers buffers: `groupMemoryBarrier(); barrier()`
+  left the reads after it unordered. Output is unchanged. On a Radeon 8060S the one
+  `pbt` load of the walk now skips the first-level cache (+1.8% GPU time at 1080p).
 - **2026-11-18 — jobs sharing a plane in one submission share its staged copy
   (+18% EEDI3, +10% EEDI3AA, 1080p16).** Field doubling halves `sn` across a
   pair, and the AA chain stages the same source planes for both vertical
@@ -600,7 +606,8 @@ non-obvious traps are repeated here.)
 - **(stale) batch**: one contiguous blit vs per-row strided copies; plain
   `memcpy` instead of the NT pair anywhere; skipping the pbt stores (`PROBE=1`);
   a 2-subgroup × 2-row 64-lane `ENTRY_ROW` (regressed; NOT the untried
-  1-subgroup 64-lane/K=1); `subgroupcoherent` or `restrict` on pbt; `[[unroll]]`
+  1-subgroup 64-lane/K=1); `subgroupcoherent` (now
+  there for correctness) or `restrict` on pbt; `[[unroll]]`
   on the K loops; dropping `HOST_CACHED` from staging (43 fps — NT loads need
   WB/WC).
 - **`core.max_cache_size` in the benchmark harness**: lowering it collapses
