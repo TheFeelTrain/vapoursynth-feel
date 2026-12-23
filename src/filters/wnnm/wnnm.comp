@@ -492,7 +492,8 @@ void block_dist_win2(int aw, int ax, int ay, int bx0, int by0, int bx1,
 
 #if !defined(NOMATCH) || defined(ENTRY_SPATIAL)
 // Stable insertion into a lane's sorted top-8; strict < keeps the earlier scan
-// position ahead on ties.
+// position ahead on ties. Every slot compares the new error, not the carried
+// entry's, or a pushed-down entry would slide past its own equals.
 #define TOP_INSERT(E, IDX)                                                     \
     {                                                                          \
         const float _e = (E);                                                  \
@@ -500,7 +501,7 @@ void block_dist_win2(int aw, int ax, int ay, int bx0, int by0, int bx1,
             float ce = _e;                                                     \
             uint cidx = (IDX);                                                 \
             [[unroll]] for (int s = 0; s < 8; ++s) {                           \
-                const bool up = ce < le[s];                                    \
+                const bool up = _e < le[s];                                    \
                 const float te = le[s];                                        \
                 const uint ti = lidx[s];                                       \
                 le[s] = up ? ce : le[s];                                       \
@@ -715,70 +716,6 @@ void jacobi_schedule(int round, int pair, int k, out int p, out int q) {
     q = max(a, b);
 }
 
-void jacobi_serial(int q) {
-    const int KQ = q + (q & 1);
-    if (q > 1) {
-        for (int sweep = 0; sweep < 30; ++sweep) {
-            float gmax = float(0);
-            for (int i = 0; i < q; ++i) {
-                gmax = max(gmax, gm[i * KQ + i]);
-            }
-            const float floor_abs = float(ETEPS) * gmax;
-            bool rotated = false;
-            for (int p = 0; p < q - 1; ++p) {
-                for (int j = p + 1; j < q; ++j) {
-                    const float apq = gm[p * KQ + j];
-                    const float app = gm[p * KQ + p];
-                    const float ajj = gm[j * KQ + j];
-                    const float thresh =
-                        max(float(ETEPS) * sqrt(max(app, float(0)) *
-                                             max(ajj, float(0))),
-                            floor_abs);
-                    if (abs(apq) <= thresh) {
-                        continue;
-                    }
-                    rotated = true;
-                    const float theta = (ajj - app) / (float(2) * apq);
-                    float t;
-                    if (abs(theta) > float(ETBIG)) {
-                        t = float(1) / (float(2) * theta);
-                    } else {
-                        const float at =
-                            abs(theta) + sqrt(theta * theta + float(1));
-                        t = theta >= float(0) ? float(1) / at : -float(1) / at;
-                    }
-                    const float cs = float(1) / sqrt(t * t + float(1));
-                    const float sn = t * cs;
-                    const float h = t * apq;
-                    for (int i = 0; i < q; ++i) {
-                        const float xp = gm[p * KQ + i];
-                        const float yp = gm[j * KQ + i];
-                        gm[p * KQ + i] = cs * xp - sn * yp;
-                        gm[j * KQ + i] = sn * xp + cs * yp;
-                    }
-                    gm[p * KQ + p] = app - h;
-                    gm[j * KQ + j] = ajj + h;
-                    gm[p * KQ + j] = float(0);
-                    gm[j * KQ + p] = float(0);
-                    for (int i = 0; i < q; ++i) {
-                        gm[i * KQ + p] = gm[p * KQ + i];
-                        gm[i * KQ + j] = gm[j * KQ + i];
-                    }
-                    for (int i = 0; i < q; ++i) {
-                        const float xp = vt[p * KQ + i];
-                        const float yp = vt[j * KQ + i];
-                        vt[p * KQ + i] = cs * xp - sn * yp;
-                        vt[j * KQ + i] = sn * xp + cs * yp;
-                    }
-                }
-            }
-            if (!rotated) {
-                break;
-            }
-        }
-    }
-}
-
 // Parallel cyclic Jacobi: a round rotates a set of disjoint index pairs, so
 // the rotations commute and the whole warp applies them at once; the rotations
 // themselves run on the first half-warp. `gm` holds the symmetric matrix and
@@ -789,7 +726,7 @@ void jacobi_parallel(int k, int tid) {
         return;
     }
     // The round-robin schedule needs an even index count; an odd k is padded
-    // with a zero row/column, which no rotation touches.
+    // with a row/column no rotation touches, so gm and vt are both KQ wide.
     const int KQ = k + (k & 1);
     float trace = float(0);
     for (int i = 0; i < k; ++i) {
@@ -848,10 +785,10 @@ void jacobi_parallel(int k, int tid) {
                 int p, q;
                 jacobi_schedule(round, pair, k, p, q);
                 if (sn != float(0)) {
-                    const float vip = vt[row * k + p];
-                    const float viq = vt[row * k + q];
-                    vt[row * k + p] = c * vip - sn * viq;
-                    vt[row * k + q] = sn * vip + c * viq;
+                    const float vip = vt[row * KQ + p];
+                    const float viq = vt[row * KQ + q];
+                    vt[row * KQ + p] = c * vip - sn * viq;
+                    vt[row * KQ + q] = sn * vip + c * viq;
                 }
                 if (row < hp) {
                     const float cr = jcs[2 * row];
@@ -1277,9 +1214,10 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
     const int kk = max(GS, PS_NUM);
     // One subgroup per group, each lane keeping its own sorted top-GS: the
     // selection then costs a register insertion per candidate and one shuffle
-    // reduction per place, instead of a barrier-and-merge pass per tile.
+    // reduction per place, instead of a barrier-and-merge pass per tile. It
+    // publishes GS entries, so a longer seed list takes the tile path.
     const bool lane_sel =
-        GS <= 8 && PS_NUM <= 8 && gl_SubgroupSize == uint(LANES);
+        GS <= 8 && PS_NUM <= GS && gl_SubgroupSize == uint(LANES);
     SYNC();
     if (lane_sel) {
         float le[8];
@@ -1552,28 +1490,21 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
         vt[i * (q + (q & 1)) + i] = float(1);
     }
     SYNC();
-    if ((q & 1) == 0) {
-        jacobi_parallel(q, tid);
-        // The round-robin rotations accumulate v <- v J, so the eigenvectors
-        // are its columns; the sort permutes rows and the reconstruction
-        // indexes rows, so transpose the q x q block once.
-        {
-            const int KQ = q;
-            for (int i = tid; i < q * q; i += LANES) {
-                const int r = i / q;
-                const int c = i - r * q;
-                if (r < c) {
-                    const float t = vt[r * KQ + c];
-                    vt[r * KQ + c] = vt[c * KQ + r];
-                    vt[c * KQ + r] = t;
-                }
+    jacobi_parallel(q, tid);
+    // The round-robin rotations accumulate v <- v J, so the eigenvectors are its
+    // columns; the sort permutes rows and the reconstruction indexes rows, so
+    // transpose the q x q block once.
+    {
+        const int KQ = q + (q & 1);
+        for (int i = tid; i < q * q; i += LANES) {
+            const int r = i / q;
+            const int c = i - r * q;
+            if (r < c) {
+                const float t = vt[r * KQ + c];
+                vt[r * KQ + c] = vt[c * KQ + r];
+                vt[c * KQ + r] = t;
             }
         }
-    } else if (tid == 0) {
-        // Odd group sizes still take the reference's serial rotation order: the
-        // round-robin's padded schedule does not converge for them (see the
-        // notes' Open work, where it is the next thing to fix).
-        jacobi_serial(q);
     }
     SYNC();
     if (tid == 0) {
@@ -2029,11 +1960,11 @@ void main() {
             if (e < be[7]) {
                 // Shift-insert: strictly-smaller entries move up, so an equal
                 // error keeps the earlier scan position ahead (the reference's
-                // stable selection).
+                // stable selection). Compare e, not ce: see TOP_INSERT.
                 float ce = e;
                 uint cx2 = pack_xy(xx, yy);
                 for (int s = 0; s < 8; ++s) {
-                    const bool up = ce < be[s];
+                    const bool up = e < be[s];
                     const float te = be[s];
                     const uint tx = bxy[s];
                     be[s] = up ? ce : be[s];

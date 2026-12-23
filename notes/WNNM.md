@@ -68,7 +68,8 @@ The port is f32 end to end.
   take and init loops are `[[unroll]]`, without which `le[8]`/`lidx[8]` sit
   in Function storage (local memory). One candidate per lane per pass at
   consecutive scan indices coalesces the warp's block loads. `fr_tile` stays
-  for `GS`/`PS_NUM` > 8 or a wider workgroup. It runs at **32 threads per
+  for `GS` > 8, a wider workgroup, or `PS_NUM` > `GS`: the next layer needs
+  `PS_NUM` seeds and the lanes publish `GS`. It runs at **32 threads per
   group**; a 128-thread group left three quarters idle (1.6x at 32). Wave64
   devices take `-DWG=64 -DTFULL=64`. Where subgroup size control gives a
   32-lane wave, `-DCOH=4 -DWG=128` (`wnnm_group_q8_mo4`) packs four references
@@ -160,8 +161,8 @@ The port is f32 end to end.
   `BS²*4`. Traps (Historical): the estimate needs its own dispatch, and
   `top_t` comes from the record even with the cache off.
 - **Fused solver**, one workgroup per group: Gram, nssfactory's round-robin
-  parallel Jacobi in f32, shrink, `V diag(r) V^T`, scatter. Odd `q` takes the
-  reference's serial rotation order: the padded round-robin does not converge.
+  parallel Jacobi in f32, shrink, `V diag(r) V^T`, scatter. An odd `q` is
+  padded to an even index count, so `gm` and `vt` are both `q + 1` wide there.
   The parallel form accumulates `v <- v J`, so the eigenvectors arrive as
   columns and need one transpose before the sort (shader comment).
 - `residual` subtracts each pixel's mean over the group (sequential f32 sum,
@@ -195,7 +196,7 @@ from 12-frame vspipe screens (they misattributed the whole frame).
 ### Tests
 
 `tests/test_wnnm.py`: parity against `vszip.WNNM` (spatial sweep, `rclip`,
-per-plane sigma, `residual`, `adaptive_aggregation`, starved/tiny frames, odd
+per-plane sigma, `residual`, `adaptive_aggregation`, starved frames, ties, odd
 geometry, temporal boundary fold), the fused f32 path (`VSFEEL_WNNM_NOSPLIT`;
 no f64 path) including the wide-group record arm, self-consistency
 (determinism, parallel load, request order, props, GPU chaining), creation
@@ -560,8 +561,8 @@ tests get at most a pointer.
   nss's f32 SVD is the one that is wrong (see Numerics).
 - **2026-10-23 — round-robin Jacobi (3.77x).** The nssfactory schedule replaced
   a serial chain of ~28 dependent f64 rotations per sweep. Two traps: the
-  schedule needs an even index count, so odd `q` pads the stride and keeps the
-  serial order (see Implementation), and the parallel form accumulates
+  schedule needs an even index count, so odd `q` pads the stride (see
+  Implementation), and the parallel form accumulates
   `v <- v J` where the reference accumulates `J^T v`, so the eigenvectors
   arrive as columns and need one transpose before the sort (shader comment in
   `wnnm.comp`).

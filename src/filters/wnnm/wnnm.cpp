@@ -2202,8 +2202,9 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
                     sp_elems * sizeof(float) <=
                         d->gpu->limits.maxComputeSharedMemorySize;
             }
+            // Only the lane selection is packed; keep in step with lane_sel.
             pl.match_coh = coh_ok && d->split_match && pl.radius > 0 &&
-                           d->gs <= 8 && d->ps_num <= 8;
+                           d->gs <= 8 && d->ps_num <= d->gs;
             // The select/Gram/solve/apply dispatches are 1D and index only X,
             // so their workgroup count has no Y fold and must be checked here.
             if (d->split_est && !d->skip_group) {
