@@ -352,20 +352,20 @@ def test_eedi3_batch_is_capped_by_the_vram_budget():
 
 
 @pytest.mark.parametrize("which", ["eedi3_4k", "eedi3aa_4k"], ids=["eedi3", "eedi3aa"])
-def test_batch_plan_follows_a_ten_gib_allowance(which):
+def test_batch_plan_follows_a_small_allowance(which):
     """A small allowance plans the frames its cap holds, not the eight clamp.
 
-    The cap is at most a twelfth of the allowance, so a 10 GiB device holds seven
-    2160p EEDI3 frames (107 MiB each) but only five 2160p EEDI3AA ones (162.4
-    MiB): the plan has to follow the scratch, which is what a fixed target could
+    The cap is at most a twelfth of the allowance, so 5 GiB hold eight 2160p
+    EEDI3 frames less one (53.4 MiB each) but only three 2160p EEDI3AA ones
+    (117 MiB): the plan has to follow the scratch, which is what a fixed target could
     not do. The core's own limit also moves with memory pressure, so the cap is
     an upper bound rather than an equality.
     """
     cap, scratch, batch, source = _eedi3_batch(
-        _trace(which, {"VSFEEL_LIMIT_VRAM_BUDGET": str(10 << 30)})
+        _trace(which, {"VSFEEL_LIMIT_VRAM_BUDGET": str(5 << 30)})
     )
     assert source == "vram/12", source
-    assert 0 < cap <= 10240 / 12 + 0.1, cap
+    assert 0 < cap <= 5120 / 12 + 0.1, cap
     assert batch == _planned_batch(cap, scratch), (batch, cap, scratch)
     assert batch < 8, (batch, cap, scratch)
 
@@ -373,7 +373,7 @@ def test_batch_plan_follows_a_ten_gib_allowance(which):
 def test_eedi3aa_batch_scales_with_its_own_scratch():
     """EEDI3AA plans from its own frame size, not the single-stage one.
 
-    AA's four sub-passes make its 2160p scratch 1.5x the vertical filter's, so at
+    AA's four sub-passes make its 2160p scratch 2x the vertical filter's, so at
     the same geometry and cap it must plan fewer frames. A plan that reused
     EEDI3's numbers would land on the same count here, which is the regression
     the old untested AA branch allowed. The cap is pinned with the scratch knob
@@ -391,20 +391,20 @@ def test_eedi3aa_batch_scales_with_its_own_scratch():
 def test_eedi3_scratch_budget_knob_moves_the_plan():
     """VSFEEL_EEDI3_SCRATCH_MB overrides the batch's scratch cap.
 
-    The plan's only input is the cap, so the knob is the cap: a 100 MiB budget
-    plans two of the 1080p f32 frames (36.8 MiB each) and 50 MiB plans one, which
+    The plan's only input is the cap, so the knob is the cap: a 40 MiB budget
+    plans two of the 1080p f32 frames (15.3 MiB each) and 20 MiB plans one, which
     is how a sweep asks what a smaller device would choose.
     """
     cap, scratch, batch, _ = _eedi3_batch(_trace("eedi3"))
     assert batch == 8, (batch, cap, scratch)
 
-    cap, scratch, batch, source = _eedi3_batch(_trace("eedi3", {"VSFEEL_EEDI3_SCRATCH_MB": "100"}))
+    cap, scratch, batch, source = _eedi3_batch(_trace("eedi3", {"VSFEEL_EEDI3_SCRATCH_MB": "40"}))
     assert source == "knob", source
-    assert cap == 100.0, cap
+    assert cap == 40.0, cap
     assert batch == _planned_batch(cap, scratch), (batch, cap, scratch)
     assert batch == 2, (batch, cap, scratch)
 
-    _, _, lowered, _ = _eedi3_batch(_trace("eedi3", {"VSFEEL_EEDI3_SCRATCH_MB": "50"}))
+    _, _, lowered, _ = _eedi3_batch(_trace("eedi3", {"VSFEEL_EEDI3_SCRATCH_MB": "20"}))
     assert lowered == 1, lowered
 
 
@@ -943,9 +943,9 @@ def _scratch_range(cases, env=None):
 def test_eedi3_family_scratch_range_is_a_creation_error():
     """A 4K scratch over the storage range is refused by the constructor.
 
-    EEDI3's 4K f32 scratch (146.7 MiB) and EEDI3AA's 4K u16 scratch (162.4 MiB)
-    exceed the 128 MiB conformant range; EEDI3's 4K u16 scratch (107.0 MiB) must
-    still create, or the check would reject what the device can run.
+    EEDI3's 4K f32 scratch (61.3 MiB) and EEDI3AA's 4K u16 scratch (117.0 MiB)
+    exceed a 60 MiB range; EEDI3's 4K u16 scratch (53.4 MiB) must still create,
+    or the check would reject what the device can run.
     """
     cases = [
         {
@@ -973,12 +973,12 @@ def test_eedi3_family_scratch_range_is_a_creation_error():
             "kwargs": {"field": 3, "mdis": 20},
         },
     ]
-    res = _scratch_range(cases, {"VSFEEL_LIMIT_STORAGE_RANGE": str(128 << 20)})
+    res = _scratch_range(cases, {"VSFEEL_LIMIT_STORAGE_RANGE": str(60 << 20)})
     assert res["eedi3-u16"].get("result") == "created", res["eedi3-u16"]
-    for label, size in (("eedi3-f32", 153847872), ("eedi3aa-u16", 170317952)):
+    for label, size in (("eedi3-f32", 64282688), ("eedi3aa-u16", 122666880)):
         err = res[label].get("error", "")
         assert "per-frame scratch" in err, res[label]
-        assert str(128 << 20) in err and str(size) in err, res[label]
+        assert str(60 << 20) in err and str(size) in err, res[label]
 
 
 def test_gaussblur_scratch_range_is_a_creation_error():

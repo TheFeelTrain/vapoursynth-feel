@@ -45,22 +45,19 @@ using namespace std::string_literals;
 //   ENTRY_MASKDILATE mask predicate + copyMask dilation -> packed u32 rows
 //   ENTRY_MASKPACK   horizontal only: transpose the predicate bit matrix
 //   ENTRY_XPOSE      horizontal only: kept columns -> packed R'/B'
-//   ENTRY_PAD        mirror-pad builder
+//   ENTRY_HPFILL     hp only: the half-pel rows
 //   ENTRY_ROW        one workgroup per interp row; DP + backtrack + interpolate
-//   ENTRY_VCHECK     serial (or parallel) interp-row vcheck
+//   ENTRY_VCHECK     parallel (or serial) interp-row vcheck; the parallel form
+//                    also writes EEDI3's output, or EEDI3AA's vertical merge
 //   ENTRY_VCOPY      fully-masked rows copied in parallel
-//   ENTRY_BLIT       vertical output: interp + kept rows into the frame plane
+//   ENTRY_BLIT       vertical output when the vcheck does not write it
 //   ENTRY_COMPOSE    horizontal output assembly (+ EEDI3AA's fused 50/50 merge)
 //   ENTRY_ASSEMBLEV  EEDI3AA vertical merge into the intermediate frame v
 // ---------------------------------------------------------------------------
 
-constexpr int MARGIN_H = 12;
-constexpr int MARGIN_V = 4;
 constexpr int MAX_PLANES = 3;
 // One 32-lane subgroup per interp row (see the row kernel).
 constexpr int SGSIZE = 32;
-// Backtrack tile width; must match BT_TILE in eedi3.comp (row kernel LDS).
-constexpr int BT_TILE = 32;
 
 // Compile-time max plane width for the shared-memory (LDS) vcheck variant. The
 // single source is EEDI3_MAXW in variants.cmake, which passes -DMAXW to the
@@ -71,24 +68,15 @@ constexpr int BT_TILE = 32;
 #endif
 static constexpr int MAXW_LDS = EEDI3_MAXW_LDS;
 
-// Pad element size: native u16 for u16 input (halves the pad traffic vs
-// float), float for f32. u16 values are exact in float so all downstream
-// cost/interp math is bit-identical to a float pad.
-static int pad_elem_bytes(int bits) {
-    return (bits == 16) ? 2 : 4;
-}
-
 // Push constant layout; must match the PC block in eedi3.comp exactly.
 struct Eedi3PushConstants {
-    int32_t pad_base;
+    int32_t rt_base;
     int32_t dst_base;
     int32_t pbt_base;
     int32_t dmap_base;
     int32_t bmask_base;
     int32_t sclip_base;
-    int32_t cint_base;
     int32_t vout_base;
-    int32_t pad_height;
     int32_t field;
     int32_t rows;
     float alpha;
@@ -109,12 +97,12 @@ struct Eedi3PushConstants {
     int32_t out_base;
     int32_t vout2_base;
     int32_t comp_fuse;
-    int32_t pad_src_pitched;
+    int32_t sclip_packed;
     int32_t hp_base; // half-pel rows (b8) element base
 };
-// 31 words fit the guaranteed 128 B of push constants (maxPushConstantsSize is
+// 29 words fit the guaranteed 128 B of push constants (maxPushConstantsSize is
 // 256 on the reference device, but a conformant device may report 128).
-static_assert(sizeof(Eedi3PushConstants) == 31 * sizeof(int32_t),
+static_assert(sizeof(Eedi3PushConstants) == 29 * sizeof(int32_t),
               "push constants size");
 
 // Row/vcheck specialization block (constant ids 0-5 and the two local sizes,
@@ -150,7 +138,6 @@ static constexpr std::array<VkSpecializationMapEntry, 11> row_entries { {
 struct Eedi3Pipelines {
     VkPipeline row {};
     VkPipeline vcheck {};
-    VkPipeline pad {};
     VkPipeline vcopy {};
     VkPipeline blit {};
     VkPipeline xpose {};
@@ -171,25 +158,19 @@ struct Eedi3PlaneConfig {
     int out_w {}; // output (frame order) plane dims
     int out_h {};
     int rows {};             // interp rows == height / 2
-    int pad_stride {};       // pad elements per padded row
-    int pad_height {};       // padded rows == height + 2*MARGIN_V
-    int tpitch {};           // 2*mdis + 1
     Eedi3Pipelines pipes {}; // shared per geometry (see width_pipes)
 
-    // Grids of the four 1D element-wise dispatches, folded into X/Y (see
-    // vsfeel_fold_grid): pad, vcopy, the AA assemble merge and the blit.
-    uint32_t pad_grid_x {}, pad_grid_y { 1 };
+    // Grids of the three 1D element-wise dispatches, folded into X/Y (see
+    // vsfeel_fold_grid): vcopy, the AA assemble merge and the blit.
     uint32_t vcopy_grid_x {}, vcopy_grid_y { 1 };
     uint32_t asm_grid_x {}, asm_grid_y { 1 };
     uint32_t blit_grid_x {}, blit_grid_y { 1 };
 
     // region offsets (bytes into the per-frame scratch buffer) and sizes
-    VkDeviceSize pad_off {}, pad_bytes {};
     VkDeviceSize dst_off {}, dst_bytes {};
     VkDeviceSize dst2_off {}, dst2_bytes {};
     VkDeviceSize pbt_off {}, pbt_bytes {};
     VkDeviceSize dmap_off {}, dmap_bytes {};
-    VkDeviceSize cint_off {}, cint_bytes {};
     VkDeviceSize vout_off {}, vout_bytes {};
     VkDeviceSize vout2_off {}, vout2_bytes {};
     VkDeviceSize rempty_off {}, rempty_bytes {};
@@ -202,7 +183,7 @@ struct Eedi3PlaneConfig {
     VkDeviceSize hp_off {}, hp_bytes {}; // hp only (half-pel rows)
 };
 
-// Fills the 1D dispatch grids of `c` (pad / vcopy / assemble / blit), folding
+// Fills the 1D dispatch grids of `c` (vcopy / assemble / blit), folding
 // each element count into X and Y because a dispatch may not exceed the device's
 // per-dimension workgroup count -- they reach ~130k workgroups at 8K. Returns an
 // error naming the kernel when even the folded grid cannot fit. Every plane
@@ -219,10 +200,6 @@ static std::optional<std::string> eedi3_fill_grids(const GPUDevice & gpu,
         return std::nullopt;
     };
     const uint64_t rows_x_width = static_cast<uint64_t>(c.rows) * c.width;
-    if (auto e = fold_1d(static_cast<uint64_t>(c.pad_stride) * c.pad_height,
-                         "eedi3's pad", c.pad_grid_x, c.pad_grid_y)) {
-        return e;
-    }
     if (auto e = fold_1d(rows_x_width, "eedi3's vcopy", c.vcopy_grid_x,
                          c.vcopy_grid_y)) {
         return e;
@@ -249,7 +226,7 @@ enum class PassTail {
 // Everything a recorded pass needs to address: the pass's source planes, the
 // mask/sclip planes, the output frame planes and the shared scratch buffer.
 struct Eedi3PassInputs {
-    VkBuffer src[MAX_PLANES] {};     // source for xpose/pad/blit
+    VkBuffer src[MAX_PLANES] {};     // source for xpose/row/vcheck/blit
     int src_base[MAX_PLANES] {};     // element base into src[]
     int src_stride[MAX_PLANES] {};   // source row pitch, io elements
     VkBuffer mask {};                // single Gray mask plane
@@ -289,8 +266,6 @@ struct Eedi3Data {
     size_t vcheck_size {};
     const uint32_t * vcheck_lds_code {};
     size_t vcheck_lds_size {};
-    const uint32_t * pad_code {};
-    size_t pad_size {};
     const uint32_t * vcopy_code {};
     size_t vcopy_size {};
     const uint32_t * blit_code {};
@@ -322,13 +297,12 @@ struct Eedi3Data {
     // for the same geometry are shared by all planes. HORIZ is a spec constant
     // (the vcheck's sclip layout), so it is part of the key.
     struct WidthKey {
-        int width, rows, tpitch, pad_stride, pad_height;
+        int width, rows;
         bool horiz;
         int sub_w, sub_h;
         bool operator==(const WidthKey & o) const {
-            return width == o.width && rows == o.rows && tpitch == o.tpitch &&
-                   pad_stride == o.pad_stride && pad_height == o.pad_height &&
-                   horiz == o.horiz && sub_w == o.sub_w && sub_h == o.sub_h;
+            return width == o.width && rows == o.rows && horiz == o.horiz &&
+                   sub_w == o.sub_w && sub_h == o.sub_h;
         }
     };
 
@@ -367,7 +341,7 @@ struct Eedi3Data {
     std::array<Eedi3PlaneConfig, MAX_PLANES> planes {};
 
     int bits {}, elem_bytes {};
-    // Element size of the arithmetic scratch (dst/cint/vout) and of the
+    // Element size of the arithmetic scratch (dst/vout) and of the
     // half-pel rows: u16 keeps its native 2 bytes, f16/f32 use 4.
     int scratch_elem {}, hp_elem {};
     int field {}, nrad { 2 }, mdis { 20 }, vcheck { 2 };
@@ -385,9 +359,9 @@ struct Eedi3Data {
     int batch_size { 4 };
     int max_out { -1 }; // last valid output frame index, -1 if unknown
 
-    // f16: a 2-byte io element like u16, but the sample is a float. The pad,
-    // the transposed copies and EEDI3AA's intermediate planes stay native half
-    // (halving those bytes); dst/cint/vout stay float so the arithmetic is
+    // f16: a 2-byte io element like u16, but the sample is a float. The
+    // transposed copies and EEDI3AA's intermediate planes stay native half
+    // (halving those bytes); dst/vout stay float so the arithmetic is
     // bit-identical to the f32 path and only the final io store rounds.
     bool half {};
     bool dh {};
@@ -398,6 +372,9 @@ struct Eedi3Data {
     bool aa { false };    // fused based_aa vertical-then-horizontal chain
     bool mclip_half { false };
     bool have_lds {};
+    // Vertical EEDI3 with the parallel vcheck: it writes the output plane, kept
+    // rows included, so there is no vout region and no blit.
+    bool fuse_out {};
     // VSFEEL_EEDI3_TRACE only.
     bool trace { false };
     bool host_timing { false };
@@ -409,8 +386,8 @@ struct Eedi3Data {
     bool ostage { true };
     // VSFEEL_EEDI3_SKIP diagnostics: omit a kernel from the recording so its
     // GPU cost can be read off an end-to-end A/B.
-    bool skip_mask { false }, skip_pad { false }, skip_row { false },
-        skip_vcheck { false }, skip_tail { false };
+    bool skip_mask { false }, skip_row { false }, skip_vcheck { false },
+        skip_tail { false };
     // VSFEEL_EEDI3_SYNC=1: wait the submission out and report its wall time. It
     // serializes the pipeline, so it measures one frame's GPU time alone.
     bool sync_wait { false };
@@ -455,12 +432,11 @@ Eedi3Data::~Eedi3Data() {
     }
     const GPUDevice & g = *gpu;
     std::vector<VkPipeline> pipes;
-    pipes.reserve(width_pipes.size() * 12);
+    pipes.reserve(width_pipes.size() * 11);
     for (const auto & [key, p] : width_pipes) {
-        pipes.insert(pipes.end(),
-                     { p.row, p.vcheck, p.pad, p.vcopy, p.blit, p.xpose,
-                       p.compose, p.maskpack, p.maskdilate_raw, p.maskdilate_tr,
-                       p.assemble, p.hpfill });
+        pipes.insert(pipes.end(), { p.row, p.vcheck, p.vcopy, p.blit, p.xpose,
+                                    p.compose, p.maskpack, p.maskdilate_raw,
+                                    p.maskdilate_tr, p.assemble, p.hpfill });
     }
     vsfeel_destroy_pipelines(g, pipes);
     if (pipeline_layout) {
@@ -585,18 +561,18 @@ static void eedi3_add_timing(Eedi3Data & d, uint64_t signaled,
     }
 }
 
-// One EEDI3 sub-pass: mask prep -> (horizontal transpose) -> pad build -> row
-// kernel -> vcheck, plus the tail.
+// One EEDI3 sub-pass: mask prep -> (horizontal transpose) -> row kernel ->
+// vcheck, plus the tail.
 //
 // Recording is split into phases because Vulkan orders storage accesses only
 // where a barrier says so, and a barrier's second scope is everything after it
 // in the command buffer. Running one whole frame per barrier therefore
-// serializes frames; instead a batch runs *all* of its pad builders, then all
+// serializes frames; instead a batch runs *all* of its preparation, then all
 // of its row kernels with no barrier between them, and so on. That is what
 // lets several frames' latency-bound row kernels share the one compute queue
 // the core exposes (a single frame's `rows` workgroups cannot fill the GPU).
-// hp's half-pel precompute gets its own phase between the pad builders (which
-// it reads) and the row kernels (which read it).
+// hp's half-pel precompute gets its own phase between the preparation (whose
+// transpose it reads) and the row kernels (which read it).
 enum class PassPhase { kPrep, kHp, kRow, kVcheck, kTail };
 
 // One frame's inputs for one sub-pass.
@@ -647,9 +623,8 @@ static void record_pass(const Eedi3Data & d, VkCommandBuffer cmd,
                         const PassPhase phase) {
 
     const int32_t elem = d.elem_bytes;
-    const int32_t pad_elem = pad_elem_bytes(d.bits);
-    // The arithmetic scratch (dst/cint/vout) and the half-pel rows keep f32 for
-    // half input; only the pad/transposed copies/intermediate planes are half.
+    // The arithmetic scratch (dst/vout) and the half-pel rows keep f32 for half
+    // input; only the transposed copies and intermediate planes are half.
     const int32_t scratch = d.scratch_elem;
     const int32_t hp_elem = d.hp_elem;
     const int numPlanes = d.vi->format.numPlanes;
@@ -752,8 +727,8 @@ static void record_pass(const Eedi3Data & d, VkCommandBuffer cmd,
             }
 
             // Horizontal passes: transpose the kept source columns into R' (and
-            // the sclip's interp columns into B') so the pad builder and vcheck
-            // see their usual packed layout.
+            // the sclip's interp columns into B') so the row kernel and vcheck
+            // read rows.
             if (horiz) {
                 for (int plane = 0; plane < numPlanes; ++plane) {
                     if (!d.process[plane]) {
@@ -765,7 +740,7 @@ static void record_pass(const Eedi3Data & d, VkCommandBuffer cmd,
                     Eedi3PushConstants pc {};
                     pc.raw_base = in.src_base[plane];
                     pc.src_stride = in.src_stride[plane];
-                    pc.pad_base = static_cast<int32_t>(cfg.rt_off / pad_elem);
+                    pc.rt_base = static_cast<int32_t>(cfg.rt_off / elem);
                     pc.rows = cfg.rows;
                     pc.src_first = kept_first;
                     pc.src_step = kept_step;
@@ -779,7 +754,7 @@ static void record_pass(const Eedi3Data & d, VkCommandBuffer cmd,
                         Eedi3PushConstants spc {};
                         spc.raw_base = 0;
                         spc.src_stride = in.sclip_stride[plane];
-                        spc.pad_base = static_cast<int32_t>(cfg.rtS_off / elem);
+                        spc.rt_base = static_cast<int32_t>(cfg.rtS_off / elem);
                         spc.rows = cfg.rows;
                         // The output doubles the transposed width under dh, so
                         // the sclip's interp columns are field+2k even there.
@@ -792,57 +767,39 @@ static void record_pass(const Eedi3Data & d, VkCommandBuffer cmd,
                     gpu_barrier(*d.gpu, cmd);
                 }
             }
-
-            // Mirror-pad builder: one thread per padded element.
-            if (d.skip_pad) {
-                continue;
-            }
-            for (int plane = 0; plane < numPlanes; ++plane) {
-                if (!d.process[plane]) {
-                    continue;
-                }
-                const auto & cfg = planes[plane];
-                bind_pipe(d, cmd, cfg.pipes.pad);
-                // Horizontally the pad builder reads the packed R' in the
-                // scratch buffer; vertically it reads the source frame plane.
-                bind_bufs(d, cmd,
-                          { horiz ? in.scratch : in.src[plane], in.scratch });
-                Eedi3PushConstants pc {};
-                pc.raw_base = horiz
-                                  ? static_cast<int32_t>(cfg.rt_off / pad_elem)
-                                  : in.src_base[plane];
-                pc.src_stride = horiz ? 0 : in.src_stride[plane];
-                pc.src_first = kept_first;
-                pc.src_step = kept_step;
-                pc.pad_base = static_cast<int32_t>(cfg.pad_off / pad_elem);
-                pc.pad_height = cfg.pad_height;
-                pc.field = field;
-                pc.rows = cfg.rows;
-                pc.pad_src_pitched = horiz ? 0 : 1;
-                pc_push(d, cmd, pc);
-                dispatch(d, cmd, cfg.pad_grid_x, cfg.pad_grid_y);
-            }
         }
+
+        // The kept rows: the packed R' in the scratch buffer (horizontal) or the
+        // source frame plane (vertical).
+        auto src_buf = [&](const int plane) {
+            return horiz ? in.scratch : in.src[plane];
+        };
+        auto src_pc = [&](Eedi3PushConstants & pc, const Eedi3PlaneConfig & cfg,
+                          const int plane) {
+            pc.raw_base = horiz ? static_cast<int32_t>(cfg.rt_off / elem)
+                                : in.src_base[plane];
+            pc.src_stride = horiz ? cfg.width : in.src_stride[plane];
+            pc.src_first = horiz ? 0 : kept_first;
+            pc.src_step = horiz ? 1 : kept_step;
+            pc.field = field;
+            pc.rows = cfg.rows;
+        };
 
         // The per-plane push constant block the row and vcheck kernels share.
         auto row_pc = [&](const Eedi3PlaneConfig & cfg, const int plane) {
             Eedi3PushConstants pc {};
-            pc.pad_base = static_cast<int32_t>(cfg.pad_off / pad_elem);
+            src_pc(pc, cfg, plane);
             pc.hp_base = static_cast<int32_t>(cfg.hp_off / hp_elem);
             pc.dst_base = static_cast<int32_t>(
                 (second ? cfg.dst2_off : cfg.dst_off) / scratch);
-            pc.pbt_base = static_cast<int32_t>(cfg.pbt_off);
+            pc.pbt_base = static_cast<int32_t>(cfg.pbt_off / 4);
             pc.dmap_base = static_cast<int32_t>(cfg.dmap_off);
             pc.bmask_base = static_cast<int32_t>(cfg.bits_off / 4);
             pc.sclip_base =
                 horiz ? static_cast<int32_t>(cfg.rtS_off / elem) : 0;
             pc.sclip_stride = horiz ? 0 : in.sclip_stride[plane];
-            pc.cint_base = static_cast<int32_t>(cfg.cint_off / scratch);
             pc.vout_base = static_cast<int32_t>(
                 (second ? cfg.vout2_off : cfg.vout_off) / scratch);
-            pc.pad_height = cfg.pad_height;
-            pc.field = field;
-            pc.rows = cfg.rows;
             pc.alpha = d.alpha;
             pc.beta = d.beta;
             pc.gamma = d.gamma;
@@ -854,33 +811,30 @@ static void record_pass(const Eedi3Data & d, VkCommandBuffer cmd,
             pc.rempty_base = static_cast<int32_t>(cfg.rempty_off);
             // The vcheck's sclip source layout: the packed transposed B' in the
             // scratch buffer (horizontal) or the sclip frame plane (vertical).
-            pc.pad_src_pitched = horiz ? 1 : 0;
+            pc.sclip_packed = horiz ? 1 : 0;
             return pc;
         };
 
         if (phase == PassPhase::kHp) {
-            // hp only: precompute the half-pel rows of every written pad row,
-            // one workgroup per row. ENTRY_PAD wrote the pad in the previous
-            // phase, ENTRY_ROW reads these rows in the next one.
+            // hp only: precompute the half-pel rows of every kept row, one
+            // workgroup per row; ENTRY_ROW reads them in the next phase.
             for (int plane = 0; plane < numPlanes; ++plane) {
                 if (!d.process[plane]) {
                     continue;
                 }
                 const auto & cfg = planes[plane];
                 Eedi3PushConstants pc {};
-                pc.pad_base = static_cast<int32_t>(cfg.pad_off / pad_elem);
-                pc.field = field;
-                pc.rows = cfg.rows;
+                src_pc(pc, cfg, plane);
                 pc.hp_base = static_cast<int32_t>(cfg.hp_off / hp_elem);
                 bind_pipe(d, cmd, cfg.pipes.hpfill);
-                // b0 is the pad, b8 the half-pel rows; the rest of the layout
-                // is unread by this kernel.
+                // b0 is the source, b8 the half-pel rows; the rest of the
+                // layout is unread by this kernel.
                 bind_bufs(d, cmd,
-                          { in.scratch, in.scratch, in.scratch, in.scratch,
+                          { src_buf(plane), in.scratch, in.scratch, in.scratch,
                             in.scratch, in.scratch, in.scratch, in.scratch,
                             in.scratch });
                 pc_push(d, cmd, pc);
-                // Rows written: MARGIN_V + field - 3 step 2, rows + 3 of them.
+                // Rows written: dst rows field - 3 step 2, rows + 3 of them.
                 dispatch(d, cmd, cfg.rows + 3);
             }
         }
@@ -893,12 +847,10 @@ static void record_pass(const Eedi3Data & d, VkCommandBuffer cmd,
                     continue;
                 }
                 const auto & cfg = planes[plane];
-                const VkBuffer sclip_buf =
-                    (horiz || !in.sclip[plane]) ? in.scratch : in.sclip[plane];
                 bind_pipe(d, cmd, cfg.pipes.row);
                 bind_bufs(d, cmd,
-                          { in.scratch, in.scratch, in.scratch, in.scratch,
-                            in.scratch, sclip_buf, in.scratch, in.scratch,
+                          { src_buf(plane), in.scratch, in.scratch, in.scratch,
+                            in.scratch, in.scratch, in.scratch, in.scratch,
                             in.scratch });
                 pc_push(d, cmd, row_pc(cfg, plane));
                 dispatch(d, cmd, 1, cfg.rows);
@@ -922,8 +874,9 @@ static void record_pass(const Eedi3Data & d, VkCommandBuffer cmd,
                 if (fuse_av) {
                     pc.out_base = static_cast<int32_t>(cfg.v_off / elem);
                     pc.vout2_base = second ? 2 : 1;
-                    pc.raw_base = in.src_base[plane];
-                    pc.src_stride = in.src_stride[plane];
+                } else if (d.fuse_out) {
+                    pc.vout2_base = 3;
+                    pc.dst_stride = in.out_stride[plane];
                 }
                 // Fully-masked rows are copied in parallel so the serial walk
                 // only visits non-empty rows (the LDS and parallel forms carry
@@ -932,8 +885,8 @@ static void record_pass(const Eedi3Data & d, VkCommandBuffer cmd,
                     !cfg.pipes.vcheck_para) {
                     bind_pipe(d, cmd, cfg.pipes.vcopy);
                     bind_bufs(d, cmd,
-                              { in.scratch, in.scratch, in.scratch, in.scratch,
-                                in.scratch, sclip_buf, in.scratch,
+                              { src_buf(plane), in.scratch, in.scratch,
+                                in.scratch, in.scratch, sclip_buf,
                                 in.scratch });
                     pc_push(d, cmd, pc);
                     dispatch(d, cmd, cfg.vcopy_grid_x, cfg.vcopy_grid_y);
@@ -941,9 +894,9 @@ static void record_pass(const Eedi3Data & d, VkCommandBuffer cmd,
                 }
                 bind_pipe(d, cmd, cfg.pipes.vcheck);
                 bind_bufs(d, cmd,
-                          { in.scratch, in.scratch, in.scratch, in.scratch,
-                            in.scratch, sclip_buf, in.scratch, in.scratch,
-                            in.scratch, in.scratch, in.src[plane] });
+                          { src_buf(plane), in.scratch, in.scratch, in.scratch,
+                            in.scratch, sclip_buf, in.scratch,
+                            d.fuse_out ? in.out[plane] : in.scratch });
                 pc_push(d, cmd, pc);
                 dispatch(d, cmd, 1, cfg.pipes.vcheck_para ? cfg.rows : 1);
             }
@@ -1005,7 +958,7 @@ static void record_pass(const Eedi3Data & d, VkCommandBuffer cmd,
                 // the others.
                 const bool pfuse = d.aa && cfg.o0_bytes > 0;
                 Eedi3PushConstants pc {};
-                pc.pad_base = static_cast<int32_t>(cfg.rt_off / elem);
+                pc.rt_base = static_cast<int32_t>(cfg.rt_off / elem);
                 pc.vout_base = static_cast<int32_t>(
                     (second ? cfg.vout2_off : cfg.vout_off) / scratch);
                 pc.dst_base = static_cast<int32_t>(
@@ -1027,6 +980,9 @@ static void record_pass(const Eedi3Data & d, VkCommandBuffer cmd,
         }
 
         // kBlit: every output row is either an interp row or a kept source row.
+        if (d.fuse_out) {
+            continue;
+        }
         for (int plane = 0; plane < numPlanes; ++plane) {
             if (!d.process[plane]) {
                 continue;
@@ -1683,11 +1639,11 @@ static const VSFrame * VS_CC Eedi3GetFrame(int n, int activationReason,
     vsfeel_trace_mark("record");
     const int njobs = static_cast<int>(jobs.size());
     record_pass(*d, cmd, jobs.data(), njobs, PassPhase::kPrep);
-    gpu_barrier(*d->gpu, cmd);
+    gpu_barrier(*d->gpu, cmd, true);
     eedi3_qt_stamp(*d, cmd, 1);
     if (d->hp) {
         record_pass(*d, cmd, jobs.data(), njobs, PassPhase::kHp);
-        gpu_barrier(*d->gpu, cmd);
+        gpu_barrier(*d->gpu, cmd, true);
     }
     eedi3_qt_stamp(*d, cmd, 2);
     record_pass(*d, cmd, jobs.data(), njobs, PassPhase::kRow);
@@ -1790,14 +1746,12 @@ static void eedi3_poison_scratch(const Eedi3Data & d, VkCommandBuffer cmd,
         VkDeviceSize Eedi3PlaneConfig::* bytes;
     };
     static const Region regions[] {
-        { "pad", &Eedi3PlaneConfig::pad_off, &Eedi3PlaneConfig::pad_bytes },
         { "dst", &Eedi3PlaneConfig::dst_off, &Eedi3PlaneConfig::dst_bytes },
         { "dst2", &Eedi3PlaneConfig::dst2_off, &Eedi3PlaneConfig::dst2_bytes },
         { "pbt", &Eedi3PlaneConfig::pbt_off, &Eedi3PlaneConfig::pbt_bytes },
         { "dmap", &Eedi3PlaneConfig::dmap_off, &Eedi3PlaneConfig::dmap_bytes },
         { "rempty", &Eedi3PlaneConfig::rempty_off,
           &Eedi3PlaneConfig::rempty_bytes },
-        { "cint", &Eedi3PlaneConfig::cint_off, &Eedi3PlaneConfig::cint_bytes },
         { "vout", &Eedi3PlaneConfig::vout_off, &Eedi3PlaneConfig::vout_bytes },
         { "vout2", &Eedi3PlaneConfig::vout2_off,
           &Eedi3PlaneConfig::vout2_bytes },
@@ -2218,11 +2172,11 @@ static const VSFrame * VS_CC Eedi3AaGetFrame(
         const int nj = static_cast<int>(J.size());
         int stamp = sub * 4 + 1;
         record_pass(*d, cmd, J.data(), nj, PassPhase::kPrep);
-        gpu_barrier(*d->gpu, cmd);
+        gpu_barrier(*d->gpu, cmd, true);
         eedi3_qt_stamp(*d, cmd, stamp++);
         if (d->hp) {
             record_pass(*d, cmd, J.data(), nj, PassPhase::kHp);
-            gpu_barrier(*d->gpu, cmd);
+            gpu_barrier(*d->gpu, cmd, true);
         }
         record_pass(*d, cmd, J.data(), nj, PassPhase::kRow);
         gpu_barrier(*d->gpu, cmd);
@@ -2589,7 +2543,7 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
     }
 
     // VSFEEL_EEDI3_SKIP: comma-separated kernel names to leave out of the
-    // recording (mask, pad, row, vcheck, tail), for attributing GPU cost. It
+    // recording (mask, row, vcheck, tail), for attributing GPU cost. It
     // changes the output by design, so it is a diagnostics-only knob and never
     // a substitute for a real opt-out.
     if (const char * sk = vsfeel_debug_probe("VSFEEL_EEDI3_SKIP")
@@ -2604,8 +2558,6 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
                                                          : comma - pos);
             if (name == "mask") {
                 d->skip_mask = true;
-            } else if (name == "pad") {
-                d->skip_pad = true;
             } else if (name == "row") {
                 d->skip_row = true;
             } else if (name == "vcheck") {
@@ -2662,10 +2614,9 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
                             vsfeel_ostage_default(*d->gpu) && (horiz || aa));
 
     {
-        // b0 pad, b1 dst, b2 pbt, b3 dmap, b4 bmask, b5 sclip, b6 cint,
-        // b7 vout, b8 hp, b9 asmv (EEDI3AA fused vertical merge), b10 the
-        // source plane the merge reads.
-        const auto layout = gpu_push_set_layout(*d->gpu, 11);
+        // b0 source, b1 dst, b2 pbt, b3 dmap, b4 bmask, b5 sclip, b6 vout,
+        // b7 asmv (EEDI3AA fused vertical merge), b8 hp.
+        const auto layout = gpu_push_set_layout(*d->gpu, 9);
         if (std::holds_alternative<std::string>(layout)) {
             return set_error(std::get<std::string>(layout));
         }
@@ -2732,6 +2683,9 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
     if (d->hp) {
         d->gamma *= 0.5f;
     }
+    // Path costs are capped at 0.9 * FLT_MAX, and an unreachable direction costs
+    // FLT_MAX: two steps on top of the cap have to stay below that.
+    d->gamma = std::min(d->gamma, 1e37f);
 
     const auto & lim = d->gpu->limits;
     const int max_invoc = static_cast<int>(lim.maxComputeWorkGroupInvocations);
@@ -2774,8 +2728,6 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
                                 eedi3_u16_vcheck_para_j3_spv_size,
                                 eedi3_u16_vcheck_para_j4_spv_size,
                                 eedi3_u16_vcheck_para_j5_spv_size };
-        d->pad_code = eedi3_u16_pad_spv;
-        d->pad_size = eedi3_u16_pad_spv_size;
         d->vcopy_code = eedi3_u16_vcopy_spv;
         d->vcopy_size = eedi3_u16_vcopy_spv_size;
         d->blit_code = eedi3_u16_blit_spv;
@@ -2807,8 +2759,6 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
                                 eedi3_f32_vcheck_para_j3_spv_size,
                                 eedi3_f32_vcheck_para_j4_spv_size,
                                 eedi3_f32_vcheck_para_j5_spv_size };
-        d->pad_code = eedi3_f32_pad_spv;
-        d->pad_size = eedi3_f32_pad_spv_size;
         d->vcopy_code = eedi3_f32_vcopy_spv;
         d->vcopy_size = eedi3_f32_vcopy_spv_size;
         d->blit_code = eedi3_f32_blit_spv;
@@ -2840,8 +2790,6 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
                                 eedi3_f16_vcheck_para_j3_spv_size,
                                 eedi3_f16_vcheck_para_j4_spv_size,
                                 eedi3_f16_vcheck_para_j5_spv_size };
-        d->pad_code = eedi3_f16_pad_spv;
-        d->pad_size = eedi3_f16_pad_spv_size;
         d->vcopy_code = eedi3_f16_vcopy_spv;
         d->vcopy_size = eedi3_f16_vcopy_spv_size;
         d->blit_code = eedi3_f16_blit_spv;
@@ -2883,6 +2831,11 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
                   d->gpu->limits.maxComputeSharedMemorySize >=
                       2 * MAXW_LDS * sizeof(float);
 
+    const bool para_ok = d->vcheck > 0 && d->vcheck_para >= 1 &&
+                         d->vcheck_para <= Eedi3Data::VCHECK_PARA_LEVELS &&
+                         d->vcheck_para_code[d->vcheck_para - 1] != nullptr;
+    d->fuse_out = para_ok && !d->horiz && !d->aa && !d->skip_vcheck;
+
     const int numPlanes = d->vi->format.numPlanes;
     const int subW = d->vi->format.subSamplingW;
     const int subH = d->vi->format.subSamplingH;
@@ -2912,10 +2865,6 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
     // -1, and then a batch is always one frame: requesting past the end fails).
     d->max_out = (out_video.numFrames > 0) ? out_video.numFrames - 1 : -1;
 
-    // pbt column stride (must match TPITCH in the shader): hp doubles the
-    // direction set, so its columns are 4*mdis+1 bytes wide.
-    const int tpitch = 2 * d->mdis * (d->hp ? 2 : 1) + 1;
-    const int pad_elem = pad_elem_bytes(d->bits);
     const int elem = d->elem_bytes;
     const int scratch_elem = d->scratch_elem;
 
@@ -2934,9 +2883,6 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
             a.rows = in_w / 2;
             a.out_w = in_w;
             a.out_h = in_h;
-            a.tpitch = tpitch;
-            a.pad_stride = (a.width + MARGIN_H * 2 + 15) & ~15;
-            a.pad_height = in_w + MARGIN_V * 2;
             if (auto e = eedi3_fill_grids(*d->gpu, a)) {
                 return set_error(*e);
             }
@@ -2956,9 +2902,6 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         cfg.rows = kh / 2;
         cfg.out_w = d->horiz ? kh : kw;
         cfg.out_h = d->horiz ? kw : kh;
-        cfg.tpitch = tpitch;
-        cfg.pad_stride = (kw + MARGIN_H * 2 + 15) & ~15;
-        cfg.pad_height = kh + MARGIN_V * 2;
 
         if (auto e = eedi3_fill_grids(*d->gpu, cfg)) {
             return set_error(*e);
@@ -2982,28 +2925,23 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
     auto sz_dmap = [&](const Eedi3PlaneConfig & c) {
         return static_cast<VkDeviceSize>(c.rows) * c.width;
     };
-    // dst/cint/vout: f32 for half input, native u16/f32 otherwise.
+    // dst/vout: f32 for half input, native u16/f32 otherwise.
     auto sz_scratch = [&](const Eedi3PlaneConfig & c) {
         return static_cast<VkDeviceSize>(c.rows) * c.width * scratch_elem;
     };
     auto sz_pbt = [&](const Eedi3PlaneConfig & c) {
-        // Must match the shader's pbt layout: with two directions per lane
-        // (tpitch 33..64) the deltas pack to a nibble each, one byte per lane
-        // pair -- 16 bytes per column -- and everything else stays int8. hp's
-        // deltas span +-2, so its columns are always the full TPITCH.
-        const VkDeviceSize stride = (!d->hp && c.tpitch > 32 && c.tpitch <= 64)
-                                        ? 16
-                                        : static_cast<VkDeviceSize>(c.tpitch);
-        return static_cast<VkDeviceSize>(c.rows) * c.width * stride;
-    };
-    auto sz_pad = [&](const Eedi3PlaneConfig & c) {
-        return static_cast<VkDeviceSize>(c.pad_stride) * c.pad_height *
-               pad_elem;
+        // Must match PB_WORDS in the shader: a word per pair of opposite
+        // directions holds 8 columns of 2-bit steps, or 2 of hp's bytes, and a
+        // row has whole tiles of 32 columns.
+        const int pairs = d->mdis * (d->hp ? 2 : 1) + 1;
+        const int words = (c.width + 31) / 32 * (d->hp ? 16 : 4);
+        return static_cast<VkDeviceSize>(c.rows) * pairs * words *
+               sizeof(uint32_t);
     };
     auto sz_hp = [&](const Eedi3PlaneConfig & c) {
-        // One half-pel element per written column and kept-parity pad row:
-        // rows + 3 of them, starting at pad row MARGIN_V + field - 3. u16
-        // keeps the native type; f16/f32 keep float so hp stays exact.
+        // One half-pel element per written column and kept row: rows + 3 of
+        // them, starting at dst row field - 3. u16 keeps the native type;
+        // f16/f32 keep float so hp stays exact.
         return d->hp ? static_cast<VkDeviceSize>(c.width) * (c.rows + 3) *
                            d->hp_elem
                      : 0;
@@ -3012,7 +2950,7 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         return static_cast<VkDeviceSize>((c.width + 31) / 32) * c.rows * 4;
     };
     auto sz_rt = [&](const Eedi3PlaneConfig & c) {
-        return static_cast<VkDeviceSize>(c.rows) * c.width * pad_elem;
+        return static_cast<VkDeviceSize>(c.rows) * c.width * elem;
     };
     auto shared = [&](VkDeviceSize va, VkDeviceSize ha, VkDeviceSize & voff,
                       VkDeviceSize & vlen, VkDeviceSize & hoff,
@@ -3039,8 +2977,6 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         // into vout, so a placed dst/dst2 band would be orphaned.
         const bool aa_novcheck = d->aa && d->vcheck == 0;
         const bool has_io = true;
-        shared(sz_pad(V), sz_pad(H), V.pad_off, V.pad_bytes, H.pad_off,
-               H.pad_bytes);
         shared(sz_hp(V), sz_hp(H), V.hp_off, V.hp_bytes, H.hp_off, H.hp_bytes);
         shared(aa_novcheck ? 0 : sz_scratch(V), aa_novcheck ? 0 : sz_scratch(H),
                V.dst_off, V.dst_bytes, H.dst_off, H.dst_bytes);
@@ -3052,12 +2988,9 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         // The vcheck's direction map; no other kernel reads it.
         shared(d->vcheck > 0 ? sz_dmap(V) : 0, d->vcheck > 0 ? sz_dmap(H) : 0,
                V.dmap_off, V.dmap_bytes, H.dmap_off, H.dmap_bytes);
-        shared((d->vcheck > 0 && !d->sclip_node) ? sz_scratch(V) : 0,
-               (d->vcheck > 0 && !d->sclip_node) ? sz_scratch(H) : 0,
-               V.cint_off, V.cint_bytes, H.cint_off, H.cint_bytes);
-        shared((d->vcheck > 0 || d->aa) ? sz_scratch(V) : 0,
-               (d->vcheck > 0 || d->aa) ? sz_scratch(H) : 0, V.vout_off,
-               V.vout_bytes, H.vout_off, H.vout_bytes);
+        const bool has_vout = (d->vcheck > 0 && !d->fuse_out) || d->aa;
+        shared(has_vout ? sz_scratch(V) : 0, has_vout ? sz_scratch(H) : 0,
+               V.vout_off, V.vout_bytes, H.vout_off, H.vout_bytes);
         shared(d->aa ? sz_scratch(V) : 0, d->aa ? sz_scratch(H) : 0,
                V.vout2_off, V.vout2_bytes, H.vout2_off, H.vout2_bytes);
         shared(static_cast<VkDeviceSize>(V.rows),
@@ -3128,12 +3061,10 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
             const auto & c = d->planes[plane];
             fprintf(
                 stderr,
-                "[eedi3] plane %d w=%d rows=%d scratch=%.1f MiB pbt=%.1f MiB "
-                "pad=%.1f MiB\n",
+                "[eedi3] plane %d w=%d rows=%d scratch=%.1f MiB pbt=%.1f MiB\n",
                 plane, c.width, c.rows,
                 static_cast<double>(d->scratch_bytes) / (1024.0 * 1024.0),
-                static_cast<double>(c.pbt_bytes) / (1024.0 * 1024.0),
-                static_cast<double>(c.pad_bytes) / (1024.0 * 1024.0));
+                static_cast<double>(c.pbt_bytes) / (1024.0 * 1024.0));
         }
     }
 
@@ -3192,9 +3123,6 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         d->mclip_half
             ? 3
             : ((d->mclip_bits == 16) ? 1 : (d->mclip_bits == 32 ? 2 : 0));
-    const bool para_ok = d->vcheck > 0 && d->vcheck_para >= 1 &&
-                         d->vcheck_para <= Eedi3Data::VCHECK_PARA_LEVELS &&
-                         d->vcheck_para_code[d->vcheck_para - 1] != nullptr;
 
     auto get_pipes =
         [&](const Eedi3Data::WidthKey & key,
@@ -3213,11 +3141,11 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
             fprintf(stderr,
                     "[eedi3] spec w=%d nrad=%d mdis=%d mclip=%d sclip=%d "
                     "vcheck=%d lszr=%d lszv=%d horiz=%d hp=%d batch=%d "
-                    "skip=%d%d%d%d%d\n",
+                    "skip=%d%d%d%d\n",
                     spec.width, spec.nrad, spec.mdis, spec.has_mclip,
                     spec.has_sclip, spec.vcheck, spec.lsz_row, spec.lsz_vcheck,
                     key.horiz ? 1 : 0, spec.hpf, d->batch_size, d->skip_mask,
-                    d->skip_pad, d->skip_row, d->skip_vcheck, d->skip_tail);
+                    d->skip_row, d->skip_vcheck, d->skip_tail);
         }
         auto add =
             [&](const uint32_t * code, size_t size, const char * tag,
@@ -3241,10 +3169,10 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         // width_pipes, instead of leaking the partial set.
         d->width_pipes.emplace_back(key, Eedi3Pipelines {});
         Eedi3Pipelines & p = d->width_pipes.back().second;
-        // Row kernel LDS: tileF[BT_TILE] + rowXmin + the packed mask words
-        // `bmaskSh[(WIDTH + 31) / 32]`, at this plane's width.
-        const uint32_t row_shared =
-            4 + BT_TILE + 4 * ((static_cast<uint32_t>(spec.width) + 31) / 32);
+        // Row kernel LDS: the staged source columns, sized as in the shader.
+        const int cols =
+            (4 * d->mdis + 3 * d->nrad + 2 * SGSIZE) / SGSIZE * SGSIZE;
+        const auto row_shared = static_cast<uint32_t>(16 * cols * spec.hpf);
         if (auto e =
                 add(d->row_code, d->row_size, "eedi3-row", row_subgroup_size,
                     &p.row,
@@ -3278,10 +3206,6 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
                 }
             }
         }
-        if (auto e = add(d->pad_code, d->pad_size, "eedi3-pad", 0, &p.pad,
-                         GpuWorkgroup { .x = 256 })) {
-            return e;
-        }
         if (d->hp) {
             if (auto e = add(d->hpfill_code, d->hpfill_size, "eedi3-hpfill", 0,
                              &p.hpfill, GpuWorkgroup { .x = 256 })) {
@@ -3290,9 +3214,9 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         }
         // Only the kernels this key's variant dispatches, gated on the key's
         // `horiz` (not d->horiz): EEDI3AA has horiz == false yet needs
-        // xpose/compose for its transposed keys, and neither EEDI3AA nor
-        // EEDI3H ever dispatches blit.
-        if (!d->aa && !key.horiz) {
+        // xpose/compose for its transposed keys, and only an EEDI3 whose vcheck
+        // does not write the output dispatches blit.
+        if (!d->aa && !key.horiz && !d->fuse_out) {
             if (auto e = add(d->blit_code, d->blit_size, "eedi3-blit", 0,
                              &p.blit, GpuWorkgroup { .x = 256 })) {
                 return e;
@@ -3357,17 +3281,13 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         const int sub_w = plane > 0 ? d->vi->format.subSamplingW : 0;
         const int sub_h = plane > 0 ? d->vi->format.subSamplingH : 0;
         auto & cfg = d->planes[plane];
-        Eedi3Data::WidthKey key { cfg.width,      cfg.rows,       cfg.tpitch,
-                                  cfg.pad_stride, cfg.pad_height, d->horiz,
-                                  sub_w,          sub_h };
+        Eedi3Data::WidthKey key { cfg.width, cfg.rows, d->horiz, sub_w, sub_h };
         if (auto e = get_pipes(key, cfg.pipes)) {
             return set_error(*e);
         }
         if (d->aa) {
             auto & a = d->aplanes[plane];
-            Eedi3Data::WidthKey akey { a.width,      a.rows,       a.tpitch,
-                                       a.pad_stride, a.pad_height, true,
-                                       sub_w,        sub_h };
+            Eedi3Data::WidthKey akey { a.width, a.rows, true, sub_w, sub_h };
             if (auto e = get_pipes(akey, a.pipes)) {
                 return set_error(*e);
             }

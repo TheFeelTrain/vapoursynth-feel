@@ -85,6 +85,9 @@ integer ratios unaffected).
 
 ## Historical
 
+- **2026-12-23 — 3.2x (u16) and 3.8x (f32) faster on a Radeon 8060S at 3840x2160,
+  output bit-identical**: the shared row kernel (`notes/EEDI3.md`), and no scratch
+  clear (about 10% of a 1080p f32 frame). The scoreboard and shares here are older.
 - **2026-11-19 — vertical merge fused into vcheck** (+1% 5060, +3.3% XTX):
   para vcheck writes merged rows directly, deleting a dispatch + vout trip;
   all-or-nothing, para-only, bit-identical merge math.
@@ -134,9 +137,7 @@ integer ratios unaffected).
 
 ## Open work
 
-- Row kernel is the lever (77% GPU, 39% graded; rest transfer): ring-shift
-  (`PROBE=15` ~12%) and three-window redundancy (`PROBE=14` 8.2%, 2|u| delay
-  line) in `notes/EEDI3.md`. Vcheck 3% cannot move the ratio. A win there speeds
+- Row kernel is the lever: its open items are in `notes/EEDI3.md`. A win there speeds
   the shared EEDI3/EEDI3H core by the same factor and leaves the ratio where it is.
 
 ## Do not retry
@@ -156,4 +157,4 @@ All `VSFEEL_EEDI3_*` (no AA namespacing); shared knobs in `notes/EEDI3.md`.
   `..._TIMING`, `..._TRACE` banner.
 - `..._POISON=<hex>[:<region>]` — overlay
   pattern to expose unwritten-region dependence (changes output).
-- `EEDI3_PROBE` / `EEDI3_MAXW` — CMake ablation / LDS max width (see EEDI3 note).
+- `EEDI3_MAXW` — CMake LDS max width (see EEDI3 note).
