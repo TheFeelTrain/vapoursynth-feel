@@ -60,6 +60,7 @@ from conftest import (
     COMPARE_PRELUDE,
     assert_changes_on_clip,
     assert_preserves_frame_props,
+    assert_temporal_order_consistent,
     compare_or_skip,
     cpu_node,
     dtype_for_bits as _dtype,
@@ -298,6 +299,66 @@ def test_eedi3_parallel_load_consistent(clip_grays, clip_gray16, bits):
         assert np.array_equal(a[n], r), f"parallel 1/serial mismatch at frame {n}"
         assert np.array_equal(b[n], r), f"parallel 2/serial mismatch at frame {n}"
         assert np.array_equal(a[n], b[n]), f"nondeterministic output at frame {n}"
+
+
+FAMILY = [("EEDI3", 1), ("EEDI3H", 1), ("EEDI3AA", 3)]
+
+
+def _tapped(requests, bad=None):
+    """A blank clip that records every frame requested from it, and fails on ``bad``."""
+    clip = vs.core.std.BlankClip(format=vs.GRAY16, width=64, height=48, length=100, keep=True)
+
+    def tap(n):
+        requests.append(n)
+        if n == bad:
+            raise ValueError("bad frame")
+        return clip
+
+    return vs.core.std.FrameEval(clip, tap)
+
+
+@pytest.mark.parametrize("name,field", FAMILY)
+def test_eedi3_family_batches_only_sequential_access(name, field):
+    """A lone seek asks its input for one frame; steady playback asks for whole
+    batches, each frame once. Nothing else in the suite sees either."""
+    requests = []
+    node = getattr(vs.core.vsfeel, name)(_tapped(requests), field=field)
+    for n in (70, 30, 90):
+        node.get_frame(n)
+    assert requests == [70, 30, 90]
+    requests.clear()
+    for n in range(8, 33):
+        node.get_frame(n)
+    assert sorted(requests) == list(range(8, 40)), "expected full batches up to 32..39"
+
+
+@pytest.mark.parametrize(
+    "batch,bad,parts,expected",
+    [(8, 27, [(8, 48)], [24, 27]), (4, 24, [(8, 18), (25, 42)], [])],
+    ids=["played", "cut-out"],
+)
+@pytest.mark.parametrize("name,field", FAMILY)
+def test_eedi3_family_bad_input_frame_is_contained(
+    monkeypatch, name, field, batch, bad, parts, expected
+):
+    """A failing input frame may cost playback the batch it is in once, and
+    nothing when the clip was cut around it."""
+    monkeypatch.setenv("VSFEEL_EEDI3_BATCH", str(batch))
+    node = getattr(vs.core.vsfeel, name)(_tapped([], bad=bad), field=field)
+    node = vs.core.std.Splice([node[a:b] for a, b in parts])
+    failed = []
+    for n in range(node.num_frames):
+        try:
+            node.get_frame(n)
+        except vs.Error:
+            failed.append(n + parts[0][0])
+    assert failed == expected
+
+
+@pytest.mark.parametrize("name,field", [*FAMILY, ("EEDI3", 3)])
+def test_eedi3_family_output_is_independent_of_request_order(name, field):
+    """Whether a frame is computed alone, in a batch or again must not show."""
+    assert_temporal_order_consistent(name, {"field": field}, tol=0.0, clip="yuv420p16")
 
 
 def test_eedi3_parallel_vcheck_matches_serial(clip_gray16, monkeypatch):

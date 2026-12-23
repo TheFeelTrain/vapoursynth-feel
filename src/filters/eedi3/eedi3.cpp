@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cfloat>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -260,6 +262,15 @@ struct Eedi3PassInputs {
     VkBuffer scratch {};                       // per-frame scratch buffer
 };
 
+// One playback position: its newest request and which of the frames before it
+// were requested.
+struct Eedi3Run {
+    int head {};          // newest frame requested
+    int from { INT_MAX }; // first frame served in batches, once sequential
+    uint32_t seen {};     // bit i: frame head - i was requested
+    uint64_t used {};     // request counter at the last match, 0 = free slot
+};
+
 struct Eedi3Data {
     VSNode * node {};
     VSNode * sclip_node {};
@@ -327,6 +338,8 @@ struct Eedi3Data {
     std::vector<std::pair<int, VSFrame *>>
         cache; // computed frames awaiting a caller
     std::vector<std::pair<int, int>> claims; // ranges being recorded
+    std::array<Eedi3Run, 4> runs {};         // recent playback positions
+    uint64_t requests {};
 
     // mask kernels, indexed by mask format (0 = 8 bit, 1 = 16, 2 = 32, 3 = f16)
     std::array<const uint32_t *, 4> maskpack_code {};
@@ -1050,11 +1063,20 @@ static void record_pass(const Eedi3Data & d, VkCommandBuffer cmd,
 // submission, 1.45 at two, 1.10 at four -- against 1.01 for the old
 // eight-queue build.
 //
-// getFrame asks for a batch starting at its own frame, computes whatever part
-// of it nobody else is computing, and caches the rest for the sibling requests
-// that follow. The cache owns its frames; a caller takes one out (ownership
-// transfers to it), and leftover entries are dropped once they are older than
-// three batches.
+// A lone request must not pay for a batch, nor make every filter above compute
+// one, so arInitial decides the range: a frame is served alone until its
+// playback position (Eedi3Run) proves sequential, then with its whole aligned
+// block. The first request of a block to become ready records it and the others
+// take their frame from the cache. What keeps this right in any request order:
+//
+//  - A range always contains the requested frame, and the request asked for
+//    every input of the range, so any request can finish without the others.
+//  - Claims never overlap each other or the cache: a claim is cut to the free
+//    frames around its own under the lock that registers it.
+//  - A thread waits only on a claim, whose owner already holds all its inputs
+//    and never waits here itself, so the wait always ends.
+//  - The cache owns its frames until a caller takes one. Leftovers go when
+//    their run is forgotten, past three batches' worth, or with the filter.
 
 static bool eedi3_cache_has(const Eedi3Data * d, const int n) {
     for (const auto & e : d->cache) {
@@ -1065,44 +1087,132 @@ static bool eedi3_cache_has(const Eedi3Data * d, const int n) {
     return false;
 }
 
-// Take cached frame `n` if it is there, else claim [n, last] for this thread.
-// One lock covers both, so a frame another batch published cannot be evicted in
-// the gap between "it is cached" and "take it" -- that gap used to fall through
-// to a NULL return with no filter error. NULL means the caller owns the claim.
-static VSFrame * eedi3_take_or_claim(Eedi3Data * d, const int n,
-                                     const int last) {
-    std::unique_lock lock(d->cache_lock);
-    for (;;) {
-        for (auto it = d->cache.begin(); it != d->cache.end(); ++it) {
-            if (it->first == n) {
-                VSFrame * frame = it->second;
-                d->cache.erase(it);
-                return frame;
-            }
-        }
-        bool busy = false;
-        for (const auto & c : d->claims) {
-            if (n >= c.first && n <= c.second) {
-                busy = true;
-                break;
-            }
-        }
-        if (!busy) {
-            d->claims.emplace_back(n, last);
-            return nullptr;
-        }
-        d->cache_cv.wait(lock, [&] {
-            if (eedi3_cache_has(d, n)) {
-                return true;
-            }
-            for (const auto & c : d->claims) {
-                if (n >= c.first && n <= c.second) {
-                    return false;
-                }
-            }
+static bool eedi3_claimed(const Eedi3Data * d, const int n) {
+    for (const auto & c : d->claims) {
+        if (n >= c.first && n <= c.second) {
             return true;
-        });
+        }
     }
+    return false;
+}
+
+static VSFrame * eedi3_take(Eedi3Data * d, const int n) {
+    for (auto it = d->cache.begin(); it != d->cache.end(); ++it) {
+        if (it->first == n) {
+            VSFrame * frame = it->second;
+            d->cache.erase(it);
+            return frame;
+        }
+    }
+    return nullptr;
+}
+
+// arInitial: return frame `n` if a batch already computed it, else set the
+// range [first, last] this request may compute. It asks for the inputs of
+// [first, ahead]: a slow filter above needs the next batch requested early.
+static VSFrame * eedi3_plan(Eedi3Data * d, const int n, int & first, int & last,
+                            int & ahead, const VSAPI * vsapi) {
+    first = last = ahead = n;
+    if (d->batch_size == 1 || d->max_out < 0) {
+        return nullptr; // unknown length: never request past the end
+    }
+    std::vector<VSFrame *> stale;
+    VSFrame * hit = nullptr;
+    {
+        std::lock_guard guard(d->cache_lock);
+        hit = eedi3_take(d, n);
+
+        // Requests in flight arrive slightly out of order, so a run accepts a
+        // small step ahead of its newest frame and latecomers just behind it.
+        // A longer step is a cut: the block must not ask for what it skips.
+        constexpr int kBehind = 16;
+        Eedi3Run * const runs = d->runs.data();
+        Eedi3Run * const end = runs + d->runs.size();
+        Eedi3Run * run = std::find_if(runs, end, [&](const Eedi3Run & r) {
+            return r.used && n - r.head <= d->batch_size &&
+                   r.head - n <= kBehind;
+        });
+        if (run == end) {
+            run = std::min_element(runs, end,
+                                   [](const Eedi3Run & a, const Eedi3Run & b) {
+                                       return a.used < b.used;
+                                   });
+            // Nobody is playing there any more: drop what its batches left.
+            std::erase_if(d->cache, [&](const auto & e) {
+                const bool drop =
+                    e.first >= run->from && e.first < run->head + d->batch_size;
+                if (drop) {
+                    stale.push_back(e.second);
+                }
+                return drop;
+            });
+            *run = { .head = n };
+        }
+        run->used = ++d->requests;
+        if (n > run->head) {
+            run->seen <<= n - run->head;
+            run->head = n;
+        }
+        const uint32_t bit = 1u << (run->head - n);
+        const bool repeat = run->seen & bit;
+        run->seen |= bit;
+
+        // A repeated frame was served before, so it is alone again. From there
+        // on every frame has one block, whichever request comes first.
+        if (n >= run->from && !repeat) {
+            const int block = n / d->batch_size * d->batch_size;
+            first = std::max(run->from, block);
+            last = std::min(block + d->batch_size - 1, d->max_out);
+            ahead = std::min(n + d->batch_size - 1, d->max_out);
+        }
+        // Six of the last eight frames: more than a lone seek through a
+        // frame-doubling or a five-frame temporal filter asks for.
+        if (run->from == INT_MAX && std::popcount(run->seen & 0xFF) >= 6) {
+            run->from = run->head + 1;
+        }
+    }
+    for (VSFrame * f : stale) {
+        vsapi->freeFrame(f);
+    }
+    return hit;
+}
+
+// arError: an input of this request's range failed. Serve the frames around it
+// alone, so that only the ones that need the bad input fail.
+static void eedi3_forget_run(Eedi3Data * d, const int n) {
+    std::lock_guard guard(d->cache_lock);
+    for (Eedi3Run & r : d->runs) {
+        if (n >= r.from && n <= r.head) {
+            r.from = INT_MAX;
+            r.seen = 0;
+        }
+    }
+}
+
+// arAllFramesReady: take frame `n` if it is there, else claim it with the free
+// frames around it in [first, last]. One lock covers both, so a frame another
+// batch published cannot be evicted between "it is cached" and "take it". NULL
+// means the caller owns the claim, which `first` and `last` now hold.
+static VSFrame * eedi3_take_or_claim(Eedi3Data * d, const int n, int & first,
+                                     int & last) {
+    std::unique_lock lock(d->cache_lock);
+    d->cache_cv.wait(
+        lock, [&] { return eedi3_cache_has(d, n) || !eedi3_claimed(d, n); });
+    if (VSFrame * frame = eedi3_take(d, n)) {
+        return frame;
+    }
+    auto grow = [&](const int limit, const int step) {
+        int f = n;
+        while (f != limit && !eedi3_cache_has(d, f + step) &&
+               !eedi3_claimed(d, f + step)) {
+            f += step;
+        }
+        return f;
+    };
+    first = grow(first, -1);
+    last = grow(last, 1);
+    d->claims.emplace_back(first, last);
+    return nullptr;
 }
 
 static void eedi3_release_claim(Eedi3Data * d, const int first,
@@ -1117,13 +1227,13 @@ static void eedi3_release_claim(Eedi3Data * d, const int first,
     d->cache_cv.notify_all();
 }
 
-// Publish freshly computed frames, hand frame `first` back to the caller and
+// Publish freshly computed frames, hand frame `n` back to the caller and
 // drop the claim. The take happens under the same lock as the publish, so a
 // sibling batch publishing (and evicting) concurrently cannot take it first.
 // The oldest entries are evicted past three batches' worth; their frames are
 // freed outside the lock.
 static VSFrame *
-eedi3_publish(Eedi3Data * d, const int first, const int last,
+eedi3_publish(Eedi3Data * d, const int n, const int first, const int last,
               std::vector<std::pair<int, VSFrame *>> & produced,
               const VSAPI * vsapi) {
     std::vector<VSFrame *> victims;
@@ -1139,13 +1249,7 @@ eedi3_publish(Eedi3Data * d, const int first, const int last,
             victims.push_back(d->cache.front().second);
             d->cache.erase(d->cache.begin());
         }
-        for (auto it = d->cache.begin(); it != d->cache.end(); ++it) {
-            if (it->first == first) {
-                mine = it->second;
-                d->cache.erase(it);
-                break;
-            }
-        }
+        mine = eedi3_take(d, n);
     }
     eedi3_release_claim(d, first, last);
     for (VSFrame * v : victims) {
@@ -1276,25 +1380,26 @@ static inline int eedi3_clip_index(const Eedi3Data & d, const int n) {
     return (d.field > 1 && !d.aa) ? n / 2 : n;
 }
 
-// Last output frame of the batch starting at n.
-static inline int eedi3_batch_last(const Eedi3Data & d, const int n) {
-    if (d.max_out < 0) {
-        return n; // unknown length: never request past the end
-    }
-    return std::min(n + d.batch_size - 1, d.max_out);
-}
-
 static const VSFrame * VS_CC Eedi3GetFrame(int n, int activationReason,
                                            void * instanceData,
-                                           [[maybe_unused]] void ** frameData,
+                                           void ** frameData,
                                            VSFrameContext * frameCtx,
                                            VSCore * core, const VSAPI * vsapi) {
 
     Eedi3Data * d = static_cast<Eedi3Data *>(instanceData);
-    const int last = eedi3_batch_last(*d, n);
+    // Kept in frameData (four pointers the core gives each request) between the
+    // two calls, so nothing has to be freed on an error.
+    std::array<int, 2> range {};
+    int first = n, last = n;
 
     if (activationReason == arInitial) {
-        for (int j = n; j <= last; ++j) {
+        int ahead = n;
+        if (VSFrame * hit = eedi3_plan(d, n, first, last, ahead, vsapi)) {
+            return hit;
+        }
+        range = { first, last };
+        std::memcpy(static_cast<void *>(frameData), &range, sizeof(range));
+        for (int j = first; j <= ahead; ++j) {
             const int sn = eedi3_clip_index(*d, j);
             vsapi->requestFrameFilter(sn, d->node, frameCtx);
             if (d->vcheck > 0 && d->sclip_node) {
@@ -1307,10 +1412,14 @@ static const VSFrame * VS_CC Eedi3GetFrame(int n, int activationReason,
         return nullptr;
     }
     if (activationReason != arAllFramesReady) {
+        eedi3_forget_run(d, n);
         return nullptr;
     }
 
-    if (VSFrame * hit = eedi3_take_or_claim(d, n, last)) {
+    std::memcpy(&range, static_cast<void *>(frameData), sizeof(range));
+    first = range[0];
+    last = range[1];
+    if (VSFrame * hit = eedi3_take_or_claim(d, n, first, last)) {
         return hit;
     }
 
@@ -1354,7 +1463,7 @@ static const VSFrame * VS_CC Eedi3GetFrame(int n, int activationReason,
         for (const VSFrame * f : inputs) {
             vsapi->freeFrame(f);
         }
-        eedi3_release_claim(d, n, last);
+        eedi3_release_claim(d, first, last);
         return eedi3_error(guard, frameCtx, vsapi, nullptr,
                            eedi3_filter_name(*d), message);
     };
@@ -1373,7 +1482,7 @@ static const VSFrame * VS_CC Eedi3GetFrame(int n, int activationReason,
     }
     const auto t1 = timing ? now() : std::chrono::steady_clock::time_point {};
 
-    for (int j = n; j <= last; ++j) {
+    for (int j = first; j <= last; ++j) {
         const int sn = eedi3_clip_index(*d, j);
         // The context and batch claim are held here, so a missing frame must
         // leave through fail() to abandon/release them.
@@ -1633,10 +1742,10 @@ static const VSFrame * VS_CC Eedi3GetFrame(int n, int activationReason,
     for (auto & p : produced) {
         vsfeel_mark_progressive(p.second, d->field > 1, vsapi);
     }
-    if (VSFrame * out = eedi3_publish(d, n, last, produced, vsapi)) {
+    if (VSFrame * out = eedi3_publish(d, n, first, last, produced, vsapi)) {
         return out;
     }
-    // publish takes `first` under the cache lock, so this cannot happen; if it
+    // publish takes `n` under the cache lock, so this cannot happen; if it
     // ever does, say so rather than returning null with no filter error.
     return fail(
         "the batch's own frame was evicted before it could be returned");
@@ -1715,18 +1824,24 @@ static void eedi3_poison_scratch(const Eedi3Data & d, VkCommandBuffer cmd,
     }
 }
 
-static const VSFrame * VS_CC Eedi3AaGetFrame(int n, int activationReason,
-                                             void * instanceData,
-                                             [[maybe_unused]] void ** frameData,
-                                             VSFrameContext * frameCtx,
-                                             VSCore * core,
-                                             const VSAPI * vsapi) {
+static const VSFrame * VS_CC Eedi3AaGetFrame(
+    int n, int activationReason, void * instanceData, void ** frameData,
+    VSFrameContext * frameCtx, VSCore * core, const VSAPI * vsapi) {
 
     Eedi3Data * d = static_cast<Eedi3Data *>(instanceData);
-    const int last = eedi3_batch_last(*d, n);
+    // Kept in frameData (four pointers the core gives each request) between the
+    // two calls, so nothing has to be freed on an error.
+    std::array<int, 2> range {};
+    int first = n, last = n;
 
     if (activationReason == arInitial) {
-        for (int j = n; j <= last; ++j) {
+        int ahead = n;
+        if (VSFrame * hit = eedi3_plan(d, n, first, last, ahead, vsapi)) {
+            return hit;
+        }
+        range = { first, last };
+        std::memcpy(static_cast<void *>(frameData), &range, sizeof(range));
+        for (int j = first; j <= ahead; ++j) {
             vsapi->requestFrameFilter(j, d->node, frameCtx);
             if (d->vcheck > 0 && d->sclip_node) {
                 vsapi->requestFrameFilter(2 * j, d->sclip_node, frameCtx);
@@ -1739,10 +1854,14 @@ static const VSFrame * VS_CC Eedi3AaGetFrame(int n, int activationReason,
         return nullptr;
     }
     if (activationReason != arAllFramesReady) {
+        eedi3_forget_run(d, n);
         return nullptr;
     }
 
-    if (VSFrame * hit = eedi3_take_or_claim(d, n, last)) {
+    std::memcpy(&range, static_cast<void *>(frameData), sizeof(range));
+    first = range[0];
+    last = range[1];
+    if (VSFrame * hit = eedi3_take_or_claim(d, n, first, last)) {
         return hit;
     }
 
@@ -1777,7 +1896,7 @@ static const VSFrame * VS_CC Eedi3AaGetFrame(int n, int activationReason,
         for (const VSFrame * f : inputs) {
             vsapi->freeFrame(f);
         }
-        eedi3_release_claim(d, n, last);
+        eedi3_release_claim(d, first, last);
         return eedi3_error(guard, frameCtx, vsapi, nullptr,
                            eedi3_filter_name(*d), message);
     };
@@ -1796,7 +1915,7 @@ static const VSFrame * VS_CC Eedi3AaGetFrame(int n, int activationReason,
     }
     const auto t1 = timing ? now() : std::chrono::steady_clock::time_point {};
 
-    for (int j = n; j <= last; ++j) {
+    for (int j = first; j <= last; ++j) {
         // The context and batch claim are held here, so a missing frame must
         // leave through fail() to abandon/release them.
         const VSFrame * src = vsapi->getFrameFilter(j, d->node, frameCtx);
@@ -2166,10 +2285,10 @@ static const VSFrame * VS_CC Eedi3AaGetFrame(int n, int activationReason,
     for (auto & p : produced) {
         vsfeel_mark_progressive(p.second, false, vsapi);
     }
-    if (VSFrame * out = eedi3_publish(d, n, last, produced, vsapi)) {
+    if (VSFrame * out = eedi3_publish(d, n, first, last, produced, vsapi)) {
         return out;
     }
-    // publish takes `first` under the cache lock, so this cannot happen; if it
+    // publish takes `n` under the cache lock, so this cannot happen; if it
     // ever does, say so rather than returning null with no filter error.
     return fail(
         "the batch's own frame was evicted before it could be returned");

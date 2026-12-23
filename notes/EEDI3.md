@@ -80,8 +80,17 @@ sub-frames) and reuses `ENTRY_COMPOSE` with a `comp_fuse` constant.
   no barrier between their row dispatches. Output frames are batched
   (`d->batch_size`, `VSFEEL_EEDI3_BATCH`) and cached for sibling `getFrame`
   calls (`eedi3_take_or_claim` takes-or-claims under one lock — the gap used to
-  return NULL with no error). `d->width_pipes` deduplicates per-width
-  pipelines.
+  return NULL with no error).
+- **Only sequential access is batched** (`eedi3_plan`). A frame is served alone,
+  pulling one input frame, until six of the last eight frames of its playback
+  position were requested; from then on it gets its whole aligned block, so a
+  linear run repeats almost no work. Four positions are tracked, and a step of
+  more than one batch starts a new one: the clip may be cut there, and the block
+  must not ask for an input the cut skips. Reversed and
+  random access stay unbatched. The invariants are in the code comment above it.
+  Inside a run a request still asks for inputs a full batch past its own frame:
+  asking for the block alone starved a slow CPU filter above (-29% at 8 threads).
+- `d->width_pipes` deduplicates per-width pipelines.
 - **Staging (NVIDIA)**: on NVIDIA the clip, sclip and mask planes are copied
   device-side once per batch into private storage (`gpu_stage_plane`); EEDI3H
   stays in place (staging measured -2%). Jobs sharing a plane in one submission
@@ -617,7 +626,7 @@ non-obvious traps are repeated here.)
   ablation ladder.
 - `VSFEEL_EEDI3_VPARA` — vcheck form: 0 = serial row walk (A/B control), 1..6 =
   parallel with that many Jacobi steps. Default 6 (bit-exact on the test surface).
-- `VSFEEL_EEDI3_BATCH` — output frames recorded per submission (default: what
+- `VSFEEL_EEDI3_BATCH` — most output frames recorded per submission (default: what
   `limit/12` holds, 1..8: 8 at 1080p and at 2160p for EEDI3, 7 for 2160p
   EEDI3AA, 4 for 2160p YUV420 AA). Accepts 1..8; `=1` is the A/B control.
 - `VSFEEL_EEDI3_SCRATCH_MB` — overrides that cap in MiB, which is how a sweep
