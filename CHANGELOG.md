@@ -35,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Deband and Repair no longer reject per-plane values for planes the clip does not have
 - Half-float output now rounds to nearest even on NVIDIA GPUs, which previously truncated it a half step low
 - BM3D through vs-jetpack's `backend=vsfeel.Backend` works with vs-jetpack 3.0
+- EEDI3, EEDI3H, and EEDI3AA apply `mclip` to the right part of the chroma planes on 4:2:0 and 4:2:2 clips
 - DFTTest rejects `slocation`, `ssx`, `ssy`, and `sst` curves that do not start at frequency 0, which corrupted the picture
 - `feel_dehalo` no longer shifts the picture when `pre_ss` is above 1 and a chroma plane is selected
 
