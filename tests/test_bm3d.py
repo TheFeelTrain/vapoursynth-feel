@@ -401,59 +401,53 @@ print("TRACE OK")
 _FAULT_SCRIPT = (
     _SUBPROCESS_PRELUDE
     + r"""
-import threading
+import os
+
+R, FAULT, BROKEN = 2, 5, 20
+clip = grays()[:32]
 
 
-def build():
+def explode(n, f):
+    if n == BROKEN:
+        raise RuntimeError("broken source frame")
+    return f
+
+
+def build(src):
     return core.std.GPUDownload(clip=core.vsfeel.BM3D(
-        grays(), sigma=0.7, radius=2, bm_range=16, ps_range=7, block_step=4))
+        src, sigma=0.7, radius=R, bm_range=9, ps_range=4, block_step=8))
 
 
-oracle = build()
+oracle = build(clip)
+want = [frame_to_ndarray(oracle.get_frame(n)) for n in range(len(clip))]
+
+
+def play(node, frames, depth):
+    failed, worst, queue = [], 0.0, []
+    for n in [*frames, *[None] * depth]:
+        if n is not None:
+            queue.append((n, node.get_frame_async(n)))
+        if queue and (n is None or len(queue) >= depth):
+            m, future = queue.pop(0)
+            try:
+                diff = np.abs(frame_to_ndarray(future.result()) - want[m]).max()
+                worst = float(np.maximum(worst, diff))  # keeps a NaN
+            except vs.Error:
+                failed.append(m)
+    return {"failed": failed, "worst": worst}
+
+
 report = {}
+broken = core.std.ModifyFrame(clip, clip, explode)
+report["broken"] = play(build(broken), range(32), 1)
+node = build(broken)
+report["broken_queued"] = first = play(node, range(32), 8)
+others = [n for n in first["failed"] if abs(n - BROKEN) > 2 * R]
+report["broken_again"] = play(node, others, 1)
 
-# Sequential: frame 0's ring copies never land, then frame 1 needs the same
-# source window its keys advertise. It must fail, not denoise against the stale
-# slot contents.
-node = build()
-try:
-    node.get_frame(0)
-    report["seq0"] = "ok"
-except Exception as exc:
-    report["seq0"] = type(exc).__name__
-try:
-    frame = node.get_frame(1)
-    report["seq1"] = "ok"
-    report["seq1_maxdiff"] = float(np.abs(
-        frame_to_ndarray(frame) - frame_to_ndarray(oracle.get_frame(1))).max())
-except Exception as exc:
-    report["seq1"] = type(exc).__name__
-
-# Concurrent: one thread can reserve the other's slot as a reader before the
-# writer's fault lands; the wait must be released, so the run cannot hang.
-node = build()
-result, got = {}, {}
-gate = threading.Barrier(2)
-
-
-def worker(n):
-    try:
-        gate.wait()
-        got[n] = node.get_frame(n)
-        result[n] = "ok"
-    except Exception as exc:
-        result[n] = type(exc).__name__
-
-
-threads = [threading.Thread(target=worker, args=(n,)) for n in (0, 1)]
-for thread in threads:
-    thread.start()
-for thread in threads:
-    thread.join()
-report["con0"], report["con1"] = result.get(0, "missing"), result.get(1, "missing")
-if result.get(1) == "ok":
-    report["con1_maxdiff"] = float(np.abs(
-        frame_to_ndarray(got[1]) - frame_to_ndarray(oracle.get_frame(1))).max())
+os.environ["VSFEEL_BM3D_FAULT"] = str(FAULT)
+report["fault"] = play(build(clip), range(12), 1)
+report["fault_queued"] = play(build(clip), range(12), 8)
 print("RESULT " + json.dumps(report))
 """
 )
@@ -497,27 +491,83 @@ def test_bm3d_radius0_trace_prints_no_false_invariant():
     assert "submitted" in proc.stderr, proc.stderr[-2000:]
 
 
-def test_bm3d_failed_estimation_never_publishes_uncopied_sources():
-    """A frame whose ring copy never landed must not leave the source keys set.
+def test_bm3d_failed_frame_fails_alone():
+    """One failed frame must not take later frames with it, or corrupt them.
 
-    `VSFEEL_BM3D_FAULT=0` fails frame 0 after `acquire_cache` committed its
-    source keys but before any chunk-0 command buffer, so the copies it
-    promised never happened. A later frame keyed to the same source frame must
-    not block-match against the slot's previous contents or uninitialised VRAM:
-    it has to fail, and a concurrent reader that already reserved the slot must
-    be released rather than block forever on a ready flag that never comes.
+    `VSFEEL_BM3D_FAULT` abandons a recording after the cursor advanced over its
+    copies and scatters; a later frame that trusted those slots would differ
+    from the oracle. A broken source frame fails the frames whose window holds
+    it. Requests already queued behind those may fail with it once, because they
+    asked for the sources of the frames ahead of them, but not when asked again.
     """
-    proc = _run_subprocess_script(_FAULT_SCRIPT, env={"VSFEEL_BM3D_FAULT": "0"})
+    proc = _run_subprocess_script(_FAULT_SCRIPT)
     assert proc.returncode == 0, proc.stderr[-2000:]
     payload = _result_payload(proc.stdout)
-    assert payload["seq0"] != "ok", payload
-    assert payload["seq1"] != "ok", (
-        f"a later frame denoised against an uncopied source slot: {payload}"
-    )
-    assert payload["con0"] != "ok", payload
-    # A concurrent frame that got its own copies in first may finish correctly;
-    # it must never finish on the failed frame's slot.
-    assert payload["con1"] != "ok" or payload["con1_maxdiff"] < 1e-5, payload
+    window = list(range(16, 25))
+    assert payload["broken"]["failed"] == window, payload
+    assert set(window) <= set(payload["broken_queued"]["failed"]), payload
+    assert payload["broken_again"]["failed"] == [], payload
+    assert payload["fault"]["failed"] == [5], payload
+    # A later request may finish frame 5 before its own recording can fail.
+    assert set(payload["fault_queued"]["failed"]) <= {5}, payload
+    assert all(run["worst"] < 1e-5 for run in payload.values()), payload
+
+
+_OUT_OF_ORDER_SCRIPT = (
+    _SUBPROCESS_PRELUDE
+    + r"""
+import threading
+
+core.num_threads = 4
+clip = grays()[:64]
+asked, gate = threading.Event(), threading.Event()
+
+
+def hold(n, f):
+    asked.set()
+    gate.wait(60)
+    return f
+
+
+# Source frame 42 is held back. Frames 40 and 43 both need it, so both become
+# ready when it arrives and 43, which was requested first, runs first.
+held = core.std.ModifyFrame(clip, clip, hold)
+raw = core.vsfeel.BM3D(clip[:42] + held[42] + clip[43:], sigma=0.7, radius=1)
+node = core.std.GPUDownload(clip=raw)
+node.get_frame(0)
+late = node.get_frame_async(43)
+assert asked.wait(60)
+waiting = node.get_frame_async(40)
+# Moves the cursor to frame 40 after 43 was given its source range.
+for n in (38, 39):
+    node.get_frame(n)
+# A second request for frame 43 gets a wider range, which the first one must
+# not mistake for its own. Frame 5 is only there to let it arrive.
+again = raw.get_frame_async(43)
+node.get_frame(5)
+gate.set()
+got = {43: late.result(), 40: waiting.result(), 60: node.get_frame(60)}
+again.result()
+oracle = core.std.GPUDownload(clip=core.vsfeel.BM3D(clip, sigma=0.7, radius=1))
+print("RESULT " + json.dumps(max(
+    float(np.abs(frame_to_ndarray(f) - frame_to_ndarray(oracle.get_frame(n))).max())
+    for n, f in got.items()
+)))
+"""
+)
+
+
+def test_bm3d_overtaking_request_does_not_fail_the_node():
+    """A request that runs before an older one must only fetch what it asked for.
+
+    Frame 43 was requested while the cursor was far away, so it asked for its
+    own window alone. Finishing the waiting frame 40 on the way needs source
+    frame 40, which it never requested; that failed the node for good.
+    """
+    proc = _run_subprocess_script(_OUT_OF_ORDER_SCRIPT)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    worst = _result_payload(proc.stdout)
+    assert worst < 1e-5, f"out-of-order mismatch: {worst}"
 
 
 def test_bm3d_nosearch_matches_search_on_constant_clip(monkeypatch):
@@ -1451,38 +1501,40 @@ def build():
     return core.std.GPUDownload(clip=raw)
 
 
-# A fresh instance reads the frames in order, so its cursor starts at 40 and
-# never re-anchors: the oracle for what the seek instance must produce.
+# A fresh instance reads the frames in order, so its cursor never moves out of
+# turn: the oracle for what the seek instance must produce.
 ref_node = build()
-ref = {n: frame_to_ndarray(ref_node.get_frame(n)) for n in range(40, 48)}
+ref = [frame_to_ndarray(ref_node.get_frame(n)) for n in range(68)]
 
 os.environ["VSFEEL_BM3D_TRACE"] = "1"
 seek_node = build()
-order = list(range(4)) + list(range(40, 48))
-got = {n: frame_to_ndarray(seek_node.get_frame(n)) for n in order}
+# Forward seek, backward seek, then two positions read in turn.
+order = [*range(4), *range(40, 48), *range(10, 25)]
+for i in range(0, 8, 2):
+    order += [60 + i, 61 + i, 26 + i, 27 + i]
 worst = max(
-    float(np.abs(got[n].astype(np.float64) - ref[n].astype(np.float64)).max())
-    for n in range(40, 48)
+    float(np.abs(frame_to_ndarray(seek_node.get_frame(n)) - ref[n]).max())
+    for n in order
 )
 print("RESULT " + json.dumps(worst))
 """
 )
 
 
-def test_bm3d_forward_seek_reanchors_the_cursor():
-    """A forward seek past the jump limit must move the cursor with it.
+def test_bm3d_seek_moves_the_cursor_with_playback():
+    """A seek must move the cursor with it, and two readers must not fight over it.
 
-    The seek frame is computed in the private one-window ring; if the cursor
-    stays behind, every later frame is still "too far ahead" and pays the same
-    full-window recompute. Only the seek frame itself may be isolated, and the
-    re-anchored playback must still match a fresh instance's frames.
+    A frame the cursor cannot reach is computed in the private one-window ring
+    at 2*radius+1 times the work. Playback after a seek may pay that for the
+    first frame going forward and the first four going back; of two positions
+    read in turn, only the one behind may keep paying it.
     """
     proc = _run_subprocess_script(_SEEK_REANCHOR_SCRIPT)
     assert proc.returncode == 0, proc.stderr[-2000:]
     worst = _result_payload(proc.stdout)
     assert worst < 1e-5, f"seek re-anchor mismatch: {worst}"
-    isolated = [line for line in proc.stderr.splitlines() if "isolated" in line]
-    assert isolated == ["[t] n=40 isolated cached=4"], proc.stderr[-2000:]
+    isolated = [int(n) for n in re.findall(r"\[t\] n=(\d+) isolated", proc.stderr)]
+    assert isolated == [40, *range(10, 14), 60, *range(26, 34)], proc.stderr[-2000:]
 
 
 _REVERSE_CACHE_SCRIPT = (
