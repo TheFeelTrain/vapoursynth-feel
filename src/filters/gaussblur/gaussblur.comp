@@ -1,703 +1,206 @@
 #version 450
 #extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
 
 /*
- * GaussBlur — separable per-plane Gaussian blur (Vulkan port of the vszipcl /
- * vszipcu reference kernels). Exactly one of ENTRY_GAUSS / ENTRY_VERT /
- * ENTRY_HORIZ is defined at compile time, selecting the entry point:
+ * GaussBlur: separable per-plane Gaussian blur, vertical then horizontal.
  *
- *   ENTRY_GAUSS  — fused small path (radius <= 32): vertical blur of the tile
- *                  columns plus a +/-RAD X-halo into shared memory, then the
- *                  horizontal blur from shared memory straight to the output.
- *   ENTRY_VERT   — large path (radius > 32), first pass: R consecutive output
- *                  rows per thread using a rolling weight window.
- *   ENTRY_HORIZ  — large path, second pass: R consecutive output columns per
- *                  thread from the vertical pass' float buffer.
+ *   ENTRY_GAUSS  both directions in one pass: the vertical blur of a tile's
+ *                columns goes to shared memory, the horizontal blur to the plane
+ *   ENTRY_VERT   two passes, first: the vertical blur goes to a float buffer
+ *   ENTRY_HORIZ  two passes, second: a tile of that buffer is staged in shared
+ *                memory, then blurred like the single pass does
  *
- * Parity notes (do not alter): mirror reflects at the edges (single fold,
- * `-i` / `2*(dim-1)-i`), the taps are accumulated in ascending-k order, and
- * the accumulation uses explicit fma() so the FMAD contraction matches the
- * CUDA/OpenCL references. The IO conversion follows the references: integer
- * input is the raw code (no scaling), integer output rounds to nearest even
- * and saturates (convert_*_sat_rte).
+ * Parity with vszipcl (do not alter): edges mirror once without repeating the
+ * border sample, taps add up in ascending order through fma(), integer input is
+ * the raw code and integer output rounds to nearest even.
  *
- * Buffers: src/dst are the core's own GPU frame planes (vnode: in/out),
- * `tmp` is a transient per-frame scratch buffer for the two-pass path, `wt`
- * is the constant weights buffer. Compile-time variants:
- * -DIO_U16 / -DIO_F16 / -DIO_F32. The u16 and f16 paths use native uint16_t /
- * float16_t SSBO elements (the device enables storageBuffer16BitAccess), so
- * loads are plain coalesced element accesses; a half element widens and
- * narrows with an OpFConvert (tools/spirv_rte_half.py declares the module's
- * round-to-nearest-even), which needs no shaderFloat16 feature. Stores are
- * element stores except in the horizontal pass, whose eight-output-per-lane
- * geometry needs the packed 16-byte form to stay coalesced.
- *
- * Accumulation is f32 in every variant and `tmp` stays f32 (as the references'
- * internal buffer is): a half element is a storage width, not a precision, so
- * the half path is bit-identical to the f32 one, and to vszipcl's half path,
- * apart from the single rounding its stores do. The half scratch that would
- * halve the large path's intermediate traffic was measured slower than the f32
- * one (mechanism in notes/GAUSSBLUR.md), so it is not worth the extra ulp.
+ * The two-pass buffer stays float for half clips: half is a storage width here,
+ * not a precision. tools/spirv_rte_half.py declares the narrowing as
+ * round-to-nearest-even.
  */
 
-#if !defined(IO_U16) && !defined(IO_F32) && !defined(IO_F16)
-#define IO_U16 1
-#endif
-
+// Output is written four samples at a time, so that is DstBuf's element.
 #if defined(IO_U16)
-#define IO_TYPE uint16_t
-#define PEAK    65535.0f
+#define IO_TYPE  uint16_t
+#define IO_TYPE4 uvec2
 #elif defined(IO_F16)
-#define IO_TYPE float16_t
-#define PEAK    1.0f
+#define IO_TYPE  float16_t
+#define IO_TYPE4 f16vec4
 #else
-#define IO_TYPE float
-#define PEAK    1.0f
-#endif
-
-#ifndef VRT
-#define VRT 3
-#endif
-// Workgroup shape and outputs per thread, set per entry by the Gaussian entry
-// table in variants.cmake (defaults here are for a standalone glslc). The passes
-// want different ones: the vertical pass reads one column per thread, so a warp
-// spanning two rows splits every load across two cache lines and wants 32 lanes
-// on one row plus more outputs to amortize its strided loads; the horizontal pass
-// reads along the row it writes, so there a 16x8 warp and a narrower per-thread
-// stride keep the warp's loads in fewer lines. Notes: notes/GAUSSBLUR.md.
-#ifndef BLK_X
-#define BLK_X 16
-#endif
-#ifndef BLK_Y
-#define BLK_Y 8
-#endif
-#ifndef R
-#define R 8
+#define IO_TYPE  float
+#define IO_TYPE4 vec4
 #endif
 
 layout(constant_id = 0) const int WIDTH = 1920;
 layout(constant_id = 1) const int HEIGHT = 1080;
 layout(constant_id = 2) const int STRIDE = 1920;
-layout(constant_id = 3) const int KLEN = 1;
-layout(constant_id = 4) const int RAD = 0;
-// 1 stages the horizontal pass' input span in workgroup memory (ENTRY_HORIZ
-// only; the other entries leave it alone). Declared in every entry so the
-// host's one specialization map is valid for whichever module it names.
-layout(constant_id = 5) const int HORIZ_LDS = 0;
+layout(constant_id = 3) const int KLEN = 3;
+// The tile: ROWS high and LANES * COLS wide, where each lane blurs COLS (4 or
+// 12) neighbouring samples of a row. TILE_VEC4 is a row with its two borders.
+layout(constant_id = 4) const int ROWS = 8;
+layout(constant_id = 5) const int LANES = 32;
+layout(constant_id = 6) const int COLS = 12;
+layout(constant_id = 7) const int TILE_VEC4 = 97;
 
-layout(std430, binding = 0) readonly buffer WtBuf { float wt[]; };
+const int RAD = KLEN / 2;
+
+layout(std430, binding = 0) readonly buffer WtBuf { vec4 wt[]; };
 layout(std430, binding = 1) readonly buffer SrcBuf { IO_TYPE src[]; };
-layout(std430, binding = 2) writeonly buffer DstBuf { IO_TYPE dst[]; };
+layout(std430, binding = 2) writeonly buffer DstBuf { IO_TYPE4 dst[]; };
 layout(std430, binding = 3) buffer TmpBuf { float tmp[]; };
 
-// element offsets into the VRAM buffers; wt_base is a float element offset
-// into the weights buffer
 layout(push_constant) uniform PushConstants {
-    int src_base;
-    int dst_base;
-    int tmp_base;
-    int wt_base;
+    int tmp_base; // first float of this plane's part of tmp
+    int wt_base;  // first vec4 of its weights
 } pc;
 
-float load_value(int idx) {
-#if defined(IO_F32)
-    return src[pc.src_base + idx];
-#elif defined(IO_F16)
-    return float(src[pc.src_base + idx]);   // half -> float is exact
-#else
-    // direct uint16_t->float conversion chokes glslc; int() widens cleanly
-    return float(int(src[pc.src_base + idx]));
-#endif
-}
-
-// load from an absolute element index (the caller precomputes src_base itself)
-float load_value_raw(int idx) {
-#if defined(IO_F32)
-    return src[idx];
-#elif defined(IO_F16)
-    return float(src[idx]);
-#else
-    return float(int(src[idx]));
-#endif
-}
-
-void store_value(int idx, float v) {
-#if defined(IO_F32)
-    dst[pc.dst_base + idx] = v;
-#elif defined(IO_F16)
-    // OpFConvert narrows with round-to-nearest-even (declared by
-    // tools/spirv_rte_half.py) and no saturation, i.e. vstore_half_rte
-    dst[pc.dst_base + idx] = float16_t(v);
-#else
-    // glslc -O chokes on a direct float->uint16_t convert (OpUConvert); go
-    // through uint with an explicit mask (same workaround as nlmeans/dfttest)
-    dst[pc.dst_base + idx] = uint16_t(uint(clamp(roundEven(v), 0.0f, PEAK)) & 0xFFFFu);
-#endif
-}
-
-#if defined(ENTRY_HORIZ)
-#if R != 8
-#error "the horizontal store writes exactly 8 values per lane"
-#endif
-// 1 takes the vector store; the host clears it for the half format off NVIDIA
-// (see GaussPlaneConfig::vector_store), where the packed half rounding differs.
-layout(constant_id = 7) const int VEC_STORE = 1;
-// Vector view of the output plane: one 16-byte store per lane (u16/f16) or two
-// per lane (f32) instead of R scalar stores at an R-element lane stride. The
-// caller guarantees the first element is 16-byte aligned, so a warp's stores
-// cover whole 32-byte sectors. Aliases the element view on binding 2, which is
-// why neither view is declared restrict.
-#if defined(IO_F32)
-layout(std430, binding = 4) writeonly buffer DstVec4 { vec4 dst_vec4[]; };
-#else
-layout(std430, binding = 4) writeonly buffer DstVec16 { uvec4 dst_vec16[]; };
-#endif
-
-// Horizontal-pass output, interior threads only: R consecutive values as wide
-// stores. x0 is a multiple of R (R = 8) and STRIDE is 8-aligned here, so every
-// store owns its whole group outright.
-void store_row_packed(int row, int x0, float vals[R]) {
-    const int elem = pc.dst_base + row + x0;
-#if defined(IO_F32)
-    const int base = elem >> 2;                        // vec4 index
-    dst_vec4[base] = vec4(vals[0], vals[1], vals[2], vals[3]);
-    dst_vec4[base + 1] = vec4(vals[4], vals[5], vals[6], vals[7]);
-#elif defined(IO_F16)
-    // Two packed dwords. RADV's OpPackHalf2x16 rounds toward zero where the
-    // scalar store's OpFConvert rounds to nearest even, so the host takes this
-    // path on NVIDIA only, where the RTE declaration makes both agree.
-    const int base = elem >> 3;                        // uvec4 index
-    dst_vec16[base] = uvec4(packHalf2x16(vec2(vals[0], vals[1])),
-                            packHalf2x16(vec2(vals[2], vals[3])),
-                            packHalf2x16(vec2(vals[4], vals[5])),
-                            packHalf2x16(vec2(vals[6], vals[7])));
-#else
-    const int base = elem >> 3;                        // uvec4 index
-    uvec4 packed;
-    #pragma unroll
-    for (int p = 0; p < 4; ++p) {
-        const uint lo =
-            uint(clamp(roundEven(vals[2 * p]), 0.0f, PEAK)) & 0xFFFFu;
-        const uint hi =
-            uint(clamp(roundEven(vals[2 * p + 1]), 0.0f, PEAK)) & 0xFFFFu;
-        packed[p] = lo | (hi << 16);
-    }
-    dst_vec16[base] = packed;
-#endif
-}
-
-// A vector store owns whole 16-byte groups, so the row pitch, the element base
-// and the window all have to keep one aligned, and the host has to have picked
-// the form. The host's GaussPlaneConfig::vector_store mirrors this test and
-// decides whether the output plane can skip its private copy, so the two must
-// agree.
-bool vector_store_ok(int x0) {
-    return VEC_STORE != 0 && (STRIDE & 7) == 0 && (pc.dst_base & 7) == 0 &&
-           x0 + R <= WIDTH;
-}
-#endif
-
-// mirror reflects a raw (possibly out-of-range) tap coordinate
 int mirror(int i, int dim) {
-    if (i < 0) {
-        return -i;
-    } else if (i >= dim) {
-        return 2 * (dim - 1) - i;
-    }
-    return i;
+    i = abs(i);
+    return clamp(i < dim ? i : 2 * (dim - 1) - i, 0, dim - 1);
 }
 
-// One tap of the rolling-window accumulation. The window is padded with
-// w == 0.0f taps, which are an exact no-op only for finite operands:
-// fma(NaN/Inf, 0, s) is NaN. The reference skips those taps by index instead,
-// so they must be skipped here too or a single non-finite sample would spread
-// up to R-1 extra rows/columns further than the reference does.
-float accum(float v, float w, float s) {
-    return w != 0.0f ? fma(v, w, s) : s;
-}
-
-#if defined(ENTRY_GAUSS)
-
-// the tile of vertically blurred columns: VRT*BLK_Y output rows wide, with a
-// +-RAD halo of columns so the horizontal pass never leaves shared memory
-shared float vblur[VRT * BLK_Y][BLK_X + 2 * RAD];
-
-layout(local_size_x = BLK_X, local_size_y = BLK_Y, local_size_z = 1) in;
-void main() {
-    const int lx = int(gl_LocalInvocationID.x);
-    const int ly = int(gl_LocalInvocationID.y);
-    const int gx0 = int(gl_WorkGroupID.x) * BLK_X;       // first output column
-    const int gy0 = int(gl_WorkGroupID.y) * (VRT * BLK_Y); // first output row
-
-    // Phase 1 — vertical blur of the tile columns + a +-RAD X-halo into local
-    // memory. Every thread reaches the barrier below (the `continue` only
-    // skips the row's work), so no deadlock on the ragged tail.
-    for (int ry = ly; ry < VRT * BLK_Y; ry += BLK_Y) {
-        const int y = gy0 + ry;
-        if (y >= HEIGHT) continue;   // row past frame: Phase 2 never reads it
-        for (int cj = lx; cj < BLK_X + 2 * RAD; cj += BLK_X) {
-            int cx = gx0 - RAD + cj;                     // raw (maybe OOB) column
-            cx = mirror(cx, WIDTH);
-            cx = min(max(cx, 0), WIDTH - 1);             // no-op for read cells
-            float vsum = 0.0f;
-            for (int k = 0; k < KLEN; ++k) {             // ascending k
-                int sy = y + k - RAD;
-                sy = mirror(sy, HEIGHT);
-                vsum = fma(load_value(sy * STRIDE + cx), wt[pc.wt_base + k], vsum);
-            }
-            vblur[ry][cj] = vsum;
+// s[j] = SAMPLE(j) * w[0] + SAMPLE(j + 1) * w[1] + ..., for N outputs at once.
+// The samples slide through a[] and b[], N each. A tap outside the kernel is
+// never evaluated, so a non-finite sample cannot leave its own window. Keep the
+// trip counts literal: a min() in one leaves the loop rolled up on RADV.
+#define TAPS(s, N, a, b, live)                                                 \
+    [[unroll]] for (int t = 0; t < N; t += 4)                                  \
+        if (t < live) {                                                        \
+            const vec4 w = wt[pc.wt_base + ((k + t) >> 2)];                    \
+            [[unroll]] for (int i = 0; i < 4; ++i)                             \
+                if (t + i < live)                                              \
+                    [[unroll]] for (int j = 0; j < N; ++j)                     \
+                        s[j] = fma(t + i + j < N ? a[(t + i + j) % N]          \
+                                                 : b[(t + i + j) % N],         \
+                                   w[i], s[j]);                                \
         }
+#define ROUND(s, N, LOAD, a, b)                                                \
+    LOAD(b, k + N, N, N)                                                       \
+    TAPS(s, N, a, b, N)                                                        \
+    k += N;
+// Two rounds per loop swap the roles of p and q instead of copying them.
+#define CONVOLVE(s, N, LOAD)                                                   \
+    {                                                                          \
+        float p[N], q[N];                                                      \
+        LOAD(p, 0, N, N)                                                       \
+        [[unroll]] for (int j = 0; j < N; ++j) s[j] = 0.0f;                    \
+        int k = 0;                                                             \
+        while (k + 2 * N <= KLEN) {                                            \
+            ROUND(s, N, LOAD, p, q)                                            \
+            ROUND(s, N, LOAD, q, p)                                            \
+        }                                                                      \
+        if (KLEN % (2 * N) >= N) {                                             \
+            ROUND(s, N, LOAD, p, q)                                            \
+            p = q;                                                             \
+        }                                                                      \
+        LOAD(q, k + N, N, KLEN % N - 1)                                        \
+        TAPS(s, N, p, q, KLEN % N)                                             \
     }
-    barrier();
 
-    // Phase 2 — horizontal blur from vblur -> dst. Output col x, VRT output
-    // rows per thread.
-    const int x = gx0 + lx;
-    if (x >= WIDTH) return;
-    for (int r = 0; r < VRT; ++r) {
-        const int y = gy0 + ly + r * BLK_Y;
-        if (y >= HEIGHT) return;                         // strided y -> safe to bail
-        const int lc = ly + r * BLK_Y;                   // local tile row
-        float sum = 0.0f;
-        for (int k = 0; k < KLEN; ++k)                   // ascending k
-            sum = fma(vblur[lc][lx + k], wt[pc.wt_base + k], sum);
-        store_value(y * STRIDE + x, sum);
-    }
+#if defined(ENTRY_VERT)
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#else
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+shared vec4 tile[ROWS * TILE_VEC4];
+#endif
+
+#if !defined(ENTRY_HORIZ)
+#define VROWS 16 // rows of one column a lane blurs at once
+
+float load_value(int idx) {
+#if defined(IO_U16)
+    // direct uint16_t->float conversion chokes glslc; int() widens cleanly
+    return float(int(src[idx]));
+#else
+    return float(src[idx]);
+#endif
 }
 
-#elif defined(ENTRY_VERT)
+#define LOAD_COLUMN(r, from, N, count)                                         \
+    [[unroll]] for (int i = 0; i < N; ++i)                                     \
+        if (i < count)                                                         \
+            r[i] =                                                             \
+                load_value(mirror(y0 - RAD + (from) + i, HEIGHT) * STRIDE + x);
 
-// Large path, vertical pass. R consecutive output rows per thread; the rolling
-// weight window reproduces the per-pixel ascending-k FMAs exactly (taps past
-// the kernel length carry wreg[j] == 0.0f, skipped by accum()). KLEN is always
-// odd (get_gauss_kernel rounds it up), so taps is even and the loop below can
-// issue both taps of an iteration unconditionally.
-//
-// Optimizations over the naive rolling window (bit-exactness preserved — the
-// FMA sequence per output pixel is unchanged):
-// - interior threads (no mirror needed for any tap) run a branch-free loop
-//   with incrementing row addresses; only edge threads take the mirror path
-// - two tap rows are in flight at once (even/odd k), so the VMEM engine
-//   overlaps loads instead of stalling on every tap
-layout(local_size_x = BLK_X, local_size_y = BLK_Y, local_size_z = 1) in;
+void blur_column(int x, int y0, out float v[VROWS]) {
+    CONVOLVE(v, VROWS, LOAD_COLUMN)
+}
+#endif
+
+#if !defined(ENTRY_VERT)
+// The row pitch is a multiple of 32 bytes, so a group of four that starts
+// inside the picture ends inside the row.
+void store4(int idx, vec4 v) {
+#if defined(IO_U16)
+    const uvec4 u = uvec4(clamp(roundEven(v), 0.0f, 65535.0f));
+    dst[idx >> 2] = u.xz | (u.yw << 16);
+#else
+    dst[idx >> 2] = IO_TYPE4(v);
+#endif
+}
+
+#define LOAD_ROW(r, from, N, count)                                            \
+    [[unroll]] for (int i = 0; i < N; i += 4)                                  \
+        if (i < count) {                                                       \
+            const vec4 four = tile[base + (((from) + i) >> 2)];                \
+            [[unroll]] for (int e = 0; e < 4; ++e) r[i + e] = four[e];         \
+        }
+
+#define BLUR_ROW(N)                                                            \
+    {                                                                          \
+        float s[N];                                                            \
+        CONVOLVE(s, N, LOAD_ROW)                                               \
+        [[unroll]] for (int j = 0; j < N; j += 4)                              \
+            if (x + j < WIDTH)                                                 \
+                store4(y * STRIDE + x + j,                                     \
+                       vec4(s[j], s[j + 1], s[j + 2], s[j + 3]));              \
+    }
+
+void blur_tile_rows(int gx0, int gy0) {
+    for (int job = int(gl_LocalInvocationIndex); job < ROWS * LANES;
+         job += int(gl_WorkGroupSize.x)) {
+        const int row = job / LANES;
+        const int col = job % LANES * COLS;
+        const int x = gx0 + col;
+        const int y = gy0 + row;
+        if (x >= WIDTH || y >= HEIGHT) continue;
+        const int base = row * TILE_VEC4 + (col >> 2);
+        if (COLS == 4) BLUR_ROW(4) else BLUR_ROW(12)
+    }
+}
+#endif
+
 void main() {
+#if defined(ENTRY_VERT)
     const int x = int(gl_GlobalInvocationID.x);
-    const int y0 = int(gl_GlobalInvocationID.y) * R;     // first output row
-    if (x >= WIDTH || y0 >= HEIGHT) return;
-    const int radius = KLEN / 2;
-    float sum[R], wreg[R];
-    #pragma unroll
-    for (int j = 0; j < R; ++j) { sum[j] = 0.0f; wreg[j] = 0.0f; }
-
-    // the thread is interior when every row it reads — the full rolling
-    // window, i.e. [y0-radius, y0+taps-1-radius] — is in range: no mirror
-    // anywhere, no out-of-bounds loads
-    const int taps_v = KLEN + (R - 1);
-    const bool interior = y0 - radius >= 0 && y0 + taps_v - 1 - radius < HEIGHT;
-
-    if (interior && KLEN > R) {
-        // The rolling window's padding taps (a weight index outside [0, KLEN))
-        // are skipped by *structure* here, not by a per-tap test: the three
-        // phases unroll to exactly the live taps, so the bulk of the loop is
-        // one fma per tap instead of compare + select + fma (measured 44% on
-        // the two-pass path), and the padding taps are never emitted, so a
-        // non-finite sample cannot spread through them either — which is what
-        // accum() guards against. The per-pixel fma sequence is unchanged.
-        // KLEN > R (always true on the two-pass path, which only runs for
-        // radius > 32) is what lets the phases meet without overlap.
-        const int idx0 = pc.src_base + (y0 - radius) * STRIDE + x;
-        #pragma unroll
-        for (int k = 0; k < R - 1; ++k) {            // ramp-up: j <= k live
-            #pragma unroll
-            for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-            wreg[0] = wt[pc.wt_base + k];
-            const float v = load_value_raw(idx0 + k * STRIDE);
-            #pragma unroll
-            for (int j = 0; j < R; ++j)
-                if (j <= k) sum[j] = fma(v, wreg[j], sum[j]);
+    const int y0 = int(gl_WorkGroupID.y) * VROWS;
+    if (x >= WIDTH) return;
+    float v[VROWS];
+    blur_column(x, y0, v);
+    [[unroll]] for (int j = 0; j < VROWS; ++j)
+        if (y0 + j < HEIGHT) tmp[pc.tmp_base + (y0 + j) * STRIDE + x] = v[j];
+#else
+    const int gx0 = int(gl_WorkGroupID.x) * LANES * COLS;
+    const int gy0 = int(gl_WorkGroupID.y) * ROWS;
+    const int columns = min(LANES * COLS, WIDTH - gx0) + 2 * RAD;
+    for (int c = int(gl_LocalInvocationIndex); c < columns;
+         c += int(gl_WorkGroupSize.x)) {
+        const int x = mirror(gx0 - RAD + c, WIDTH);
+#if defined(ENTRY_GAUSS)
+        [[unroll]] for (int r = 0; r < ROWS; r += VROWS) {
+            float v[VROWS];
+            blur_column(x, gy0 + r, v);
+            [[unroll]] for (int j = 0; j < VROWS; ++j)
+                tile[(r + j) * TILE_VEC4 + (c >> 2)][c & 3] = v[j];
         }
-        for (int k = R - 1; k < KLEN; k += 2) {      // steady: every j live
-            #pragma unroll
-            for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-            wreg[0] = wt[pc.wt_base + k];
-            // both tap rows are issued before either FMA batch, so the VMEM
-            // engine has two loads in flight instead of stalling per tap
-            const float v0 = load_value_raw(idx0 + k * STRIDE);
-            const float v1 = load_value_raw(idx0 + (k + 1) * STRIDE);
-            #pragma unroll
-            for (int j = 0; j < R; ++j)
-                sum[j] = fma(v0, wreg[j], sum[j]);
-            #pragma unroll
-            for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-            wreg[0] = wt[pc.wt_base + k + 1];
-            #pragma unroll
-            for (int j = 0; j < R; ++j)
-                sum[j] = fma(v1, wreg[j], sum[j]);
-        }
-        #pragma unroll
-        for (int t = 0; t < R - 1; ++t) {            // ramp-down: j > t live
-            #pragma unroll
-            for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-            wreg[0] = 0.0f;                          // this slot is padding
-            const float v = load_value_raw(idx0 + (KLEN + t) * STRIDE);
-            #pragma unroll
-            for (int j = 0; j < R; ++j)
-                if (j > t) sum[j] = fma(v, wreg[j], sum[j]);
-        }
-    } else if (KLEN > R) {
-        // The mirror path carries the border rows, which at the largest radii
-        // are most of the frame (radius 119 leaves 122 of 360 rows interior),
-        // so it gets the same three-phase, select-free window; only the load
-        // differs (a per-tap mirror instead of a linear address).
-        #pragma unroll
-        for (int k = 0; k < R - 1; ++k) {
-            #pragma unroll
-            for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-            wreg[0] = wt[pc.wt_base + k];
-            int sy = y0 + k - radius;
-            sy = mirror(sy, HEIGHT);
-            sy = min(max(sy, 0), HEIGHT - 1);
-            const float v = load_value(sy * STRIDE + x);
-            #pragma unroll
-            for (int j = 0; j < R; ++j)
-                if (j <= k) sum[j] = fma(v, wreg[j], sum[j]);
-        }
-        for (int k = R - 1; k < KLEN; ++k) {
-            #pragma unroll
-            for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-            wreg[0] = wt[pc.wt_base + k];
-            int sy = y0 + k - radius;
-            sy = mirror(sy, HEIGHT);
-            sy = min(max(sy, 0), HEIGHT - 1);
-            const float v = load_value(sy * STRIDE + x);
-            #pragma unroll
-            for (int j = 0; j < R; ++j)
-                sum[j] = fma(v, wreg[j], sum[j]);
-        }
-        #pragma unroll
-        for (int t = 0; t < R - 1; ++t) {
-            #pragma unroll
-            for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-            wreg[0] = 0.0f;
-            int sy = y0 + KLEN + t - radius;
-            sy = mirror(sy, HEIGHT);
-            sy = min(max(sy, 0), HEIGHT - 1);
-            const float v = load_value(sy * STRIDE + x);
-            #pragma unroll
-            for (int j = 0; j < R; ++j)
-                if (j > t) sum[j] = fma(v, wreg[j], sum[j]);
-        }
-    } else {
-        for (int k = 0; k < KLEN + (R - 1); ++k) {
-            #pragma unroll
-            for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-            wreg[0] = (k < KLEN) ? wt[pc.wt_base + k] : 0.0f;
-            int sy = y0 + k - radius;
-            sy = mirror(sy, HEIGHT);
-            sy = min(max(sy, 0), HEIGHT - 1);
-            const float v = load_value(sy * STRIDE + x);
-            #pragma unroll
-            for (int j = 0; j < R; ++j)
-                sum[j] = accum(v, wreg[j], sum[j]);
-        }
-    }
-    #pragma unroll
-    for (int j = 0; j < R; ++j) {
-        if (y0 + j < HEIGHT) tmp[pc.tmp_base + (y0 + j) * STRIDE + x] = sum[j];
-    }
-}
-
-#elif defined(ENTRY_HORIZ)
-
-// Large path, horizontal pass: R consecutive output columns per thread,
-// reading the vertical pass' float tmp buffer. Same optimizations as the
-// vertical pass (interior fast path + taps in flight), plus the output is
-// written as one 16-byte group per lane (uvec4 for u16/f16, two vec4 for f32)
-// instead of R element stores at an R-element lane stride, which is what makes
-// a warp's stores cover whole sectors.
-//
-// A lane's consecutive taps are R elements apart, so the untiled form's warp
-// load spans 32 sectors to use 4 of them and the pass ends up at L2 speed
-// (~15x the vertical pass). HORIZ_LDS == 1 stages the block's input span in
-// workgroup memory instead: the load is contiguous and the window is read
-// back from LDS. Layout: span column c sits at c + c/4, so a warp's 16-lane
-// tile row covers 16 banks and the row below it, one TSTRIDE further on
-// (TSTRIDE is odd), covers the other 16 — conflict-free on a 32-lane warp,
-// 2-way on a 64-lane wave, four rows of 16 lanes being more than 32 banks.
-// The skew is free inside the window: with R a multiple of 4 the steady
-// loop's four taps are at +0/+2/+3/+4 from one base that advances by 5.
-#if (R & 3) != 0
-#error "the tiled horizontal window's 4-tap step needs R to be a multiple of 4"
+#else
+        [[unroll]] for (int r = 0; r < ROWS; ++r)
+            tile[r * TILE_VEC4 + (c >> 2)][c & 3] =
+                tmp[pc.tmp_base + min(gy0 + r, HEIGHT - 1) * STRIDE + x];
 #endif
-// Block span (BLK_X*R outputs plus the kernel's halo) and its skewed stride,
-// from the KLEN spec constant: the host's shared_bytes mirrors this formula
-// (h_tile_bytes in gaussblur.cpp), so the two can only drift together.
-#define HORIZ_TSPAN (BLK_X * R + KLEN - 1)
-#define HORIZ_TSTRIDE ((HORIZ_TSPAN + (HORIZ_TSPAN >> 2)) | 1)
-#define HORIZ_SKEW(c) ((c) + ((c) >> 2))
-// The tile length is a spec constant the host sets, not an expression over KLEN:
-// the off arm has to declare ONE element, so a device with too little shared
-// memory for the tile can still create the untiled pipeline, and the LDS size a
-// module asks for is then exactly the number the host reported.
-layout(constant_id = 6) const int HORIZ_TWORDS = 1;
-shared float htile[HORIZ_TWORDS];
-
-layout(local_size_x = BLK_X, local_size_y = BLK_Y, local_size_z = 1) in;
-
-// The staged form. Every thread of the block loads (a lane that returned
-// early would leave its part of the tile unwritten), and the span carries the
-// mirror of its columns, so this one window body also serves the border
-// threads the untiled form needs a second copy of. Values, weights and fma
-// order are the untiled form's, so the output is bit-identical.
-void horiz_tiled() {
-    const int lx = int(gl_LocalInvocationID.x);
-    const int ly = int(gl_LocalInvocationID.y);
-    const int gx0 = int(gl_WorkGroupID.x) * (BLK_X * R); // first output col
-    const int gy0 = int(gl_WorkGroupID.y) * BLK_Y;       // first output row
-    const int radius = KLEN / 2;
-    const int tid = int(gl_LocalInvocationIndex);
-
-    for (int r = 0; r < BLK_Y; ++r) {
-        // a row past the frame is loaded as the last row: nothing reads it
-        const int gbase = pc.tmp_base + min(gy0 + r, HEIGHT - 1) * STRIDE;
-        const int tro = r * HORIZ_TSTRIDE;
-        for (int c = tid; c < HORIZ_TSPAN; c += BLK_X * BLK_Y) {
-            int sx = gx0 - radius + c;
-            sx = mirror(sx, WIDTH);
-            sx = min(max(sx, 0), WIDTH - 1);
-            htile[tro + HORIZ_SKEW(c)] = tmp[gbase + sx];
-        }
     }
     barrier();
-
-    const int x0 = gx0 + lx * R;
-    const int y = gy0 + ly;
-    if (x0 >= WIDTH || y >= HEIGHT) return;
-    const int row = y * STRIDE;
-    // skew(lx*R + k) == trow + skew(k) for every k, R being a multiple of 4
-    const int trow = ly * HORIZ_TSTRIDE + HORIZ_SKEW(lx * R);
-    float sum[R], wreg[R];
-    #pragma unroll
-    for (int j = 0; j < R; ++j) { sum[j] = 0.0f; wreg[j] = 0.0f; }
-
-    #pragma unroll
-    for (int k = 0; k < R - 1; ++k) {            // ramp-up: j <= k live
-        #pragma unroll
-        for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-        wreg[0] = wt[pc.wt_base + k];
-        const float v = htile[trow + HORIZ_SKEW(k)];
-        #pragma unroll
-        for (int j = 0; j < R; ++j)
-            if (j <= k) sum[j] = fma(v, wreg[j], sum[j]);
-    }
-    // steady: every j live, four taps per step so the skew costs one add and
-    // four LDS reads are in flight. KLEN is odd and R is a multiple of 4, so
-    // KLEN - R + 1 is even: the step leaves nothing or one pair.
-    int k = R - 1;
-    int toff = trow + HORIZ_SKEW(R - 1);
-    for (; k + 3 < KLEN; k += 4, toff += 5) {
-        const float v0 = htile[toff + 0];
-        const float v1 = htile[toff + 2];
-        const float v2 = htile[toff + 3];
-        const float v3 = htile[toff + 4];
-        #pragma unroll
-        for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-        wreg[0] = wt[pc.wt_base + k];
-        #pragma unroll
-        for (int j = 0; j < R; ++j) sum[j] = fma(v0, wreg[j], sum[j]);
-        #pragma unroll
-        for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-        wreg[0] = wt[pc.wt_base + k + 1];
-        #pragma unroll
-        for (int j = 0; j < R; ++j) sum[j] = fma(v1, wreg[j], sum[j]);
-        #pragma unroll
-        for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-        wreg[0] = wt[pc.wt_base + k + 2];
-        #pragma unroll
-        for (int j = 0; j < R; ++j) sum[j] = fma(v2, wreg[j], sum[j]);
-        #pragma unroll
-        for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-        wreg[0] = wt[pc.wt_base + k + 3];
-        #pragma unroll
-        for (int j = 0; j < R; ++j) sum[j] = fma(v3, wreg[j], sum[j]);
-    }
-    if (k < KLEN) {                              // the leftover pair
-        const float v0 = htile[toff + 0];
-        const float v1 = htile[toff + 2];
-        #pragma unroll
-        for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-        wreg[0] = wt[pc.wt_base + k];
-        #pragma unroll
-        for (int j = 0; j < R; ++j) sum[j] = fma(v0, wreg[j], sum[j]);
-        #pragma unroll
-        for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-        wreg[0] = wt[pc.wt_base + k + 1];
-        #pragma unroll
-        for (int j = 0; j < R; ++j) sum[j] = fma(v1, wreg[j], sum[j]);
-    }
-    #pragma unroll
-    for (int t = 0; t < R - 1; ++t) {            // ramp-down: j > t live
-        #pragma unroll
-        for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-        wreg[0] = 0.0f;                          // this slot is padding
-        const float v = htile[trow + HORIZ_SKEW(KLEN + t)];
-        #pragma unroll
-        for (int j = 0; j < R; ++j)
-            if (j > t) sum[j] = fma(v, wreg[j], sum[j]);
-    }
-
-    // the vector form needs the whole window in range and an aligned group
-    if (vector_store_ok(x0)) {
-        store_row_packed(row, x0, sum);
-    } else {
-        #pragma unroll
-        for (int j = 0; j < R; ++j) {
-            if (x0 + j < WIDTH) store_value(row + x0 + j, sum[j]);
-        }
-    }
-}
-
-void main() {
-    if (HORIZ_LDS == 1 && KLEN > R) {   // spec constants: one body survives
-        horiz_tiled();
-        return;
-    }
-    const int x0 = int(gl_GlobalInvocationID.x) * R;     // first output column
-    const int y = int(gl_GlobalInvocationID.y);
-    if (x0 >= WIDTH || y >= HEIGHT) return;
-    const int radius = KLEN / 2;
-    const int row = y * STRIDE;
-    float sum[R], wreg[R];
-    #pragma unroll
-    for (int j = 0; j < R; ++j) { sum[j] = 0.0f; wreg[j] = 0.0f; }
-
-    // interior: no column tap ever needs the mirror (the full rolling window
-    // [x0-radius, x0+taps-1-radius] is in range), which also implies x0 and
-    // x0+R-1 are both in range, so every output and packed store is valid
-    const int taps_h = KLEN + (R - 1);
-    const bool interior = x0 - radius >= 0 && x0 + taps_h - 1 - radius < WIDTH;
-
-    if (interior && KLEN > R) {
-        // Same three-phase, select-free window as the vertical pass: the
-        // steady phase is one fma per tap and the ramp phases unroll to the
-        // live taps only. See the vertical entry for the mechanism.
-        const int base = pc.tmp_base + row + x0 - radius;
-        #pragma unroll
-        for (int k = 0; k < R - 1; ++k) {            // ramp-up: j <= k live
-            #pragma unroll
-            for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-            wreg[0] = wt[pc.wt_base + k];
-            const float v = tmp[base + k];
-            #pragma unroll
-            for (int j = 0; j < R; ++j)
-                if (j <= k) sum[j] = fma(v, wreg[j], sum[j]);
-        }
-        for (int k = R - 1; k < KLEN; k += 2) {      // steady: every j live
-            #pragma unroll
-            for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-            wreg[0] = wt[pc.wt_base + k];
-            const float v0 = tmp[base + k];
-            const float v1 = tmp[base + k + 1];
-            #pragma unroll
-            for (int j = 0; j < R; ++j)
-                sum[j] = fma(v0, wreg[j], sum[j]);
-            #pragma unroll
-            for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-            wreg[0] = wt[pc.wt_base + k + 1];
-            #pragma unroll
-            for (int j = 0; j < R; ++j)
-                sum[j] = fma(v1, wreg[j], sum[j]);
-        }
-        #pragma unroll
-        for (int t = 0; t < R - 1; ++t) {            // ramp-down: j > t live
-            #pragma unroll
-            for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-            wreg[0] = 0.0f;                          // this slot is padding
-            const float v = tmp[base + KLEN + t];
-            #pragma unroll
-            for (int j = 0; j < R; ++j)
-                if (j > t) sum[j] = fma(v, wreg[j], sum[j]);
-        }
-        // interior store: vector when the pitch keeps the group aligned and the
-        // whole window is in range, scalar otherwise (same values either way)
-        if (vector_store_ok(x0)) {
-            store_row_packed(row, x0, sum);
-        } else {
-            #pragma unroll
-            for (int j = 0; j < R; ++j) {
-                if (x0 + j < WIDTH) store_value(row + x0 + j, sum[j]);
-            }
-        }
-    } else if (KLEN > R) {
-        // same three-phase window as the vertical mirror path
-        #pragma unroll
-        for (int k = 0; k < R - 1; ++k) {
-            #pragma unroll
-            for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-            wreg[0] = wt[pc.wt_base + k];
-            int sx = x0 + k - radius;
-            sx = mirror(sx, WIDTH);
-            sx = min(max(sx, 0), WIDTH - 1);
-            const float v = tmp[pc.tmp_base + row + sx];
-            #pragma unroll
-            for (int j = 0; j < R; ++j)
-                if (j <= k) sum[j] = fma(v, wreg[j], sum[j]);
-        }
-        for (int k = R - 1; k < KLEN; ++k) {
-            #pragma unroll
-            for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-            wreg[0] = wt[pc.wt_base + k];
-            int sx = x0 + k - radius;
-            sx = mirror(sx, WIDTH);
-            sx = min(max(sx, 0), WIDTH - 1);
-            const float v = tmp[pc.tmp_base + row + sx];
-            #pragma unroll
-            for (int j = 0; j < R; ++j)
-                sum[j] = fma(v, wreg[j], sum[j]);
-        }
-        #pragma unroll
-        for (int t = 0; t < R - 1; ++t) {
-            #pragma unroll
-            for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];
-            wreg[0] = 0.0f;
-            int sx = x0 + KLEN + t - radius;
-            sx = mirror(sx, WIDTH);
-            sx = min(max(sx, 0), WIDTH - 1);
-            const float v = tmp[pc.tmp_base + row + sx];
-            #pragma unroll
-            for (int j = 0; j < R; ++j)
-                if (j > t) sum[j] = fma(v, wreg[j], sum[j]);
-        }
-        // border groups: the taps are mirrored but the store is not
-        if (vector_store_ok(x0)) {
-            store_row_packed(row, x0, sum);
-        } else {
-            #pragma unroll
-            for (int j = 0; j < R; ++j) {
-                if (x0 + j < WIDTH) store_value(row + x0 + j, sum[j]);
-            }
-        }
-    } else {
-        for (int k = 0; k < KLEN + (R - 1); ++k) {
-            #pragma unroll
-            for (int j = R - 1; j >= 1; --j) wreg[j] = wreg[j - 1];   // slide the window
-            wreg[0] = (k < KLEN) ? wt[pc.wt_base + k] : 0.0f;
-            int sx = x0 + k - radius;
-            sx = mirror(sx, WIDTH);
-            sx = min(max(sx, 0), WIDTH - 1);                 // no-op for valid radius
-            const float v = tmp[pc.tmp_base + row + sx];
-            #pragma unroll
-            for (int j = 0; j < R; ++j)
-                sum[j] = accum(v, wreg[j], sum[j]);
-        }
-        if (vector_store_ok(x0)) {
-            store_row_packed(row, x0, sum);
-        } else {
-            #pragma unroll
-            for (int j = 0; j < R; ++j) {
-                if (x0 + j < WIDTH) store_value(row + x0 + j, sum[j]);
-            }
-        }
-    }
-}
+    blur_tile_rows(gx0, gy0);
 #endif
+}

@@ -119,21 +119,18 @@ _SCRIPT = textwrap.dedent(f"""\
     elif name == "GaussBlur":
         node = core.vsfeel.GaussBlur(gs, sigma=2.0)
     elif name == "GaussBlurLarge":
-        # sigma=20 derives radius 60 > LARGE_THRESHOLD, so this is the two-pass
-        # path: separate horizontal/vertical dispatches, the push-descriptor
-        # set, the barrier, and the u16 packed store through the aliased
-        # binding 4 that only ENTRY_HORIZ && IO_U16 declares.
-        node = core.vsfeel.GaussBlur(g16, sigma=20.0)
+        # sigma=30 is radius 89, so this is the two-pass path: the vertical and
+        # the horizontal kernel, with the scratch and a barrier between them.
+        node = core.vsfeel.GaussBlur(g16, sigma=30.0)
     elif name == "GaussBlur_f16":
         # The half variants stage float16_t SSBO elements, the same
         # StorageBuffer-class codegen the u16 case above covers, and the store
         # narrowing is an OpFConvert that must not declare a Float16 capability
-        # the logical device has not enabled. The fused path.
+        # the logical device has not enabled. The single pass.
         node = core.vsfeel.GaussBlur(gh, sigma=2.0)
     elif name == "GaussBlurLarge_f16":
-        # The same half storage on the two-pass path (a separate buffer view of
-        # the f32 scratch, and one store per output sample).
-        node = core.vsfeel.GaussBlur(gh, sigma=20.0)
+        # The same half storage on the two-pass path.
+        node = core.vsfeel.GaussBlur(gh, sigma=30.0)
     elif name == "DFTTest":
         node = core.vsfeel.DFTTest(gs, tbsize=3)
     elif name == "DFTTest_u16":

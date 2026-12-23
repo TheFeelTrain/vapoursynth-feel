@@ -450,12 +450,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     endif()
 endif()
 # Keep the host's EEDI3 vcheck LDS fit check in step with the -DMAXW the shader
-# was compiled with (defined above, in the EEDI3 shader block), and the host's
-# GaussBlur small-path tile math in step with the fused kernel's -DVRT.
-target_compile_definitions(vsfeel PRIVATE EEDI3_MAXW_LDS=${EEDI3_MAXW}
-    VSFEEL_GAUSS_BLK_X=${VSFEEL_GAUSS_BLK_X}
-    VSFEEL_GAUSS_BLK_Y=${VSFEEL_GAUSS_BLK_Y}
-    VSFEEL_GAUSS_VRT=${VSFEEL_GAUSS_VRT})
+# was compiled with (defined above, in the EEDI3 shader block).
+target_compile_definitions(vsfeel PRIVATE EEDI3_MAXW_LDS=${EEDI3_MAXW})
 # The core's Vulkan device is reached through VSAPI::getVulkanAPI, which exists
 # only from API 4.3 on (R80). Defined for every TU so no include order can
 # silently drop the plugin back to API 4.0.

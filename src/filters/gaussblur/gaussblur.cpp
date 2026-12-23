@@ -35,41 +35,13 @@ using namespace std::string_literals;
 // on NVIDIA. What it owns is its pipelines, the constant kernel-weights buffer
 // and one exec pool -- no per-stream resources, no fences, no queue cap.
 
-// Work-group / code-path constants. The fused small path and the two large-path
-// passes each get their own block shape: a warp must stay within one source row
-// in the vertical pass (32x4) and within as few cache lines as possible in the
-// horizontal pass (16x8). The two-pass outputs-per-thread are separate for the
-// same reason. Mechanisms are in notes/GAUSSBLUR.md.
-// The fused block is single-sourced with the shader's -D values. 64x2 is the
-// measured winner and 32x4 is noise: its Phase-1 halo is (BLK_X + 2*RAD)/BLK_X,
-// so at the measured threshold (radius 3) 64 is 1.09x against 16x8's 1.19x.
-#ifndef VSFEEL_GAUSS_BLK_X
-#define VSFEEL_GAUSS_BLK_X 64
-#endif
-#ifndef VSFEEL_GAUSS_BLK_Y
-#define VSFEEL_GAUSS_BLK_Y 2
-#endif
-constexpr int BLK_X = VSFEEL_GAUSS_BLK_X;
-constexpr int BLK_Y = VSFEEL_GAUSS_BLK_Y;
-constexpr int V_BLK_X = 32;
-constexpr int V_BLK_Y = 4;
-constexpr int H_BLK_X = 16;
-constexpr int H_BLK_Y = 8;
-// Output rows per thread, small path. VSFEEL_GAUSS_VRT comes from the same
-// CMake value as the fused shader's -DVRT, so the launch math cannot drift.
-#ifndef VSFEEL_GAUSS_VRT
-#define VSFEEL_GAUSS_VRT 3
-#endif
-constexpr int VRT = VSFEEL_GAUSS_VRT;
-constexpr int LARGE_R_V = 16; // vertical outputs per thread
-constexpr int LARGE_R_H = 8;  // horizontal outputs per thread
-// The default crossover: radius <= this takes the fused small path. Measured,
-// not derived: the RX 7900 XTX A/B against the two-pass kernels puts it between
-// radius 3 (sigma 1.2: fused 32 051 vs 27 435 fps) and radius 4 (sigma 1.4:
-// fused 26 875 vs 30 969), so 4 and up run two-pass. The old 32 was never
-// measured at the switch and put sigma 2-10 on the slower path by up to 65%.
-// A GPU may have its own crossover (Turing measured 2, vsfeel_devices.h).
-constexpr int LARGE_THRESHOLD = vsfeel_devices::Tuning {}.gauss_large_threshold;
+// Launch shapes, mirrored from gaussblur.comp: the vertical pass blurs 16 rows
+// of a 64-column strip, the other two kernels spread a tile over 256 lanes.
+constexpr int LANES = 256;
+constexpr int V_LANES = 64;
+constexpr int V_ROWS = 16;
+// Workgroup memory a tile should take at most.
+constexpr int TILE_BYTES = 32768;
 
 // VSFEEL_GAUSS_GPUTRACE=<first frame> (default 100) with
 // VSFEEL_GAUSS_GPUTRACE_RANGE=<count> (default 40): each traced frame's
@@ -85,21 +57,16 @@ constexpr int GAUSS_TS_SLOTS = 6; // 3 planes x 2 passes
 struct GaussPlaneConfig {
     int width {}; // visible pixels
     int height {};
-    int stride {}; // the core's plane pitch in elements
-    int ksize {};  // kernel taps
-    int radius {}; // ksize / 2
-    bool small {}; // fused small path vs two-pass large path
-    // The horizontal pass' 16-byte stores need a 16-byte-aligned group start,
-    // which the row pitch decides; false means its stores stay scalar.
-    bool vector_store {};
-    VkPipeline pipeline {};   // small path (gauss entry)
-    VkPipeline v_pipeline {}; // large path vertical pass
-    VkPipeline h_pipeline {}; // large path horizontal pass
+    int stride {};            // the core's plane pitch in elements
+    int ksize {};             // kernel taps
+    int radius {};            // ksize / 2
+    bool single {};           // one pass, or vertical and horizontal apart
+    VkPipeline pipeline {};   // the single pass, or the vertical one
+    VkPipeline h_pipeline {}; // the horizontal pass
     uint32_t grid_x {}, grid_y {};
-    uint32_t v_grid_x {}, v_grid_y {};
     uint32_t h_grid_x {}, h_grid_y {};
     VkDeviceSize tmp_elem {}; // float offset of this plane's two-pass scratch
-    uint32_t wt_base {};      // float offset into the weights buffer
+    uint32_t wt_base {};      // vec4 offset into the weights buffer
 };
 
 struct GaussData {
@@ -117,8 +84,7 @@ struct GaussData {
     VkPipelineLayout pipeline_layout {};
     std::array<GaussPlaneConfig, 3> planes {};
 
-    // All processed planes' kernels concatenated, host visible so creation
-    // fills it with one memcpy; the kernels read it every dispatch.
+    // All processed planes' kernels concatenated, each padded to whole vec4s.
     GpuBuffer wt {};
     // Float scratch of the two-pass path (large planes only): one transient
     // buffer per frame, handed to the recording context.
@@ -133,11 +99,9 @@ struct GaussData {
     // gpu_stage_plane); off with VSFEEL_GAUSS_STAGE=0.
     bool stage { true };
     // Write the result into filter-owned memory and bulk-copy it into the output
-    // plane (see the frame path); off with VSFEEL_GAUSS_OSTAGE=0. Once the
-    // horizontal pass writes 16-byte groups it is only a VRAM cost, so this is
-    // the vendor default unless an explicit value was set.
-    bool ostage { true };
-    bool ostage_forced { false };
+    // plane. The stores are coalesced, so this is only for A/B runs
+    // (VSFEEL_GAUSS_OSTAGE=1).
+    bool ostage { false };
     std::atomic<uint64_t> ht_acquire_ns {}, ht_record_ns {}, ht_submit_ns {},
         ht_total_ns {}, ht_n {};
 
@@ -210,10 +174,9 @@ struct GaussData {
         }
         gpu_destroy_buffer(*gpu, ts_buf);
         std::vector<VkPipeline> destroyed;
-        destroyed.reserve(planes.size() * 3);
+        destroyed.reserve(planes.size() * 2);
         for (const auto & plane : planes) {
             destroyed.push_back(plane.pipeline);
-            destroyed.push_back(plane.v_pipeline);
             destroyed.push_back(plane.h_pipeline);
         }
         vsfeel_destroy_pipelines(*gpu, destroyed);
@@ -286,15 +249,58 @@ static std::vector<float> get_gauss_kernel(float sigma) {
 // Pipeline creation
 // ---------------------------------------------------------------------------
 
+// How the single and the horizontal pass cut a plane: `rows` high, and `lanes`
+// times `cols` wide without the borders. vec4s is a tile row with them.
+struct GaussTile {
+    int rows, lanes, cols, vec4s;
+
+    GaussTile(int rows_, int lanes_, int cols_, int radius)
+        : rows(rows_), lanes(lanes_), cols(cols_),
+          vec4s((lanes_ * cols_ + 2 * radius + 3) / 4) {}
+
+    int width() const {
+        return lanes * cols;
+    }
+    int bytes() const {
+        return rows * vec4s * 16;
+    }
+};
+
+// A tile fills its memory: tall while the borders are narrow, wide once they
+// are not. Four outputs per lane store whole cache lines, twelve share more of
+// the taps. The width divides the plane evenly, so no tile is mostly outside.
+static GaussTile single_pass_tile(int width, int radius) {
+    const int columns = radius <= 32 ? 256 : 512;
+    const int cols = radius <= 32 ? 4 : 12;
+    const int64_t widest = (columns - 2 * radius) / cols * cols;
+    const int64_t across = (width + widest - 1) / widest;
+    const int lanes =
+        static_cast<int>((width + across * cols - 1) / (across * cols));
+    return { TILE_BYTES / 4 / columns, lanes, cols, radius };
+}
+
+// Eight rows, fewer where the borders need the room. The widest kernels leave
+// lanes idle as well.
+static GaussTile horizontal_tile(int radius, int limit) {
+    GaussTile tile(8, LANES / 8, 12, radius);
+    while (tile.rows > 1 && tile.bytes() > std::min(limit, TILE_BYTES)) {
+        tile = { tile.rows / 2, tile.lanes * 2, 12, radius };
+    }
+    while (tile.lanes > 1 && tile.bytes() > limit) {
+        tile = { 1, tile.lanes / 2, 12, radius };
+    }
+    return tile;
+}
+
 struct GaussSpecData {
     int32_t width;
     int32_t height;
     int32_t stride;
     int32_t ksize;
-    int32_t radius;
-    int32_t horiz_lds; // 1: stage the horizontal pass' span in workgroup memory
-    int32_t horiz_twords; // HORIZ_TWORDS: the tile's float count, 1 when off
-    int32_t vec_store; // VEC_STORE: 1 takes the horizontal pass' vector store
+    int32_t tile_rows;
+    int32_t tile_lanes;
+    int32_t tile_cols;
+    int32_t tile_vec4s;
 };
 
 static constexpr std::array<VkSpecializationMapEntry, 8> spec_entries { {
@@ -308,32 +314,13 @@ static constexpr std::array<VkSpecializationMapEntry, 8> spec_entries { {
     { 7, 28, sizeof(int32_t) },
 } };
 
-// The horizontal pass' staging tile, mirroring HORIZ_TSPAN / HORIZ_TSTRIDE in
-// gaussblur.comp: H_BLK_Y rows of the block's input span, skewed by c + c/4
-// and rounded up to an odd stride so a warp's second tile row lands on the
-// banks the first one left free. The size the driver allocates comes from the
-// module itself, so this only feeds the creation-time LDS check -- but keep
-// both expressions identical or the check stops describing the kernel.
-constexpr int h_tile_stride(int ksize) {
-    const int span = H_BLK_X * LARGE_R_H + ksize - 1;
-    return (span + (span >> 2)) | 1;
-}
-
-constexpr size_t h_tile_bytes(int ksize) {
-    return static_cast<size_t>(H_BLK_Y) * h_tile_stride(ksize) * sizeof(float);
-}
-
 static std::variant<VkPipeline, std::string>
 create_pipeline(const GPUDevice & gpu, VkPipelineLayout layout,
                 const uint32_t * code, size_t code_size,
-                const GaussSpecData & spec, int blk_x, int blk_y,
-                size_t tile_bytes) {
+                const GaussSpecData & spec, int lanes, int tile_bytes) {
 
-    // The fused small path declares the `vblur` tile and the staged horizontal
-    // pass its `htile`; the caller computes both for this config. The vertical
-    // pass declares none.
-    const GpuWorkgroup workgroup { .x = static_cast<uint32_t>(blk_x),
-                                   .y = static_cast<uint32_t>(blk_y),
+    const GpuWorkgroup workgroup { .x = static_cast<uint32_t>(lanes),
+                                   .y = 1,
                                    .shared_bytes =
                                        static_cast<uint32_t>(tile_bytes) };
     return gpu_create_pipeline(gpu, code, code_size, layout,
@@ -414,7 +401,7 @@ static const VSFrame * gauss_gpu_frame(GaussData * d, int n,
 
     // Two-pass scratch: one transient float buffer per frame, retired by the
     // submission (the pool's size buckets make per-frame allocation cheap).
-    // The fused small path never reads it.
+    // The single pass never reads it.
     GpuBuffer tmp {};
     if (d->tmp_total > 0) {
         if (auto e = gpu_frame_buffer(*d->gpu, core, ctx, d->tmp_total, tmp);
@@ -457,97 +444,84 @@ static const VSFrame * gauss_gpu_frame(GaussData * d, int n,
         ++ts_used;
     };
 
-    // The plane dispatches touch disjoint buffers (and disjoint scratch
-    // regions), so no barrier is needed between them; only the two passes of
-    // one plane's large path are ordered.
+    std::array<VSVulkanPlaneInfo, 3> planes_out {};
+    std::array<VkBuffer, 3> src_buffer {}, dst_buffer {};
+    std::array<GpuBuffer, 3> out_stage {};
     for (int p = 0; p < numPlanes; ++p) {
         if (!d->process[p]) {
             continue;
         }
-        const auto & cfg = d->planes[p];
-
         VSVulkanPlaneInfo sp {};
         if (d->gpu->api->getGPUPlane(src, p, &sp)) {
             return fail("source plane " + std::to_string(p) +
                         " is not GPU resident");
         }
-        VSVulkanPlaneInfo dp {};
-        if (d->gpu->api->getGPUPlane(dst, p, &dp)) {
+        if (d->gpu->api->getGPUPlane(dst, p, &planes_out[p])) {
             return fail("output plane " + std::to_string(p) +
                         " is not GPU resident");
         }
-
-        // Binding 4 is the 16-byte view of the destination (the horizontal
-        // pass' vector stores). Without a two-pass plane there is no scratch to
-        // bind, so the source stands in where no shader reads it.
-        VkBuffer src_buffer = sp.buffer;
+        src_buffer[p] = sp.buffer;
+        dst_buffer[p] = planes_out[p].buffer;
         if (d->stage) {
             GpuBuffer staged {};
             if (auto e = gpu_stage_plane(*d->gpu, core, ctx, cmd, sp, staged);
                 !e.empty()) {
                 return fail("staged source: " + e);
             }
-            src_buffer = staged.buffer;
-            gpu_stage_barrier(*d->gpu, cmd);
+            src_buffer[p] = staged.buffer;
         }
-        const VkBuffer buffers[5] { d->wt.buffer, src_buffer, dp.buffer,
-                                    d->tmp_total > 0 ? tmp.buffer : src_buffer,
-                                    dp.buffer };
-        // Write the result into filter-owned memory and hand it to the plane
-        // with one bulk copy only where the kernel's stores are not coalesced:
-        // element stores into a core frame plane measured 9x slower than into a
-        // private buffer on an RTX 5060 (1080p16). The fused path's threads
-        // write stride-1 columns and the horizontal pass writes 16-byte groups,
-        // so for both the copy is only a pass over the plane. An explicit
-        // VSFEEL_GAUSS_OSTAGE still forces it, which the staged-path test and
-        // any A/B of the copy need.
-        VkBuffer dst_buffer = dp.buffer;
-        GpuBuffer out_stage {};
-        const bool staged_out =
-            d->ostage && (d->ostage_forced || !(cfg.small || cfg.vector_store));
-        if (staged_out) {
-            if (auto e = gpu_out_stage_begin(*d->gpu, core, ctx, dp, out_stage);
+        if (d->ostage) {
+            if (auto e = gpu_out_stage_begin(*d->gpu, core, ctx, planes_out[p],
+                                             out_stage[p]);
                 !e.empty()) {
                 return fail("staged output: " + e);
             }
-            dst_buffer = out_stage.buffer;
+            dst_buffer[p] = out_stage[p].buffer;
         }
-        const VkBuffer bound[5] { buffers[0], buffers[1], dst_buffer,
-                                  buffers[3], dst_buffer };
-        gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, bound, 5);
+    }
+    if (d->stage) {
+        gpu_stage_barrier(*d->gpu, cmd);
+    }
 
-        // Element offsets into the bound buffers: src and dst are whole plane
-        // buffers now, so both bases are 0; only the scratch region and the
-        // weights offset carry values.
-        const int32_t push[4] { 0, 0, static_cast<int32_t>(cfg.tmp_elem),
+    const auto dispatch = [&](int p, int pass, VkPipeline pipeline,
+                              uint32_t grid_x, uint32_t grid_y) {
+        const auto & cfg = d->planes[p];
+        // Without a two-pass plane there is no scratch to bind, so the source
+        // stands in where no shader reads it.
+        const VkBuffer bound[4] { d->wt.buffer, src_buffer[p], dst_buffer[p],
+                                  d->tmp_total > 0 ? tmp.buffer
+                                                   : src_buffer[p] };
+        gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, bound, 4);
+        const int32_t push[2] { static_cast<int32_t>(cfg.tmp_elem),
                                 static_cast<int32_t>(cfg.wt_base) };
         gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, push,
                            sizeof(push));
-
-        if (cfg.small) {
-            stamp(p, 0);
-            d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                          cfg.pipeline);
-            d->gpu->vk->vkCmdDispatch(cmd, cfg.grid_x, cfg.grid_y, 1);
-            stamp(p, 0);
-        } else {
-            stamp(p, 0);
-            d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                          cfg.v_pipeline);
-            d->gpu->vk->vkCmdDispatch(cmd, cfg.v_grid_x, cfg.v_grid_y, 1);
-            stamp(p, 0);
-
-            // the horizontal pass reads the vertical pass' writes
-            gpu_barrier(*d->gpu, cmd);
-
-            stamp(p, 1);
-            d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                          cfg.h_pipeline);
-            d->gpu->vk->vkCmdDispatch(cmd, cfg.h_grid_x, cfg.h_grid_y, 1);
-            stamp(p, 1);
+        stamp(p, pass);
+        d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                      pipeline);
+        d->gpu->vk->vkCmdDispatch(cmd, grid_x, grid_y, 1);
+        stamp(p, pass);
+    };
+    // The planes touch disjoint buffers and disjoint parts of the scratch, so
+    // one barrier between the passes orders all of them.
+    for (int p = 0; p < numPlanes; ++p) {
+        const auto & cfg = d->planes[p];
+        if (d->process[p]) {
+            dispatch(p, 0, cfg.pipeline, cfg.grid_x, cfg.grid_y);
         }
-        if (staged_out) {
-            gpu_out_stage_commit(*d->gpu, cmd, out_stage, dp);
+    }
+    if (d->tmp_total > 0) {
+        gpu_barrier(*d->gpu, cmd);
+        for (int p = 0; p < numPlanes; ++p) {
+            const auto & cfg = d->planes[p];
+            if (d->process[p] && !cfg.single) {
+                dispatch(p, 1, cfg.h_pipeline, cfg.h_grid_x, cfg.h_grid_y);
+            }
+        }
+    }
+    for (int p = 0; p < numPlanes; ++p) {
+        if (d->ostage && d->process[p]) {
+            gpu_out_stage_commit(*d->gpu, cmd, out_stage[p], planes_out[p]);
         }
     }
     if (gputrace) {
@@ -730,15 +704,7 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
     const vsfeel_devices::Tuning tuning = vsfeel_tuning(*d->gpu);
 
     d->stage = env_flag_or("VSFEEL_GAUSS_STAGE", tuning.stage);
-    d->ostage = env_flag_or("VSFEEL_GAUSS_OSTAGE", tuning.ostage);
-    d->ostage_forced = vsfeel_ostage_forced("VSFEEL_GAUSS_OSTAGE");
-    // Stage the horizontal pass' input span in workgroup memory; the untiled
-    // kernel is the A/B arm (VSFEEL_GAUSS_HORIZ_LDS=0) and the fallback for a
-    // plane whose tile the device's LDS cannot hold. The tile is an address
-    // win on an RTX 5060 (+10.4% with output staging) and 7-8% slower on an
-    // RX 7900 XTX, so it comes from the device policy
-    // (src/core/vsfeel_devices.h).
-    const bool horiz_lds = tuning.gauss_horiz_lds;
+    d->ostage = vsfeel_ostage_forced("VSFEEL_GAUSS_OSTAGE");
 
     // The plane geometry has to be the one the core's GPU frames carry, because
     // kernel addressing is STRIDE elements per row (see vsfeel_probe_strides).
@@ -770,7 +736,8 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
     };
 
     std::vector<ConfigKey> keys;
-    std::vector<std::vector<float>> weights;
+    std::vector<float> weights;
+    std::vector<int> cfg_radius, cfg_wt_base;
     std::array<ConfigKey, 3> plane_keys {};
     std::array<bool, 3> plane_valid {};
     std::array<int, 3> plane_cfg {};
@@ -814,50 +781,40 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
                     "dimension).");
             }
             auto kernel = get_gauss_kernel(key.sigma);
-            const int ksize = static_cast<int>(kernel.size());
-            const int radius = ksize / 2;
+            const int radius = static_cast<int>(kernel.size()) / 2;
             if (radius > key.w - 1 || radius > key.h - 1) {
                 return set_error(
                     "\"sigma\" is too large for the plane (radius >= "
                     "dimension).");
             }
             keys.push_back(key);
-            weights.push_back(std::move(kernel));
+            cfg_radius.push_back(radius);
+            cfg_wt_base.push_back(static_cast<int>(weights.size() / 4));
+            weights.insert(weights.end(), kernel.begin(), kernel.end());
+            weights.resize((weights.size() + 3) / 4 * 4);
         }
         plane_keys[plane] = key;
         plane_valid[plane] = true;
         plane_cfg[plane] = ci;
     }
 
-    const int n_cfg = static_cast<int>(keys.size());
-
-    // Code path per config: the fused small path for radius <= the part's
-    // crossover, which is LARGE_THRESHOLD unless measured otherwise. Its tile
-    // is `vblur[VRT*BLK_Y][BLK_X + 2*RAD]` = 1 680 B at the compile-time value,
-    // far under the 16 KiB of workgroup memory Vulkan guarantees. The
-    // static_assert keeps that claim true; a larger crossover is bounded by the
-    // device's limit at pipeline creation.
-    static_assert(
-        VRT * BLK_Y * (BLK_X + 2 * LARGE_THRESHOLD) *
-                static_cast<int>(sizeof(float)) <=
-            16384,
-        "the fused small path must fit the guaranteed workgroup memory");
-    // The crossover is what decides fused vs two-pass for every radius at or
-    // below it. vsfeel_tuning() has already applied VSFEEL_GAUSS_THRESHOLD; the
-    // clamp is the fused tile's own bound, which the device check below then
-    // confirms.
-    const int large_threshold = std::clamp(tuning.gauss_large_threshold, 0, 64);
-    std::array<bool, 3> cfg_small {};
-    for (int ci = 0; ci < n_cfg; ++ci) {
-        cfg_small[ci] =
-            static_cast<int>(weights[ci].size()) / 2 <= large_threshold;
+    // One pass up to the part's crossover, where its tile fits the device.
+    const int lds_limit = static_cast<int>(std::min<uint32_t>(
+        d->gpu->limits.maxComputeSharedMemorySize, INT32_MAX));
+    const int large_threshold =
+        std::clamp(tuning.gauss_large_threshold, 0, 128);
+    std::array<bool, 3> cfg_single {};
+    for (size_t ci = 0; ci < keys.size(); ++ci) {
+        cfg_single[ci] =
+            cfg_radius[ci] <= large_threshold &&
+            single_pass_tile(keys[ci].w, cfg_radius[ci]).bytes() <= lds_limit;
     }
 
     // Push descriptor layout: one whole-buffer binding per shader buffer, so
     // each dispatch rebinds its own view of the planes and nothing is
     // allocated from a descriptor pool.
     {
-        const auto result = gpu_push_set_layout(*d->gpu, 5);
+        const auto result = gpu_push_set_layout(*d->gpu, 4);
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }
@@ -865,42 +822,25 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
     }
     {
         const auto result =
-            gpu_pipeline_layout(*d->gpu, d->set_layout, 4 * sizeof(int32_t));
+            gpu_pipeline_layout(*d->gpu, d->set_layout, 2 * sizeof(int32_t));
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }
         d->pipeline_layout = std::get<VkPipelineLayout>(result);
     }
 
-    // Weights buffer: all configs' kernels concatenated.
     {
-        VkDeviceSize wt_bytes = 0;
-        for (const auto & w : weights) {
-            wt_bytes += static_cast<VkDeviceSize>(w.size()) * sizeof(float);
+        char err[512] {};
+        d->pool =
+            d->gpu->api->createGPUExecPool(core, vqCompute, err, sizeof(err));
+        if (d->pool == nullptr) {
+            return set_error("createGPUExecPool failed: "s + err);
         }
-        wt_bytes = std::max<VkDeviceSize>(wt_bytes, 4);
-
-        auto e = gpu_make_buffer(*d->gpu, core, wt_bytes, d->wt,
-                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (!e.empty()) {
-            return set_error("weights buffer: " + e);
-        }
-        if (d->wt.mapped == nullptr) {
-            return set_error("weights buffer is not host visible");
-        }
-        auto * map = static_cast<float *>(d->wt.mapped);
-        uint32_t wt_base = 0;
-        for (int ci = 0; ci < n_cfg; ++ci) {
-            std::memcpy(map + wt_base, weights[ci].data(),
-                        weights[ci].size() * sizeof(float));
-            wt_base += static_cast<uint32_t>(weights[ci].size());
-        }
-        // The buffer may have landed in the host-visible VRAM BAR, whose
-        // mapping is write-combining: the first submission must not read a
-        // tail the CPU store buffer has not drained yet.
-        store_fence();
+    }
+    if (auto e = vsfeel_upload_table(*d->gpu, core, d->pool, weights.data(),
+                                     weights.size() * sizeof(float), d->wt);
+        !e.empty()) {
+        return set_error("weights buffer: " + e);
     }
 
     // Shader blobs, selected by bit depth (the entry point by code path).
@@ -945,7 +885,6 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
     // earlier one reuses its pipelines and offsets outright.
     auto & planes = d->planes;
     VkDeviceSize tmp_total = 0;
-    uint32_t wt_running = 0;
 
     for (int plane = 0; plane < fmt.numPlanes; ++plane) {
         if (!plane_valid[plane]) {
@@ -959,7 +898,7 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
         // command buffer, so sharing one region would race (WAR between the
         // reused plane's horizontal pass and this one's vertical pass).
         VkDeviceSize plane_tmp_elem = 0;
-        if (!cfg_small[ci]) {
+        if (!cfg_single[ci]) {
             const auto & pkey = plane_keys[plane];
             const VkDeviceSize bytes =
                 static_cast<VkDeviceSize>(pkey.h) * pkey.stride * sizeof(float);
@@ -990,38 +929,27 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
         }
 
         const auto & key = plane_keys[plane];
-        const int ksize = static_cast<int>(weights[ci].size());
-        const int radius = ksize / 2;
+        const int radius = cfg_radius[ci];
 
         cfg.width = key.w;
         cfg.height = key.h;
         cfg.stride = key.stride;
-        cfg.ksize = ksize;
+        cfg.ksize = 2 * radius + 1;
         cfg.radius = radius;
-        cfg.small = cfg_small[ci];
+        cfg.single = cfg_single[ci];
         cfg.tmp_elem = plane_tmp_elem;
-        // mirrors the horizontal shader's (STRIDE & 7) == 0 fold: with it the
-        // pass writes coalesced 16-byte groups straight into the plane. Half
-        // is the exception off NVIDIA: its 16-byte store packs with
-        // OpPackHalf2x16, which RADV rounds toward zero where the scalar
-        // store's OpFConvert rounds to nearest even, so the output moves by up
-        // to one half step against vszipcl. u16 and f32 pack identically.
-        cfg.vector_store = !cfg.small && (cfg.stride & 7) == 0 &&
-                           (!d->half || vsfeel_is_nvidia(*d->gpu));
-
+        cfg.wt_base = static_cast<uint32_t>(cfg_wt_base[ci]);
         // 64-bit: a width/height near INT32_MAX would otherwise overflow the
         // additions before the quotient widens, and a wrapped grid could pass
         // the `over` test and be dispatched.
         const int64_t w = cfg.width;
         const int64_t h = cfg.height;
-        const int64_t small_x = (w + BLK_X - 1) / BLK_X;
-        const int64_t small_y = (h + VRT * BLK_Y - 1) / (VRT * BLK_Y);
-        const int64_t v_x = (w + V_BLK_X - 1) / V_BLK_X;
-        const int64_t v_y =
-            ((h + LARGE_R_V - 1) / LARGE_R_V + V_BLK_Y - 1) / V_BLK_Y;
-        const int64_t h_x =
-            ((w + LARGE_R_H - 1) / LARGE_R_H + H_BLK_X - 1) / H_BLK_X;
-        const int64_t h_y = (h + H_BLK_Y - 1) / H_BLK_Y;
+        const GaussTile tile = cfg.single ? single_pass_tile(cfg.width, radius)
+                                          : horizontal_tile(radius, lds_limit);
+        const int64_t tiles_x = (w + tile.width() - 1) / tile.width();
+        const int64_t tiles_y = (h + tile.rows - 1) / tile.rows;
+        const int64_t v_x = (w + V_LANES - 1) / V_LANES;
+        const int64_t v_y = (h + V_ROWS - 1) / V_ROWS;
         // A 2D grid cannot fold an over-wide plane into Y the way the 1D
         // kernels do: refuse it instead of dispatching a clamped grid that
         // leaves everything past the limit unwritten. Only the chosen path's
@@ -1038,94 +966,62 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
                    std::to_string(max_grid_x) + "x" +
                    std::to_string(max_grid_y) + ")";
         };
-        if (cfg.small) {
-            if (auto e = over(small_x, small_y, "fused pass")) {
+        const GaussSpecData spec { .width = cfg.width,
+                                   .height = cfg.height,
+                                   .stride = cfg.stride,
+                                   .ksize = cfg.ksize,
+                                   .tile_rows = tile.rows,
+                                   .tile_lanes = tile.lanes,
+                                   .tile_cols = tile.cols,
+                                   .tile_vec4s = tile.vec4s };
+        if (cfg.single) {
+            if (auto e = over(tiles_x, tiles_y, "single pass")) {
                 return set_error(*e);
             }
-        } else {
-            if (auto e = over(v_x, v_y, "vertical pass")) {
-                return set_error(*e);
-            }
-            if (auto e = over(h_x, h_y, "horizontal pass")) {
-                return set_error(*e);
-            }
-        }
-        cfg.grid_x = static_cast<uint32_t>(small_x);
-        cfg.grid_y = static_cast<uint32_t>(small_y);
-        cfg.v_grid_x = static_cast<uint32_t>(v_x);
-        cfg.v_grid_y = static_cast<uint32_t>(v_y);
-        cfg.h_grid_x = static_cast<uint32_t>(h_x);
-        cfg.h_grid_y = static_cast<uint32_t>(h_y);
-
-        cfg.wt_base = wt_running;
-        wt_running += static_cast<uint32_t>(weights[ci].size());
-
-        // The staged horizontal pass runs only where its tile fits, so a very
-        // wide kernel keeps the untiled one instead of failing creation.
-        const size_t h_tile = h_tile_bytes(cfg.ksize);
-        const bool h_lds = horiz_lds && cfg.ksize > LARGE_R_H &&
-                           h_tile <= d->gpu->limits.maxComputeSharedMemorySize;
-        const GaussSpecData spec {
-            .width = cfg.width,
-            .height = cfg.height,
-            .stride = cfg.stride,
-            .ksize = cfg.ksize,
-            .radius = cfg.radius,
-            .horiz_lds = h_lds ? 1 : 0,
-            .horiz_twords =
-                h_lds ? static_cast<int32_t>(H_BLK_Y * h_tile_stride(cfg.ksize))
-                      : 1,
-            .vec_store = cfg.vector_store ? 1 : 0
-        };
-
-        if (cfg.small) {
-            const size_t tile_bytes = static_cast<size_t>(VRT) * BLK_Y *
-                                      (BLK_X + 2 * radius) * sizeof(float);
             const auto result =
                 create_pipeline(*d->gpu, d->pipeline_layout, gauss_code,
-                                gauss_size, spec, BLK_X, BLK_Y, tile_bytes);
+                                gauss_size, spec, LANES, tile.bytes());
             if (std::holds_alternative<std::string>(result)) {
                 return set_error(std::get<std::string>(result));
             }
             cfg.pipeline = std::get<VkPipeline>(result);
-        } else {
-            {
-                const auto result =
-                    create_pipeline(*d->gpu, d->pipeline_layout, vert_code,
-                                    vert_size, spec, V_BLK_X, V_BLK_Y, 0);
-                if (std::holds_alternative<std::string>(result)) {
-                    return set_error(std::get<std::string>(result));
-                }
-                cfg.v_pipeline = std::get<VkPipeline>(result);
-            }
-            {
-                const auto result = create_pipeline(
-                    *d->gpu, d->pipeline_layout, horiz_code, horiz_size, spec,
-                    H_BLK_X, H_BLK_Y, h_lds ? h_tile : 0);
-                if (std::holds_alternative<std::string>(result)) {
-                    return set_error(std::get<std::string>(result));
-                }
-                cfg.h_pipeline = std::get<VkPipeline>(result);
-            }
+            cfg.grid_x = static_cast<uint32_t>(tiles_x);
+            cfg.grid_y = static_cast<uint32_t>(tiles_y);
+            continue;
         }
+        if (auto e = over(v_x, v_y, "vertical pass")) {
+            return set_error(*e);
+        }
+        if (auto e = over(tiles_x, tiles_y, "horizontal pass")) {
+            return set_error(*e);
+        }
+        const auto vert =
+            create_pipeline(*d->gpu, d->pipeline_layout, vert_code, vert_size,
+                            spec, V_LANES, 0);
+        if (std::holds_alternative<std::string>(vert)) {
+            return set_error(std::get<std::string>(vert));
+        }
+        cfg.pipeline = std::get<VkPipeline>(vert);
+        cfg.grid_x = static_cast<uint32_t>(v_x);
+        cfg.grid_y = static_cast<uint32_t>(v_y);
+        const auto horiz =
+            create_pipeline(*d->gpu, d->pipeline_layout, horiz_code, horiz_size,
+                            spec, LANES, tile.bytes());
+        if (std::holds_alternative<std::string>(horiz)) {
+            return set_error(std::get<std::string>(horiz));
+        }
+        cfg.h_pipeline = std::get<VkPipeline>(horiz);
+        cfg.h_grid_x = static_cast<uint32_t>(tiles_x);
+        cfg.h_grid_y = static_cast<uint32_t>(tiles_y);
     }
     d->tmp_total = tmp_total;
-    // The two-pass scratch is one buffer, allocated per frame; the fused path
-    // leaves it zero. A device that cannot bind it must fail at creation.
+    // The two-pass scratch is one buffer, allocated per frame; the single
+    // pass leaves it zero. A device that cannot bind it must fail at creation.
     if (tmp_total > 0) {
         if (auto e = vsfeel_frame_scratch_error(tmp_total, *d->gpu,
                                                 "the two-pass scratch");
             !e.empty()) {
             return set_error(e);
-        }
-    }
-
-    {
-        char err[512] {};
-        d->pool =
-            d->gpu->api->createGPUExecPool(core, vqCompute, err, sizeof(err));
-        if (d->pool == nullptr) {
-            return set_error("createGPUExecPool failed: "s + err);
         }
     }
 

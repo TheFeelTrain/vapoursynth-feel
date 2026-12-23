@@ -7,23 +7,24 @@ import math
 
 from harness import HALF_TIES, Case, FilterTests
 
-# A radius up to 3 (sigma 1.2) takes the fused kernel, 2 on Turing; anything
-# wider takes two passes. Only the two-pass kernels can land on another tie.
-FUSED = (0.5, 1.0, 1.2)
-TWO_PASS = (1.4, 2.0, 5.0, 11.0, 20.0, 40.0, 80.0)
+# A radius up to 80 (sigma 27; 40 on NVIDIA) takes one pass, with a wider tile
+# above 32 (sigma 11), and anything wider takes two. A wide half kernel can land
+# on the other side of a rounding tie.
+NARROW = (0.5, 1.0, 1.2)
+WIDE = (1.4, 2.0, 5.0, 11.0, 20.0, 40.0, 80.0)
 
 
 class TestGaussBlur(FilterTests):
     name = "GaussBlur"
     reference = "vszipcl"
-    args = {"sigma": [1.2, 20.0]}  # one plane per kernel
+    args = {"sigma": [1.2, 40.0]}  # one pass, and two
     skip_luma = {"sigma": [0.0, 3.0]}
     switches = ("VSFEEL_GAUSS_STAGE", "VSFEEL_GAUSS_OSTAGE")
     half = HALF_TIES
 
-    cases = [Case(fmt, {"sigma": s}) for fmt in ("GRAY16", "GRAYS") for s in FUSED + TWO_PASS]
-    cases += [Case("GRAYH", {"sigma": s}) for s in FUSED]
-    cases += [Case("GRAYH", {"sigma": s}, **HALF_TIES) for s in TWO_PASS]
+    cases = [Case(fmt, {"sigma": s}) for fmt in ("GRAY16", "GRAYS") for s in NARROW + WIDE]
+    cases += [Case("GRAYH", {"sigma": s}) for s in NARROW]
+    cases += [Case("GRAYH", {"sigma": s}, **HALF_TIES) for s in WIDE]
     cases += [
         Case(fmt, args, **ties)
         for fmt, ties in (("YUV420P16", {}), ("YUV420PS", {}), ("YUV420PH", HALF_TIES))
@@ -51,14 +52,19 @@ class TestGaussBlur(FilterTests):
     cases += [
         Case(fmt, {"sigma": sigma}, size=size, **ties)
         for fmt, ties in (("GRAY16", {}), ("GRAYS", {}), ("GRAYH", HALF_TIES))
-        for sigma, size in ((1.0, (613, 357)), (5.0, (613, 357)), (4.0, (32, 32)))
+        for sigma, size in (
+            (1.0, (613, 357)),
+            (20.0, (613, 357)),
+            (40.0, (613, 357)),
+            (4.0, (32, 32)),
+        )
     ]
     cases += [Case("YUV420P16", {"sigma": 2.0}, size=(614, 358))]
     # A non-finite sample may not reach past its kernel window.
     cases += [
         Case(fmt, {"sigma": sigma}, poke=poke, **ties)
         for fmt, ties in (("GRAYS", {}), ("GRAYH", HALF_TIES))
-        for sigma in (20.0, 40.0)
+        for sigma in (5.0, 20.0, 40.0)
         for poke in (math.nan, math.inf, -math.inf)
     ]
 

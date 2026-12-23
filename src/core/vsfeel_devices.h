@@ -21,9 +21,8 @@ struct Tuning {
     bool stage = false;
     bool ostage = false;
 
-    // Largest radius the fused GaussBlur serves; above it the two-pass runs.
-    int gauss_large_threshold = 3;
-    bool gauss_horiz_lds = false;
+    // Largest radius GaussBlur serves in one pass; above it two passes run.
+    int gauss_large_threshold = 80;
 
     bool nlmeans_weight_preload = false;
     bool nnedi3_stage_field = false;
@@ -78,7 +77,8 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t device, uint32_t driver) {
         t.name = "unlisted NVIDIA";
         t.stage = true;
         t.ostage = true;
-        t.gauss_horiz_lds = true;
+        // Two passes overtake one near a radius of 40 (RTX 5070 Ti Laptop).
+        t.gauss_large_threshold = 40;
         t.nlmeans_weight_preload = true;
         t.nnedi3_stage_field = true;
         t.wnnm_match_coh = true;
@@ -91,7 +91,6 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t device, uint32_t driver) {
             t.stage = false;
             t.ostage = false;
             t.dfttest_stage = false;
-            t.gauss_large_threshold = 2;
             t.bm3d_patch_lds = false;
             t.bm3d_est_lds = true;
         } else if (is_ampere_ada_blackwell(device)) {
