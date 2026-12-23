@@ -35,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Deband and Repair no longer reject per-plane values for planes the clip does not have
 - Half-float output now rounds to nearest even on NVIDIA GPUs, which previously truncated it a half step low
 - BM3D through vs-jetpack's `backend=vsfeel.Backend` works with vs-jetpack 3.0
+- `feel_dehalo` no longer shifts the picture when `pre_ss` is above 1 and a chroma plane is selected
 
 ## [v1.5.1] - 2026-12-03
 
