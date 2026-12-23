@@ -1013,10 +1013,18 @@ def test_dfttest_rejects_10bit(clip_gray8):
         _run(clip)
 
 
-def test_dfttest_rejects_sigma_range_not_covered(clip_grays):
-    """slocation that does not span [0, 1] must be rejected."""
-    with pytest.raises(vs.Error):
-        _run(clip_grays, slocation=[0.5, 2.0, 0.6, 3.0])
+@pytest.mark.parametrize("curve", [[0.25, 0.0, 1.0, 16.0], [0.0, 0.0, 0.75, 16.0]])
+@pytest.mark.parametrize(
+    "name,ssystem",
+    [("slocation", 0), ("ssx", 0), ("ssy", 0), ("sst", 0), ("slocation", 1), ("sst", 1)],
+)
+def test_dfttest_rejects_sigma_range_not_covered(clip_grays, name, ssystem, curve):
+    """A curve missing either end of [0, 1] must be rejected.
+
+    vszipcl also extrapolates below the first point, so it is no reference here.
+    """
+    with pytest.raises(vs.Error, match="cover the full"):
+        _run(clip_grays, ssystem=ssystem, **{name: curve})
 
 
 @pytest.mark.parametrize("sosize", [9, 10, 11, 13])
