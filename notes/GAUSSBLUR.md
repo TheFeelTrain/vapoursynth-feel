@@ -11,7 +11,8 @@ is measured (radius 3 +17% fused, 4 -15%, sigma 5 6.2x). Shapes: vertical
 (`uvec4` u16/f16, 2×vec4 f32); NVIDIA horizontal stages its span in skewed LDS
 (`HORIZ_LDS`). Output copy only for scattered stores. Spec constants from a
 probe frame; scratch `createGPUBuffer` per frame (~7.9 MiB at 1080p σ16).
-Unprocessed planes ride via `newVideoFrame2`; `num_streams`/`device_id` no-ops.
+Unprocessed planes ride via `newVideoFrame2`; `num_streams` is
+ignored and only there because vs-jetpack 3.0.0 passes it.
 Runs need `RADV_EXPERIMENTAL=transfer_queue` (`notes/BILATERAL.md`).
 
 Scoreboard — jpbd 1080p GRAY16 σ16 (95 taps; pre-wall-clock, ratios only):
@@ -105,7 +106,7 @@ Bench: `MANGOHUD=0 uv run tools/benchmark.py --filter gaussblur
   Durable facts: CPU reads from VRAM BAR ~1.3 GB/s NT / 0.1 GB/s memcpy (mapped
   staging dead for reads); plain memcpy beat NT on upload here (22.5 vs 11 GB/s)
   — opposite EEDI3/NNEDI3, so re-measure per path; `rocprofv3` cannot see RADV
-  work; `num_streams` default knee superseded by exec ring. **Non-finite
+  work. **Non-finite
   containment**: zero-weight taps skipped (`accum()`) so `fma(NaN,0,s)` cannot
   spread poison thread-aligned past the window (ACO sometimes folds it away —
   rectangle not square); int64 grid counts prevent near-INT32_MAX wrap.

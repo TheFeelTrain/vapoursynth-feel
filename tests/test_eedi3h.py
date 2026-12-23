@@ -466,15 +466,6 @@ def test_eedi3h_rejects_dh_with_a_planes_subset():
     _runh(yuv, field=1, dh=1)  # every plane under dh is still legal
 
 
-def test_eedi3h_ignores_device_id_and_num_streams(clip_gray16):
-    """Both are registered no-ops: any value must be ignored."""
-    base = _runh(clip_gray16, field=1)
-    ref = _plane(base.get_frame(5), 0)
-    for kw in (dict(device_id=-1), dict(device_id=99), dict(num_streams=0), dict(num_streams=64)):
-        out = _plane(_runh(clip_gray16, field=1, **kw).get_frame(5), 0)
-        assert np.array_equal(out, ref), f"{kw} changed the output"
-
-
 def test_eedi3h_rejects_mclip_not_gray(clip_gray16):
     src = source_clip()
     yuv = vs.core.fmtc.bitdepth(src, bits=16, fulls=True, fulld=True)

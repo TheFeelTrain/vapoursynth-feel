@@ -81,7 +81,7 @@ sub-frames) and reuses `ENTRY_COMPOSE` with a `comp_fuse` constant.
   (`d->batch_size`, `VSFEEL_EEDI3_BATCH`) and cached for sibling `getFrame`
   calls (`eedi3_take_or_claim` takes-or-claims under one lock — the gap used to
   return NULL with no error). `d->width_pipes` deduplicates per-width
-  pipelines. `num_streams`/`device_id` are registered no-ops.
+  pipelines.
 - **Staging (NVIDIA)**: on NVIDIA the clip, sclip and mask planes are copied
   device-side once per batch into private storage (`gpu_stage_plane`); EEDI3H
   stays in place (staging measured -2%). Jobs sharing a plane in one submission
@@ -238,10 +238,6 @@ survive. Superseded detail is deleted, not archived.
   off, and the rolling sums were accumulated incrementally where the reference
   re-sums the ring in k order (`orderedSum`). Both fixed (see `eedi3.comp`
   comments); the ring re-sum costs −1.2% (inside the run spread).
-- **Compat args `opt`/`ucubic`/`cost3` are registered accepted no-ops.** They
-  select behaviour vsfeel always runs (AVX2-class path, cubic fill, three-window
-  costs), so any value is byte-identical to the default
-  (`test_eedi3_compat_args_are_accepted_noops`); `hp` used to fail dispatch.
 - **Undefined packed-pbt read in the K=2 DP loop**: the paired predecessor byte
   was stored during the per-direction loop and read the not-yet-initialized
   second delta. No perf change.

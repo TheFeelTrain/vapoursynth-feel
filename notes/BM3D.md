@@ -152,8 +152,7 @@ here are in the code; this section records only what a reader cannot infer.
   (`VSFEEL_BM3D_SPLIT=0` collapses its chunks). Cross-frame handoff is one full
   pipeline barrier emitted for the first processed plane (later planes are disjoint);
   radius 0 uses private slots. R80 API: `clip:vnode:gpu` in/out with `ffGPUOutput`;
-  an unprocessed plane is shared from the centre frame; `num_streams`/`device_id`
-  are registered no-ops.
+  an unprocessed plane is shared from the centre frame.
 
 ## Performance
 

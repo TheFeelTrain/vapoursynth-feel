@@ -683,9 +683,6 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
     d->half = fmt.sampleType == stFloat && bits == 16;
     d->elem_bytes = bits / 8;
 
-    // device_id and num_streams are registered but never read: the core owns
-    // the one device and sizes in-flight depth itself (exec pool ring).
-
     // sigma defaults: plane 0 = 0.5; chroma = sigma[0]/sqrt((1<<subW)*(1<<subH))
     // (computed in double, then narrowed); plane 2 = plane 1
     const int subW = fmt.subSamplingW;
@@ -1193,10 +1190,10 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
 // ---------------------------------------------------------------------------
 
 void vsfeel_register_gaussblur(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
+    // num_streams is ignored; drop it when vs-jetpack (3.0.0) stops passing it.
     vspapi->registerFunction("GaussBlur",
                              "clip:vnode:gpu;"
                              "sigma:float[]:opt;"
-                             "device_id:int:opt;"
                              "num_streams:int:opt;",
                              "clip:vnode:gpu;", GaussCreate, nullptr, plugin);
 }

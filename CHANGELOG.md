@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Removed
 
+- `device_id` and `num_streams` are removed from every filter, where they did nothing. GaussBlur still accepts `num_streams` because vs-jetpack 3.0.0 passes it. In Bilateral, `use_shared_memory`, `ref`, `block_x`, and `block_y` move up two places for positional calls.
+- EEDI3, EEDI3H, and EEDI3AA no longer accept `opt`, `ucubic`, and `cost3`, which did nothing. `vcheck` and everything after it move up three places for positional calls.
 - `feel_dehalo` no longer accepts 8-bit clips
 - `vsfeel.feel_contrasharpening` is removed, use `vsfeel.feel_contrasharp`
 - macOS x86_64 wheels are no longer built due to VapourSynth R83 dropping GPU API support

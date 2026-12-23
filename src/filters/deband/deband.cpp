@@ -465,9 +465,6 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
         }
     }
 
-    // device_id and num_streams are registered but never read: the core owns the
-    // one device and sizes in-flight depth itself (exec pool ring).
-
     d->num_planes = 0;
     for (int p = 0; p < fmt.numPlanes; ++p) {
         if (!sel[p]) {
@@ -674,8 +671,6 @@ void vsfeel_register_deband(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "threshold:float[]:opt;"
                              "radius:float[]:opt;"
                              "grain:float[]:opt;"
-                             "planes:int[]:opt;"
-                             "device_id:int:opt;"
-                             "num_streams:int:opt;",
+                             "planes:int[]:opt;",
                              "clip:vnode:gpu;", DebandCreate, nullptr, plugin);
 }

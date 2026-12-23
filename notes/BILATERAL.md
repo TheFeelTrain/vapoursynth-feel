@@ -29,7 +29,6 @@ Design:
   axis halved until the invocation budget fits. Two-column workgroups cover
   `2*block_x` columns. Unprocessed planes (`sigma < FLT_EPSILON`) ride through
   `newVideoFrame2`; nothing submits when all are unprocessed.
-  `num_streams`/`device_id` are registered no-ops.
 - **`RADV_EXPERIMENTAL=transfer_queue` is required for the numbers below**
   (Performance); `benchmark.py` forces it. Pre-R80 numbers are void.
 

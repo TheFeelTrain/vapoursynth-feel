@@ -1307,34 +1307,6 @@ def test_eedi3_sclip_dh_requires_doubled_height(clip_gray16):
     assert payload["maxdiff"] == 0, "dh sclip mismatch"
 
 
-def test_eedi3_compat_args_are_accepted_noops(clip_gray16):
-    """eedi3m/vsaa compat args are registered and byte-identical.
-
-    ``opt`` (eedi3m SIMD level) and ``ucubic``/``cost3`` (deprecated vsaa) all
-    select behaviour vsfeel always runs (AVX2-class path, cubic fill,
-    three-window costs), so any value must reproduce the default output
-    exactly. ``hp`` is not one of them: eedi3vk2 and vszip implement the
-    half-pel search, so vsfeel does too, and the hp tests below pin that it is
-    live and matches the reference.
-    """
-    base = dict(field=1, mdis=5, nrad=1, vcheck=2)
-    ref = [
-        _plane(_run(clip_gray16, **base).get_frame(n), 0, WIDTH, HEIGHT, np.uint16) for n in (0, 11)
-    ]
-    for kw in (
-        {"opt": 0},
-        {"opt": 3},
-        {"ucubic": 0},
-        {"ucubic": 1},
-        {"cost3": 0},
-        {"cost3": 1},
-    ):
-        out = _run(clip_gray16, **base, **kw)
-        for n, want in zip((0, 11), ref):
-            got = _plane(out.get_frame(n), 0, WIDTH, HEIGHT, np.uint16)
-            assert np.array_equal(got, want), f"{kw} changed frame {n}"
-
-
 @pytest.mark.parametrize("bits", [16, 32], ids=["u16", "f32"])
 def test_eedi3_hp_differs_from_fullpel(clip_grays, clip_gray16, bits):
     """``hp`` is live: the half-pel search must change the interpolated rows

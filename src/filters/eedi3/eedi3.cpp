@@ -2299,16 +2299,6 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
                          "\"vthresh1\" and \"vthresh2\" must be finite.");
     }
 
-    // Compat no-ops (registered like the other legacy args, never read):
-    // eedi3m's `opt` (SIMD level; the GPU path is always AVX2-class) and the
-    // deprecated vsaa `ucubic`/`cost3` (vsfeel always runs cubic fill +
-    // three-window costs, i.e. both on). eedi3m registers `hp` the same way
-    // ("only full pel is implemented"), but eedi3vk2 and vszip implement the
-    // half-pel search, so vsfeel does too (see d->hp below).
-    (void)get_int("opt", 0);
-    (void)get_int("ucubic", 1);
-    (void)get_int("cost3", 1);
-
     if (d->field < 0 || d->field > 3) {
         return set_error("\"field\" must be 0, 1, 2, or 3.");
     }
@@ -2484,9 +2474,6 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
             return set_error("\"sclip\" frame count does not match \"clip\".");
         }
     }
-
-    // device_id and num_streams are registered but never read: the core owns
-    // the one device and sizes in-flight depth itself (exec pool ring).
 
     // VSFEEL_EEDI3_SKIP: comma-separated kernel names to leave out of the
     // recording (mask, pad, row, vcheck, tail), for attributing GPU cost. It
@@ -3341,17 +3328,12 @@ void vsfeel_register_eedi3(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                               "nrad:int:opt;"
                               "mdis:int:opt;"
                               "hp:int:opt;"
-                              "ucubic:int:opt;"
-                              "cost3:int:opt;"
-                              "opt:int:opt;"
                               "vcheck:int:opt;"
                               "vthresh0:float:opt;"
                               "vthresh1:float:opt;"
                               "vthresh2:float:opt;"
                               "sclip:vnode:gpu:opt;"
-                              "mclip:vnode:gpu:opt;"
-                              "device_id:int:opt;"
-                              "num_streams:int:opt;";
+                              "mclip:vnode:gpu:opt;";
     vspapi->registerFunction("EEDI3", eedi3_args, "clip:vnode:gpu;",
                              Eedi3Create, nullptr, plugin);
     vspapi->registerFunction("EEDI3H", eedi3_args, "clip:vnode:gpu;",

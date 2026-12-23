@@ -3004,9 +3004,6 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
         return;
     }
 
-    // device_id and num_streams are registered but never read: the core owns
-    // the one device and sizes in-flight depth itself (exec pool ring).
-
     // Radius 0 gives every in-flight frame its own src/res slot so concurrent
     // frames never serialize on a one-deep ring. Radius > 0 uses the temporal
     // cursor and its separate ring sizes.
@@ -3974,9 +3971,8 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
 // ---------------------------------------------------------------------------
 
 void vsfeel_register_bm3d(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
-    // The documented argument order, with the ignored compatibility pair last
-    // like every other filter. BM3Dv2 is the same filter under its former name;
-    // the invoked name reaches the instance so its errors and node say BM3Dv2.
+    // BM3Dv2 is the same filter under its former name; the invoked name reaches
+    // the instance so its errors and node say BM3Dv2.
     static constexpr const char * argspec = "clip:vnode:gpu;"
                                             "ref:vnode:gpu:opt;"
                                             "sigma:float[]:opt;"
@@ -3988,9 +3984,7 @@ void vsfeel_register_bm3d(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                                             "th_mse:float:opt;"
                                             "chroma:int:opt;"
                                             "extractor_exp:int:opt;"
-                                            "matrix:int:opt;"
-                                            "device_id:int:opt;"
-                                            "num_streams:int:opt;";
+                                            "matrix:int:opt;";
     vspapi->registerFunction("BM3D", argspec, "clip:vnode:gpu;", BM3DCreate,
                              const_cast<char *>("BM3D"), plugin);
     vspapi->registerFunction("BM3Dv2", argspec, "clip:vnode:gpu;", BM3DCreate,
