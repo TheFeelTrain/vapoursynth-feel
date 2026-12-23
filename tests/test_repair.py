@@ -31,15 +31,24 @@ def _read(node, n=0, p=0):
     return plane(node.get_frame(n), p, dtype=_dtype(node.format)).astype(np.float64)
 
 
+def _guide(clip):
+    """A second input that is not the first.
+
+    With the same clip twice, modes 1 and 11-14 return their input by
+    definition and swapped inputs go unnoticed.
+    """
+    return vs.core.std.FlipHorizontal(clip)
+
+
 def _run(clip, mode=3, planes=None):
-    up = vs.core.std.GPUUpload(clip=clip)
-    return vs.core.vsfeel.Repair(up, up, mode=mode, planes=planes)
+    up, guide = (vs.core.std.GPUUpload(clip=c) for c in (clip, _guide(clip)))
+    return vs.core.vsfeel.Repair(up, guide, mode=mode, planes=planes)
 
 
 @pytest.mark.parametrize("mode", RANK_MODES)
 def test_repair_matches_zsmooth(clip_gray16, mode):
     """Each mode matches zsmooth exactly, edges included."""
-    ref = vs.core.zsmooth.Repair(clip_gray16, clip_gray16, [mode])
+    ref = vs.core.zsmooth.Repair(clip_gray16, _guide(clip_gray16), [mode])
     out = _run(clip_gray16, mode)
 
     assert out.gpu_resident
@@ -64,7 +73,7 @@ def test_repair_matches_zsmooth_depths(request, clip_name):
     num_planes = clip.format.num_planes
 
     for mode in RANK_MODES:
-        ref = vs.core.zsmooth.Repair(clip, clip, [mode])
+        ref = vs.core.zsmooth.Repair(clip, _guide(clip), [mode])
         out = _run(clip, mode)
         for p in range(num_planes):
             assert np.array_equal(_read(out, 0, p), _read(ref, 0, p)), (
@@ -86,7 +95,7 @@ def test_repair_per_plane_modes(clip_yuv420p16):
     """A list of modes picks one mode per plane, like the reference."""
     modes = [3, 12, 12]
 
-    ref = vs.core.zsmooth.Repair(clip_yuv420p16, clip_yuv420p16, modes)
+    ref = vs.core.zsmooth.Repair(clip_yuv420p16, _guide(clip_yuv420p16), modes)
     out = _run(clip_yuv420p16, modes)
 
     for p in range(3):
@@ -99,7 +108,7 @@ def test_repair_matches_zsmooth_on_a_pitched_crop(clip_yuv420p16, mode):
     cropped = vs.core.std.Crop(clip_yuv420p16, right=10, bottom=2)
     assert (cropped.width, cropped.height) == (630, 358)
 
-    ref = vs.core.zsmooth.Repair(cropped, cropped, [mode])
+    ref = vs.core.zsmooth.Repair(cropped, _guide(cropped), [mode])
     out = _run(cropped, mode)
     for p in range(3):
         for n in (0, 11):
@@ -110,7 +119,7 @@ def test_repair_zero_mode_skips_one_plane(clip_yuv420p16):
     """A 0 entry leaves its plane alone while the other two still run."""
     modes = [0, 3, 12]
 
-    ref = vs.core.zsmooth.Repair(clip_yuv420p16, clip_yuv420p16, modes)
+    ref = vs.core.zsmooth.Repair(clip_yuv420p16, _guide(clip_yuv420p16), modes)
     out = _run(clip_yuv420p16, modes)
 
     for p in range(3):
@@ -179,7 +188,7 @@ def test_repair_tiny_planes_are_the_input(request, clip_name, size, mode):
     """
     src = request.getfixturevalue(clip_name)
     clip = vs.core.std.Crop(src, right=src.width - size[0], bottom=src.height - size[1])
-    out = vs.core.std.GPUDownload(clip=_run(clip, mode))
+    out = vs.core.std.GPUDownload(clip=vs.core.vsfeel.Repair(clip, clip, mode=mode))
     src_frame, dst_frame = clip.get_frame(0), out.get_frame(0)
     dtype = _dtype(clip.format)
 
@@ -190,9 +199,10 @@ def test_repair_tiny_planes_are_the_input(request, clip_name, size, mode):
 def test_repair_accepts_the_reference_argument_name(clip_gray16):
     """`repairclip=` works like `repair=`, and the mode defaults to 3."""
     up = vs.core.std.GPUUpload(clip=clip_gray16)
-    ref = _read(vs.core.zsmooth.Repair(clip_gray16, clip_gray16, [3]))
+    guide = _guide(clip_gray16)
+    ref = _read(vs.core.zsmooth.Repair(clip_gray16, guide, [3]))
 
-    for kwargs in ({"repair": up}, {"repairclip": up}):
+    for kwargs in ({"repair": guide}, {"repairclip": guide}):
         assert np.array_equal(_read(vs.core.vsfeel.Repair(up, **kwargs)), ref), kwargs
 
     with pytest.raises(Exception, match="repairclip"):
@@ -228,8 +238,8 @@ def test_repair_validation(clip_gray16):
 
 def test_repair_parallel_load(clip_gray16):
     """Frames processed together match frames processed one by one."""
-    serial = _read(_run(clip_gray16, 4), 0)
-    frames = eval_parallel(lambda clip, **kw: _run(clip, **kw), clip_gray16, mode=4)
+    serial = _run(clip_gray16, 4)
+    frames = eval_parallel(_run, clip_gray16, mode=4)
 
-    assert np.array_equal(frames[0], serial)
-    assert all(np.isfinite(f).all() for f in frames)
+    for n, frame in enumerate(frames):
+        assert np.array_equal(frame, _read(serial, n)), n

@@ -1017,6 +1017,7 @@ _CACHE_LIMIT_SCRIPT = r"""
 import vapoursynth as vs
 
 core = vs.core
+core.num_threads = 32
 clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420PS, length=24)
 core.vsfeel.WNNM(clip, sigma=[3, 0], radius=1, ps_num=1, ps_range=0)
 """
@@ -1030,19 +1031,17 @@ core.vsfeel.WNNM(clip, sigma=[3, 0], radius=1, ps_num=1, ps_range=0)
 def test_cache_budget_respects_the_device_limits(knob, cap):
     """The ring halves against whichever cap binds, keeping a partial cache.
 
-    The request depth is pinned so the starting ring does not move with the
-    core's thread count: a luma-only 1080p ring is 134.5 MiB at 64 slots. A
-    70 MiB storage range and a 1 GiB VRAM allowance (an eighth is 128 MiB) both
-    halve it to 32 slots, 67.2 MiB. Without the VRAM term the allowance did not
-    bound the ring at all, and a small device planned a cache that competed
-    with the core's frame cache.
+    The thread count is pinned because it sets the starting ring: at 32 threads
+    a luma-only 1080p ring is 64 slots, 134.5 MiB. A 70 MiB storage range and a
+    1 GiB VRAM allowance (an eighth is 128 MiB) both halve it to 32 slots, 67.2
+    MiB. Without the VRAM term the allowance did not bound the ring at all, and
+    a small device planned a cache that competed with the core's frame cache.
     """
     budget = cap // 8 if knob == "VSFEEL_LIMIT_VRAM_BUDGET" else cap
     env = {
         **os.environ,
         "MANGOHUD": "0",
         "VSFEEL_WNNM_DEBUG": "1",
-        "VSFEEL_WNNM_RING": "64",
         knob: str(cap),
     }
     proc = subprocess.run(
@@ -1106,6 +1105,7 @@ import sys
 import vapoursynth as vs
 
 core = vs.core
+core.num_threads = 16
 core.max_cache_size = 8
 clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420PS, length=2)
 core.vsfeel.WNNM(clip, **json.loads(sys.argv[1]))
@@ -1127,14 +1127,13 @@ def test_estimate_cache_budget_follows_the_device_allowance(vram_gib, params, es
     Three processed 1080p planes need ~404 MiB at a 32-slot ring, which a 512
     MiB budget (an 8 GiB allowance) covers; dropping it there cost 16.1%. The
     old 320 MiB floor outlived the allowance: at 1 GiB it planned 135.5 MiB of
-    chroma-only cache into a 128 MiB eighth. The ring is pinned so the estimate
-    size does not move with the core's thread count.
+    chroma-only cache into a 128 MiB eighth. The script pins 16 threads, which
+    is the 32-slot ring.
     """
     env = {
         **os.environ,
         "MANGOHUD": "0",
         "VSFEEL_WNNM_DEBUG": "1",
-        "VSFEEL_WNNM_RING": "32",
         "VSFEEL_LIMIT_VRAM_BUDGET": str(vram_gib << 30),
     }
     proc = subprocess.run(

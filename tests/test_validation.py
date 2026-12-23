@@ -69,6 +69,9 @@ FILTERS = [
     "Deband_stage",
     "Deband_nograin",
     "Deband_subset",
+    "Repair",
+    "Repair_f16",
+    "Repair_f32",
     "WNNM",
     "WNNM_u16",
     "WNNM_f16",
@@ -247,6 +250,12 @@ _SCRIPT = textwrap.dedent(f"""\
         # from the source frame (newVideoFrame2 plane sharing).
         yuv = core.resize.Bicubic(src, format=vs.YUV420P16)
         node = core.vsfeel.Deband(yuv, iterations=2, planes=[1, 2])
+    elif name.startswith("Repair"):
+        # One plane per kernel shape: with the centre sample (mode 3) and
+        # without it (mode 12), on two different input clips.
+        fmt = dict(Repair=vs.YUV420P16, Repair_f16=vs.YUV420PH, Repair_f32=vs.YUV420PS)
+        yuv = core.resize.Point(core.resize.Bicubic(src, format=vs.YUV420PS), format=fmt[name])
+        node = core.vsfeel.Repair(yuv, core.std.FlipHorizontal(yuv), mode=[3, 12])
     elif name == "WNNM":
         node = core.vsfeel.WNNM(gs, sigma=3.0, radius=0)
     elif name == "WNNM_u16":
@@ -323,6 +332,7 @@ def test_validation_layer_smoke(filter_name):
         ("WNNM", {}),
         ("Box", {"width": 32, "height": 16}),
         ("Deband", {}),
+        ("Repair", {}),
     ],
 )
 def test_variable_format_clips_are_rejected(filter_name, kwargs):
@@ -341,6 +351,8 @@ def test_variable_format_clips_are_rejected(filter_name, kwargs):
         mismatch=1,
     )
     assert clip.format.color_family == vs.UNDEFINED
+    if filter_name == "Repair":
+        kwargs = {"repair": clip}
     expected = "constant format" if filter_name == "Box" else "constant format|bitdepth"
     with pytest.raises(vs.Error, match=expected):
         getattr(core.vsfeel, filter_name)(clip, **kwargs)
