@@ -7,6 +7,7 @@
 #extension GL_EXT_shader_atomic_float : require
 #endif
 #extension GL_EXT_buffer_reference : require
+#extension GL_KHR_shader_subgroup_ballot : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_KHR_shader_subgroup_shuffle : require
@@ -15,16 +16,16 @@
 
 /*
  * WNNM (weighted nuclear norm minimization) denoiser, ported from
- * reference/vapoursynth-zip's CPU filter. One workgroup owns one reference
- * block of the step lattice and does the whole pipeline for it: block match,
- * WNNM shrinkage of the group's pmat matrix, weighted scatter.
+ * reference/vapoursynth-zip's CPU filter: block match, WNNM shrinkage of each
+ * group's patch matrix, weighted scatter, normalization.
  *
- * -DENTRY_GROUP is the per-block kernel, -DENTRY_FINISH the num/den divide.
+ * Matching: -DENTRY_SPATIAL or -DENTRY_TILE at radius 0, -DENTRY_MATCH else.
+ * Estimate: -DENTRY_GRAM/_SOLVE/_APPLY up to group_size 8, -DENTRY_ROWS above.
+ * -DENTRY_FINISH divides the weighted sums.
  * The Gram matrix, the Jacobi rotations and the shrink factors are float: f64
  * tracks the reference's arithmetic to ulp level but costs 13.5x the whole
  * frame here, and only moves the shrink decisions where an eigenvalue already
  * sits within ~1e-5 of the threshold.
- * -DQMAX sizes the LDS eigen workspace (8/16/32); q = min(bs^2, group_size).
  *
  * Matching is the reference's selectTopIdx as a streaming top-k: candidates are
  * fed in (y, x) scan order, which is what makes ties resolve the same way,
@@ -36,10 +37,6 @@
 // decisions where they are already a coin flip; see notes/WNNM.md.
 #define ETEPS 1.1920928955078125e-7
 #define ETBIG 4.611686e18
-
-#ifndef QMAX
-#define QMAX 8
-#endif
 
 // The tiled spatial matcher's tile side in pixels, block side in tiles, and
 // step in tiles; compile-time so its loops and arrays stay in registers.
@@ -53,7 +50,7 @@
 #define TILE_S 1
 #endif
 
-// The group kernel owns one reference block per workgroup, so -DWG sizes it to
+// The temporal matcher owns one reference block per workgroup: -DWG sizes it to
 // the threads that block actually uses; the match kernels keep 128.
 #ifndef WG
 #define WG 128
@@ -93,7 +90,7 @@
 // answer.
 #define SWEEPS 20
 // Candidates per selection tile, and the threads the matcher runs at. The tile
-// has to cover the group kernel's whole workgroup to use every lane: at 32
+// has to cover the matcher's whole workgroup to use every lane: at 128
 // threads a 32-candidate tile leaves three quarters of the CU idle while the
 // SSDs of a tile are latency-bound.
 #ifndef TFULL
@@ -101,22 +98,6 @@
 #endif
 #define SELCAP 32
 #define KMAXL 64
-// The final list is capped at the group size, so its storage only has to cover
-// GS; the fused matcher's running list (KMAXL) is wider than the top list.
-#if defined(NOMATCH) || defined(MATCH_ONLY)
-#define TOPCAP GS
-#else
-#define TOPCAP KMAXL
-#endif
-// A record-reading estimate covers every fold in one dispatch (each fold reads
-// its centre's published record), so it never takes the cached matcher's
-// per-centre dispatch shape.
-#if defined(NOMATCH)
-#define PER_FOLD_DISPATCH 0
-#else
-#define PER_FOLD_DISPATCH CACHE
-#endif
-
 layout(local_size_x = WG) in;
 
 layout(constant_id = 0) const int W = 1920;
@@ -215,7 +196,7 @@ layout(std430, binding = 4) writeonly buffer DstBuf { float16_t dst[]; };
 layout(std430, binding = 4) writeonly buffer DstBuf { float dst[]; };
 #endif
 layout(std430, binding = 5) buffer TraceBuf { uint trace[]; };
-#if defined(ENTRY_SPATIAL) || defined(ENTRY_TILE) || defined(MATCH_ONLY)
+#if defined(ENTRY_SPATIAL) || defined(ENTRY_TILE) || defined(ENTRY_MATCH)
 layout(std430, binding = 6) buffer MatchBuf { uint matches[]; };
 #else
 layout(std430, binding = 6) readonly buffer MatchBuf { uint matches[]; };
@@ -258,16 +239,15 @@ layout(push_constant) uniform Push {
 // One private copy per cohort: a cohort is an independent reference block, so
 // every list it touches lives in its own slice and is synchronised inside the
 // subgroup. The total is COH times the single-cohort footprint.
-shared float top_e_c[COH][TOPCAP];
-shared uint top_xy_c[COH][TOPCAP];
-shared int top_t_c[COH][TOPCAP];
+shared float top_e_c[COH][GS];
+shared uint top_xy_c[COH][GS];
+shared int top_t_c[COH][GS];
 shared int top_n_c[COH];
 #define top_e top_e_c[CID]
 #define top_xy top_xy_c[CID]
 #define top_t top_t_c[CID]
 #define top_n top_n_c[CID]
 
-#if !defined(NOMATCH)
 shared float cand_c[COH][TFULL];
 // One tile of candidates (span <= TFULL) and its selected list.
 shared float tile_e_c[COH][TFULL];
@@ -297,25 +277,10 @@ shared int ctr_n_c[COH];
 #define loc_n loc_n_c[CID]
 #define ctr_xy ctr_xy_c[CID]
 #define ctr_n ctr_n_c[CID]
-#endif
-shared float weight;  // aggregation weight
-shared int kept;      // retained singular values
-
-shared float gm[QMAX * QMAX];
-shared float vt[QMAX * QMAX];
-shared float mm[QMAX * QMAX];
-shared float shr[QMAX];
-shared float eig[QMAX];
-#if !defined(NOMATCH)
 shared int seed_order_c[COH][KMAXL];
 #define seed_order seed_order_c[CID]
-#endif
-// Round-robin Jacobi: the (k+1)/2 rotations of the current round, and the
-// round that last rotated (the reference block_jacobi's cs/flag).
-shared float jcs[QMAX + 2];
-shared int jflag;
 
-// The fused spatial matcher's search window, staged once per group. The row
+// The spatial matcher's search window, staged once per group. The row
 // stride is clamped by the plane width but the staged height by its height, so
 // a narrow plane can need more rows than WIN_W (32x200, bm 13 stages 32x34).
 // Both expressions are spec constants, so this folds.
@@ -342,12 +307,11 @@ shared float tpart[2][16][17];
 shared float refblk_c[COH][BS * BS];
 #define refblk refblk_c[CID]
 #else
-shared float top_e[TOPCAP];
-shared uint top_xy[TOPCAP];
-shared int top_t[TOPCAP];
+shared float top_e[GS];
+shared uint top_xy[GS];
+shared int top_t[GS];
 shared int top_n;
 
-#if !defined(NOMATCH)
 shared float cand[TFULL];
 // One tile of candidates (span <= TFULL) and its selected list.
 shared float tile_e[TFULL];
@@ -365,24 +329,9 @@ shared int loc_n;     // generated search-location count
 // predictive search from this list (the reference's b.center).
 shared uint ctr_xy[KMAXL];
 shared int ctr_n;
-#endif
-shared float weight;  // aggregation weight
-shared int kept;      // retained singular values
-
-shared float gm[QMAX * QMAX];
-shared float vt[QMAX * QMAX];
-shared float mm[QMAX * QMAX];
-shared float shr[QMAX];
-shared float eig[QMAX];
-#if !defined(NOMATCH)
 shared int seed_order[KMAXL];
-#endif
-// Round-robin Jacobi: the (k+1)/2 rotations of the current round, and the
-// round that last rotated (the reference block_jacobi's cs/flag).
-shared float jcs[QMAX + 2];
-shared int jflag;
 
-// The fused spatial matcher's search window, staged once per group. The row
+// The spatial matcher's search window, staged once per group. The row
 // stride is clamped by the plane width but the staged height by its height, so
 // a narrow plane can need more rows than WIN_W (32x200, bm 13 stages 32x34).
 // Both expressions are spec constants, so this folds.
@@ -504,7 +453,6 @@ void block_dist_win2(int aw, int ax, int ay, int bx0, int by0, int bx1,
 }
 #endif
 
-#if !defined(NOMATCH) || defined(ENTRY_SPATIAL)
 // Stable insertion into a lane's sorted top-8; strict < keeps the earlier scan
 // position ahead on ties. Shifting from the back carries no entry down the
 // list, which keeps the slots independent and equal entries in order.
@@ -552,7 +500,6 @@ void block_dist_win2(int aw, int ax, int ay, int bx0, int by0, int bx1,
         le[7] = 3.402823466e38f;                                               \
         lidx[7] = (EMPTY);                                                     \
     }
-#endif
 
 #if defined(ENTRY_TILE)
 // One G-wide row of the plane at column offset dx, padded to vec4; every
@@ -714,154 +661,6 @@ float tile_ref_sum(int buf, int tx, int ty) {
 #endif
 #endif
 
-// Pair `pair` of round `round` in a round-robin schedule over K (even)
-// indices: every pair of indices meets exactly once per sweep and the indices
-// are back in place afterwards.
-void jacobi_schedule(int round, int pair, int k, out int p, out int q) {
-    const int K = k + (k & 1);
-    int a = round + pair;
-    if (a >= K - 1) {
-        a -= K - 1;
-    }
-    int b = round - pair;
-    if (b < 0) {
-        b += K - 1;
-    }
-    if (pair == 0) {
-        b = K - 1;
-    }
-    p = min(a, b);
-    q = max(a, b);
-}
-
-// Parallel cyclic Jacobi: a round rotates a set of disjoint index pairs, so
-// the rotations commute and the whole warp applies them at once; the rotations
-// themselves run on the first half-warp. `gm` holds the symmetric matrix and
-// receives the rotations, `vt` the eigenvectors; on return gm is diagonal. All
-// threads of the workgroup must call this (it holds the barriers).
-void jacobi_parallel(int k, int tid) {
-    if (k < 2) {
-        return;
-    }
-    // The round-robin schedule needs an even index count; an odd k is padded
-    // with a row/column no rotation touches, so gm and vt are both KQ wide.
-    const int KQ = k + (k & 1);
-    float trace = float(0);
-    for (int i = 0; i < k; ++i) {
-        trace += abs(gm[i * KQ + i]);
-    }
-    const float floor_abs = float(ETEPS) * trace / float(k);
-    const int hp = (k + (k & 1)) / 2;
-    for (int sweep = 0; sweep < 30; ++sweep) {
-        if (tid == 0) {
-            jflag = 0;
-        }
-        SYNC();
-        for (int round = 0; round < k + (k & 1) - 1; ++round) {
-            if (tid < hp) {
-                int p, q;
-                jacobi_schedule(round, tid, k, p, q);
-                float c = float(1), sn = float(0);
-                if (q < k) {
-                    const float apq = gm[p * KQ + q];
-                    const float app = gm[p * KQ + p];
-                    const float ajj = gm[q * KQ + q];
-                    const float thresh =
-                        max(float(ETEPS) * sqrt(max(app, float(0)) * max(ajj, float(0))),
-                            floor_abs);
-                    if (abs(apq) > thresh) {
-                        const float theta = (ajj - app) / (float(2) * apq);
-                        float t;
-                        if (abs(theta) > float(ETBIG)) {
-                            t = float(1) / (float(2) * theta);
-                        } else {
-                            const float at =
-                                abs(theta) + sqrt(theta * theta + float(1));
-                            t = theta >= float(0) ? float(1) / at : -float(1) / at;
-                        }
-                        c = float(1) / sqrt(t * t + float(1));
-                        sn = t * c;
-                        // Every pair reports the round it rotated in.
-                        atomicMax(jflag, round + 1);
-                    }
-                }
-                jcs[2 * tid] = c;
-                jcs[2 * tid + 1] = sn;
-            }
-            SYNC();
-            if (jflag != round + 1) {
-                // No pair of this round rotates: nothing to apply. The barrier
-                // stays, because the next round writes what this test reads.
-                SYNC();
-                continue;
-            }
-            for (int item = tid; item < k * hp; item += WG) {
-                const int row = item / hp;
-                const int pair = item - row * hp;
-                const float c = jcs[2 * pair];
-                const float sn = jcs[2 * pair + 1];
-                int p, q;
-                jacobi_schedule(round, pair, k, p, q);
-                if (sn != float(0)) {
-                    const float vip = vt[row * KQ + p];
-                    const float viq = vt[row * KQ + q];
-                    vt[row * KQ + p] = c * vip - sn * viq;
-                    vt[row * KQ + q] = sn * vip + c * viq;
-                }
-                if (row < hp) {
-                    const float cr = jcs[2 * row];
-                    const float sr = jcs[2 * row + 1];
-                    if (sn != float(0) || sr != float(0)) {
-                        int pr, qr;
-                        jacobi_schedule(round, row, k, pr, qr);
-                        const bool wide = q < k, tall = qr < k;
-                        float a = gm[pr * KQ + p];
-                        float b = wide ? gm[pr * KQ + q] : float(0);
-                        float d = tall ? gm[qr * KQ + p] : float(0);
-                        float e = (wide && tall) ? gm[qr * KQ + q] : float(0);
-                        if (sn != float(0)) {
-                            const float ap = c * a - sn * b;
-                            const float aq = sn * a + c * b;
-                            const float dp = c * d - sn * e;
-                            const float dq = sn * d + c * e;
-                            a = ap;
-                            b = aq;
-                            d = dp;
-                            e = dq;
-                        }
-                        if (sr != float(0)) {
-                            const float ap = cr * a - sr * d;
-                            const float dp = sr * a + cr * d;
-                            const float bp = cr * b - sr * e;
-                            const float ep = sr * b + cr * e;
-                            a = ap;
-                            d = dp;
-                            b = bp;
-                            e = ep;
-                        }
-                        gm[pr * KQ + p] = a;
-                        if (wide) {
-                            gm[pr * KQ + q] = b;
-                        }
-                        if (tall) {
-                            gm[qr * KQ + p] = d;
-                        }
-                        if (wide && tall) {
-                            gm[qr * KQ + q] = e;
-                        }
-                    }
-                }
-            }
-            SYNC();
-        }
-        const int rotated = jflag;
-        SYNC();
-        if (rotated == 0) {
-            break;
-        }
-    }
-}
-
 uint pack_xy(int x, int y) {
     return uint(x) | (uint(y) << 16);
 }
@@ -872,7 +671,7 @@ int unpack_y(uint v) {
     return int(v >> 16);
 }
 
-#if !defined(NOMATCH)
+#if defined(ENTRY_MATCH)
 // Stable insertion of (e, xy) into the sorted frame list.
 // One tile of candidates into the running group list, in parallel: every
 // candidate counts how many rank below it (error first, then arrival order,
@@ -1117,10 +916,11 @@ int generate_locs(int wg, int active_ps, int loc_base) {
     return count;
 }
 
+#endif
+
 // A pixel can receive one add per selected match of every group whose window
 // reaches it: ((2*(BM_RANGE+BS))/STEP + 1)^2 groups times GS matches, so a few
 // thousand retries is a safe bound (the same argument as BM3D's res_add).
-#endif
 void add_acc(int idx, float v) {
 #ifndef NO_FLOAT_ATOMICS
     atomicAdd(acc[ACC_BASE + idx], v);
@@ -1156,47 +956,17 @@ int layer_base_of(int fold) {
     return centre_of(fold) - pc.pn + RADIUS;
 }
 
-// One reference block. layer_base selects the first frame of the centre frame's
-// window in the address table; t_dest is the local temporal index whose patches
-// go to this output frame; fold is this centre's position in the fold (the
-// estimate slot offset, which can repeat when a clip boundary clamps two folds
-// onto the same centre, exactly as the reference's VAggregate does).
-void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
+#if defined(ENTRY_MATCH)
+// The matcher for one reference block: its group goes into the record of `fold`,
+// this centre's position in the fold. layer_base selects the first frame of the
+// centre frame's window in the address table.
+void match_group(uint wg, int x, int y, int layer_base, int fold) {
     const int tid = LANE;
-    const uint group_base = uint(PMAT_BASE) + wg * uint(PMAT_STRIDE);
-#if defined(MATCH_ONLY)
     // One location region per fold, so the host can record every per-centre
-    // matcher dispatch back-to-back and put a single barrier before the
-    // estimate. The fused group kernel loops its folds in one dispatch, so it
-    // keeps sharing the plane's region.
+    // dispatch back-to-back and put a single barrier before the estimate.
     const int loc_base = LOCS_BASE + (fold * NG + int(wg)) * LOCS_CAP;
-#else
-    const int loc_base = LOCS_BASE + int(wg) * LOCS_CAP;
-#endif
-
-#if defined(NOMATCH)
-    // This arm starts at the estimate: the MATCH_ONLY arm already matched. A
-    // record out of the match cache also carries each match's layer, which the
-    // scatter compares against this fold's slab.
-    {
-        if (tid == 0) {
-            const uint slot = CACHE != 0
-                                  ? uint(centre_of(fold)) & uint(RING - 1)
-                                  : uint(fold);
-            const uint base = uint(MATCH_BASE) +
-                              (slot * uint(NG) + uint(wg)) * uint(1 + 2 * GS);
-            const int cnt = int(matches[base]);
-            top_n = min(cnt, GS);
-            for (int i = 0; i < top_n; ++i) {
-                top_xy[i] = matches[base + uint(1 + 2 * i)];
-                top_t[i] = RADIUS != 0 ? int(matches[base + uint(2 + 2 * i)]) : 0;
-            }
-        }
-        SYNC();
-    }
-#else
     PlaneRef refc = addr.img[ADDR_BASE + layer_base + RADIUS];
-    // The group kernel runs at WG threads per reference block, which is fewer
+    // The matcher runs at WG threads per reference block, which is fewer
     // than the block's pixels, so the centre block takes a loop.
     for (int i = tid; i < M; i += LANES) {
         const int rp = i / BS;
@@ -1212,9 +982,12 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
     // One subgroup per group, each lane keeping its own sorted top-GS: the
     // selection then costs a register insertion per candidate and one shuffle
     // reduction per place, instead of a barrier-and-merge pass per tile. It
-    // publishes GS entries, so a longer seed list takes the tile path.
-    const bool lane_sel =
-        GS <= 8 && PS_NUM <= GS && gl_SubgroupSize == uint(LANES);
+    // publishes GS entries, so a longer seed list takes the tile path. A lane
+    // keeps eight, so a wider group needs lists that give no lane more.
+    int most = (2 * BM_RANGE + 1) * (2 * BM_RANGE + 1);
+    most = max(most, LOCS_CAP);
+    const bool lane_sel = (GS <= 8 || (GS <= TFULL && most <= 8 * LANES)) &&
+                          PS_NUM <= GS && gl_SubgroupSize == uint(LANES);
     SYNC();
     if (lane_sel) {
         const uint center_idx = uint((y - wtop) * cx + (x - wleft));
@@ -1365,12 +1138,9 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
         top_ensure_center(x, y, RADIUS);
     }
     SYNC();
-#endif
-#if defined(MATCH_ONLY)
-    // The estimate runs in the split kernels (ENTRY_GRAM/SOLVE/APPLY): publish
-    // this fold's selection into the centre's record, storing the position in
-    // the centre's own window so the consumers can rebase it onto their own
-    // address tables.
+    // Publish this fold's selection into the centre's record, storing the
+    // position in the centre's own window so the consumers can rebase it onto
+    // their own address tables.
     if (tid == 0) {
         const uint ring = CACHE != 0 ? uint(centre_of(fold)) & uint(RING - 1)
                                  : uint(fold);
@@ -1393,226 +1163,18 @@ void run_group(uint wg, int x, int y, int layer_base, int t_dest, int fold) {
             }
         }
     }
-    return;
-#endif
-    const int n = top_n;
-    if (TRACE != 0 && tid == 0) {
-        const int tb = TRBASE + (int(wg) * (2 * RADIUS + 1) + fold) * 28;
-#if !defined(NOMATCH)
-        // A record-reading arm has no distances: the match kernel owns the
-        // count, the location count and the selected group's errors.
-        trace[tb + 0] = uint(n);
-        trace[tb + 3] = RADIUS != 0 ? uint(loc_n) : 0u;
-        for (int j = 0; j < 8; ++j) {
-            trace[tb + 4 + j * 3 + 0] =
-                j < n ? floatBitsToUint(top_e[j]) : 0u;
-            trace[tb + 4 + j * 3 + 1] = j < n ? top_xy[j] : 0u;
-            trace[tb + 4 + j * 3 + 2] = j < n ? uint(top_t[j]) : 0u;
-        }
-#endif
-    }
-
-    // Patch matrix: column i is the source pmat of match i, column-major.
-    for (int i = 0; i < n; ++i) {
-        const uint xy = top_xy[i];
-        const int bx = unpack_x(xy);
-        const int by = unpack_y(xy);
-        PlaneRef s = addr.img[ADDR_BASE + SRC_BASE + layer_base + top_t[i]];
-        for (int p = tid; p < M; p += LANES) {
-            const int py = p / BS;
-            const int px = p - py * BS;
-            pmat[group_base + uint(i) * uint(M) + uint(p)] =
-                s.v[(by + py) * STRIDE + bx + px];
-        }
-    }
-    SYNC();
-    if (RESIDUAL != 0) {
-        // Sequential f32 sum over the group, then divide and subtract, in the
-        // reference's subtractMean order.
-        for (int p = tid; p < M; p += LANES) {
-            float sum = 0.0;
-            for (int i = 0; i < n; ++i) {
-                sum += pmat[group_base + uint(i) * uint(M) + uint(p)];
-            }
-            const float mean = sum / float(n);
-            pmat[group_base + uint(M) * uint(GS) + uint(p)] = mean;
-            for (int i = 0; i < n; ++i) {
-                pmat[group_base + uint(i) * uint(M) + uint(p)] -= mean;
-            }
-        }
-        SYNC();
-    }
-
-    // Gram matrix in f64 (fma), one thread per row, element order as the
-    // reference's gramAtA / gramAAt.
-    const bool tall = n <= M;
-    const int q = tall ? n : M;
-    if (tid < q) {
-        for (int j = tid; j < q; ++j) {
-            float accd = float(0);
-            if (tall) {
-                for (int p = 0; p < M; ++p) {
-                    const float a =
-                        float(pmat[group_base + uint(tid) * uint(M) + uint(p)]);
-                    const float b =
-                        float(pmat[group_base + uint(j) * uint(M) + uint(p)]);
-                    accd = fma(a, b, accd);
-                }
-            } else {
-                for (int i = 0; i < n; ++i) {
-                    const float a =
-                        float(pmat[group_base + uint(i) * uint(M) + uint(tid)]);
-                    const float b =
-                        float(pmat[group_base + uint(i) * uint(M) + uint(j)]);
-                    accd = fma(a, b, accd);
-                }
-            }
-            gm[tid * (q + (q & 1)) + j] = accd;
-            gm[j * (q + (q & 1)) + tid] = accd;
-        }
-    }
-    SYNC();
-
-    // Eigenvectors: identity, then the round-robin parallel Jacobi.
-    for (int i = tid; i < (q + (q & 1)) * (q + (q & 1)); i += LANES) {
-        vt[i] = float(0);
-    }
-    SYNC();
-    for (int i = tid; i < q; i += LANES) {
-        vt[i * (q + (q & 1)) + i] = float(1);
-    }
-    SYNC();
-    jacobi_parallel(q, tid);
-    // The round-robin rotations accumulate v <- v J, so the eigenvectors are its
-    // columns; the sort permutes rows and the reconstruction indexes rows, so
-    // transpose the q x q block once.
-    {
-        const int KQ = q + (q & 1);
-        for (int i = tid; i < q * q; i += LANES) {
-            const int r = i / q;
-            const int c = i - r * q;
-            if (r < c) {
-                const float t = vt[r * KQ + c];
-                vt[r * KQ + c] = vt[c * KQ + r];
-                vt[c * KQ + r] = t;
-            }
-        }
-    }
-    SYNC();
-    if (tid == 0) {
-        // Sorted eigenvalues, descending, with the eigenvector rows permuted.
-        const int KQ = q + (q & 1);
-        for (int i = 0; i < q; ++i) {
-            eig[i] = max(gm[i * KQ + i], float(0));
-        }
-        for (int i = 0; i < q; ++i) {
-            int best = i;
-            for (int j = i + 1; j < q; ++j) {
-                if (eig[j] > eig[best]) {
-                    best = j;
-                }
-            }
-            if (best != i) {
-                const float tmp = eig[i];
-                eig[i] = eig[best];
-                eig[best] = tmp;
-                for (int r2 = 0; r2 < q; ++r2) {
-                    const float t2 = vt[i * KQ + r2];
-                    vt[i * KQ + r2] = vt[best * KQ + r2];
-                    vt[best * KQ + r2] = t2;
-                }
-            }
-        }
-        // Shrink factors, c = ((8*sqrt(2n))*sigma)*sigma in f32 then widened.
-        const float c =
-            ((8.0f * sqrt(2.0f * float(n))) * SIGMA) * SIGMA;
-        const int k0 = RESIDUAL != 0 ? 0 : 1;
-        int i = min(k0, q);
-        for (int ii = 0; ii < i; ++ii) {
-            shr[ii] = 1.0f;
-        }
-        for (; i < q; ++i) {
-            const float lam = eig[i];
-            const float tmp = lam - float(c);
-            if (!(tmp > float(0))) {
-                break;
-            }
-            const float s = sqrt(lam);
-            const float sp = (s + sqrt(tmp)) * float(0.5);
-            shr[i] = float(sp / s);
-        }
-        kept = i;
-        for (int ii = i; ii < q; ++ii) {
-            shr[ii] = 0.0f;
-        }
-        weight = (ADAPTIVE != 0 && kept > 0) ? 1.0f / float(kept) : 1.0f;
-        if (TRACE != 0) {
-            const int tb = TRBASE + (int(wg) * (2 * RADIUS + 1) + fold) * 28;
-            trace[tb + 1] = uint(kept);
-            trace[tb + 2] = floatBitsToUint(weight);
-        }
-    }
-    SYNC();
-
-    // M = V diag(r) V^T in f32, applied to the pmat columns in the scatter.
-    for (int idx = tid; idx < q * q; idx += LANES) {
-        const int a = idx / q;
-        const int b = idx - a * q;
-        float s = 0.0f;
-        const int KQ = q + (q & 1);
-        for (int i = 0; i < kept; ++i) {
-            s += float(vt[i * KQ + a]) * shr[i] * float(vt[i * KQ + b]);
-        }
-        mm[idx] = s;
-    }
-    SYNC();
-
-    const float wgt = weight;
-    for (int j = 0; j < n; ++j) {
-        if (RADIUS > 0 && top_t[j] != t_dest) {
-            continue;
-        }
-        const uint xy = top_xy[j];
-        const int bx = unpack_x(xy);
-        const int by = unpack_y(xy);
-        // One aggregation weight per block, at its origin; the finish kernel
-        // sums the BS x BS block window that covers each pixel.
-        if (tid == 0) {
-            add_acc(W * H + by * W + bx, wgt);
-        }
-        for (int p = tid; p < M; p += LANES) {
-            float s = 0.0f;
-            if (tall) {
-                for (int k2 = 0; k2 < n; ++k2) {
-                    s += pmat[group_base + uint(k2) * uint(M) + uint(p)] *
-                         mm[k2 * q + j];
-                }
-            } else {
-                for (int pp = 0; pp < q; ++pp) {
-                    s += mm[p * q + pp] *
-                         pmat[group_base + uint(j) * uint(M) + uint(pp)];
-                }
-            }
-            if (RESIDUAL != 0) {
-                s += pmat[group_base + uint(M) * uint(GS) + uint(p)];
-            }
-            const int py = p / BS;
-            const int px = p - py * BS;
-            const int o = (by + py) * W + bx + px;
-            add_acc(o, s * wgt);
-        }
-    }
-    SYNC();
 }
+#endif
 
 // ---------------------------------------------------------------------------
-// Split estimate (radius 0, group_size <= 8)
+// Split estimate (group_size <= 8)
 // ---------------------------------------------------------------------------
 // Three kernels instead of one, so every phase runs at the width its work
 // needs: the Gram and the scatter are eight-lane per group and read the image
 // as consecutive words, and the eigen step is one thread per group with the
 // Gram matrix, the eigenvectors and every rotation index in registers.
-#if defined(ENTRY_GRAM) || defined(ENTRY_SOLVE) || defined(ENTRY_APPLY)
+#if defined(ENTRY_GRAM) || defined(ENTRY_SOLVE) || defined(ENTRY_APPLY) ||        \
+    defined(ENTRY_ROWS)
 // Per-group scratch: the Gram matrix at [0,64), the per-pixel mean at
 // [64,64+M) when residual strips it, then the aggregation weight (at 64+M, or
 // 128 with the reserved 64-float slot when it does not). The host sizes
@@ -1675,8 +1237,7 @@ uint est_count() {
 
 // The temporal fold a slot belongs to hands the output frame only the patches
 // of one slab (the reference's VAggregate fold); negated, = no filter, which is
-// the whole spatial case. Both indices are the same expressions the fused
-// kernel uses for its fold loop.
+// the whole spatial case.
 int fold_dest(uint slot) {
     if (RADIUS == 0) {
         return -1;
@@ -1685,6 +1246,322 @@ int fold_dest(uint slot) {
     const int slab = clamp(2 * RADIUS - i, pc.pn - pc.frames + 1 + RADIUS,
                            pc.pn + RADIUS);
     return layer_base_of(i) + slab;
+}
+#endif
+
+// ---------------------------------------------------------------------------
+// Estimate of a wider group, one thread per matrix row
+// ---------------------------------------------------------------------------
+#if defined(ENTRY_ROWS)
+// A row is a patch over the block's pixels, or a pixel over the patches when a
+// group has more patches than a block has pixels: at most 32 either way.
+#define BY_PATCH (GS <= M)
+#define ROWS (BY_PATCH ? GS : M)
+#define COLS (BY_PATCH ? M : GS)
+// Padded to the even count a round-robin schedule needs.
+#define RK (ROWS + (ROWS & 1))
+
+// A thread POSTs a value in a box and the others READ it: thread I's, or FROM a
+// thread of their own choice. In one subgroup that is a shuffle. Without 32
+// lanes (-DSHARED_ROWS) the box is shared memory, which costs two barriers.
+#if defined(SHARED_ROWS)
+#define TID int(gl_LocalInvocationIndex)
+shared float box_a[WG];
+shared float box_b[WG];
+shared float box_row[WG * WG];
+#define POST(BOX, X)                                                           \
+    {                                                                          \
+        barrier();                                                             \
+        BOX[tid] = X;                                                          \
+        barrier();                                                             \
+    }
+#define READ(BOX, X, I) BOX[I]
+#define READ_FROM(BOX, X, I) BOX[I]
+#define POST_ROW(R)                                                            \
+    {                                                                          \
+        barrier();                                                             \
+        for (int _j = 0; _j < RK; ++_j) {                                      \
+            box_row[tid * WG + _j] = R[_j];                                    \
+        }                                                                      \
+        barrier();                                                             \
+    }
+#define READ_ROW_FROM(R, J, I) box_row[(I) * WG + (J)]
+#else
+#define TID int(gl_SubgroupInvocationID)
+#define POST(BOX, X)
+#define READ(BOX, X, I) subgroupBroadcast(X, uint(I))
+#define READ_FROM(BOX, X, I) subgroupShuffle(X, uint(I))
+#define POST_ROW(R)
+#define READ_ROW_FROM(R, J, I) subgroupShuffle(R[J], uint(I))
+#endif
+
+// This thread's row of the Gram matrix and of the eigenvectors.
+float g[RK];
+float v[RK];
+// A row by [column][thread], for a column only known at run time. No thread
+// reads another's entries.
+shared float parked[RK * RK];
+
+// Pixel p of patch j, 0 past the group's end.
+float patch_pixel(uint slot, int n, int j, int p) {
+    if (j >= n) {
+        return 0.0;
+    }
+    PlaneRef src = addr.img[ADDR_BASE + SRC_BASE + match_layer(slot, j, n)];
+    return src.v[match_off(slot, j, n) + (p / BS) * STRIDE + p % BS];
+}
+
+// Parallel cyclic Jacobi, diagonalizing g and leaving the eigenvectors in the
+// columns of v. Register i holds column (round + i) mod (RK - 1), so a round's
+// pairs are always registers i and RK - 1 - i and the round exists once in the
+// code: written out for every round it overflows an NVIDIA instruction cache.
+void jacobi_rows(int tid, float floor_abs) {
+    const int last = RK - 1;
+    for (int sweep = 0; sweep < 30; ++sweep) {
+        bool rotated = false;
+        [[dont_unroll]] for (int round = 0; round < last; ++round) {
+            // The register of this row's diagonal entry, and the row it pairs
+            // with; the first of the two owns the rotation.
+            int me = tid;
+            int mate = tid;
+            if (tid < last) {
+                me = tid - round + (tid < round ? last : 0);
+                mate = 2 * round - tid;
+                mate += mate < 0 ? last : 0;
+                mate -= mate >= last ? last : 0;
+                mate = me == 0 ? last : mate;
+            } else if (tid == last) {
+                mate = round;
+            }
+            const bool owner = me < RK / 2;
+            float self = 0.0;
+            float cross = 0.0;
+            [[unroll]] for (int i = 0; i < RK / 2; ++i) {
+                self = me == i ? g[i] : (me == last - i ? g[last - i] : self);
+                cross = me == i ? g[last - i] : cross;
+            }
+            POST(box_a, self)
+            const float other = READ_FROM(box_a, self, mate);
+            float c = 1.0;
+            float sn = 0.0;
+            const float thresh = max(
+                ETEPS * sqrt(max(self, 0.0) * max(other, 0.0)), floor_abs);
+            if (owner && abs(cross) > thresh) {
+                const float theta = (other - self) / (2.0 * cross);
+                float t;
+                if (abs(theta) > ETBIG) {
+                    t = 1.0 / (2.0 * theta);
+                } else {
+                    const float at = abs(theta) + sqrt(theta * theta + 1.0);
+                    t = theta >= 0.0 ? 1.0 / at : -1.0 / at;
+                }
+                c = 1.0 / sqrt(t * t + 1.0);
+                sn = t * c;
+            }
+            POST(box_a, c)
+            POST(box_b, sn)
+            float cs[RK / 2];
+            float ss[RK / 2];
+            bool turn = false;
+            [[unroll]] for (int i = 0; i < RK / 2; ++i) {
+                const int o = round + i - (round + i >= last ? last : 0);
+                cs[i] = READ(box_a, c, o);
+                ss[i] = READ(box_b, sn, o);
+                turn = turn || ss[i] != 0.0;
+            }
+            if (turn) {
+                rotated = true;
+                [[unroll]] for (int i = 0; i < RK / 2; ++i) {
+                    const float vp = v[i];
+                    const float vq = v[last - i];
+                    v[i] = cs[i] * vp - ss[i] * vq;
+                    v[last - i] = ss[i] * vp + cs[i] * vq;
+                    const float gp = g[i];
+                    const float gq = g[last - i];
+                    g[i] = cs[i] * gp - ss[i] * gq;
+                    g[last - i] = ss[i] * gp + cs[i] * gq;
+                }
+                // Read outside the choice: a shuffle needs every lane active.
+                const float cm = READ_FROM(box_a, c, mate);
+                const float sm = READ_FROM(box_b, sn, mate);
+                const float cr = owner ? c : cm;
+                const float sr = owner ? -sn : sm;
+                POST_ROW(g)
+                [[unroll]] for (int j = 0; j < RK; ++j) {
+                    g[j] = cr * g[j] + sr * READ_ROW_FROM(g, j, mate);
+                }
+            }
+            const float g0 = g[0];
+            const float v0 = v[0];
+            [[unroll]] for (int j = 0; j < last - 1; ++j) {
+                g[j] = g[j + 1];
+                v[j] = v[j + 1];
+            }
+            g[last - 1] = g0;
+            v[last - 1] = v0;
+        }
+        if (!rotated) {
+            break;
+        }
+    }
+}
+
+// The whole estimate of a slot: Gram matrix, eigenvectors, shrinkage (WNNM's
+// weights for the singular values) and the weighted scatter.
+void solve_rows(uint slot) {
+    const int tid = TID;
+    const int n = int(min(match_count(slot), uint(GS)));
+    const int dest = fold_dest(slot);
+    const bool row = tid < (BY_PATCH ? n : ROWS);
+    // The mean over the patches at this thread's pixel, where a row is a pixel.
+    float row_mean = 0.0;
+    if (RESIDUAL != 0 && !BY_PATCH && row) {
+        for (int j = 0; j < n; ++j) {
+            row_mean += patch_pixel(slot, n, j, tid);
+        }
+        row_mean /= float(n);
+    }
+    [[unroll]] for (int j = 0; j < RK; ++j) {
+        g[j] = 0.0;
+        v[j] = tid == j ? 1.0 : 0.0;
+    }
+    for (int k = 0; k < COLS; ++k) {
+        float a = 0.0;
+        if (row) {
+            a = BY_PATCH ? patch_pixel(slot, n, tid, k)
+                         : (k < n ? patch_pixel(slot, n, k, tid) - row_mean : 0.0);
+        }
+        if (RESIDUAL != 0 && BY_PATCH) {
+            POST(box_a, a)
+            float sum = 0.0;
+            [[unroll]] for (int i = 0; i < ROWS; ++i) {
+                sum += READ(box_a, a, i);
+            }
+            a -= row ? sum / float(n) : 0.0;
+        }
+        POST(box_a, a)
+        [[unroll]] for (int j = 0; j < ROWS; ++j) {
+            g[j] = fma(a, READ(box_a, a, j), g[j]);
+        }
+    }
+    float ev = 0.0;
+    [[unroll]] for (int j = 0; j < ROWS; ++j) {
+        ev = tid == j ? g[j] : ev;
+    }
+    POST(box_a, ev)
+    float trace_sum = 0.0;
+    [[unroll]] for (int j = 0; j < ROWS; ++j) {
+        trace_sum += READ(box_a, ev, j);
+    }
+    jacobi_rows(tid, ETEPS * trace_sum / float(min(n, M)));
+
+    // Each thread shrinks its own eigenvalue. The largest is kept whole unless
+    // residual took the mean off already.
+    [[unroll]] for (int j = 0; j < ROWS; ++j) {
+        ev = tid == j ? max(g[j], 0.0) : ev;
+        if (tid < RK) {
+            parked[j * RK + tid] = v[j];
+        }
+    }
+    POST(box_a, ev)
+    int first = 0;
+    float largest = -1.0;
+    [[unroll]] for (int j = 0; j < ROWS; ++j) {
+        const float e = READ(box_a, ev, j);
+        first = e > largest ? j : first;
+        largest = max(largest, e);
+    }
+    const float cut = ((8.0 * sqrt(2.0 * float(n))) * SIGMA) * SIGMA;
+    float gain = 0.0;
+    if (row && ev - cut > 0.0) {
+        const float sv = sqrt(ev);
+        gain = ((sv + sqrt(ev - cut)) * 0.5) / sv;
+    }
+    gain = RESIDUAL == 0 && tid == first ? 1.0 : gain;
+    POST(box_a, gain)
+    // This thread's row of V diag(gain) V^T.
+    float rec[RK];
+    [[unroll]] for (int j = 0; j < RK; ++j) {
+        rec[j] = 0.0;
+    }
+    int kept = 0;
+    for (int k = 0; k < ROWS; ++k) {
+        const float w = READ(box_a, gain, k);
+        if (!(w > 0.0)) {
+            continue;
+        }
+        ++kept;
+        const float e = row ? parked[k * RK + tid] : 0.0;
+        POST(box_b, e)
+        [[unroll]] for (int j = 0; j < ROWS; ++j) {
+            rec[j] += (e * w) * READ(box_b, e, j);
+        }
+    }
+    const float wgt = (ADAPTIVE != 0 && kept > 0) ? 1.0 / float(kept) : 1.0;
+    if (tid == 0) {
+        // One weight per patch, at its origin; the finish kernel sums them.
+        for (int j = 0; j < n; ++j) {
+            if (dest < 0 || match_layer(slot, j, n) == dest) {
+                add_acc(W * H + match_out(slot, j, n), wgt);
+            }
+        }
+        if (TRACE != 0) {
+            const int fold = fold_of(slot);
+            const int tb =
+                TRBASE + ((int(slot) - fold * NG) * (2 * RADIUS + 1) + fold) * 28;
+            trace[tb + 1] = uint(kept);
+            trace[tb + 2] = floatBitsToUint(wgt);
+        }
+    }
+    if (!BY_PATCH) {
+        for (int k = 0; k < n; ++k) {
+            if (dest >= 0 && match_layer(slot, k, n) != dest) {
+                continue;
+            }
+            const float a = row ? patch_pixel(slot, n, k, tid) - row_mean : 0.0;
+            POST(box_b, a)
+            float y = 0.0;
+            [[unroll]] for (int i = 0; i < ROWS; ++i) {
+                y += rec[i] * READ(box_b, a, i);
+            }
+            if (row) {
+                add_acc(match_out(slot, k, n) + (tid / BS) * W + tid % BS,
+                        (y + row_mean) * wgt);
+            }
+        }
+        return;
+    }
+    // Thread p takes the block's pixels p, p + WG, ... of every patch at once.
+    // All threads run every pass: the others need their reconstruction rows.
+    [[unroll]] for (int j = 0; j < ROWS; ++j) {
+        if (tid < RK) {
+            parked[j * RK + tid] = rec[j];
+        }
+    }
+    for (int p = tid; p < (M + WG - 1) / WG * WG; p += WG) {
+        float x[GS];
+        float mean = 0.0;
+        [[unroll]] for (int i = 0; i < GS; ++i) {
+            x[i] = p < M ? patch_pixel(slot, n, i, p) : 0.0;
+            mean += x[i];
+        }
+        mean = RESIDUAL != 0 ? mean / float(n) : 0.0;
+        for (int k = 0; k < n; ++k) {
+            if (dest >= 0 && match_layer(slot, k, n) != dest) {
+                continue;
+            }
+            const float r = tid < RK ? parked[k * RK + tid] : 0.0;
+            POST(box_b, r)
+            float y = 0.0;
+            [[unroll]] for (int i = 0; i < ROWS; ++i) {
+                y += (x[i] - mean) * READ(box_b, r, i);
+            }
+            if (p < M) {
+                add_acc(match_out(slot, k, n) + (p / BS) * W + p % BS,
+                        (y + mean) * wgt);
+            }
+        }
+    }
 }
 #endif
 
@@ -2575,7 +2452,7 @@ void main() {
             ADOT(6, ao6, use6) ADOT(7, ao7, use7)
         }
     }
-#elif defined(ENTRY_GROUP)
+#elif defined(ENTRY_MATCH)
     const uint wg =
         (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * uint(COH) +
         uint(CID);
@@ -2592,22 +2469,22 @@ void main() {
     const int x = min(gx * STEP, TEMP_C);
     const int y = min(gy * STEP, TEMP_R);
     if (RADIUS == 0) {
-        run_group(wg, x, y, 0, 0, 0);
-    } else if (PER_FOLD_DISPATCH != 0) {
+        match_group(wg, x, y, 0, 0);
+    } else if (CACHE != 0) {
         // The cache computes one centre per dispatch, named by the push
         // constant; every other fold of this frame reads a record an earlier
         // frame already published.
-        const int i = pc.fold;
-        const int slab = clamp(2 * RADIUS - i, pc.pn - pc.frames + 1 + RADIUS,
-                               pc.pn + RADIUS);
-        run_group(wg, x, y, layer_base_of(i), slab, i);
+        match_group(wg, x, y, layer_base_of(pc.fold), pc.fold);
     } else {
         for (int i = 0; i <= 2 * RADIUS; ++i) {
-            const int cm = clamp(pc.pn - RADIUS + i, 0, pc.frames - 1);
-            const int slab = clamp(2 * RADIUS - i,
-                                   pc.pn - pc.frames + 1 + RADIUS,
-                                   pc.pn + RADIUS);
-            run_group(wg, x, y, cm - pc.pn + RADIUS, slab, i);
+            match_group(wg, x, y, layer_base_of(i), i);
+        }
+    }
+#elif defined(ENTRY_ROWS)
+    const uint wg = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    if (wg < uint(NG)) {
+        for (int i = 0; i <= 2 * RADIUS; ++i) {
+            solve_rows(uint(i * NG) + wg);
         }
     }
 #elif defined(ENTRY_FINISH)

@@ -26,7 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - BM3D is about 10% faster on the RX 7900 XTX and 18% faster on the RTX 5060
 - Deband skips planes that cannot change and is up to 4% faster with grain off or at 8 or more rounds
 - Repair is 9-20% faster depending on the mode
-- WNNM is up to 2.4x faster with a `group_size` above 8
+- WNNM with a `group_size` above 8 uses less VRAM and is much faster: on a Radeon 8060S more than 2x at 16 and 8x at 32
 - WNNM is about 16% faster at `radius=0` and uses less VRAM for the same output
 - WNNM at `radius=0` with a `bm_range` of 13 or more uses much less VRAM for the same output, and is about 3x faster on a Radeon 8060S
 - WNNM with `radius` above 0 no longer slows down with many threads, and its caches use less VRAM at 1080p. With 32 threads on a Radeon 8060S it is about 1.3x faster at `radius=1` and 1.6x at `radius=3`.
