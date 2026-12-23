@@ -360,6 +360,11 @@ struct SigmaFunc {
         if (locs.empty()) {
             return constant;
         }
+        // Extrapolating a rising curve below its first point gives a negative
+        // sigma, which amplifies weak bins without limit.
+        if (x < locs[0]) {
+            return std::nullopt;
+        }
         for (size_t i = 0; i + 1 < locs.size(); ++i) {
             if (x <= locs[i + 1]) {
                 const double w = (x - locs[i]) / (locs[i + 1] - locs[i]);
