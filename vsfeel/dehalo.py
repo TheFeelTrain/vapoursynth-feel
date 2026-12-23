@@ -55,6 +55,7 @@ from vstools import (
     normalize_planes,
     plane,
     scale_mask,
+    split,
     vs,
 )
 
@@ -644,9 +645,20 @@ def feel_dehalo(
             supersampler=supersampler,
             supersampler_ref=supersampler_ref,
         )
-        down = core.std.CopyFrameProps(
-            scale_on_device(Point(), processed, work.width, work.height), processed
-        )
+        if field:
+            # Field 1 puts the source samples one pixel earlier. Planes are resized
+            # apart because resize would scale the shift by the chroma subsampling.
+            down = join(
+                [
+                    scale_on_device(Point(), plane(processed, p), ref.width, ref.height, (-1, -1))
+                    for p, ref in enumerate(split(work))
+                ],
+                work.format.color_family,
+            )
+        else:
+            down = scale_on_device(Point(), processed, work.width, work.height)
+
+        down = core.std.CopyFrameProps(down, processed)
 
         return _return_clip(down, src, norm_planes)
 

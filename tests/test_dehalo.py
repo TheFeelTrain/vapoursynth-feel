@@ -212,13 +212,33 @@ def test_feel_dehalo_planes(clip_yuv420p16):
         assert np.array_equal(plane(src.get_frame(0), p), plane(out.get_frame(0), p))
 
 
-def test_feel_dehalo_all_planes(clip_yuv420p16):
+@pytest.mark.parametrize("kwargs", [{"ss": 1}, {"pre_ss": 2}, {"pre_ss": 4}])
+def test_feel_dehalo_all_planes(clip_yuv420p16, host_nnedi3, kwargs):
     """planes=[0,1,2] runs the mask on the whole clip, as the reference does."""
-    ref = fine_dehalo(clip_yuv420p16, planes=[0, 1, 2], ss=1)
-    out = feel_dehalo(clip_yuv420p16, planes=[0, 1, 2], ss=1)
+    ref = fine_dehalo(clip_yuv420p16, planes=[0, 1, 2], **kwargs)
+    out = feel_dehalo(clip_yuv420p16, planes=[0, 1, 2], **kwargs)
 
-    assert _diff(ref, out).mean() <= 1e-5
-    assert _diff(ref, out, inset=RING).max() <= INSIDE_MAX
+    for p in range(3):
+        assert _diff(ref, out, p=p).mean() <= 1e-5, p
+        assert _diff(ref, out, p=p, inset=RING).max() <= INSIDE_MAX, p
+
+
+@pytest.mark.parametrize("pre_ss", [2, 4])
+@pytest.mark.parametrize(
+    "fixture", ["clip_yuv420p16", "clip_yuv422p16", "clip_yuv444p16", "clip_yuv420ps"]
+)
+def test_feel_dehalo_pre_ss_does_not_move_the_picture(request, fixture, pre_ss):
+    """Strength 0 returns the source, so the downscale kept the source samples.
+
+    Selecting chroma flips the doubling field, which Gray clips never reach,
+    and subsampled planes need the same shift as full-size ones.
+    """
+    src = request.getfixturevalue(fixture)
+
+    for planes in ([0, 1, 2], [1, 2], [1]):
+        out = feel_dehalo(src, planes=planes, pre_ss=pre_ss, darkstr=0.0, brightstr=0.0)
+        for p in range(3):
+            assert np.array_equal(_read(src, p=p), _read(out, p=p)), (planes, p)
 
 
 def test_feel_dehalo_deviation_is_the_border_ring(clip_gray16):
