@@ -322,6 +322,8 @@ struct GPUWNNM {
     int io {};
     int elem_bytes { 4 };
     GpuBuffer src_ring;
+    // The last submission that used the f32 ring.
+    uint64_t src_ring_value {};
     int64_t src_ring_bytes {};
     int src_slots {};
     int src_sets {};
@@ -851,20 +853,19 @@ static const VSFrame * wnnm_frame(GPUWNNM * d, int n, VSFrameContext * frameCtx,
 
     GpuBuffer acc_buf {}, pmat_buf {}, locs_buf {}, addr_buf {}, tr_buf {},
         match_buf {};
-    // The f32 source ring is a pure copy cache: under pressure, hand its buffer
-    // to this recording (the pool destroys it once the submission completes)
-    // and let the per-frame staging path take over. Holding the turn across
-    // record-to-submit orders this after every submission that still reads it.
-    if (d->stage_ring && vsfeel_cache_poll(d->src_claim, *d->gpu, core) <
-                             VkDeviceSize(d->src_ring_bytes)) {
-        if (d->src_ring.handle) {
-            d->gpu->api->gpuExecUsesBuffer(ctx, d->src_ring.handle);
-            d->src_ring = {};
-        }
+    // The f32 source ring is a pure copy cache: under pressure the per-frame
+    // staging path takes over. Earlier frames still read the ring, and handed to
+    // this recording it would go at once if that failed, so wait for them.
+    if (d->stage_ring &&
+        vsfeel_cache_poll(d->src_claim, *d->gpu, core) <
+            VkDeviceSize(d->src_ring_bytes) &&
+        vsGPUDrainSafeToDestroy(d->gpu->api->gpuExecWaitValue(
+            d->pool, d->src_ring_value, errbuf, sizeof(errbuf)))) {
+        gpu_destroy_buffer(*d->gpu, d->src_ring);
         d->stage_ring = false;
         d->src_slots = 0;
         d->src_ring_bytes = 0;
-        vsfeel_cache_resize(d->src_claim, 0);
+        d->src_claim = CacheClaim {};
         if (d->debug) {
             fprintf(stderr,
                     "[wnnm] source slot ring retired under memory pressure\n");
@@ -1513,6 +1514,9 @@ static const VSFrame * wnnm_frame(GPUWNNM * d, int n, VSFrameContext * frameCtx,
     ctx = nullptr;
     if (submit_error) {
         return fail("submit failed: "s + errbuf);
+    }
+    if (f32_ring) {
+        d->src_ring_value = signaled;
     }
     // The centres this frame searched are now submitted, so a later frame that
     // consumes them may record against the ring.

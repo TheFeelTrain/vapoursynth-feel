@@ -116,9 +116,9 @@ The port is f32 end to end.
 - **The f32 staged ring is sized by the frames in flight**: `4*Rmax +
   clamp(threads, 2, 8)` slots (comment in `wnnm.cpp`: core pool depth, so a
   window's tags are not evicted before the frame reading them), shrinks under
-  its `vram/4` share or one descriptor's range, and retires under pressure by
-  handing its buffer to the recording in flight; a ring that does not fit or
-  fails to allocate drops to per-frame staging (see Historical).
+  its `vram/4` share or one descriptor's range, and retires under pressure once
+  its last submission is done (a failed recording frees at once what it was
+  handed). One that does not fit or allocate stages per frame (see Historical).
 - **Estimate phase** (any radius, `group_size <= 8`), three kernels over
   `NG * (2*radius+1)` slots, so each phase runs at the width its work needs:
   - `ENTRY_GRAM`: 8 lanes per group (`gl_SubgroupID`/`gl_SubgroupSize`, not
