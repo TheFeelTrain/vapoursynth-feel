@@ -274,66 +274,41 @@ def _nlmeans_llc(stderr):
 
 
 def _dft_plan(stderr):
-    """(target MiB, ring block rows, stripes) from the creation plan lines."""
-    b = re.search(
-        r"stripe budget ([\d.]+) MiB \(tuned ([\d.]+), llc ([\d.]+), "
-        r"vram/16 ([\d.]+), max buffer ([\d.]+)",
-        stderr,
-    )
+    """(target MiB, ring patch rows, stripes) from the creation plan line."""
     p = re.search(
-        r"target ([\d.]+) MiB, ring (\d+) of \d+ block rows "
+        r"target ([\d.]+) MiB, ring (\d+) of \d+ patch rows "
         r"\([\d.]+ MiB\), (\d+) stripes",
         stderr,
     )
-    assert b and p, stderr[-2000:]
-    return float(p.group(1)), int(p.group(2)), int(p.group(3)), float(b.group(3))
+    assert p, stderr[-2000:]
+    return float(p.group(1)), int(p.group(2)), int(p.group(3))
 
 
-def test_dfttest_stripe_budget_is_device_sized():
-    """The stripe ring is sized from the part's cache, bounded by its VRAM.
+def test_dfttest_stripe_budget_is_bounded_by_the_vram():
+    """A smaller budget means a smaller ring and more stripes, never other pixels."""
+    target, ring, stripes = _dft_plan(_trace("dfttest"))
+    assert target == 24.0, target
 
-    Nothing in Vulkan reports a cache size, so the target comes from a table of
-    published last-level cache sizes keyed by PCI IDs, capped at the tuned 64
-    MiB and floored at 32: the measured stripe ladder on the 96 MiB part
-    (64/32/24/16/8 MiB -> 2068/1832/1484/1481/1412 fps at 1080p) says the stripe
-    count dominates below 32, whatever the cache does. An unknown part gets the
-    floor. The plan only partitions the dispatch, so the frame must not move.
-    """
-    target, ring, stripes, llc = _dft_plan(_trace("dfttest"))
-    if llc == 0.0:
-        assert target == 32.0, target
-    elif llc >= 64.0:
-        assert target == 64.0, (llc, target)
-    else:
-        assert target == llc, (llc, target)
-    assert 32.0 <= target <= 64.0, target
-
-    # The knob overrides the table: half the device's own target halves the
-    # ring (forcing a fixed 32 MiB is a no-op on a part whose target is 32).
-    half = max(8.0, target / 2)
-    small_target, small_ring, small_stripes, _ = _dft_plan(
-        _trace("dfttest", {"VSFEEL_DFTTEST_L2_TARGET": str(int(half) << 20)})
+    half_target, half_ring, half_stripes = _dft_plan(
+        _trace("dfttest", {"VSFEEL_DFTTEST_L2_TARGET": str(12 << 20)})
     )
-    assert small_target == half, (target, small_target)
-    assert small_ring * 2 == ring, (ring, small_ring)
-    assert small_stripes > stripes, (stripes, small_stripes)
+    assert half_target == 12.0, half_target
+    assert half_ring < ring, (ring, half_ring)
+    assert half_stripes > stripes, (stripes, half_stripes)
 
-    # The VRAM allowance bounds it too: a sixteenth of the allowance is the
-    # target, so asking for half of the half budget shows the ladder's next
-    # step on every device class.
-    quarter = max(8.0, half / 2)
-    vram_target, vram_ring, vram_stripes, _ = _dft_plan(
-        _trace("dfttest", {"VSFEEL_LIMIT_VRAM_BUDGET": str(int(quarter * 16) << 20)})
+    # A sixteenth of the VRAM allowance bounds it too.
+    vram_target, vram_ring, vram_stripes = _dft_plan(
+        _trace("dfttest", {"VSFEEL_LIMIT_VRAM_BUDGET": str(6 * 16 << 20)})
     )
-    assert vram_target == quarter, (half, vram_target)
-    assert vram_ring < small_ring, (small_ring, vram_ring)
-    assert vram_stripes > small_stripes, (small_stripes, vram_stripes)
+    assert vram_target == 6.0, vram_target
+    assert vram_ring < half_ring, (half_ring, vram_ring)
+    assert vram_stripes > half_stripes, (half_stripes, vram_stripes)
 
-    # A 640x360 plane is one ring under any of those, so use an 8 MiB target
-    # there to force a second partition, and compare the frame.
+    # A 640x360 plane is one stripe under any of those, so use a 2 MiB target
+    # there to force three, and compare the frame.
     case = {"label": "dfttest", "filter": "dfttest"}
     default = _run_limits([case])
-    small = _run_limits([case], {"VSFEEL_DFTTEST_L2_TARGET": str(8 << 20)})
+    small = _run_limits([case], {"VSFEEL_DFTTEST_L2_TARGET": str(2 << 20)})
     assert default["dfttest"].get("finite") is True, default["dfttest"]
     assert small["dfttest"].get("finite") is True, small["dfttest"]
     assert small["dfttest"]["sha1"] == default["dfttest"]["sha1"], (
@@ -345,12 +320,12 @@ def test_dfttest_ring_fits_a_small_storage_range():
     """A device whose buffer range is below the tuned plan runs a smaller ring.
 
     The ring is one buffer, so the budget is clamped by maxStorageBufferRange:
-    before that clamp a 32 MiB-range device rejected the whole filter with
-    "reduce the frame size" even though a 5-stripe plan fits.
+    before that clamp a device with a small range rejected the whole filter with
+    "reduce the frame size" even though a plan with more stripes fits.
     """
     case = {"label": "dfttest", "filter": "dfttest"}
     default = _run_limits([case])
-    tight = _run_limits([case], {"VSFEEL_LIMIT_STORAGE_RANGE": str(32 << 20)})
+    tight = _run_limits([case], {"VSFEEL_LIMIT_STORAGE_RANGE": str(2 << 20)})
     assert tight["dfttest"].get("finite") is True, tight["dfttest"]
     assert tight["dfttest"]["sha1"] == default["dfttest"]["sha1"], (
         "the range-clamped plan changed pixels"
@@ -785,18 +760,18 @@ def test_storage_buffer_range_limit_is_reported():
 
 
 def test_dfttest_scratch_range_is_a_creation_error():
-    """The padded window and block ring are checked before the first frame.
+    """The padded slice and block ring are checked before the first frame.
 
     gpu_make_buffer already rejects an oversized per-frame buffer, but that
     used to happen on every frame; creation must name the plane and the limit.
     """
     res = _run_limits(
         [{"label": "dfttest", "filter": "dfttest"}],
-        {"VSFEEL_LIMIT_STORAGE_RANGE": str(1 << 20)},
+        {"VSFEEL_LIMIT_STORAGE_RANGE": str(1 << 18)},
     )
     err = res["dfttest"].get("error", "")
-    assert "padded window" in err and "maxStorageBufferRange" in err, res["dfttest"]
-    assert str(1 << 20) in err, res["dfttest"]
+    assert "padded slice" in err and "maxStorageBufferRange" in err, res["dfttest"]
+    assert str(1 << 18) in err, res["dfttest"]
 
 
 _BOX_SHAPE_SCRIPT = r"""

@@ -426,67 +426,80 @@ struct DftPlaneConfig {
     int height {};
     int pw {}; // padded dims
     int ph {};
-    int hn {}; // block grid columns
-    int vn {}; // block grid rows
-    int num_blocks {};
-    int stripe_rows {};            // block rows fused/col2im process per pass
-    int spatial_rows {};           // block rows the spatial buffer allocates
-    int spatial_row_mask {};       // ring slot mask (power of two - 1)
-    VkDeviceSize padded_bytes {};  // tw * pw * ph * bytes
-    VkDeviceSize spatial_bytes {}; // spatial_rows * hn * 256 floats
+    int hn {};        // block grid columns
+    int vn {};        // block grid rows
+    int patches {};   // patches (see BlockPatch) per row
+    int row_first {}; // patch rows that reach a visible sample: [first, last)
+    int row_last {};
+    int stripe_rows {};            // patch rows fused/col2im process per pass
+    int spatial_rows {};           // patch rows the spatial buffer allocates
+    VkDeviceSize slice_bytes {};   // one padded slice, in strips 4 wide
+    VkDeviceSize spatial_bytes {}; // spatial_rows of overlap-added patches
 };
 
-// Block rows whose windows overlap a stripe's last output row, i.e. how far back
-// col2im reaches into blocks the previous stripe produced. col2im's floor((y -
-// 16 + step) / step) at y = row*step reaches row - ceil((16-step)/step); the
-// integer ceiling is (BS - 1) / step for every legal block_step.
-static int dft_lookback(int block_step) {
-    return (BS - 1) / block_step;
+// The patch of neighbouring blocks one fused workgroup transforms, adds up and
+// stores, in samples. Matches PATCH_X and PATCH_Y in the shader.
+struct BlockPatch {
+    static constexpr int x = 4, y = 2;
+    int step {};
+    constexpr int width() const {
+        return (x - 1) * step + BS;
+    }
+    constexpr int height() const {
+        return (y - 1) * step + BS;
+    }
+    // Rows from one patch to the next, and how many patch rows above it still
+    // reach a patch's first row.
+    constexpr int pitch() const {
+        return y * step;
+    }
+    constexpr int lookback() const {
+        return (height() - 1) / pitch();
+    }
+    constexpr VkDeviceSize bytes() const {
+        return static_cast<VkDeviceSize>((width() + 3) / 4) * height() * 4 *
+               sizeof(float);
+    }
+};
+
+// The handoff between fused and col2im is the filter's largest traffic: a full
+// 1080p frame of patches is 37 MB, written and read once. Processing the frame
+// in stripes of patch rows, with the handoff in a ring of kSpatialRowBudget
+// bytes, keeps both the write and the read in the last-level cache. 24 MiB is
+// within 2% of the best on parts with 32, 48 and 96 MiB; 40 costs up to 25% on
+// the first. VSFEEL_DFTTEST_L2_TARGET overrides it.
+constexpr VkDeviceSize kSpatialRowBudget = 24 * 1024 * 1024;
+
+static void dft_plan_spatial(DftPlaneConfig & cfg, const BlockPatch & patch,
+                             VkDeviceSize target) {
+    const int lookback = patch.lookback();
+    const VkDeviceSize bytes_per_row = cfg.patches * patch.bytes();
+    // The fewest stripes whose rows, plus the rows carried over from the stripe
+    // before, fit the budget; then the smallest ring that holds them.
+    const int rows = cfg.row_last - cfg.row_first;
+    const int budget_rows =
+        static_cast<int>(std::min<VkDeviceSize>(target / bytes_per_row, rows));
+    const int max_stripe = std::max(1, budget_rows - lookback);
+    const int stripes =
+        budget_rows >= rows ? 1 : (rows + max_stripe - 1) / max_stripe;
+    cfg.stripe_rows = (rows + stripes - 1) / stripes;
+    cfg.spatial_rows = std::min(cfg.stripe_rows + lookback, rows);
+    cfg.spatial_bytes = cfg.spatial_rows * bytes_per_row;
 }
 
-// The spatial handoff between fused and col2im is the filter's largest traffic:
-// a full-frame block buffer is num_blocks*256*4 bytes (136 MB at 1080p) written
-// and read once per frame, far past the 96 MB Infinity Cache, so it lands in
-// VRAM. Processing the frame in stripes of block rows and keeping the handoff
-// inside a ring of kSpatialRowBudget bytes keeps the write and the read in L2
-// (+18.5% shipped at 1080p, see notes/DFTTEST.md). The default is the measured
-// 7900 XTX decision; VSFEEL_DFTTEST_L2_TARGET overrides it per device (a
-// smaller L2 wants a smaller ring, which costs stripes).
-constexpr VkDeviceSize kSpatialRowBudget = 64 * 1024 * 1024;
+// Workgroup shapes, as the shader declares them. A pad or col2im invocation
+// handles four samples side by side.
+constexpr GpuWorkgroup kPadGroup { .x = 8, .y = 16 };
+constexpr GpuWorkgroup kPlaneGroup { .x = 32, .y = 8 };
 
-static void dft_plan_spatial(DftPlaneConfig & cfg, int block_step,
-                             VkDeviceSize target) {
-    const int lookback = dft_lookback(block_step);
-    const VkDeviceSize bytes_per_row =
-        static_cast<VkDeviceSize>(cfg.hn) * 256 * sizeof(float);
-    const VkDeviceSize budget_rows =
-        std::max<VkDeviceSize>(1, target / bytes_per_row);
-    // Largest power of two that fits the budget and the frame; the ring mask
-    // must cover the lookback plus at least one stripe row.
-    int ring = 1;
-    const int cap = static_cast<int>(
-        std::min<VkDeviceSize>(budget_rows, static_cast<VkDeviceSize>(cfg.vn)));
-    while (ring * 2 <= cap) {
-        ring *= 2;
-    }
-    // Must hold the lookback rows plus at least one stripe row; a ring wider
-    // than the frame makes the whole frame one stripe.
-    while (ring < lookback + 1) {
-        ring *= 2;
-    }
-    // A ring larger than the frame is wasted: with a fixed mask only vn rows are
-    // ever touched when the whole frame is one stripe.
-    cfg.spatial_row_mask = ring - 1;
-    cfg.spatial_rows = std::min(ring, cfg.vn);
-    cfg.stripe_rows = std::max(1, ring - lookback);
-    cfg.spatial_bytes = static_cast<VkDeviceSize>(cfg.spatial_rows) * cfg.hn *
-                        256 * sizeof(float);
+static uint32_t group_count(int size, uint32_t group) {
+    return (static_cast<uint32_t>(size) + group - 1) / group;
 }
 
 // A 2D dispatch cannot fold an over-wide grid into Y, so reject it at creation
 // instead of dispatching a clamped grid that leaves the tail unwritten.
 static std::optional<std::string>
-dft_grid_error(const DftPlaneConfig & cfg, int plane, int block_step,
+dft_grid_error(const DftPlaneConfig & cfg, int plane, const BlockPatch & patch,
                const VkPhysicalDeviceLimits & lim) {
     const int64_t max_x = lim.maxComputeWorkGroupCount[0];
     const int64_t max_y = lim.maxComputeWorkGroupCount[1];
@@ -501,34 +514,31 @@ dft_grid_error(const DftPlaneConfig & cfg, int plane, int block_step,
                std::to_string(max_x) + "x" + std::to_string(max_y) + ")";
     };
 
-    const int64_t plane_gx = (static_cast<int64_t>(cfg.pw) + 31) / 32;
-    const int64_t plane_gy = (static_cast<int64_t>(cfg.ph) + 7) / 8;
-    if (auto e = over(plane_gx, plane_gy, "pad pass")) {
+    if (auto e = over(group_count(cfg.pw, kPadGroup.x * 4),
+                      group_count(cfg.ph, kPadGroup.y), "pad pass")) {
         return e;
     }
-
-    const int64_t stripe_blocks =
-        static_cast<int64_t>(std::min(cfg.stripe_rows, cfg.vn)) * cfg.hn;
-    if (auto e = over((stripe_blocks + 7) / 8, 1, "fused pass")) {
+    if (auto e = over(cfg.patches, cfg.stripe_rows, "fused pass")) {
         return e;
     }
 
     const int y_first = (cfg.ph - cfg.height) / 2;
     const int y_last = y_first + cfg.height - 1;
-    for (int row_base = 0; row_base < cfg.vn; row_base += cfg.stripe_rows) {
-        const int row_end = std::min(row_base + cfg.stripe_rows, cfg.vn);
-        const int y_begin = std::max(y_first, row_base * block_step);
+    for (int row_base = cfg.row_first; row_base < cfg.row_last;
+         row_base += cfg.stripe_rows) {
+        const int row_end = std::min(row_base + cfg.stripe_rows, cfg.row_last);
+        const int y_begin = std::max(y_first, row_base * patch.pitch());
         // Same bound the recording uses: the last stripe owns every remaining
         // row because col2im clamps its window to vn-1.
-        const int y_end = (row_end == cfg.vn)
+        const int y_end = (row_end == cfg.row_last)
                               ? y_last
-                              : std::min(y_last, row_end * block_step - 1);
+                              : std::min(y_last, row_end * patch.pitch() - 1);
         if (y_end < y_begin) {
             continue;
         }
-        const int64_t col_gy =
-            (static_cast<int64_t>(y_end - y_begin) + 1 + 7) / 8;
-        if (auto e = over(plane_gx, col_gy, "col2im pass")) {
+        if (auto e = over(group_count(cfg.pw, kPlaneGroup.x * 4),
+                          group_count(y_end - y_begin + 1, kPlaneGroup.y),
+                          "col2im pass")) {
             return e;
         }
     }
@@ -548,20 +558,13 @@ static bool dft_offsets_fit(const DftPlaneConfig & cfg, int stride) {
 // one `wt` buffer and are addressed by the `*_base` fields; the plane buffers
 // are bound whole, so their indices start at 0.
 struct DftPushConstants {
-    int32_t wf_base;
-    int32_t sigma_base;
-    int32_t radius;
-    int32_t block_step;
     int32_t width;
     int32_t height;
-    int32_t wf2_base;      // vec2 element offset of window_freq[]
-    int32_t win4_base;     // vec4 element offset of the transposed window[]
-    int32_t src_stride[7]; // per temporal slice
+    int32_t src_stride;
     int32_t dst_stride;
-    int32_t pad_slice; // pw * ph, padded plane samples per slice
-    int32_t spatial_row_mask;
-    int32_t block_base;
-    int32_t block_end;
+    int32_t ring_rows;
+    int32_t ring_base;
+    int32_t row_base;
     int32_t y_begin;
     int32_t y_end;
     float sigma;
@@ -596,9 +599,8 @@ struct DftData {
     bool process[3] { false, false, false };
 
     int radius {}, block_step {}, tw {};
-    // Bytes the stripe ring's block rows may occupy (VSFEEL_DFTTEST_L2_TARGET);
-    // the default is the measured L2-sized budget.
-    VkDeviceSize spatial_target { kSpatialRowBudget };
+    // Bytes the stripe ring may occupy (VSFEEL_DFTTEST_L2_TARGET).
+    VkDeviceSize spatial_target {};
     bool zmean {};
     float sigma_scalar {}; // scaled by wscale when ftype < 2
     float sigma2 {};
@@ -615,10 +617,6 @@ struct DftData {
 
     // shared constant buffer: window, then window_freq, then the sigma array
     GpuBuffer wt;
-    int32_t wf_base {};    // float offset of window_freq (-1 if !zmean)
-    int32_t sigma_base {}; // float offset of sigma array (-1 if scalar)
-    int32_t wf2_base {};   // the same table as vec2 elements
-    int32_t win4_base {};  // transposed window (vec4 elements) for im2col
 
     std::array<DftPlaneConfig, 3> planes {};
     VSGPUExecPool * pool {};
@@ -637,21 +635,25 @@ struct DftData {
     // Read the temporal source planes from private device-local copies (see
     // gpu_stage_plane); off with VSFEEL_DFT_STAGE=0.
     bool stage { true };
-    // Persistent staged-source ring: the temporal window overlaps the previous
-    // frame's by tw-1 slices, so one device-local slot per slice (and one spare)
-    // keyed by frame number replaces tw copies per frame with one. Correctness
-    // rests on the leading whole-queue barrier plus the tags only being
-    // published after a successful submit, as in WNNM's source ring.
-    std::mutex stage_lock;
+    // Scratch shared by every frame of the instance (see dft_make_scratch).
+    GpuBuffer spatial;
+    std::array<GpuBuffer, 7> padded {};
+    // Persistent ring of padded source slices: the temporal window overlaps the
+    // previous frame's by tw-1 slices, so slots keyed by frame number mean a
+    // frame pads one slice instead of tw. Correctness rests on the barrier behind
+    // every fused pass plus the tags only being published after a successful
+    // submit.
+    std::mutex scratch_lock;
     std::array<std::vector<GpuBuffer>, 3> src_ring {}; // [plane][slot]
     std::array<std::vector<int>, 3>
         src_tag {}; // [plane][slot] -> frame, or INT_MIN
-    std::array<VkDeviceSize, 3> src_slot_bytes {};
     int src_slots {};
     bool src_ring_on {};
-    // Capacity the staged-source ring was planned against, released with the
+    // Capacity the padded-source ring was planned against, released with the
     // instance.
     CacheClaim src_claim {};
+    // The last submission, up to which frames may still read the ring.
+    uint64_t src_ring_value {};
     // Bytes the ring holds: what its claim was planned against, and what a
     // pressure shrink is measured against.
     VkDeviceSize src_ring_total {};
@@ -695,6 +697,10 @@ struct DftData {
             gpu->vk->vkDestroyDescriptorSetLayout(dev, set_layout, nullptr);
         }
         gpu_destroy_buffer(*gpu, wt);
+        gpu_destroy_buffer(*gpu, spatial);
+        for (auto & slice : padded) {
+            gpu_destroy_buffer(*gpu, slice);
+        }
         for (auto & plane_ring : src_ring) {
             for (auto & slot : plane_ring) {
                 gpu_destroy_buffer(*gpu, slot);
@@ -711,32 +717,76 @@ struct DftData {
 // Pipeline creation
 // ---------------------------------------------------------------------------
 
-// The fused kernel's shared memory is one tile per 16 invocations, exchanged
-// across subgroupBarrier() -- a barrier whose scope is one subgroup -- so every
-// aligned 16-lane tile has to live inside a single subgroup. That holds when the
-// subgroup size in use is a multiple of 16, and only then; 32 is what the target
-// GPU is tuned for. col2im does not use subgroups but is given the same required
-// size, so the count the device limits, subgroups per workgroup, is read off the
-// largest of the two launches.
-constexpr GpuWorkgroup kFusedWorkgroup {
-    .x = 8 * 16, // SUB_BLOCKS * 16
-    .shared_bytes = (8 * 288 + 8) * 4
-}; // trans[SUB_BLOCKS*TR_SUB] + s_gf
-constexpr GpuWorkgroup kPlaneWorkgroup { .x = 32, .y = 8 };
+constexpr uint32_t kPatchBlocks = 8;
+static_assert(kPatchBlocks == BlockPatch::x * BlockPatch::y);
 
-// The fused kernel's variant is baked in as specialization constants so the
+// A kernel for u16, f16 and f32, the workgroup its shader declares, and whether
+// it uses no subgroup operation; tools/shader_limits.py checks every row.
+struct Kernel {
+    struct {
+        const uint32_t * code {};
+        size_t size {};
+    } io[3] {};
+    GpuWorkgroup workgroup;
+    bool no_subgroups {};
+};
+// pad, col2im, then fused per temporal radius: 16 lanes per block, which share 16
+// rows of queued columns (vec2) and the DC gain.
+static const Kernel kKernels[6] {
+    { { { dfttest_u16_pad_spv, dfttest_u16_pad_spv_size },
+        { dfttest_f16_pad_spv, dfttest_f16_pad_spv_size },
+        { dfttest_f32_pad_spv, dfttest_f32_pad_spv_size } },
+      kPadGroup,
+      true },
+    { { { dfttest_u16_col2im_spv, dfttest_u16_col2im_spv_size },
+        { dfttest_f16_col2im_spv, dfttest_f16_col2im_spv_size },
+        { dfttest_f32_col2im_spv, dfttest_f32_col2im_spv_size } },
+      kPlaneGroup,
+      true },
+    { { { dfttest_u16_fused_r0_spv, dfttest_u16_fused_r0_spv_size },
+        { dfttest_f16_fused_r0_spv, dfttest_f16_fused_r0_spv_size },
+        { dfttest_f32_fused_r0_spv, dfttest_f32_fused_r0_spv_size } },
+      { .x = kPatchBlocks * 16,
+        .shared_bytes = kPatchBlocks * (16 * 9 * 8 + 4) },
+      false },
+    { { { dfttest_u16_fused_r1_spv, dfttest_u16_fused_r1_spv_size },
+        { dfttest_f16_fused_r1_spv, dfttest_f16_fused_r1_spv_size },
+        { dfttest_f32_fused_r1_spv, dfttest_f32_fused_r1_spv_size } },
+      { .x = kPatchBlocks * 16,
+        .shared_bytes = kPatchBlocks * (16 * 19 * 8 + 4) },
+      false },
+    { { { dfttest_u16_fused_r2_spv, dfttest_u16_fused_r2_spv_size },
+        { dfttest_f16_fused_r2_spv, dfttest_f16_fused_r2_spv_size },
+        { dfttest_f32_fused_r2_spv, dfttest_f32_fused_r2_spv_size } },
+      { .x = kPatchBlocks * 16,
+        .shared_bytes = kPatchBlocks * (16 * 21 * 8 + 4) },
+      false },
+    { { { dfttest_u16_fused_r3_spv, dfttest_u16_fused_r3_spv_size },
+        { dfttest_f16_fused_r3_spv, dfttest_f16_fused_r3_spv_size },
+        { dfttest_f32_fused_r3_spv, dfttest_f32_fused_r3_spv_size } },
+      { .x = kPatchBlocks * 16,
+        .shared_bytes = kPatchBlocks * (16 * 23 * 8 + 4) },
+      false }
+};
+
+// The fused kernel exchanges data between the 16 lanes of a block across
+// subgroupBarrier() -- a barrier whose scope is one subgroup -- so every aligned
+// 16-lane tile has to live inside a single subgroup. That holds when the
+// subgroup size in use is a multiple of 16, and only then; 32 is what the target
+// GPU is tuned for.
+//
+// Its variant is baked in as specialization constants so the
 // dead filter branches (and their divisions) vanish, matching the reference's
 // compile-time `#if FILTER_TYPE` selection. The env overrides exist so a probe
 // run can force a subgroup size (or deliberately request an invalid one and
 // watch the driver reject it).
-// `no_subgroups` marks a kernel that uses no subgroup operation (pad and
-// col2im): it then leaves the driver's subgroup width alone instead of being
-// pinned to wave32 for the fused kernel's sake.
+// `no_subgroups` (pad and col2im) leaves the driver's subgroup width alone
+// instead of pinning it to wave32 for the fused kernel's sake.
 static std::variant<VkPipeline, std::string>
 create_pipeline(const GPUDevice & gpu, VkPipelineLayout layout,
                 const uint32_t * code, size_t code_size, GpuWorkgroup workgroup,
-                int32_t block_step, int32_t filter_type = -1,
-                int32_t zmean = -1, bool no_subgroups = false) {
+                int32_t block_step, int32_t filter_type, bool zmean,
+                bool sigma_table, bool one_window, bool no_subgroups) {
 
     // The probe knobs win over the default selection below on purpose: they
     // exist so a run can force a subgroup size, or deliberately request one the
@@ -755,7 +805,7 @@ create_pipeline(const GPUDevice & gpu, VkPipelineLayout layout,
             subgroup_size = 17; // invalid on purpose, to test driver validation
         } else if (forced_sgsize > 0) {
             subgroup_size = static_cast<uint32_t>(forced_sgsize);
-        } else if (gpu.has_subgroup_size(32, kFusedWorkgroup.invocations())) {
+        } else if (gpu.has_subgroup_size(32, workgroup.invocations())) {
             subgroup_size = 32;
         } else if (gpu.subgroup_size % 16 != 0) {
             return std::string(
@@ -767,43 +817,20 @@ create_pipeline(const GPUDevice & gpu, VkPipelineLayout layout,
         }
     }
 
-    // Build the spec-constant map from an explicit (id, value) list so the
-    // offset always matches the slot the value is stored in. BLOCK_STEP goes to
-    // col2im only: that kernel divides by it four times per output pixel, while
-    // pad and fused use it once per invocation and compiled better with the
-    // runtime value (block_step 4 lost 3.7% when all three were specialized).
-    VkSpecializationMapEntry spec_entries[3] {};
-    int32_t spec_values[3] {};
-    uint32_t n_spec = 0;
-    if (block_step > 0) {
-        spec_entries[n_spec] = { .constantID = 3,
-                                 .offset = static_cast<uint32_t>(
-                                     n_spec * sizeof(int32_t)),
-                                 .size = sizeof(int32_t) };
-        spec_values[n_spec] = block_step;
-        ++n_spec;
-    }
-    if (filter_type >= 0) {
-        spec_entries[n_spec] = { .constantID = 1,
-                                 .offset = static_cast<uint32_t>(
-                                     n_spec * sizeof(int32_t)),
-                                 .size = sizeof(int32_t) };
-        spec_values[n_spec] = filter_type;
-        ++n_spec;
-    }
-    if (zmean >= 0) {
-        spec_entries[n_spec] = { .constantID = 2,
-                                 .offset = static_cast<uint32_t>(
-                                     n_spec * sizeof(int32_t)),
-                                 .size = sizeof(int32_t) };
-        spec_values[n_spec] = zmean;
-        ++n_spec;
+    // The same five constants for every kernel; each reads the ones it declares.
+    const int32_t spec_values[5] { filter_type, zmean, block_step, sigma_table,
+                                   one_window };
+    VkSpecializationMapEntry spec_entries[5] {};
+    for (uint32_t i = 0; i < 5; ++i) {
+        spec_entries[i] = { .constantID = i + 1,
+                            .offset =
+                                static_cast<uint32_t>(i * sizeof(int32_t)),
+                            .size = sizeof(int32_t) };
     }
 
-    return gpu_create_pipeline(
-        gpu, code, code_size, layout, n_spec ? spec_entries : nullptr,
-        n_spec ? spec_values : nullptr, n_spec, n_spec * sizeof(int32_t),
-        "dfttest", subgroup_size, workgroup);
+    return gpu_create_pipeline(gpu, code, code_size, layout, spec_entries,
+                               spec_values, 5, sizeof(spec_values), "dfttest",
+                               subgroup_size, workgroup);
 }
 
 static bool dfttest_trace() {
@@ -812,14 +839,40 @@ static bool dfttest_trace() {
 }
 
 
+// The scratch every frame shares: the block ring, plus the padded window when
+// no source ring holds it. Sized for the largest plane, since the planes run
+// one after another. Made by the first frame, so a node nobody renders is free.
+static std::string dft_make_scratch(DftData & d, VSCore * core) {
+    VkDeviceSize spatial_bytes = 0;
+    VkDeviceSize slice_bytes = 0;
+    for (int p = 0; p < d.vi->format.numPlanes; ++p) {
+        if (d.process[p]) {
+            spatial_bytes = std::max(spatial_bytes, d.planes[p].spatial_bytes);
+            slice_bytes = std::max(slice_bytes, d.planes[p].slice_bytes);
+        }
+    }
+    if (!d.spatial.handle) {
+        if (auto e = gpu_make_buffer(*d.gpu, core, spatial_bytes, d.spatial,
+                                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            !e.empty()) {
+            return "spatial buffer: " + e;
+        }
+    }
+    for (int t = 0; t < d.tw && !d.src_ring_on; ++t) {
+        if (d.padded[t].handle) {
+            continue;
+        }
+        if (auto e = gpu_make_buffer(*d.gpu, core, slice_bytes, d.padded[t],
+                                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            !e.empty()) {
+            return "padded buffer: " + e;
+        }
+    }
+    return {};
+}
+
 static DftPushConstants base_pc(const DftData & d) {
     DftPushConstants pc {};
-    pc.wf_base = d.wf_base;
-    pc.wf2_base = d.wf2_base;
-    pc.win4_base = d.win4_base;
-    pc.sigma_base = d.sigma_base;
-    pc.radius = d.radius;
-    pc.block_step = d.block_step;
     pc.sigma = d.sigma_scalar;
     pc.sigma2 = d.sigma2;
     pc.pmin = d.pmin;
@@ -919,51 +972,42 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
 
     vsfeel_trace_mark("record");
     VkCommandBuffer cmd = d->gpu->api->gpuExecCommandBuffer(ctx);
-    // The staged-source ring is written by earlier submissions and read here, so
-    // this frame's copies and dispatches start behind everything already queued.
-    // Holding the lock from here to the submit is what makes record order the
-    // submission order the ring needs; without it a later frame can enqueue its
-    // copy before the frame whose slot it overwrites.
-    std::unique_lock<std::mutex> stage_guard(d->stage_lock, std::defer_lock);
-    if (d->src_ring_on) {
-        stage_guard.lock();
-        // Under pressure the copy cache gives way: hand every slot to this
-        // recording (ownership transfers, and the pool destroys it once the
-        // submission completes) and let the per-frame staging path take over.
-        // The ring only holds copies, so the output does not change.
-        if (vsfeel_cache_poll(d->src_claim, *d->gpu, core) <
-            d->src_ring_total) {
-            for (auto & plane_ring : d->src_ring) {
-                for (auto & slot : plane_ring) {
-                    if (slot.handle) {
-                        d->gpu->api->gpuExecUsesBuffer(ctx, slot.handle);
-                        slot = {};
-                    }
-                }
-                plane_ring.clear();
+    // Every frame of an instance works in the same scratch. They could not have
+    // overlapped anyway (a barrier waits for the whole queue), and one set of
+    // buffers stays in the GPU's cache where a set per frame in flight did not.
+    // The lock is held to the submit: the source ring needs record order to be
+    // submission order, or a later frame could overwrite a slot before its
+    // reader ran.
+    std::unique_lock<std::mutex> scratch_guard(d->scratch_lock);
+    // Under pressure the ring gives way and every frame pads its whole window,
+    // which does not change the output. Earlier frames still read it, so wait
+    // for them: handing the buffers to this recording would free them at once if
+    // it failed. If the wait cannot tell, the ring stays.
+    if (d->src_ring_on &&
+        vsfeel_cache_poll(d->src_claim, *d->gpu, core) < d->src_ring_total &&
+        vsGPUDrainSafeToDestroy(d->gpu->api->gpuExecWaitValue(
+            d->pool, d->src_ring_value, errbuf, sizeof(errbuf)))) {
+        for (auto & plane_ring : d->src_ring) {
+            for (auto & slot : plane_ring) {
+                gpu_destroy_buffer(*d->gpu, slot);
             }
-            for (auto & tags : d->src_tag) {
-                tags.clear();
-            }
-            d->src_ring_on = false;
-            d->src_slots = 0;
-            d->src_ring_total = 0;
-            vsfeel_cache_resize(d->src_claim, 0);
-            if (dfttest_trace()) {
-                fprintf(stderr, "[dfttest-plan] staged-source ring retired "
-                                "under memory pressure\n");
-            }
+            plane_ring.clear();
+        }
+        d->src_ring_on = false;
+        d->src_slots = 0;
+        d->src_ring_total = 0;
+        d->src_claim = CacheClaim {};
+        if (dfttest_trace()) {
+            fprintf(stderr, "[dfttest-plan] padded-source ring retired under "
+                            "memory pressure\n");
         }
     }
-    if (d->src_ring_on) {
-        gpu_queue_barrier(*d->gpu, cmd);
-    }
-    // Slots this frame filled, published to the tags only after a good submit.
-    struct RingCopy {
+    // Slots this frame fills, published to the tags only after a good submit.
+    struct RingFill {
         int plane, slot, frame;
     };
-    std::array<RingCopy, 24> ring_copies {};
-    int ring_copy_count = 0;
+    std::array<RingFill, 21> ring_fills {};
+    int ring_fill_count = 0;
     const VkPhysicalDeviceLimits & lim = d->gpu->limits;
     const bool gputrace = d->gpu_trace && n == d->gpu_trace_frame &&
                           d->probe.armed.exchange(1) == 0;
@@ -979,45 +1023,16 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
             cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, d->probe.query, 0);
     }
 
-    // Per-frame scratch, shared by every processed plane: the padded source
-    // window and the block-buffer ring between fused and col2im. The planes run
-    // one after another inside this one recording, so the same bytes serve each
-    // in turn and only the largest plane's footprint is in flight. Both are
-    // handed to the context, which recycles them once the submission completes
-    // (the pool's size buckets make this cheap).
-    VkDeviceSize padded_bytes = 0;
-    VkDeviceSize spatial_bytes = 0;
-    for (int plane = 0; plane < numPlanes; ++plane) {
-        if (d->process[plane]) {
-            padded_bytes =
-                std::max(padded_bytes, d->planes[plane].padded_bytes);
-            spatial_bytes =
-                std::max(spatial_bytes, d->planes[plane].spatial_bytes);
-        }
-    }
-    GpuBuffer padded {}, spatial {};
-    if (auto e = gpu_frame_buffer(*d->gpu, core, ctx, padded_bytes, padded);
-        !e.empty()) {
-        return fail("padded buffer: " + e);
-    }
-    if (auto e = gpu_frame_buffer(*d->gpu, core, ctx, spatial_bytes, spatial);
-        !e.empty()) {
-        return fail("spatial buffer: " + e);
+    if (auto e = dft_make_scratch(*d, core); !e.empty()) {
+        return fail(e);
     }
 
-    bool first_plane = true;
+    const BlockPatch patch { d->block_step };
     for (int plane = 0; plane < numPlanes; ++plane) {
         if (!d->process[plane]) {
             continue;
         }
         const auto & cfg = d->planes[plane];
-
-        // This plane's pad overwrites the padded window and its fused its block
-        // ring, both of which the previous plane's col2im may still be reading.
-        if (!first_plane) {
-            gpu_barrier(*d->gpu, cmd);
-        }
-        first_plane = false;
 
         VSVulkanPlaneInfo dst_plane {};
         if (d->gpu->api->getGPUPlane(dst, plane, &dst_plane)) {
@@ -1037,89 +1052,39 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
                         " overflows the kernel's 32-bit addressing");
         }
 
-        // pad and col2im both walk the padded plane; creation rejected any
-        // grid this device cannot dispatch.
-        const uint32_t plane_gx =
-            static_cast<uint32_t>((static_cast<uint64_t>(cfg.pw) + 31u) / 32u);
-        const uint32_t plane_gy =
-            static_cast<uint32_t>((static_cast<uint64_t>(cfg.ph) + 7u) / 8u);
-
-        // fused + col2im, stripe by stripe over block rows: the spatial block
-        // buffer is a ring of cfg.spatial_rows rows, so the fused write and the
-        // col2im read of each stripe stay in L2 instead of streaming a
-        // full-frame block buffer through VRAM.
-        // One source plane buffer per temporal slice, all read by fused: the
-        // descriptor array binding. Each slice keeps its own row stride.
-        std::array<VkBuffer, 7> src_buffers {};
-        std::array<GpuBuffer, 7> staged {};
         DftPushConstants pc_base = base_pc(*d);
-        pc_base.pad_slice = cfg.pw * cfg.ph;
+        pc_base.width = cfg.width;
+        pc_base.height = cfg.height;
+        pc_base.dst_stride = dst_stride;
+
+        // The padded slices of the temporal window: from the ring where an
+        // earlier frame left them, padded from the source plane otherwise.
+        struct PadJob {
+            VkBuffer src, dst;
+            int stride;
+        };
+        std::array<PadJob, 7> pads {};
+        int pad_count = 0;
         bool any_staged = false;
+        std::array<VkBuffer, 7> slices {};
         for (int t = 0; t < tw; ++t) {
             const int frame =
                 std::clamp(n - d->radius + t, 0, d->vi->numFrames - 1);
-            const int src_stride = static_cast<int>(
-                vsapi->getStride(src[t], plane) / d->elem_bytes);
-            if (!dft_offsets_fit(cfg, src_stride)) {
-                return fail("plane " + std::to_string(plane) +
-                            " source pitch " + std::to_string(src_stride) +
-                            " overflows the kernel's 32-bit addressing");
-            }
-            pc_base.src_stride[t] = src_stride;
-
             if (d->src_ring_on) {
                 const int slot = frame % d->src_slots;
-                bool queued = false;
-                for (int u = 0; u < ring_copy_count; ++u) {
-                    if (ring_copies[u].plane == plane &&
-                        ring_copies[u].frame == frame) {
-                        queued = true; // a clamped duplicate already copied it
-                        break;
-                    }
+                slices[t] = d->src_ring[plane][slot].buffer;
+                bool ready = d->src_tag[plane][slot] == frame;
+                // a clamped duplicate of a slice this frame already pads
+                for (int i = 0; i < ring_fill_count; ++i) {
+                    ready |= ring_fills[i].plane == plane &&
+                             ring_fills[i].frame == frame;
                 }
-                if (d->src_tag[plane][slot] == frame || queued) {
-                    src_buffers[t] = d->src_ring[plane][slot].buffer;
+                if (ready) {
                     continue;
                 }
-                VSVulkanPlaneInfo sp {};
-                if (d->gpu->api->getGPUPlane(src[t], plane, &sp)) {
-                    return fail("source plane " + std::to_string(plane) +
-                                " is not GPU resident");
-                }
-                if (sp.bufferSize == d->src_slot_bytes[plane] &&
-                    ring_copy_count < static_cast<int>(ring_copies.size())) {
-                    VkBufferCopy2 region {};
-                    region.sType = VK_STRUCTURE_TYPE_BUFFER_COPY_2;
-                    region.size = d->src_slot_bytes[plane];
-                    VkCopyBufferInfo2 info {};
-                    info.sType = VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2;
-                    info.srcBuffer = sp.buffer;
-                    info.dstBuffer = d->src_ring[plane][slot].buffer;
-                    info.regionCount = 1;
-                    info.pRegions = &region;
-                    d->gpu->vk->vkCmdCopyBuffer2(cmd, &info);
-                    ring_copies[ring_copy_count++] = { plane, slot, frame };
-                    src_buffers[t] = d->src_ring[plane][slot].buffer;
-                    any_staged = true;
-                    continue;
-                }
-                // A producer whose plane does not match the probed layout still
-                // has to work: fall back to a private copy for this slice.
-                VSVulkanPlaneInfo sp2 = sp;
-                if (auto e = vsfeel_plane_range_error(sp2, *d->gpu,
-                                                      "the source plane");
-                    !e.empty()) {
-                    return fail(e);
-                }
-                GpuBuffer staged_slice {};
-                if (auto e = gpu_stage_plane(*d->gpu, core, ctx, cmd, sp2,
-                                             staged_slice);
-                    !e.empty()) {
-                    return fail("staged source: " + e);
-                }
-                src_buffers[t] = staged_slice.buffer;
-                any_staged = true;
-                continue;
+                ring_fills[ring_fill_count++] = { plane, slot, frame };
+            } else {
+                slices[t] = d->padded[t].buffer;
             }
 
             VSVulkanPlaneInfo sp {};
@@ -1132,47 +1097,53 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
                 !e.empty()) {
                 return fail(e);
             }
-            src_buffers[t] = sp.buffer;
+            const int src_stride = static_cast<int>(
+                vsapi->getStride(src[t], plane) / d->elem_bytes);
+            if (!dft_offsets_fit(cfg, src_stride)) {
+                return fail("plane " + std::to_string(plane) +
+                            " source pitch " + std::to_string(src_stride) +
+                            " overflows the kernel's 32-bit addressing");
+            }
+            PadJob job { sp.buffer, slices[t], src_stride };
             // The pad pass is the only reader of these planes; a private copy
-            // (see gpu_stage_plane) is what makes it fast here.
+            // (see gpu_stage_plane) is what makes it fast on some GPUs.
             if (d->stage) {
+                GpuBuffer staged {};
                 if (auto e =
-                        gpu_stage_plane(*d->gpu, core, ctx, cmd, sp, staged[t]);
+                        gpu_stage_plane(*d->gpu, core, ctx, cmd, sp, staged);
                     !e.empty()) {
                     return fail("staged source: " + e);
                 }
-                src_buffers[t] = staged[t].buffer;
+                job.src = staged.buffer;
                 any_staged = true;
             }
+            pads[pad_count++] = job;
         }
         if (any_staged) {
             gpu_stage_barrier(*d->gpu, cmd);
         }
+        const VkBuffer tables[2] { d->wt.buffer, d->wt.buffer };
         const int pad_y = (cfg.ph - cfg.height) / 2;
         const int y_first = pad_y;
         const int y_last = pad_y + cfg.height - 1;
 
-        // pad: one dispatch writes every temporal slice of the padded plane,
-        // reading the tw source frame planes through the descriptor array.
+        // No barrier in front: what a pad overwrites was last read by a fused
+        // pass, and every fused pass has a barrier behind it, here or in the
+        // frame submitted before. The one below covers the block ring.
         vsfeel_trace_mark("pad");
-        {
+        for (int i = 0; i < pad_count; ++i) {
             DftPushConstants pc = pc_base;
-            pc.width = cfg.width;
-            pc.height = cfg.height;
-            pc.dst_stride = dst_stride;
-            const VkBuffer buffers[4] { d->wt.buffer, padded.buffer,
-                                        spatial.buffer, dst_plane.buffer };
+            pc.src_stride = pads[i].stride;
             d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                           d->pad_pipeline);
-            gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 4);
-            gpu_push_buffer_array(*d->gpu, cmd, d->pipeline_layout, 4,
-                                  src_buffers.data(),
-                                  static_cast<uint32_t>(tw));
-            const VkBuffer tables[2] { d->wt.buffer, d->wt.buffer };
-            gpu_push_buffers_at(*d->gpu, cmd, d->pipeline_layout, 5, tables, 2);
+            gpu_push_buffers_at(*d->gpu, cmd, d->pipeline_layout, 1,
+                                &pads[i].dst, 1);
+            gpu_push_buffers_at(*d->gpu, cmd, d->pipeline_layout, 4,
+                                &pads[i].src, 1);
             gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &pc,
                                sizeof(pc));
-            d->gpu->vk->vkCmdDispatch(cmd, plane_gx, plane_gy, 1);
+            d->gpu->vk->vkCmdDispatch(cmd, group_count(cfg.pw, kPadGroup.x * 4),
+                                      group_count(cfg.ph, kPadGroup.y), 1);
         }
         gpu_barrier(*d->gpu, cmd);
         if (gputrace && plane == probe_plane) {
@@ -1180,39 +1151,38 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
                 cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, d->probe.query, 1);
         }
 
-        for (int row_base = 0; row_base < cfg.vn; row_base += cfg.stripe_rows) {
-            const int row_end = std::min(row_base + cfg.stripe_rows, cfg.vn);
+        for (int row_base = cfg.row_first; row_base < cfg.row_last;
+             row_base += cfg.stripe_rows) {
+            const int row_end =
+                std::min(row_base + cfg.stripe_rows, cfg.row_last);
+            // Every row this stripe touches sits less than two rings above it.
+            const int ring_base = std::max(0, row_base - patch.lookback()) /
+                                  cfg.spatial_rows * cfg.spatial_rows;
 
             // fused: im2col + spatial/temporal DFT + filter + inverse, writing
             // the center temporal slice of the stripe's blocks into the ring.
             vsfeel_trace_mark("fused");
             {
                 DftPushConstants pc = pc_base;
-                pc.width = cfg.width;
-                pc.height = cfg.height;
-                pc.dst_stride = dst_stride;
-                pc.spatial_row_mask = cfg.spatial_row_mask;
-                pc.block_base = row_base * cfg.hn;
-                pc.block_end = row_end * cfg.hn;
-                const uint32_t fused_gx = static_cast<uint32_t>(
-                    (static_cast<uint64_t>(pc.block_end - pc.block_base) + 7u) /
-                    8u);
-                // 0 wt, 1 padded, 2 spatial; 3 (dst) and 4 (the source
-                // array) are col2im's and pad's and stay unbound here
-                const VkBuffer buffers[3] { d->wt.buffer, padded.buffer,
-                                            spatial.buffer };
+                pc.ring_rows = cfg.spatial_rows;
+                pc.ring_base = ring_base;
+                pc.row_base = row_base;
                 d->gpu->vk->vkCmdBindPipeline(
                     cmd, VK_PIPELINE_BIND_POINT_COMPUTE, d->fused_pipeline);
-                gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 3);
-                const VkBuffer tables[2] { d->wt.buffer, d->wt.buffer };
+                gpu_push_buffer_array(*d->gpu, cmd, d->pipeline_layout, 1,
+                                      slices.data(), static_cast<uint32_t>(tw));
+                gpu_push_buffers_at(*d->gpu, cmd, d->pipeline_layout, 2,
+                                    &d->spatial.buffer, 1);
+                gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, tables, 1);
                 gpu_push_buffers_at(*d->gpu, cmd, d->pipeline_layout, 5, tables,
                                     2);
                 gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &pc,
                                    sizeof(pc));
-                d->gpu->vk->vkCmdDispatch(cmd, fused_gx, 1, 1);
+                d->gpu->vk->vkCmdDispatch(cmd, cfg.patches, row_end - row_base,
+                                          1);
             }
             gpu_barrier(*d->gpu, cmd);
-            if (gputrace && plane == probe_plane && row_base == 0) {
+            if (gputrace && plane == probe_plane && row_base == cfg.row_first) {
                 d->gpu->vk->vkCmdWriteTimestamp2(
                     cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, d->probe.query,
                     2);
@@ -1226,36 +1196,36 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
             // ready even past row_end*block_step-1.
             vsfeel_trace_mark("col2im");
             {
-                const int y_begin = std::max(y_first, row_base * d->block_step);
+                const int y_begin = std::max(y_first, row_base * patch.pitch());
                 const int y_end =
-                    (row_end == cfg.vn)
+                    (row_end == cfg.row_last)
                         ? y_last
-                        : std::min(y_last, row_end * d->block_step - 1);
+                        : std::min(y_last, row_end * patch.pitch() - 1);
                 if (y_end >= y_begin) {
                     DftPushConstants pc = pc_base;
-                    pc.width = cfg.width;
-                    pc.height = cfg.height;
-                    pc.dst_stride = dst_stride;
-                    pc.spatial_row_mask = cfg.spatial_row_mask;
+                    pc.ring_rows = cfg.spatial_rows;
+                    pc.ring_base = ring_base;
                     pc.y_begin = y_begin;
                     pc.y_end = y_end;
-                    const uint32_t col_gy = static_cast<uint32_t>(
-                        (static_cast<uint64_t>(y_end - y_begin) + 1u + 7u) /
-                        8u);
-                    const VkBuffer buffers[4] { d->wt.buffer, padded.buffer,
-                                                spatial.buffer,
+                    const VkBuffer buffers[2] { d->spatial.buffer,
                                                 dst_plane.buffer };
                     d->gpu->vk->vkCmdBindPipeline(
                         cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                         d->col2im_pipeline);
-                    gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers,
-                                     4);
+                    gpu_push_buffers_at(*d->gpu, cmd, d->pipeline_layout, 2,
+                                        buffers, 2);
+                    gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, tables,
+                                     1);
+                    gpu_push_buffers_at(*d->gpu, cmd, d->pipeline_layout, 5,
+                                        tables, 2);
                     gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &pc,
                                        sizeof(pc));
-                    d->gpu->vk->vkCmdDispatch(cmd, plane_gx, col_gy, 1);
+                    d->gpu->vk->vkCmdDispatch(
+                        cmd, group_count(cfg.pw, kPlaneGroup.x * 4),
+                        group_count(y_end - y_begin + 1, kPlaneGroup.y), 1);
                 }
             }
-            if (gputrace && plane == probe_plane && row_base == 0) {
+            if (gputrace && plane == probe_plane && row_base == cfg.row_first) {
                 d->gpu->vk->vkCmdWriteTimestamp2(
                     cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, d->probe.query,
                     3);
@@ -1263,7 +1233,7 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
             // The next stripe's fused overwrites the ring slots this col2im
             // read; the last stripe has no next writer (the next plane's
             // barrier covers the shared buffers).
-            if (row_end < cfg.vn) {
+            if (row_end < cfg.row_last) {
                 gpu_barrier(*d->gpu, cmd);
             }
         }
@@ -1303,10 +1273,11 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
     if (submit_error) {
         return fail("submit failed: "s + errbuf);
     }
+    d->src_ring_value = signaled;
     // Publish the slots only now: a failed submit must not claim bytes nobody
     // wrote, and from here the queue owns their contents.
-    for (int i = 0; i < ring_copy_count; ++i) {
-        const RingCopy & c = ring_copies[i];
+    for (int i = 0; i < ring_fill_count; ++i) {
+        const RingFill & c = ring_fills[i];
         d->src_tag[c.plane][c.slot] = c.frame;
     }
     auto t3 = d->host_timing ? std::chrono::steady_clock::now()
@@ -1685,56 +1656,30 @@ static void VS_CC DftCreate(const VSMap * in, VSMap * out,
         d->gpu = std::get<std::shared_ptr<GPUDevice>>(result);
     }
 
-    d->stage = env_flag_or("VSFEEL_DFT_STAGE", vsfeel_stage_default(*d->gpu));
+    d->stage = vsfeel_tuning(*d->gpu).dfttest_stage;
 
-    // The stripe ring's budget, in bytes, before the per-plane geometry that
-    // sizes the ring from it. Nothing in Vulkan reports a cache size, so the
-    // tuned 64 MiB plan is bounded by the part's published last-level cache
-    // (vsfeel_gpu_llc_bytes), by the VRAM allowance (a sixteenth of it, as
-    // NLMeans sizes its ring) and by one buffer's range, since the ring is a
-    // single buffer. The stripe ladder measured on the 96 MiB part (64/32/24/16/8
-    // MiB -> 2068/1832/1484/1481/1412 fps at 1080p) puts a floor under the first
-    // bound: below 32 MiB the stripe count dominates, whatever the cache does,
-    // so a small cache or an unknown part gets 32 MiB rather than a ring that
-    // fits it.
+    // The stripe ring's budget, before the per-plane geometry that sizes the
+    // ring from it, bounded by a sixteenth of the VRAM allowance and by one
+    // buffer's range.
     {
-        const VkDeviceSize tuned = kSpatialRowBudget;
-        const VkDeviceSize floor = 32 * 1024 * 1024;
-        const VkDeviceSize llc =
-            vsfeel_gpu_llc_bytes(d->gpu->vendor_id, d->gpu->device_id);
         const VkDeviceSize vram = vsfeel_vram_limit(*d->gpu, core);
         const VkDeviceSize range = d->gpu->limits.maxStorageBufferRange;
-        const VkDeviceSize vram_cap = vram > 0 ? vram / 16 : 0;
-        VkDeviceSize target = vsfeel_llc_budget(*d->gpu, tuned, floor);
-        if (vram_cap > 0) {
-            target = std::min(target, vram_cap);
+        VkDeviceSize target = kSpatialRowBudget;
+        if (vram > 0) {
+            target = std::min(target, vram / 16);
         }
-        target = std::min(target, range);
         if (const int forced = env_int("VSFEEL_DFTTEST_L2_TARGET", 0);
             forced > 0) {
-            target = std::min<VkDeviceSize>(static_cast<VkDeviceSize>(forced),
-                                            range);
+            target = static_cast<VkDeviceSize>(forced);
         }
-        d->spatial_target = target;
-        if (dfttest_trace()) {
-            const double mib = 1024.0 * 1024.0;
-            fprintf(
-                stderr,
-                "[dfttest-plan] stripe budget %.1f MiB (tuned %.1f, llc %.1f, "
-                "vram/16 %.1f, max buffer %.1f; VSFEEL_DFTTEST_L2_TARGET "
-                "overrides)\n",
-                static_cast<double>(target) / mib,
-                static_cast<double>(tuned) / mib,
-                static_cast<double>(llc) / mib,
-                static_cast<double>(vram_cap) / mib,
-                static_cast<double>(range) / mib);
-        }
+        d->spatial_target = std::min(target, range);
     }
 
     const int subW = fmt.subSamplingW;
     const int subH = fmt.subSamplingH;
 
     // Per-plane geometry
+    const BlockPatch patch { d->block_step };
     for (int plane = 0; plane < num_planes; ++plane) {
         if (!d->process[plane]) {
             continue;
@@ -1746,7 +1691,15 @@ static void VS_CC DftCreate(const VSMap * in, VSMap * out,
         cfg.ph = calcPadSize(cfg.height, d->block_step);
         cfg.hn = calcPadNum(cfg.width, d->block_step);
         cfg.vn = calcPadNum(cfg.height, d->block_step);
-        cfg.num_blocks = cfg.hn * cfg.vn;
+        // A height just past a multiple of 16 is padded far enough that the
+        // outermost block rows never reach the picture (1080 is one).
+        const int pad_y = (cfg.ph - cfg.height) / 2;
+        const int block_rows = std::min(
+            cfg.vn, (pad_y + cfg.height + d->block_step - 1) / d->block_step);
+        cfg.patches = group_count(cfg.hn, patch.x);
+        cfg.row_first =
+            pad_y < BS ? 0 : ((pad_y - BS) / d->block_step + 1) / patch.y;
+        cfg.row_last = group_count(block_rows, patch.y);
 
         // single-fold reflect_pad requires pad <= dim-1
         const int ox = (cfg.pw - cfg.width) / 2;
@@ -1759,104 +1712,92 @@ static void VS_CC DftCreate(const VSMap * in, VSMap * out,
         }
 
         const VkDeviceSize pad_elems =
-            static_cast<VkDeviceSize>(cfg.pw) * cfg.ph;
-        const VkDeviceSize nblk = cfg.num_blocks;
-        cfg.padded_bytes =
-            static_cast<VkDeviceSize>(d->tw) * pad_elems * d->elem_bytes;
-        dft_plan_spatial(cfg, d->block_step, d->spatial_target);
+            static_cast<VkDeviceSize>((cfg.pw + 3) / 4 * 4) * cfg.ph;
+        const VkDeviceSize nblk = static_cast<VkDeviceSize>(cfg.hn) * cfg.vn;
+        cfg.slice_bytes = pad_elems * d->elem_bytes;
+        dft_plan_spatial(cfg, patch, d->spatial_target);
         if (dfttest_trace()) {
             const int stripes =
-                (cfg.vn + cfg.stripe_rows - 1) / cfg.stripe_rows;
+                (cfg.row_last - cfg.row_first + cfg.stripe_rows - 1) /
+                cfg.stripe_rows;
             fprintf(stderr,
                     "[dfttest-plan] plane %d: target %.1f MiB, ring %d of %d "
-                    "block rows (%.1f MiB), %d stripes of %d rows\n",
+                    "patch rows (%.1f MiB), %d stripes of %d rows\n",
                     plane,
                     static_cast<double>(d->spatial_target) / (1024 * 1024),
-                    cfg.spatial_rows, cfg.vn,
+                    cfg.spatial_rows, cfg.row_last - cfg.row_first,
                     static_cast<double>(cfg.spatial_bytes) / (1024 * 1024),
                     stripes, cfg.stripe_rows);
         }
 
         // Every region below is addressed by an int32 push constant, so bound
         // each per-plane region in the units the shader actually uses.
-        if (d->tw * pad_elems >= (1ll << 31) ||
-            cfg.padded_bytes >= (1ll << 31) || nblk * 256 >= (1ll << 31)) {
+        if (cfg.slice_bytes >= (1ll << 31) || nblk * 256 >= (1ll << 31)) {
             return set_error(
                 "frame too large (a plane region exceeds the 2^31 addressing limit).");
         }
     }
 
-    // Persistent staged-source ring. Every frame copies all `tw` temporal
-    // slices, and consecutive frames share `tw - 1` of them, so one slot per
-    // slice plus a spare, keyed by frame number, replaces the copies with one
-    // per frame. Off where per-frame staging is off, and dropped (the per-frame
-    // path is the fallback) when the probe fails or it does not fit the budget.
-    if (d->stage && d->radius > 0 &&
-        env_flag_or("VSFEEL_DFT_STAGECACHE", true)) {
-        int plane_stride[3] {};
-        const auto probed =
-            vsfeel_probe_strides(vsapi, core, d->vi->format, d->vi->width,
-                                 d->elem_bytes, plane_stride);
-        const int slots = std::min(d->tw + 1, d->vi->numFrames);
-        VkDeviceSize total = 0;
-        bool fits = probed.empty() && slots > 1;
+    // Persistent ring of padded source slices. Consecutive frames share `tw - 1`
+    // of their `tw` slices, so slots keyed by frame number leave one slice to
+    // pad per frame. The spare slots absorb frames recorded out of order; one is
+    // the least that helps. Dropped, with every frame padding its whole window,
+    // when not even that fits the budget.
+    if (d->radius > 0 && env_flag_or("VSFEEL_DFT_STAGECACHE", true)) {
+        VkDeviceSize slot_bytes = 0;
+        for (int plane = 0; plane < num_planes; ++plane) {
+            if (d->process[plane]) {
+                slot_bytes += d->planes[plane].slice_bytes;
+            }
+        }
+        const auto affordable = [&](VkDeviceSize bytes, int slots) {
+            return static_cast<int>(
+                std::min<VkDeviceSize>(bytes / slot_bytes, slots));
+        };
+        const VkDeviceSize vram = vsfeel_vram_limit(*d->gpu, core);
+        int slots = std::min(d->tw + 4, d->vi->numFrames);
+        if (vram > 0) {
+            slots = affordable(vram / 8, slots);
+        }
+        // Optional cache: it claims its bytes from the graph's shared capacity.
+        d->src_claim = vsfeel_cache_claim(*d->gpu, core, slot_bytes * slots);
+        slots = affordable(d->src_claim.granted, slots);
+        const VkDeviceSize total = slot_bytes * slots;
+        bool fits = slots >= std::max(2, std::min(d->tw + 1, d->vi->numFrames));
+        vsfeel_cache_shrink(d->src_claim, fits ? total : 0);
         for (int plane = 0; plane < num_planes && fits; ++plane) {
             if (!d->process[plane]) {
                 continue;
             }
-            const auto & cfg = d->planes[plane];
-            const VkDeviceSize bytes =
-                static_cast<VkDeviceSize>(plane_stride[plane]) * cfg.height *
-                d->elem_bytes;
-            if (bytes == 0 || bytes > d->gpu->limits.maxStorageBufferRange) {
-                fits = false;
-                break;
+            d->src_ring[plane].resize(slots);
+            d->src_tag[plane].assign(slots, INT_MIN);
+            for (auto & slot : d->src_ring[plane]) {
+                if (auto e = gpu_make_buffer(
+                        *d->gpu, core, d->planes[plane].slice_bytes, slot,
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+                    !e.empty()) {
+                    fits = false;
+                    break;
+                }
             }
-            d->src_slot_bytes[plane] = bytes;
-            total += bytes * slots;
         }
-        const VkDeviceSize vram = vsfeel_vram_limit(*d->gpu, core);
-        // Optional cache: it claims its bytes from the graph's shared capacity,
-        // and a grant short of the ring stages per frame instead.
-        d->src_claim =
-            fits ? vsfeel_cache_claim(*d->gpu, core, total) : CacheClaim {};
-        if (fits && (vram == 0 || total <= vram / 8) &&
-            d->src_claim.granted == total) {
-            for (int plane = 0; plane < num_planes && fits; ++plane) {
-                if (!d->process[plane]) {
-                    continue;
-                }
-                d->src_ring[plane].resize(slots);
-                for (auto & slot : d->src_ring[plane]) {
-                    if (auto e = gpu_make_buffer(
-                            *d->gpu, core, d->src_slot_bytes[plane], slot,
-                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0,
-                            VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-                        !e.empty()) {
-                        fits = false;
-                        break;
-                    }
-                }
-                d->src_tag[plane].assign(slots, INT_MIN);
-            }
-            d->src_slots = fits ? slots : 0;
-            d->src_ring_on = fits;
-            if (!fits) {
-                for (auto & plane_ring : d->src_ring) {
-                    for (auto & slot : plane_ring) {
-                        gpu_destroy_buffer(*d->gpu, slot);
-                    }
-                    plane_ring.clear();
-                }
-            } else if (dfttest_trace()) {
+        d->src_ring_on = fits;
+        if (fits) {
+            d->src_slots = slots;
+            d->src_ring_total = total;
+            if (dfttest_trace()) {
                 fprintf(stderr,
-                        "[dfttest-plan] staged-source ring: %d slots, %.1f MiB "
+                        "[dfttest-plan] padded-source ring: %d slots, %.1f MiB "
                         "resident\n",
                         slots, static_cast<double>(total) / (1024 * 1024));
             }
-            d->src_ring_total = fits ? total : 0;
-        }
-        if (!d->src_ring_on) {
+        } else {
+            for (auto & plane_ring : d->src_ring) {
+                for (auto & slot : plane_ring) {
+                    gpu_destroy_buffer(*d->gpu, slot);
+                }
+                plane_ring.clear();
+            }
             d->src_claim = CacheClaim {};
         }
     }
@@ -1988,7 +1929,7 @@ static void VS_CC DftCreate(const VSMap * in, VSMap * out,
         if (!d->process[plane]) {
             continue;
         }
-        if (auto e = dft_grid_error(d->planes[plane], plane, d->block_step,
+        if (auto e = dft_grid_error(d->planes[plane], plane, patch,
                                     d->gpu->limits)) {
             return set_error(*e);
         }
@@ -1998,12 +1939,12 @@ static void VS_CC DftCreate(const VSMap * in, VSMap * out,
         const auto & cfg = d->planes[plane];
         const auto range =
             static_cast<VkDeviceSize>(d->gpu->limits.maxStorageBufferRange);
-        if (cfg.padded_bytes > range) {
+        if (cfg.slice_bytes > range) {
             return set_error(
-                "plane " + std::to_string(plane) + "'s padded window (" +
-                std::to_string(cfg.padded_bytes) +
+                "plane " + std::to_string(plane) + "'s padded slice (" +
+                std::to_string(cfg.slice_bytes) +
                 " bytes) exceeds this device's maxStorageBufferRange (" +
-                std::to_string(range) + " bytes); lower tbsize");
+                std::to_string(range) + " bytes); reduce the frame size");
         }
         if (cfg.spatial_bytes > range) {
             return set_error(
@@ -2018,16 +1959,14 @@ static void VS_CC DftCreate(const VSMap * in, VSMap * out,
     // Push-descriptor layout and pipeline layout
     // ------------------------------------------------------------------
     // One descriptor set per dispatch through the push descriptor set: each
-    // recording rebinds its own view of the planes (binding 3 is a different
-    // source frame per pad dispatch), so nothing is allocated from a pool.
+    // recording rebinds its own view of the planes, so nothing is allocated
+    // from a pool.
     {
-        // 0 wt, 1 padded, 2 spatial, 3 dst, 4 the tw temporal source planes as
-        // one descriptor array (only pad reads it, only with a constant index).
-        // 5/6 alias wt as vec2/vec4 views for the table loads. Binding 4 is
-        // sized for the widest temporal window any compiled variant declares
-        // (tbsize 7), not this instance's: the one shared layout must also fit
-        // the other radius variants' SPIR-V array length.
-        const uint32_t counts[7] { 1, 1, 1, 1, 7, 1, 1 };
+        // 0 the tables, 1 the padded slices (pad writes one, fused reads tw), 2
+        // the block ring, 3 the output plane, 4 pad's source plane, 5/6 the
+        // tables again as vec2 and vec4. Binding 1 is sized for tbsize 7: the
+        // one shared layout has to fit every radius variant.
+        const uint32_t counts[7] { 1, 7, 1, 1, 1, 1, 1 };
         const auto result = gpu_push_set_layout(*d->gpu, counts, 7);
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
@@ -2044,196 +1983,62 @@ static void VS_CC DftCreate(const VSMap * in, VSMap * out,
     }
 
     // ------------------------------------------------------------------
-    // Constant buffer: window + window_freq + sigma array
+    // Constant buffer: window, window_freq, sigma array, at the offsets the
+    // shader fixes per radius. The index that differs between lanes comes last,
+    // so a group's lanes load adjacent entries.
     // ------------------------------------------------------------------
+    std::vector<float> table;
     {
-        const size_t n_window = static_cast<size_t>(d->tw) * 256;
-        const size_t n_freq =
-            zmean ? static_cast<size_t>(d->tw) * 16 * 9 * 2 : 0;
-        const size_t n_sigma =
-            sigma_array.empty() ? 0 : static_cast<size_t>(d->tw) * 16 * 9;
-        // The transposed copy the fused kernel loads with vec4 (four j at a
-        // time). Every region above is a multiple of four floats, so it starts
-        // vec4-aligned.
-        const size_t n_window_t = n_window;
-
-        VkDeviceSize wt_bytes = static_cast<VkDeviceSize>(
-            (n_window + n_freq + n_sigma + n_window_t) * sizeof(float));
-        wt_bytes = std::max<VkDeviceSize>(wt_bytes, 16);
-        d->wf_base = zmean ? static_cast<int32_t>(n_window) : -1;
-        d->sigma_base =
-            !sigma_array.empty() ? static_cast<int32_t>(n_window + n_freq) : -1;
-        d->wf2_base = zmean ? static_cast<int32_t>(n_window / 2) : 0;
-        d->win4_base = static_cast<int32_t>((n_window + n_freq + n_sigma) / 4);
-
-        // Host visible and coherent, so a plain memcpy lands and no flush is
-        // needed; the table is tiny and read through L2 every frame.
-        auto e = gpu_make_buffer(*d->gpu, core, wt_bytes, d->wt,
-                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (!e.empty()) {
-            return set_error("window buffer: " + e);
+        const size_t tw = d->tw;
+        const size_t freq_base = tw * 256, sigma_base = freq_base + tw * 288;
+        table.resize(sigma_base + tw * 144);
+        for (size_t i = 0; i < window.size(); ++i) {
+            // [t][lane][j] -> [t][j / 4][lane][j % 4]
+            const size_t t = i / 256, lane = i % 256 / 16, j = i % 16;
+            table[t * 256 + j / 4 * 64 + lane * 4 + j % 4] =
+                static_cast<float>(window[i]);
         }
-        if (d->wt.mapped == nullptr) {
-            return set_error("window buffer is not host visible");
+        const auto bin_slot = [](size_t i) { // [t][y][x] -> [t][x][y]
+            return i / 144 * 144 + i % 9 * 16 + i % 144 / 9;
+        };
+        for (size_t i = 0; i < window_freq.size(); ++i) {
+            table[freq_base + 2 * bin_slot(i / 2) + i % 2] =
+                static_cast<float>(window_freq[i]);
         }
-        auto * map = static_cast<float *>(d->wt.mapped);
-        for (size_t i = 0; i < n_window; ++i) {
-            map[i] = static_cast<float>(window[i]);
+        for (size_t i = 0; i < sigma_array.size(); ++i) {
+            table[sigma_base + bin_slot(i)] =
+                static_cast<float>(sigma_array[i]);
         }
-        if (zmean) {
-            for (size_t i = 0; i < n_freq; ++i) {
-                map[n_window + i] = static_cast<float>(window_freq[i]);
-            }
-        }
-        if (!sigma_array.empty()) {
-            for (size_t i = 0; i < n_sigma; ++i) {
-                map[n_window + n_freq + i] = static_cast<float>(sigma_array[i]);
-            }
-        }
-        float * window_t = map + (n_window + n_freq + n_sigma);
-        for (size_t t = 0; t < static_cast<size_t>(d->tw); ++t) {
-            for (size_t j = 0; j < 16; ++j) {
-                for (size_t lane = 0; lane < 16; ++lane) {
-                    // [t][j][lane] -> [t][lane][j]; the window is symmetric in
-                    // (s1, s2) so this is the same value im2col multiplies by
-                    window_t[t * 256 + lane * 16 + j] =
-                        static_cast<float>(window[t * 256 + j * 16 + lane]);
-                }
-            }
-        }
-        // The first submission reads these host stores through the BAR.
-        store_fence();
     }
 
     // ------------------------------------------------------------------
     // Pipelines
     // ------------------------------------------------------------------
     {
-        const uint32_t * pad_code[4] {};
-        size_t pad_size[4] {};
-        const uint32_t * col2im_code = nullptr;
-        size_t col2im_size = 0;
-        const uint32_t * col2im_cbs_code = nullptr;
-        size_t col2im_cbs_size = 0;
-        const uint32_t * fused_code[4] {};
-        size_t fused_size[4] {};
-        // Selects the half blobs, which `bits` alone cannot: f16 is 16 bits too.
-        switch (d->half ? 0 : d->bits) {
-        case 16:
-            pad_code[0] = dfttest_u16_pad_r0_spv;
-            pad_size[0] = dfttest_u16_pad_r0_spv_size;
-            pad_code[1] = dfttest_u16_pad_r1_spv;
-            pad_size[1] = dfttest_u16_pad_r1_spv_size;
-            pad_code[2] = dfttest_u16_pad_r2_spv;
-            pad_size[2] = dfttest_u16_pad_r2_spv_size;
-            pad_code[3] = dfttest_u16_pad_r3_spv;
-            pad_size[3] = dfttest_u16_pad_r3_spv_size;
-            col2im_code = dfttest_u16_col2im_spv;
-            col2im_size = dfttest_u16_col2im_spv_size;
-            col2im_cbs_code = dfttest_u16_col2im_cbs_spv;
-            col2im_cbs_size = dfttest_u16_col2im_cbs_spv_size;
-            fused_code[0] = dfttest_u16_fused_r0_spv;
-            fused_size[0] = dfttest_u16_fused_r0_spv_size;
-            fused_code[1] = dfttest_u16_fused_r1_spv;
-            fused_size[1] = dfttest_u16_fused_r1_spv_size;
-            fused_code[2] = dfttest_u16_fused_r2_spv;
-            fused_size[2] = dfttest_u16_fused_r2_spv_size;
-            fused_code[3] = dfttest_u16_fused_r3_spv;
-            fused_size[3] = dfttest_u16_fused_r3_spv_size;
-            break;
-        case 32:
-            pad_code[0] = dfttest_f32_pad_r0_spv;
-            pad_size[0] = dfttest_f32_pad_r0_spv_size;
-            pad_code[1] = dfttest_f32_pad_r1_spv;
-            pad_size[1] = dfttest_f32_pad_r1_spv_size;
-            pad_code[2] = dfttest_f32_pad_r2_spv;
-            pad_size[2] = dfttest_f32_pad_r2_spv_size;
-            pad_code[3] = dfttest_f32_pad_r3_spv;
-            pad_size[3] = dfttest_f32_pad_r3_spv_size;
-            col2im_code = dfttest_f32_col2im_spv;
-            col2im_size = dfttest_f32_col2im_spv_size;
-            col2im_cbs_code = dfttest_f32_col2im_cbs_spv;
-            col2im_cbs_size = dfttest_f32_col2im_cbs_spv_size;
-            fused_code[0] = dfttest_f32_fused_r0_spv;
-            fused_size[0] = dfttest_f32_fused_r0_spv_size;
-            fused_code[1] = dfttest_f32_fused_r1_spv;
-            fused_size[1] = dfttest_f32_fused_r1_spv_size;
-            fused_code[2] = dfttest_f32_fused_r2_spv;
-            fused_size[2] = dfttest_f32_fused_r2_spv_size;
-            fused_code[3] = dfttest_f32_fused_r3_spv;
-            fused_size[3] = dfttest_f32_fused_r3_spv_size;
-            break;
-        case 0: // half: stFloat + 16 bits
-            pad_code[0] = dfttest_f16_pad_r0_spv;
-            pad_size[0] = dfttest_f16_pad_r0_spv_size;
-            pad_code[1] = dfttest_f16_pad_r1_spv;
-            pad_size[1] = dfttest_f16_pad_r1_spv_size;
-            pad_code[2] = dfttest_f16_pad_r2_spv;
-            pad_size[2] = dfttest_f16_pad_r2_spv_size;
-            pad_code[3] = dfttest_f16_pad_r3_spv;
-            pad_size[3] = dfttest_f16_pad_r3_spv_size;
-            col2im_code = dfttest_f16_col2im_spv;
-            col2im_size = dfttest_f16_col2im_spv_size;
-            col2im_cbs_code = dfttest_f16_col2im_cbs_spv;
-            col2im_cbs_size = dfttest_f16_col2im_cbs_spv_size;
-            fused_code[0] = dfttest_f16_fused_r0_spv;
-            fused_size[0] = dfttest_f16_fused_r0_spv_size;
-            fused_code[1] = dfttest_f16_fused_r1_spv;
-            fused_size[1] = dfttest_f16_fused_r1_spv_size;
-            fused_code[2] = dfttest_f16_fused_r2_spv;
-            fused_size[2] = dfttest_f16_fused_r2_spv_size;
-            fused_code[3] = dfttest_f16_fused_r3_spv;
-            fused_size[3] = dfttest_f16_fused_r3_spv_size;
-            break;
-        default:
-            return set_error("unsupported io type");
+        // As uploaded: equal slices are loaded once.
+        const float * const slices = table.data();
+        bool one_window = true;
+        for (int t = 1; t < d->tw; ++t) {
+            one_window &= std::equal(slices, slices + 256, slices + t * 256);
         }
 
-        // Only this instance's temporal radius is ever dispatched, so one pad
-        // and one fused pipeline are created from that radius's blobs; the
-        // other variants would only cost creation time and make an unused
-        // variant able to reject a valid instance.
-        const int radius = d->radius;
-        {
+        // `bits` alone cannot select the module: f16 is 16 bits too.
+        const int io = d->bits == 32 ? 2 : d->half ? 1 : 0;
+        const std::pair<int, VkPipeline *> pipelines[3] {
+            { 0, &d->pad_pipeline },
+            { 1, &d->col2im_pipeline },
+            { 2 + d->radius, &d->fused_pipeline }
+        };
+        for (const auto & [row, pipeline] : pipelines) {
+            const Kernel & k = kKernels[row];
             const auto result = create_pipeline(
-                *d->gpu, d->pipeline_layout, pad_code[radius], pad_size[radius],
-                kPlaneWorkgroup, -1, -1, -1, /*no_subgroups=*/true);
+                *d->gpu, d->pipeline_layout, k.io[io].code, k.io[io].size,
+                k.workgroup, d->block_step, filter_type, d->zmean,
+                !sigma_array.empty(), one_window, k.no_subgroups);
             if (std::holds_alternative<std::string>(result)) {
                 return set_error(std::get<std::string>(result));
             }
-            d->pad_pipeline = std::get<VkPipeline>(result);
-        }
-        {
-            const auto result =
-                create_pipeline(*d->gpu, d->pipeline_layout, fused_code[radius],
-                                fused_size[radius], kFusedWorkgroup, -1,
-                                filter_type, d->zmean ? 1 : 0);
-            if (std::holds_alternative<std::string>(result)) {
-                return set_error(std::get<std::string>(result));
-            }
-            d->fused_pipeline = std::get<VkPipeline>(result);
-        }
-        {
-            // The constant-step col2im is 6-13% faster at block_step 8..16 and
-            // 3.5% slower at 4, where the ring traffic dominates instead, so it
-            // is selected rather than always used (the default sosize=12 is 4).
-            const bool const_step = d->block_step >= 8;
-            const uint32_t * col2_code = col2im_code;
-            size_t col2_size = col2im_size;
-            if (const_step) {
-                col2_code = col2im_cbs_code;
-                col2_size = col2im_cbs_size;
-            }
-            const auto result = create_pipeline(
-                *d->gpu, d->pipeline_layout, col2_code, col2_size,
-                kPlaneWorkgroup, const_step ? d->block_step : -1, -1, -1,
-                /*no_subgroups=*/true);
-            if (std::holds_alternative<std::string>(result)) {
-                return set_error(std::get<std::string>(result));
-            }
-            d->col2im_pipeline = std::get<VkPipeline>(result);
+            *pipeline = std::get<VkPipeline>(result);
         }
     }
 
@@ -2244,6 +2049,13 @@ static void VS_CC DftCreate(const VSMap * in, VSMap * out,
         if (d->pool == nullptr) {
             return set_error("createGPUExecPool failed: "s + err);
         }
+    }
+
+    // In VRAM: the fused kernel reads these tables more often than pixels.
+    if (auto e = vsfeel_upload_table(*d->gpu, core, d->pool, table.data(),
+                                     table.size() * sizeof(float), d->wt);
+        !e.empty()) {
+        return set_error("window buffer: " + e);
     }
 
     // GPU-timing probe: only when the queue family can timestamp at all, since
@@ -2278,20 +2090,21 @@ static void VS_CC DftCreate(const VSMap * in, VSMap * out,
     }
 
     if (vsfeel_debug_flag("VSFEEL_DFTTEST_VRAM")) {
-        VkDeviceSize per_frame = 0;
+        VkDeviceSize blocks = 0;
+        VkDeviceSize slice = 0;
         for (int plane = 0; plane < num_planes; ++plane) {
             if (d->process[plane]) {
-                per_frame =
-                    std::max(per_frame, d->planes[plane].padded_bytes +
-                                            d->planes[plane].spatial_bytes);
+                blocks = std::max(blocks, d->planes[plane].spatial_bytes);
+                slice = std::max(slice, d->planes[plane].slice_bytes);
             }
         }
+        const VkDeviceSize padded =
+            d->src_ring_on ? d->src_ring_total : slice * d->tw;
         fprintf(stderr,
-                "[dfttest] %.1f MiB per in-flight frame "
-                "(%d planes, tw=%d, %u bytes): padded plane + block ring "
-                "shared across planes\n",
-                per_frame / (1024.0 * 1024.0), num_planes, d->tw,
-                static_cast<unsigned>(per_frame));
+                "[dfttest] %.1f MiB shared by every frame (%d planes, tw=%d): "
+                "%.1f MiB padded slices + %.1f MiB block ring\n",
+                (padded + blocks) / (1024.0 * 1024.0), num_planes, d->tw,
+                padded / (1024.0 * 1024.0), blocks / (1024.0 * 1024.0));
     }
 
     DftData * data = d.release();

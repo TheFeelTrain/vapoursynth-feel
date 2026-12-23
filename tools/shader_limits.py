@@ -23,8 +23,8 @@ the shader), so read it next to the `GpuWorkgroup` literal at the call site.
 host unobserved. It resolves each `*_spv` symbol to the `GpuWorkgroup` the filter
 builds it with -- through the local `create_pipeline`/`add` helper every filter
 funnels `gpu_create_pipeline` through, through named `constexpr GpuWorkgroup`s,
-and through the `ident = <stem>_spv` assignments the variant switches use -- and
-then compares:
+through the `ident = <stem>_spv` assignments the variant switches use, and through
+kernel-table rows that name both -- and then compares:
 
   * every local-size dimension the shader fixes at compile time must equal the
     host's `x`/`y`/`z`;
@@ -256,6 +256,7 @@ ASSIGN_RHS = re.compile(r"\s*([^;]{0,900});")
 CALL_LIKE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\s*\(")
 COMPARISON = re.compile(r"==|!=|<=|>=|&&|\|\||(?<![=!<>])=(?!=)")
 WORKGROUP_LITERAL = re.compile(r"GpuWorkgroup\s*\{([^{}]*)\}", re.S)
+WORKGROUP_CELL = re.compile(r"(?:GpuWorkgroup\s*)?\{\s*\.(?:x|y|z|shared_bytes)\b[^{}]*\}", re.S)
 CASTS = re.compile(r"static_cast<[^>]*>|\([a-z0-9_]+\)|(?<=[0-9])[uUlL]+\b")
 IDENT = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 MEMBER = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*->\s*([A-Za-z_][A-Za-z0-9_]*)")
@@ -536,6 +537,23 @@ def workgroup_declarations(text):
     return out
 
 
+def table_rows(text, consts, decls):
+    """`(stems, fields)` for every kernel-table row that names its workgroup.
+
+    A row is a braced list with the modules in one cell and a `GpuWorkgroup` in
+    another, as a named constant or a designated initializer:
+    `{ { a_u16_spv, a_f32_spv }, kPadGroup }`.
+    """
+    for match in re.finditer(r"\{", text):
+        row = text[match.end() : matching(text, match.start(), "{", "}") - 1]
+        stems = SPV_REF.findall(row)
+        if not stems or ";" in row:
+            continue
+        groups = [c for c in split_args(row) if c in decls or WORKGROUP_CELL.fullmatch(c)]
+        if len(groups) == 1:
+            yield stems, workgroup_from(decls.get(groups[0], groups[0]), consts)
+
+
 def source_expectations(src_dir):
     """`stem -> [(file, (x, y, z, lds) or None)]` from the host's call sites.
 
@@ -564,6 +582,9 @@ def source_expectations(src_dir):
         consts = constants(text)
         idents = ident_stems(text)
         decls = workgroup_declarations(text)
+        for stems, wg in table_rows(text, consts, decls):
+            for stem in stems:
+                found.setdefault(stem, []).append((name, wg))
         defs = definition_sites(text)
         creators = []
         for helper, params, brace in defs:

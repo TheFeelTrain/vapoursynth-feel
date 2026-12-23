@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - BM3D is over 2x faster on NVIDIA Ampere, Ada, and Blackwell GPUs
 - BM3D is about 10% faster on the RX 7900 XTX and 18% faster on the RTX 5060
 - Deband skips planes that cannot change and is up to 4% faster with grain off or at 8 or more rounds
+- DFTTest is about 2x faster, up to 2.5x at `tbsize=7`. The output differs only by rounding.
 - EEDI3, EEDI3H, and EEDI3AA compute one frame instead of up to eight for a seek, so scrubbing is faster and uses less VRAM
 - Repair is 9-20% faster depending on the mode
 - WNNM with a `group_size` above 8 uses less VRAM and is much faster: on a Radeon 8060S more than 2x at 16 and 8x at 32
@@ -40,6 +41,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Deband and Repair no longer reject per-plane values for planes the clip does not have
 - Box no longer shifts subsampled chroma against luma on clips with left, top, or bottom chroma location
 - Half-float output now rounds to nearest even on NVIDIA GPUs, which previously truncated it a half step low
+- DFTTest no longer frees GPU memory that earlier frames still read when a frame fails right after running short of VRAM
 - EEDI3, EEDI3H, and EEDI3AA pass their direction data between GPU threads in a way Vulkan guarantees. Before, a driver could have used stale directions.
 - WNNM at `radius=0` picks the same blocks as vszip when several match equally well, which slightly changes the output on clean or 8-bit sources
 - WNNM is faster and closer to vszip with an odd `group_size` above 8, or when a small `bm_range` or `block_size` limits a group to an odd size above 8

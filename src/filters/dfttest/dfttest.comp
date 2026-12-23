@@ -4,6 +4,7 @@
 #extension GL_EXT_shader_16bit_storage : require
 #endif
 #extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_control_flow_attributes : require
 
 /*
  * DFTTest — 3D block-wise frequency denoiser (Vulkan port of the vszipcu
@@ -18,11 +19,10 @@
  *
  * Parity notes (do not alter): the FFT codelet bodies are transcribed
  * verbatim (FMA/FMS/FNMS as plain float arithmetic, constants rounded
- * to the exact float32 values the C casts produce), the shared-memory
- * transpose uses a 17-float2 stride to avoid bank conflicts exactly like the
- * reference, the filter math (wiener / hard / multiply / bandpass / power /
- * sqrt variants) matches the generated filter() device code, and the zero-
- * mean path subtracts the window frequency response scaled by the DC gain.
+ * to the exact float32 values the C casts produce), the filter math (wiener /
+ * hard / multiply / bandpass / power / sqrt variants) matches the generated
+ * filter() device code, and the zero-mean path subtracts the window frequency
+ * response scaled by the DC gain.
  * The IO conversion follows the references: u16 input is scaled by
  * SCALE (1/256), f32 input by 255.0; integer output rounds with
  * +0.5 truncation (__float2int_rz) and clamps. The f16 path carries the same
@@ -33,20 +33,18 @@
  * final store rounds, with the same round-to-nearest-even a half clip wants.
  *
  * Compile-time variants: -DIO_U16 / -DIO_F16 / -DIO_F32 and exactly one of
- * -DENTRY_FUSED / -DENTRY_COL2IM defining the entry point.
- * Everything else
- * (radius, block_step, plane geometry, filter parameters, buffer offsets) is
- * passed per-dispatch through push constants so a single set of pipelines
- * serves every plane.
+ * -DENTRY_PAD / -DENTRY_FUSED / -DENTRY_COL2IM defining the entry point; the
+ * fused kernel also takes -DRADIUS. The filter mode and block step are
+ * specialization constants, and the plane geometry, filter parameters and
+ * buffer offsets are push constants.
  *
  * Bindings (R80 GPU frames: pad reads the core's source frame planes and
- * col2im writes the output frame plane directly — the filter moves no bytes):
- *   0: wt[]       — window, then window_freq, then sigma, then the transposed
- *                   window copy im2col loads with vec4
- *   1: padded     — the tw padded temporal planes (pad writes, fused reads)
- *   2: spatial    — block buffer between fused/col2im (a ring of block rows)
+ * col2im writes the output frame plane directly):
+ *   0: wt[]       — window, then window_freq, then sigma
+ *   1: padded[]   — padded source slices (pad writes one, fused reads tw)
+ *   2: spatial4   — block buffer between fused/col2im (a ring of patch rows)
  *   3: dst        — the output frame plane col2im writes
- *   4: src[tw]    — the tw temporal source frame planes pad reads
+ *   4: src        — the source frame plane pad reads
  *   5/6: wt2/wt4  — vec2 and vec4 views of binding 0
  */
 
@@ -61,122 +59,104 @@
 #define TW (2 * RADIUS + 1)
 
 #if defined(IO_U16)
-#define ELEM_BYTES 2
-#define ELEM_MASK  0xFFFFu
-#define PEAK       65535.0
-#define SCALE      (1.0 / 256.0)
+#define PIXEL  uint16_t
+#define PIXEL4 u16vec4
+#define PEAK   65535.0
+#define SCALE  (1.0 / 256.0)
 #elif defined(IO_F16)
-// A half element is a 2-byte transport like u16 but the sample is a float;
-// the shader reads and writes native float16_t so no mask/shift applies.
-#define ELEM_BYTES 2
-#define PEAK       1.0
-#define SCALE      255.0
+#define PIXEL  float16_t
+#define PIXEL4 f16vec4
+#define SCALE  255.0
 #else
-#define ELEM_BYTES 4
-#define ELEM_MASK  0xFFFFFFFFu
-#define PEAK       1.0
-#define SCALE      255.0
+#define PIXEL  float
+#define PIXEL4 vec4
+#define SCALE  255.0
 #endif
 
-// Fused-kernel transpose scratch, per sub-block. Two row layouts share one
-// 288-float window (the phases are barrier-separated and each reads only what
-// it wrote): TR_ROW_1 = 17-float rows for the 16x16 real transposes, TR_ROW_2
-// = 18-float rows for the 9x16 ones (2 floats per element). Both strides keep
-// each phase's lane pattern bank-conflict-free, and 288 is the tight bound
-// (max offset 287): 2*16*17 = 544 floats per sub-block cost 18 432 B of LDS
-// per 128-thread workgroup, 288 costs 9 248 B.
-#define TR_ROW_1 17
-#define TR_ROW_2 18
-#define TR_SUB   288
-
-// The fused kernel's working array: this lane's 9 cube bins (18*TW floats) plus
-// a 32-float transient for the per-slice spatial transforms. RADIUS is a
-// compile-time define (like the reference's `#define RADIUS`), so every index
-// into it is constant and the cube stays in registers instead of spilling.
-#define TB (18 * TW)
-#define TD_SZ (TB + 32)
+// The codelets' working array: one 16-point complex transform.
+#define TD_SZ 32
 
 // Filter type as a specialization constant: the host bakes the filter variant
 // into each pipeline so the dead filter branches (and their divisions) vanish,
 // matching the reference's compile-time `#if FILTER_TYPE` selection.
 layout(constant_id = 1) const int FILTER_TYPE = 0;
 layout(constant_id = 2) const int ZMEAN = 1;
-// The block step is a compile-time constant, like the reference's BLOCK_STEP
-// define: a divide by a runtime uint is a multi-instruction sequence on RDNA3
-// (there is no integer divide), and col2im divides four times per output pixel.
-// The host specializes it per pipeline from the 12 legal values (1, 2, 4 and
-// 8..16).
+// The block step (1, 2, 4 or 8..16) is a constant like the reference's
+// BLOCK_STEP define: col2im divides by it for every sample, and steps that are
+// a multiple of 4 load and store whole vec4s.
 layout(constant_id = 3) const int BLOCK_STEP = 4;
+layout(constant_id = 4) const bool SIGMA_TABLE = false;
+// Every slice has the same window, which the default twin=7 gives.
+layout(constant_id = 5) const bool ONE_WINDOW = false;
+// A fused workgroup covers a patch of neighbouring blocks, which share most of
+// their pixels, and stores them added up: the block buffer holds one patch of
+// samples per group, in strips four wide. Matches BlockPatch on the host.
+#define PATCH_X 4
+#define PATCH_Y 2
+const int PATCH_ROWS = (PATCH_Y - 1) * BLOCK_STEP + 16;
+const int PATCH_STRIPS = ((PATCH_X - 1) * BLOCK_STEP + 16 + 3) / 4;
 
 // Per-entry buffer access. wt/wt2/wt4 are aliased views of one buffer and stay
-// unrestricted; padded/spatial/dst are disjoint. ENTRY_PAD writes the pad, the
+// unrestricted; padded and spatial are disjoint. ENTRY_PAD writes the pad, the
 // fused kernel reads it and produces spatial, col2im drains spatial into the
 // output plane.
 #if defined(ENTRY_PAD)
 #define PAD_Q restrict writeonly
 #define SPATIAL_Q restrict readonly
-#define DST_Q restrict writeonly
 #elif defined(ENTRY_COL2IM)
 #define PAD_Q restrict readonly
 #define SPATIAL_Q restrict readonly
-#define DST_Q restrict writeonly
 #else // ENTRY_FUSED
 #define PAD_Q restrict readonly
 #define SPATIAL_Q restrict writeonly
-#define DST_Q restrict writeonly
 #endif
+// Three views of one table buffer: the zero-mean table is read one (re, im)
+// pair at a time and the windows four entries at a time.
 layout(std430, binding = 0) readonly buffer WtBuf { float wt[]; };
-// Two vector views of the same table buffer: window_freq is read one (re,im)
-// pair at a time and the transposed window one four-float row at a time, so a
-// wide load replaces 2 and 4 scalar ones per bin.
 layout(std430, binding = 5) readonly buffer Wt2Buf { vec2 wt2[]; };
 layout(std430, binding = 6) readonly buffer Wt4Buf { vec4 wt4[]; };
-layout(std430, binding = 2) SPATIAL_Q buffer SpatialBuf { float spatial[]; };
-// The tw temporal source planes the pad kernel reads, as one descriptor array:
-// slice t is src_bufs[t], indexed only with the compile-time slice number the
-// pad kernel's slice unroll produces.
-#if defined(IO_U16)
-layout(std430, binding = 1) PAD_Q buffer PaddedBuf { uint16_t padded16[]; };
-layout(std430, binding = 3) DST_Q buffer DstBuf { uint16_t dst16[]; };
-layout(std430, binding = 4) restrict readonly buffer SrcBuf { uint16_t src16[]; } src_bufs[TW];
-#elif defined(IO_F16)
-layout(std430, binding = 1) PAD_Q buffer PaddedBuf { float16_t padded16[]; };
-layout(std430, binding = 3) DST_Q buffer DstBuf { float16_t dst16[]; };
-layout(std430, binding = 4) restrict readonly buffer SrcBuf { float16_t src16[]; } src_bufs[TW];
+#define FREQ_BASE (TW * 128)  // window_freq in wt2; the window starts wt4
+#define SIGMA_BASE (TW * 544) // sigma in wt
+layout(std430, binding = 2) SPATIAL_Q buffer SpatialBuf { vec4 spatial4[]; };
+layout(std430, binding = 3) writeonly buffer DstBuf { PIXEL dst[]; };
+layout(std430, binding = 3) writeonly buffer Dst4Buf { PIXEL4 dst4[]; };
+layout(std430, binding = 4) restrict readonly buffer SrcBuf { PIXEL src[]; };
+// The padded slices, one buffer each: pad writes one, fused reads all of them
+// with a constant index.
+#if defined(ENTRY_FUSED)
+#define SLICES TW
 #else
-layout(std430, binding = 1) PAD_Q buffer PaddedBuf { uint padded_raw[]; };
-layout(std430, binding = 3) DST_Q buffer DstBuf { uint dst_raw[]; };
-layout(std430, binding = 4) restrict readonly buffer SrcBuf { uint src_raw[]; } src_bufs[TW];
+#define SLICES 1
 #endif
+layout(std430, binding = 1) PAD_Q buffer PaddedBuf { PIXEL4 data[]; } padded[SLICES];
 
 layout(push_constant) uniform PushConstants {
-    int wf_base;        // float element offset of window_freq[] in wt (-1 if !zmean)
-    int sigma_base;     // float element offset of sigma[] in wt (-1 if scalar)
-    int radius;
-    int block_step;     // runtime value for pad/fused (col2im uses the constant)
     int width;          // frame plane width
     int height;         // frame plane height
-    int wf2_base;       // vec2 element offset of window_freq[] in wt
-    int win4_base;      // vec4 element offset of the transposed window[]
-    int src_stride[7];  // per-slice source frame plane row stride in elements
+    int src_stride;     // source frame plane row stride in elements
     int dst_stride;     // output frame plane row stride in elements
-    int pad_slice;      // pw * ph, the padded plane's samples per slice
-    // Block rows are processed in stripes whose spatial results must stay in
-    // L2: the block buffer is a ring of spatial_row_mask+1 block rows, indexed
-    // by (block row & mask). block_base/block_end bound the stripe's blocks
-    // (fused) and y_begin/y_end the output rows whose support is complete
-    // (col2im).
-    int spatial_row_mask;
-    int block_base;
-    int block_end;
+    // The frame is processed in stripes whose results must stay in cache: the
+    // block buffer is a ring of ring_rows patch rows (see ring_slot).
+    // row_base is the stripe's first patch row (fused) and y_begin/y_end are
+    // the output rows whose support is complete (col2im).
+    int ring_rows;
+    int ring_base;
+    int row_base;
     int y_begin;
     int y_end;
-    float sigma;        // scaled scalar sigma (used when sigma_base < 0)
+    float sigma;        // scaled scalar sigma (used without SIGMA_TABLE)
     float sigma2;
     float pmin;
     float pmax;
     float beta;
 } pc;
+
+// ring_base is the multiple of ring_rows at or below the stripe's first row, so
+// one wrap is enough.
+int ring_slot(int row) {
+    const int slot = row - pc.ring_base;
+    return slot < pc.ring_rows ? slot : slot - pc.ring_rows;
+}
 
 int calc_pad_size(int size, int block_step) {
     int rem = size % 16;
@@ -314,10 +294,6 @@ void rdft16(inout float data[TD_SZ], int base) {
     R1(16) = 0.0;
 #undef R0
 #undef R1
-}
-
-// ./gen_t1.native -standalone -fma -n 1
-void dft1(inout float data[TD_SZ], int base, int stride) {
 }
 
 // ./gen_t1.native -standalone -fma -n 3
@@ -779,217 +755,6 @@ void dft16(inout float data[TD_SZ], int base, int stride) {
 #undef II
 }
 
-// ./gen_t1.native -standalone -fma -n 1
-void idft1(inout float data[TD_SZ], int base, int stride) {
-}
-
-// ./gen_t1.native -standalone -fma -n 3
-void idft3(inout float data[TD_SZ], int base, int stride) {
-#define RI(k) data[base + (k) * stride]
-#define II(k) data[base + (k) * stride + 1]
-    const float KP866025403 = 0.8660254f;
-    const float KP500000000 = 0.5f;
-
-    float T1, T5, T4, T10, T8, T12, T9, T11;
-    T1 = RI(0);
-    T5 = II(0);
-    {
-        float T2, T3, T6, T7;
-        T2 = RI(2);
-        T3 = RI(4);
-        T4 = T2 + T3;
-        T10 = T2 - T3;
-        T6 = II(2);
-        T7 = II(4);
-        T8 = T6 + T7;
-        T12 = T7 - T6;
-    }
-    RI(0) = T1 + T4;
-    II(0) = T5 + T8;
-    T9 = FNMS(KP500000000, T8, T5);
-    II(2) = FMA(KP866025403, T10, T9);
-    II(4) = FNMS(KP866025403, T10, T9);
-    T11 = FNMS(KP500000000, T4, T1);
-    RI(4) = FNMS(KP866025403, T12, T11);
-    RI(2) = FMA(KP866025403, T12, T11);
-#undef RI
-#undef II
-}
-
-// ./gen_t1.native -standalone -fma -n 5
-void idft5(inout float data[TD_SZ], int base, int stride) {
-#define RI(k) data[base + (k) * stride]
-#define II(k) data[base + (k) * stride + 1]
-    const float KP951056516 = 0.95105654f;
-    const float KP559016994 = 0.559017f;
-    const float KP250000000 = 0.25f;
-    const float KP618033988 = 0.618034f;
-
-    float T1, T21, T8, T29, T10, T28, T14, T26, T17, T24;
-    T1 = RI(0);
-    T21 = II(0);
-    {
-        float T2, T3, T4, T5, T6, T7;
-        T2 = RI(2);
-        T3 = RI(8);
-        T4 = T2 + T3;
-        T5 = RI(4);
-        T6 = RI(6);
-        T7 = T5 + T6;
-        T8 = T4 + T7;
-        T29 = T5 - T6;
-        T10 = T4 - T7;
-        T28 = T2 - T3;
-    }
-    {
-        float T12, T13, T22, T15, T16, T23;
-        T12 = II(2);
-        T13 = II(8);
-        T22 = T12 + T13;
-        T15 = II(4);
-        T16 = II(6);
-        T23 = T15 + T16;
-        T14 = T12 - T13;
-        T26 = T22 - T23;
-        T17 = T15 - T16;
-        T24 = T22 + T23;
-    }
-    RI(0) = T1 + T8;
-    II(0) = T21 + T24;
-    {
-        float T18, T20, T11, T19, T9;
-        T18 = FMA(KP618033988, T17, T14);
-        T20 = FNMS(KP618033988, T14, T17);
-        T9 = FNMS(KP250000000, T8, T1);
-        T11 = FMA(KP559016994, T10, T9);
-        T19 = FNMS(KP559016994, T10, T9);
-        RI(2) = FNMS(KP951056516, T18, T11);
-        RI(4) = FMA(KP951056516, T20, T19);
-        RI(8) = FMA(KP951056516, T18, T11);
-        RI(6) = FNMS(KP951056516, T20, T19);
-    }
-    {
-        float T30, T32, T27, T31, T25;
-        T30 = FMA(KP618033988, T29, T28);
-        T32 = FNMS(KP618033988, T28, T29);
-        T25 = FNMS(KP250000000, T24, T21);
-        T27 = FMA(KP559016994, T26, T25);
-        T31 = FNMS(KP559016994, T26, T25);
-        II(2) = FMA(KP951056516, T30, T27);
-        II(6) = FMA(KP951056516, T32, T31);
-        II(8) = FNMS(KP951056516, T30, T27);
-        II(4) = FNMS(KP951056516, T32, T31);
-    }
-#undef RI
-#undef II
-}
-
-// ./gen_t1.native -standalone -fma -n 7
-void idft7(inout float data[TD_SZ], int base, int stride) {
-#define RI(k) data[base + (k) * stride]
-#define II(k) data[base + (k) * stride + 1]
-    const float KP974927912 = 0.9749279f;
-    const float KP900968867 = 0.90096885f;
-    const float KP692021471 = 0.6920215f;
-    const float KP801937735 = 0.80193776f;
-    const float KP356895867 = 0.35689586f;
-    const float KP554958132 = 0.5549581f;
-
-    float T1, T11, T4, T26, T10, T24, T7, T25, T27, T32;
-    float T52, T47, T39, T37, T14, T43, T20, T44, T17, T42;
-    float T21, T29, T55, T50, T45, T34;
-    T1 = RI(0);
-    T11 = II(0);
-    {
-        float T2, T3, T12, T13;
-        T2 = RI(2);
-        T3 = RI(12);
-        T4 = T2 + T3;
-        T26 = T2 - T3;
-        {
-            float T8, T9, T5, T6;
-            T8 = RI(6);
-            T9 = RI(8);
-            T10 = T8 + T9;
-            T24 = T8 - T9;
-            T5 = RI(4);
-            T6 = RI(10);
-            T7 = T5 + T6;
-            T25 = T5 - T6;
-        }
-        T27 = FNMS(KP554958132, T26, T25);
-        T32 = FMA(KP554958132, T25, T24);
-        T52 = FNMS(KP356895867, T10, T7);
-        T47 = FNMS(KP356895867, T4, T10);
-        T39 = FNMS(KP356895867, T7, T4);
-        T37 = FMA(KP554958132, T24, T26);
-        T12 = II(2);
-        T13 = II(12);
-        T14 = T12 + T13;
-        T43 = T13 - T12;
-        {
-            float T18, T19, T15, T16;
-            T18 = II(6);
-            T19 = II(8);
-            T20 = T18 + T19;
-            T44 = T19 - T18;
-            T15 = II(4);
-            T16 = II(10);
-            T17 = T15 + T16;
-            T42 = T16 - T15;
-        }
-        T21 = FNMS(KP356895867, T20, T17);
-        T29 = FNMS(KP356895867, T14, T20);
-        T55 = FNMS(KP554958132, T43, T42);
-        T50 = FMA(KP554958132, T42, T44);
-        T45 = FMA(KP554958132, T44, T43);
-        T34 = FNMS(KP356895867, T17, T14);
-    }
-    RI(0) = T1 + T4 + T7 + T10;
-    II(0) = T11 + T14 + T17 + T20;
-    {
-        float T28, T23, T22, T56, T54, T53;
-        T28 = FNMS(KP801937735, T27, T24);
-        T22 = FNMS(KP692021471, T21, T14);
-        T23 = FNMS(KP900968867, T22, T11);
-        II(6) = FMA(KP974927912, T28, T23);
-        II(8) = FNMS(KP974927912, T28, T23);
-        T56 = FNMS(KP801937735, T55, T44);
-        T53 = FNMS(KP692021471, T52, T4);
-        T54 = FNMS(KP900968867, T53, T1);
-        RI(8) = FNMS(KP974927912, T56, T54);
-        RI(6) = FMA(KP974927912, T56, T54);
-    }
-    {
-        float T33, T31, T30, T51, T49, T48;
-        T33 = FNMS(KP801937735, T32, T26);
-        T30 = FNMS(KP692021471, T29, T17);
-        T31 = FNMS(KP900968867, T30, T11);
-        II(4) = FMA(KP974927912, T33, T31);
-        II(10) = FNMS(KP974927912, T33, T31);
-        T51 = FNMS(KP801937735, T50, T43);
-        T48 = FNMS(KP692021471, T47, T7);
-        T49 = FNMS(KP900968867, T48, T1);
-        RI(10) = FNMS(KP974927912, T51, T49);
-        RI(4) = FMA(KP974927912, T51, T49);
-    }
-    {
-        float T38, T36, T35, T46, T41, T40;
-        T38 = FMA(KP801937735, T37, T25);
-        T35 = FNMS(KP692021471, T34, T20);
-        T36 = FNMS(KP900968867, T35, T11);
-        II(2) = FMA(KP974927912, T38, T36);
-        II(12) = FNMS(KP974927912, T38, T36);
-        T46 = FMA(KP801937735, T45, T42);
-        T40 = FNMS(KP692021471, T39, T10);
-        T41 = FNMS(KP900968867, T40, T1);
-        RI(12) = FNMS(KP974927912, T46, T41);
-        RI(2) = FMA(KP974927912, T46, T41);
-    }
-#undef RI
-#undef II
-}
-
 // ./gen_t1.native -standalone -fma -n 16
 void idft16(inout float data[TD_SZ], int base, int stride) {
 #define RI(k) data[base + (k) * stride]
@@ -1362,489 +1127,439 @@ void irdft16(inout float data[TD_SZ], int base) {
 }
 
 // ---------------------------------------------------------------------------
-// IO helpers (source frame planes)
-//
-// Every loader returns the internal f32 working value (the sample scaled by
-// SCALE), so the fused kernel is IO-type agnostic.
+// The padded slices are stored in strips four samples wide, strip * rows + y,
+// so a lane that owns one block row loads it in four wide reads and the 16
+// lanes of a block read adjacent memory.
 // ---------------------------------------------------------------------------
 
 #if defined(ENTRY_FUSED)
-// Sample `sample_idx` of temporal slice `t`'s padded plane. u16/f16 store the
-// native sample and scale on load; f32 stores the already-scaled working value,
-// so its pad is exactly one multiply and no second rounding.
-float load_fused(int t, int sample_idx) {
+// u16/f16 store the native sample and scale on load; f32 stores the
+// already-scaled working value.
+vec4 load_padded(int t, int idx) {
 #if defined(IO_U16)
-    return float(int(padded16[t * pc.pad_slice + sample_idx])) * SCALE;
+    return vec4(ivec4(padded[t].data[idx])) * SCALE;
 #elif defined(IO_F16)
-    // half -> float is exact, and the *255 is exact in f32 as well
-    return float(padded16[t * pc.pad_slice + sample_idx]) * SCALE;
+    return vec4(padded[t].data[idx]) * SCALE;
 #else
-    return uintBitsToFloat(padded_raw[t * pc.pad_slice + sample_idx]);
+    return padded[t].data[idx];
 #endif
 }
 #endif
+
+// ---------------------------------------------------------------------------
+// pad: reflection-pad one source plane (single-fold mirror, identical to the
+// reference's reflect_pad kernel), four samples per invocation
+// ---------------------------------------------------------------------------
 
 #if defined(ENTRY_PAD)
-// Sample `sample_idx` of temporal slice `t`'s source frame plane (row stride in
-// elements). t is always the compile-time slice number of the pad kernel's
-// unrolled slice loop, so the descriptor array index folds away.
-float load_src(int t, int sample_idx) {
+
+layout(local_size_x = 8, local_size_y = 16, local_size_z = 1) in;
+void main() {
+    const int pw = calc_pad_size(pc.width, BLOCK_STEP);
+    const int ph = calc_pad_size(pc.height, BLOCK_STEP);
+    const int pad_x = (pw - pc.width) / 2;
+    const int pad_y = (ph - pc.height) / 2;
+    const int strip = int(gl_GlobalInvocationID.x);
+    const int y = int(gl_GlobalInvocationID.y);
+    if (strip * 4 >= pw || y >= ph) {
+        return;
+    }
+    // one fold per side, so abs() is the whole reflection
+    const ivec4 x = min(strip * 4 + ivec4(0, 1, 2, 3), pw - 1);
+    const ivec4 sx = pc.width - 1 - abs(pc.width - 1 - abs(x - pad_x));
+    const int sy = pc.height - 1 - abs(pc.height - 1 - abs(y - pad_y));
+    const ivec4 at = sy * pc.src_stride + sx;
+    const int idx = strip * ph + y;
 #if defined(IO_U16)
-    return float(int(src_bufs[t].src16[sample_idx])) * SCALE;
+    padded[0].data[idx] = u16vec4(uvec4(src[at.x], src[at.y], src[at.z], src[at.w]));
 #elif defined(IO_F16)
-    return float(src_bufs[t].src16[sample_idx]) * SCALE;
+    padded[0].data[idx] = f16vec4(vec4(src[at.x], src[at.y], src[at.z], src[at.w]));
 #else
-    return uintBitsToFloat(src_bufs[t].src_raw[sample_idx]) * SCALE;
+    // f32 keeps the internal working value: load_padded must not scale again.
+    padded[0].data[idx] = vec4(src[at.x], src[at.y], src[at.z], src[at.w]) * SCALE;
 #endif
 }
 
-// pad writes one sample of slice t into the padded plane
-void store_padded(int t, int sample_idx, float v) {
-#if defined(IO_U16)
-    float x = v / SCALE;
-    x = clamp(x + 0.5, 0.0, PEAK);
-    padded16[t * pc.pad_slice + sample_idx] = uint16_t(uint(x) & ELEM_MASK);
-#elif defined(IO_F16)
-    padded16[t * pc.pad_slice + sample_idx] = float16_t(v / SCALE);
-#else
-    // f32 keeps the internal working value: load_fused must not scale again.
-    padded_raw[t * pc.pad_slice + sample_idx] = floatBitsToUint(v);
-#endif
-}
-#endif
-
-#if defined(ENTRY_COL2IM)
-// col2im writes the output frame plane directly
-void store_sample(int sample_idx, float v) {
-#if defined(IO_U16)
-    float x = v / SCALE;
-    x = clamp(x + 0.5, 0.0, PEAK);
-    dst16[sample_idx] = uint16_t(uint(x) & ELEM_MASK);
-#elif defined(IO_F16)
-    // OpFConvert narrows to half with round-to-nearest-even (declared in
-    // tools/spirv_rte_half.py), the same rounding a half clip stores with; no
-    // clamp is applied here.
-    dst16[sample_idx] = float16_t(v / SCALE);
-#else
-    dst_raw[sample_idx] = floatBitsToUint(v / SCALE);
-#endif
-}
-#endif
-
+#endif // ENTRY_PAD
 
 // ---------------------------------------------------------------------------
 // Frequency-domain filter (matches the reference generated filter())
 // ---------------------------------------------------------------------------
 
-// binbase is the bin's y*9 + x slot in the per-slice sigma table
-void filter_value(inout float re, inout float im, int binbase, int t) {
-    float sigma;
-    if (pc.sigma_base < 0) {
-        sigma = pc.sigma;
-    } else {
-        sigma = wt[pc.sigma_base + t * 144 + binbase];
-    }
-    float sigma2 = pc.sigma2;
-    float pmin = pc.pmin;
-    float pmax = pc.pmax;
-    float beta = pc.beta;
-    float multiplier = 0.0;
-
+#if defined(ENTRY_FUSED)
+// `bin` is the x*16 + y slot in the per-slice tables, contiguous across lanes.
+float bin_gain(vec2 v, int bin, int t) {
+    const float sigma = SIGMA_TABLE ? wt[SIGMA_BASE + t * 144 + bin] : pc.sigma;
     if (FILTER_TYPE == 2) {
-        re *= sigma;
-        im *= sigma;
-        return;
+        return sigma;
     }
-
-    float psd = re * re + im * im;
-
+    const float psd = dot(v, v);
     if (FILTER_TYPE == 1) {
-        if (psd < sigma) {
-            re = 0.0;
-            im = 0.0;
-        }
-        return;
-    } else if (FILTER_TYPE == 3) {
-        if (psd >= pmin && psd <= pmax) {
-            multiplier = sigma;
-        } else {
-            multiplier = sigma2;
-        }
-    } else {
-        float x0 = max((psd - sigma) / (psd + 1e-15), 0.0);
-        if (FILTER_TYPE == 4) {
-            multiplier = sigma * sqrt(psd * (pmax / ((psd + pmin) * (psd + pmax) + 1e-15)));
-        } else if (FILTER_TYPE == 5) {
-            multiplier = pow(x0, beta);
-        } else if (FILTER_TYPE == 6) {
-            multiplier = sqrt(x0);
-        } else {
-            multiplier = x0;
-        }
+        return psd < sigma ? 0.0 : 1.0;
     }
-
-    re *= multiplier;
-    im *= multiplier;
-}
-
-// One block's transformed cube is 9 x-bins x 16 y-bins x TW slices, but only
-// 9 of the 16 lanes own an x-bin, so it used to live in 32*TW floats per lane
-// (224 at TW=7) -- past the register budget, which made ACO spill it and cost
-// radius 2/3 most of their throughput. Every lane now holds 9 bins of the cube
-// (144 bins / 16 lanes), so a lane's cube is 18*TW floats, and the y-bins the
-// worker lanes do not keep are exchanged through the transpose buffer once per
-// slice.
-//
-//   cube:      d[(k * TW + t) * 2 + {0,1}]   this lane's bin k, slice t
-//   transient: d[TB .. TB+31]                per-slice spatial working set
-//
-// Ownership: lanes 0..8 keep their own x-bin's y = 0..8, lanes 9..15 take one
-// whole y-bin out of the pool (y = lane, x = k). Both halves of the table
-// index (y*9 + x) then need a single select and no division.
-#define BIN_BASE(k) ((lane < 9) ? ((k) * 9 + lane) : (lane * 9 + (k)))
-
-// Manual unrolls (register pressure fix): every bin's temporal codelet runs at
-// its own constant base, so the cube stays in registers.
-#define TD_DFT_0(d) dft1(d,0,1); dft1(d,2,1); dft1(d,4,1); dft1(d,6,1); dft1(d,8,1); dft1(d,10,1); dft1(d,12,1); dft1(d,14,1); dft1(d,16,1);
-#define TD_DFT_1(d) dft3(d,0,1); dft3(d,6,1); dft3(d,12,1); dft3(d,18,1); dft3(d,24,1); dft3(d,30,1); dft3(d,36,1); dft3(d,42,1); dft3(d,48,1);
-#define TD_DFT_2(d) dft5(d,0,1); dft5(d,10,1); dft5(d,20,1); dft5(d,30,1); dft5(d,40,1); dft5(d,50,1); dft5(d,60,1); dft5(d,70,1); dft5(d,80,1);
-#define TD_DFT_3(d) dft7(d,0,1); dft7(d,14,1); dft7(d,28,1); dft7(d,42,1); dft7(d,56,1); dft7(d,70,1); dft7(d,84,1); dft7(d,98,1); dft7(d,112,1);
-#define TD_IDFT_0(d) idft1(d,0,1); idft1(d,2,1); idft1(d,4,1); idft1(d,6,1); idft1(d,8,1); idft1(d,10,1); idft1(d,12,1); idft1(d,14,1); idft1(d,16,1);
-#define TD_IDFT_1(d) idft3(d,0,1); idft3(d,6,1); idft3(d,12,1); idft3(d,18,1); idft3(d,24,1); idft3(d,30,1); idft3(d,36,1); idft3(d,42,1); idft3(d,48,1);
-#define TD_IDFT_2(d) idft5(d,0,1); idft5(d,10,1); idft5(d,20,1); idft5(d,30,1); idft5(d,40,1); idft5(d,50,1); idft5(d,60,1); idft5(d,70,1); idft5(d,80,1);
-#define TD_IDFT_3(d) idft7(d,0,1); idft7(d,14,1); idft7(d,28,1); idft7(d,42,1); idft7(d,56,1); idft7(d,70,1); idft7(d,84,1); idft7(d,98,1); idft7(d,112,1);
-#if RADIUS == 0
-#define TD_DFT_ALL(d) TD_DFT_0(d)
-#define TD_IDFT_ALL(d) TD_IDFT_0(d)
-#elif RADIUS == 1
-#define TD_DFT_ALL(d) TD_DFT_1(d)
-#define TD_IDFT_ALL(d) TD_IDFT_1(d)
-#elif RADIUS == 2
-#define TD_DFT_ALL(d) TD_DFT_2(d)
-#define TD_IDFT_ALL(d) TD_IDFT_2(d)
-#else
-#define TD_DFT_ALL(d) TD_DFT_3(d)
-#define TD_IDFT_ALL(d) TD_IDFT_3(d)
-#endif
-
-// The window is stored transposed ([t][lane][j], the j values this thread needs
-// contiguous) for the vec4 load; the values are the same ones col2im reads
-// from the scalar layout, since the window is separable and symmetric.
-#define IM2COL_T(d, t) { \
-    const int row0 = (iy * pc.block_step) * pw + ix * pc.block_step + lane; \
-    const int w4 = pc.win4_base + (t) * 64 + lane * 4; \
-    for (int q = 0; q < 4; ++q) { \
-        const vec4 w = wt4[w4 + q]; \
-        d[TB + 4 * q + 0] = load_fused((t), row0 + (4 * q + 0) * pw) * w.x; \
-        d[TB + 4 * q + 1] = load_fused((t), row0 + (4 * q + 1) * pw) * w.y; \
-        d[TB + 4 * q + 2] = load_fused((t), row0 + (4 * q + 2) * pw) * w.z; \
-        d[TB + 4 * q + 3] = load_fused((t), row0 + (4 * q + 3) * pw) * w.w; \
-    } \
-}
-#define SPATIAL_T(d) { \
-    subgroupBarrier(); \
-    for (int j = 0; j < 16; ++j) { trans[tsub + TR_ROW_1 * j + lane] = d[TB + j]; } \
-    subgroupBarrier(); \
-    for (int j = 0; j < 16; ++j) { d[TB + j] = trans[tsub + TR_ROW_1 * lane + j]; } \
-    subgroupBarrier(); \
-    rdft16(d, TB); \
-    for (int j = 0; j < 9; ++j) { \
-        trans[tsub + TR_ROW_2 * lane + 2 * j + 0] = d[TB + 2 * j]; \
-        trans[tsub + TR_ROW_2 * lane + 2 * j + 1] = d[TB + 2 * j + 1]; \
-    } \
-    subgroupBarrier(); \
-    if (lane < 9) { \
-        for (int j = 0; j < 16; ++j) { \
-            d[TB + 2 * j] = trans[tsub + TR_ROW_2 * j + 2 * lane + 0]; \
-            d[TB + 2 * j + 1] = trans[tsub + TR_ROW_2 * j + 2 * lane + 1]; \
-        } \
-        dft16(d, TB, 1); \
-    } \
-}
-#define REDISTRIBUTE(d, t) { \
-    subgroupBarrier(); \
-    if (lane < 9) { \
-        for (int y = 0; y < 9; ++y) { \
-            d[((y) * TW + (t)) * 2 + 0] = d[TB + 2 * y]; \
-            d[((y) * TW + (t)) * 2 + 1] = d[TB + 2 * y + 1]; \
-        } \
-        for (int y = 9; y < 16; ++y) { \
-            trans[tsub + ((y - 9) * 9 + lane) * 2 + 0] = d[TB + 2 * y]; \
-            trans[tsub + ((y - 9) * 9 + lane) * 2 + 1] = d[TB + 2 * y + 1]; \
-        } \
-    } \
-    subgroupBarrier(); \
-    if (lane >= 9) { \
-        const int yb = lane - 9; \
-        for (int k = 0; k < 9; ++k) { \
-            d[((k) * TW + (t)) * 2 + 0] = trans[tsub + (yb * 9 + k) * 2 + 0]; \
-            d[((k) * TW + (t)) * 2 + 1] = trans[tsub + (yb * 9 + k) * 2 + 1]; \
-        } \
-    } \
-    subgroupBarrier(); \
-}
-#define SLICE_1(d) IM2COL_T(d, 0) SPATIAL_T(d) REDISTRIBUTE(d, 0)
-#define SLICE_3(d) SLICE_1(d) IM2COL_T(d, 1) SPATIAL_T(d) REDISTRIBUTE(d, 1) IM2COL_T(d, 2) SPATIAL_T(d) REDISTRIBUTE(d, 2)
-#define SLICE_5(d) SLICE_3(d) IM2COL_T(d, 3) SPATIAL_T(d) REDISTRIBUTE(d, 3) IM2COL_T(d, 4) SPATIAL_T(d) REDISTRIBUTE(d, 4)
-#define SLICE_7(d) SLICE_5(d) IM2COL_T(d, 5) SPATIAL_T(d) REDISTRIBUTE(d, 5) IM2COL_T(d, 6) SPATIAL_T(d) REDISTRIBUTE(d, 6)
-#if RADIUS == 0
-#define SLICE_ALL(d) SLICE_1(d)
-#elif RADIUS == 1
-#define SLICE_ALL(d) SLICE_3(d)
-#elif RADIUS == 2
-#define SLICE_ALL(d) SLICE_5(d)
-#else
-#define SLICE_ALL(d) SLICE_7(d)
-#endif
-
-// Frequency filter over this lane's 9 bins (binbase = y*9 + x in the tables).
-#define FILTER_BIN_K(d, k, t) { \
-    const int IDX = ((k) * TW + (t)) * 2; \
-    const int bb = BIN_BASE(k); \
-    float RE = d[IDX]; float IM = d[IDX + 1]; \
-    float V1 = 0.0; float V2 = 0.0; \
-    if (ZMEAN != 0) { \
-        const vec2 wf = wt2[pc.wf2_base + bb + (t) * 144]; \
-        V1 = gf * wf.x; \
-        V2 = gf * wf.y; \
-        RE -= V1; IM -= V2; \
-    } \
-    filter_value(RE, IM, bb, (t)); \
-    if (ZMEAN != 0) { RE += V1; IM += V2; } \
-    d[IDX] = RE; d[IDX + 1] = IM; \
-}
-#define FILTER_ALL_1(d) FILTER_BIN_K(d,0,0) FILTER_BIN_K(d,1,0) FILTER_BIN_K(d,2,0) FILTER_BIN_K(d,3,0) FILTER_BIN_K(d,4,0) FILTER_BIN_K(d,5,0) FILTER_BIN_K(d,6,0) FILTER_BIN_K(d,7,0) FILTER_BIN_K(d,8,0)
-#define FILTER_ALL_3(d) FILTER_BIN_K(d,0,0) FILTER_BIN_K(d,0,1) FILTER_BIN_K(d,0,2) FILTER_BIN_K(d,1,0) FILTER_BIN_K(d,1,1) FILTER_BIN_K(d,1,2) FILTER_BIN_K(d,2,0) FILTER_BIN_K(d,2,1) FILTER_BIN_K(d,2,2) FILTER_BIN_K(d,3,0) FILTER_BIN_K(d,3,1) FILTER_BIN_K(d,3,2) FILTER_BIN_K(d,4,0) FILTER_BIN_K(d,4,1) FILTER_BIN_K(d,4,2) FILTER_BIN_K(d,5,0) FILTER_BIN_K(d,5,1) FILTER_BIN_K(d,5,2) FILTER_BIN_K(d,6,0) FILTER_BIN_K(d,6,1) FILTER_BIN_K(d,6,2) FILTER_BIN_K(d,7,0) FILTER_BIN_K(d,7,1) FILTER_BIN_K(d,7,2) FILTER_BIN_K(d,8,0) FILTER_BIN_K(d,8,1) FILTER_BIN_K(d,8,2)
-#define FILTER_ALL_5(d) FILTER_BIN_K(d,0,0) FILTER_BIN_K(d,0,1) FILTER_BIN_K(d,0,2) FILTER_BIN_K(d,0,3) FILTER_BIN_K(d,0,4) FILTER_BIN_K(d,1,0) FILTER_BIN_K(d,1,1) FILTER_BIN_K(d,1,2) FILTER_BIN_K(d,1,3) FILTER_BIN_K(d,1,4) FILTER_BIN_K(d,2,0) FILTER_BIN_K(d,2,1) FILTER_BIN_K(d,2,2) FILTER_BIN_K(d,2,3) FILTER_BIN_K(d,2,4) FILTER_BIN_K(d,3,0) FILTER_BIN_K(d,3,1) FILTER_BIN_K(d,3,2) FILTER_BIN_K(d,3,3) FILTER_BIN_K(d,3,4) FILTER_BIN_K(d,4,0) FILTER_BIN_K(d,4,1) FILTER_BIN_K(d,4,2) FILTER_BIN_K(d,4,3) FILTER_BIN_K(d,4,4) FILTER_BIN_K(d,5,0) FILTER_BIN_K(d,5,1) FILTER_BIN_K(d,5,2) FILTER_BIN_K(d,5,3) FILTER_BIN_K(d,5,4) FILTER_BIN_K(d,6,0) FILTER_BIN_K(d,6,1) FILTER_BIN_K(d,6,2) FILTER_BIN_K(d,6,3) FILTER_BIN_K(d,6,4) FILTER_BIN_K(d,7,0) FILTER_BIN_K(d,7,1) FILTER_BIN_K(d,7,2) FILTER_BIN_K(d,7,3) FILTER_BIN_K(d,7,4) FILTER_BIN_K(d,8,0) FILTER_BIN_K(d,8,1) FILTER_BIN_K(d,8,2) FILTER_BIN_K(d,8,3) FILTER_BIN_K(d,8,4)
-#define FILTER_ALL_7(d) FILTER_BIN_K(d,0,0) FILTER_BIN_K(d,0,1) FILTER_BIN_K(d,0,2) FILTER_BIN_K(d,0,3) FILTER_BIN_K(d,0,4) FILTER_BIN_K(d,0,5) FILTER_BIN_K(d,0,6) FILTER_BIN_K(d,1,0) FILTER_BIN_K(d,1,1) FILTER_BIN_K(d,1,2) FILTER_BIN_K(d,1,3) FILTER_BIN_K(d,1,4) FILTER_BIN_K(d,1,5) FILTER_BIN_K(d,1,6) FILTER_BIN_K(d,2,0) FILTER_BIN_K(d,2,1) FILTER_BIN_K(d,2,2) FILTER_BIN_K(d,2,3) FILTER_BIN_K(d,2,4) FILTER_BIN_K(d,2,5) FILTER_BIN_K(d,2,6) FILTER_BIN_K(d,3,0) FILTER_BIN_K(d,3,1) FILTER_BIN_K(d,3,2) FILTER_BIN_K(d,3,3) FILTER_BIN_K(d,3,4) FILTER_BIN_K(d,3,5) FILTER_BIN_K(d,3,6) FILTER_BIN_K(d,4,0) FILTER_BIN_K(d,4,1) FILTER_BIN_K(d,4,2) FILTER_BIN_K(d,4,3) FILTER_BIN_K(d,4,4) FILTER_BIN_K(d,4,5) FILTER_BIN_K(d,4,6) FILTER_BIN_K(d,5,0) FILTER_BIN_K(d,5,1) FILTER_BIN_K(d,5,2) FILTER_BIN_K(d,5,3) FILTER_BIN_K(d,5,4) FILTER_BIN_K(d,5,5) FILTER_BIN_K(d,5,6) FILTER_BIN_K(d,6,0) FILTER_BIN_K(d,6,1) FILTER_BIN_K(d,6,2) FILTER_BIN_K(d,6,3) FILTER_BIN_K(d,6,4) FILTER_BIN_K(d,6,5) FILTER_BIN_K(d,6,6) FILTER_BIN_K(d,7,0) FILTER_BIN_K(d,7,1) FILTER_BIN_K(d,7,2) FILTER_BIN_K(d,7,3) FILTER_BIN_K(d,7,4) FILTER_BIN_K(d,7,5) FILTER_BIN_K(d,7,6) FILTER_BIN_K(d,8,0) FILTER_BIN_K(d,8,1) FILTER_BIN_K(d,8,2) FILTER_BIN_K(d,8,3) FILTER_BIN_K(d,8,4) FILTER_BIN_K(d,8,5) FILTER_BIN_K(d,8,6)
-#if RADIUS == 0
-#define FILTER_ALL(d) FILTER_ALL_1(d)
-#elif RADIUS == 1
-#define FILTER_ALL(d) FILTER_ALL_3(d)
-#elif RADIUS == 2
-#define FILTER_ALL(d) FILTER_ALL_5(d)
-#else
-#define FILTER_ALL(d) FILTER_ALL_7(d)
-#endif
-
-// ---------------------------------------------------------------------------
-// pad: reflection-pad every temporal source plane of this frame (single-fold
-// mirror, identical to the reference's reflect_pad kernel) into this frame's
-// padded buffer, in one dispatch: each invocation writes one padded pixel of
-// all tw slices, so the tw source planes are read as one descriptor array with
-// a compile-time slice index and the launches collapse to one.
-// ---------------------------------------------------------------------------
-
-#if defined(ENTRY_PAD)
-
-#define PAD_SLICE(t) { \
-    store_padded((t), y * pw + x, \
-                 load_src((t), sy * pc.src_stride[(t)] + sx)); \
-}
-
-layout(local_size_x = 32, local_size_y = 8, local_size_z = 1) in;
-void main() {
-    const int pw = calc_pad_size(pc.width, pc.block_step);
-    const int ph = calc_pad_size(pc.height, pc.block_step);
-    const int pad_x = (pw - pc.width) / 2;
-    const int pad_y = (ph - pc.height) / 2;
-
-    for (int y = int(gl_GlobalInvocationID.y); y < ph; y += int(gl_NumWorkGroups.y) * 8) {
-        for (int x = int(gl_GlobalInvocationID.x); x < pw; x += int(gl_NumWorkGroups.x) * 32) {
-            // one fold per side, so abs() is the whole reflection
-            const int sx = pc.width - 1 - abs(pc.width - 1 - abs(x - pad_x));
-            const int sy = pc.height - 1 - abs(pc.height - 1 - abs(y - pad_y));
-#if TW > 0
-            PAD_SLICE(0)
-#endif
-#if TW > 1
-            PAD_SLICE(1)
-#endif
-#if TW > 2
-            PAD_SLICE(2)
-#endif
-#if TW > 3
-            PAD_SLICE(3)
-#endif
-#if TW > 4
-            PAD_SLICE(4)
-#endif
-#if TW > 5
-            PAD_SLICE(5)
-#endif
-#if TW > 6
-            PAD_SLICE(6)
-#endif
-        }
+    if (FILTER_TYPE == 3) {
+        return psd >= pc.pmin && psd <= pc.pmax ? sigma : pc.sigma2;
     }
+    if (FILTER_TYPE == 4) {
+        return sigma * sqrt(psd * (pc.pmax / ((psd + pc.pmin) * (psd + pc.pmax) + 1e-15)));
+    }
+    const float x0 = max((psd - sigma) / (psd + 1e-15), 0.0);
+    if (FILTER_TYPE == 5) {
+        return pow(x0, pc.beta);
+    }
+    return FILTER_TYPE == 6 ? sqrt(x0) : x0;
 }
 
-#undef PAD_SLICE
-
-#endif // ENTRY_PAD
+// Filters one bin around `dc`, the window's response scaled by the DC gain. A
+// window that is the same in every slice has no response outside slice 0.
+vec2 filter_bin(vec2 z, float gf, int bin, int t) {
+    if (ZMEAN == 0 || (ONE_WINDOW && t > 0)) {
+        return z * bin_gain(z, bin, t);
+    }
+    const vec2 dc = gf * wt2[FREQ_BASE + bin + t * 144];
+    const vec2 v = z - dc;
+    return v * bin_gain(v, bin, t) + dc;
+}
+#endif
 
 // ---------------------------------------------------------------------------
-// fused: im2col + 3D DFT + filter + inverse + center-slice col
-// One 16x16 block per 16 invocations; the 16 invocations act as the 16 lanes of
-// the reference warp (the HIPRTC backend's 32-lane block with 16 active
-// lanes, workgroup barriers in place of warp shuffles).
+// fused: im2col + 3D DFT + filter + inverse, center slice only
+// One 16x16 block per 16 invocations, the lanes of the reference's warp.
 // ---------------------------------------------------------------------------
 
 #if defined(ENTRY_FUSED)
 
-#ifndef SUB_BLOCKS
-// Blocks per workgroup: 8 * 16 = 128 threads. The host requires a subgroup size
-// that is a multiple of 16 (32 on the target GPU, so four subgroups), which is
-// what keeps a 16-lane tile inside one subgroup for the subgroupBarrier below.
-#define SUB_BLOCKS 8
+#define SUB_BLOCKS (PATCH_X * PATCH_Y)
+
+// A slice's 16 row transforms yield 9 columns, but a tile has 16 lanes. Columns
+// queue up across the slices and run 16 at a time, so shared memory holds only
+// the queue (at most 15 + TW columns) while the spectrum sits in registers.
+// The odd row stride keeps the row accesses free of bank conflicts.
+#define COLS (9 * TW)
+#define SLOTS (RADIUS == 0 ? 9 : 16 + TW)
+shared vec2 queue[SUB_BLOCKS * 16 * SLOTS];
+shared float s_gf[SUB_BLOCKS];
+
+#if RADIUS == 1
+#define TDFT(d) dft3(d, 0, 1)
+#elif RADIUS == 2
+#define TDFT(d) dft5(d, 0, 1)
+#elif RADIUS == 3
+#define TDFT(d) dft7(d, 0, 1)
 #endif
 
-shared float trans[SUB_BLOCKS * TR_SUB];
-shared float s_gf[SUB_BLOCKS];
+#if RADIUS > 0
+// The center output of the inverse 3/5/7-point codelets, the only one the
+// filter keeps. They read slices p and TW-p only as a sum and a difference.
+vec2 center_slice(vec2 z0, vec2 sum[RADIUS], vec2 dif[RADIUS]) {
+#if RADIUS == 1
+    const vec2 even = FNMS(vec2(0.5f), sum[0], z0);
+    const vec2 odd = dif[0];
+    const vec2 k = vec2(-0.8660254f, 0.8660254f);
+#elif RADIUS == 2
+    const vec2 mean = FNMS(vec2(0.25f), sum[0] + sum[1], z0);
+    const vec2 even = FNMS(vec2(0.559017f), sum[0] - sum[1], mean);
+    const vec2 odd = FNMS(vec2(0.618034f), dif[0], dif[1]);
+    const vec2 k = vec2(0.95105654f, -0.95105654f);
+#else
+    const vec2 e1 = FNMS(vec2(0.35689586f), sum[2], sum[1]);
+    const vec2 e2 = FNMS(vec2(0.6920215f), e1, sum[0]);
+    const vec2 even = FNMS(vec2(0.90096885f), e2, z0);
+    const vec2 o1 = FNMS(vec2(0.5549581f), dif[0], dif[1]);
+    const vec2 odd = FNMS(vec2(0.80193776f), o1, dif[2]);
+    const vec2 k = vec2(-0.9749279f, 0.9749279f);
+#endif
+    return FMA(k, odd.yx, even);
+}
+#endif
+
+vec4 window[4]; // this lane's row of the slice's window
+float td[TD_SZ];
+vec2 bins[COLS]; // [slice * 9 + x] of the y-bin this lane owns
+
+// Rows of slice t: window, real transform, and their 9 columns into the queue.
+// Then, once 16 columns are queued (or on the last slice), one column transform
+// per lane, whose results go to the lanes that own the y-bins.
+//
+// This and the per-column functions below are called with literal indices:
+// RADV leaves a loop this large rolled, which puts the arrays in memory.
+void transform_slice(int t, int base, int lane, int px, int py, int ph) {
+    [[unroll]] for (int q = 0; q < 4; ++q) {
+        if (t == 0 || !ONE_WINDOW) {
+            window[q] = wt4[t * 64 + q * 16 + lane];
+        }
+        vec4 v;
+        if ((BLOCK_STEP & 3) == 0) {
+            v = load_padded(t, ((px >> 2) + q) * ph + py);
+        } else {
+            [[unroll]] for (int c = 0; c < 4; ++c) {
+                const int x = px + q * 4 + c;
+                v[c] = load_padded(t, (x >> 2) * ph + py)[x & 3];
+            }
+        }
+        // `precise` keeps this product out of the transform's first sums. Fused
+        // there it moved bins across the hard thresholds of ftype 1 and 3.
+        precise const vec4 windowed = v * window[q];
+        td[4 * q + 0] = windowed.x;
+        td[4 * q + 1] = windowed.y;
+        td[4 * q + 2] = windowed.z;
+        td[4 * q + 3] = windowed.w;
+    }
+    rdft16(td, 0);
+    [[unroll]] for (int j = 0; j < 9; ++j) {
+        queue[base + lane * SLOTS + (t * 9 + j) % SLOTS] = vec2(td[2 * j], td[2 * j + 1]);
+    }
+    subgroupBarrier();
+
+    const int r = t * 9 / 16;
+    if ((t * 9 + 9) / 16 == r && t != TW - 1) {
+        return;
+    }
+    if (16 * r + lane < COLS) {
+        int slot = 16 * r % SLOTS + lane;
+        slot -= slot >= SLOTS ? SLOTS : 0;
+        [[unroll]] for (int y = 0; y < 16; ++y) {
+            const vec2 v = queue[base + y * SLOTS + slot];
+            td[2 * y] = v.x;
+            td[2 * y + 1] = v.y;
+        }
+        dft16(td, 0, 1);
+        [[unroll]] for (int y = 0; y < 16; ++y) {
+            queue[base + y * SLOTS + slot] = vec2(td[2 * y], td[2 * y + 1]);
+        }
+    }
+    subgroupBarrier();
+    [[unroll]] for (int m = 0; m < 16; ++m) {
+        if (16 * r + m < COLS) {
+            bins[16 * r + m] = queue[base + lane * SLOTS + (16 * r + m) % SLOTS];
+        }
+    }
+    subgroupBarrier();
+}
+
+#if RADIUS > 0
+void transform_time(int x) {
+    [[unroll]] for (int t = 0; t < TW; ++t) {
+        td[2 * t] = bins[t * 9 + x].x;
+        td[2 * t + 1] = bins[t * 9 + x].y;
+    }
+    TDFT(td);
+    [[unroll]] for (int t = 0; t < TW; ++t) {
+        bins[t * 9 + x] = vec2(td[2 * t], td[2 * t + 1]);
+    }
+}
+#endif
+
+// Filters x-bin x of every slice and brings the center slice back.
+void filter_column(int x, int base, int lane, float gf) {
+    const int bin = x * 16 + lane;
+    vec2 center = filter_bin(bins[x], gf, bin, 0);
+#if RADIUS > 0
+    vec2 sum[RADIUS];
+    vec2 dif[RADIUS];
+    [[unroll]] for (int p = 1; p <= RADIUS; ++p) {
+        const vec2 a = filter_bin(bins[p * 9 + x], gf, bin, p);
+        const vec2 b = filter_bin(bins[(TW - p) * 9 + x], gf, bin, TW - p);
+        sum[p - 1] = a + b;
+        dif[p - 1] = a - b;
+    }
+    center = center_slice(center, sum, dif);
+#endif
+    queue[base + lane * 9 + x] = center;
+}
 
 layout(local_size_x = SUB_BLOCKS * 16, local_size_y = 1, local_size_z = 1) in;
 void main() {
     const int lane = int(gl_LocalInvocationIndex) & 15;
     const int sub = int(gl_LocalInvocationIndex) >> 4;
-    const int pw = calc_pad_size(pc.width, pc.block_step);
-    const int hn = calc_pad_num(pc.width, pc.block_step);
-    const int tsub = sub * TR_SUB;
+    const int ph = calc_pad_size(pc.height, BLOCK_STEP);
+    const int hn = calc_pad_num(pc.width, BLOCK_STEP);
+    const int vn = calc_pad_num(pc.height, BLOCK_STEP);
+    const int base = sub * 16 * SLOTS;
 
-    // Uniform across the workgroup: the trip count depends only on the group's
-    // first block, never on `sub`, so every lane of a subgroup reaches the
-    // subgroupBarrier() calls below. A tile with no block of its own computes
-    // an in-range block and drops only its store; the old per-tile loop bound
-    // let part of a subgroup skip the body (and its barriers) entirely.
-    const int stride = int(gl_NumWorkGroups.x) * SUB_BLOCKS;
-    const int first = pc.block_base + int(gl_WorkGroupID.x) * SUB_BLOCKS;
-    const int iters = (pc.block_end - first + stride - 1) / stride;
-    for (int iter = 0; iter < iters; ++iter) {
-        const int block_id = first + sub + iter * stride;
-        const bool owned = block_id < pc.block_end;
-        const int bid = owned ? block_id : first;
-        const int ix = bid % hn;
-        const int iy = bid / hn;
+    // A tile past the grid's edge computes an in-range block and adds nothing:
+    // every lane of a subgroup has to reach the barriers below.
+    const int patch_row = pc.row_base + int(gl_WorkGroupID.y);
+    const int bx = int(gl_WorkGroupID.x) * PATCH_X + sub % PATCH_X;
+    const int by = patch_row * PATCH_Y + sub / PATCH_X;
+    const bool owned = bx < hn && by < vn;
+    const int ix = min(bx, hn - 1);
+    const int iy = min(by, vn - 1);
+    const int px = ix * BLOCK_STEP;
+    const int py = iy * BLOCK_STEP + lane;
 
-        float td[TD_SZ];
+    transform_slice(0, base, lane, px, py, ph);
+#if TW > 1
+    transform_slice(1, base, lane, px, py, ph);
+    transform_slice(2, base, lane, px, py, ph);
+#endif
+#if TW > 3
+    transform_slice(3, base, lane, px, py, ph);
+    transform_slice(4, base, lane, px, py, ph);
+#endif
+#if TW > 5
+    transform_slice(5, base, lane, px, py, ph);
+    transform_slice(6, base, lane, px, py, ph);
+#endif
 
-        // im2col + spatial DFT per slice, straight into this lane's cube slots
-        SLICE_ALL(td);
+#if TW > 1
+    transform_time(0);
+    transform_time(1);
+    transform_time(2);
+    transform_time(3);
+    transform_time(4);
+    transform_time(5);
+    transform_time(6);
+    transform_time(7);
+    transform_time(8);
+#endif
 
-        // temporal DFT across the slices, per bin
-        TD_DFT_ALL(td);
+    // zero mean: the DC gain, from the lane that holds bin 0
+    if (ZMEAN != 0 && lane == 0) {
+        s_gf[sub] = bins[0].x / wt2[FREQ_BASE].x;
+    }
+    subgroupBarrier();
+    const float gf = ZMEAN != 0 ? s_gf[sub] : 0.0;
+    filter_column(0, base, lane, gf);
+    filter_column(1, base, lane, gf);
+    filter_column(2, base, lane, gf);
+    filter_column(3, base, lane, gf);
+    filter_column(4, base, lane, gf);
+    filter_column(5, base, lane, gf);
+    filter_column(6, base, lane, gf);
+    filter_column(7, base, lane, gf);
+    filter_column(8, base, lane, gf);
+    subgroupBarrier();
 
-        // zero-mean: DC gain broadcast from lane 0 (bin 0, slice 0)
-        if (ZMEAN != 0) {
-            if (lane == 0) {
-                s_gf[sub] = td[0] / wt[pc.wf_base];
+    if (lane < 9) {
+        [[unroll]] for (int y = 0; y < 16; ++y) {
+            const vec2 v = queue[base + y * 9 + lane];
+            td[2 * y] = v.x;
+            td[2 * y + 1] = v.y;
+        }
+        idft16(td, 0, 1);
+        [[unroll]] for (int y = 0; y < 16; ++y) {
+            queue[base + y * 9 + lane] = vec2(td[2 * y], td[2 * y + 1]);
+        }
+    }
+    subgroupBarrier();
+    [[unroll]] for (int x = 0; x < 9; ++x) {
+        const vec2 v = queue[base + lane * 9 + x];
+        td[2 * x] = v.x;
+        td[2 * x + 1] = v.y;
+    }
+    irdft16(td, 0);
+    // The rows go back with another stride, over what other lanes just read.
+    subgroupBarrier();
+
+    // Overlap-add the group's blocks and store the sums, not the blocks: that
+    // handoff is the filter's largest traffic.
+    [[unroll]] for (int q = 0; q < 4; ++q) {
+        vec4 v = vec4(td[(16 - 4 * q) & 15], td[15 - 4 * q], td[14 - 4 * q], td[13 - 4 * q]);
+        v = owned ? v * wt4[RADIUS * 64 + q * 16 + lane] : vec4(0.0);
+        queue[base + lane * 8 + q * 2] = v.xy;
+        queue[base + lane * 8 + q * 2 + 1] = v.zw;
+    }
+    barrier();
+    const int patch_base =
+        (ring_slot(patch_row) * ((hn + PATCH_X - 1) / PATCH_X) + int(gl_WorkGroupID.x)) *
+        (PATCH_STRIPS * PATCH_ROWS);
+    for (int n = int(gl_LocalInvocationIndex); n < PATCH_STRIPS * PATCH_ROWS; n += SUB_BLOCKS * 16) {
+        const int x = n / PATCH_ROWS * 4;
+        const int y = n % PATCH_ROWS;
+        vec4 sum = vec4(0.0);
+        [[unroll]] for (int b = 0; b < SUB_BLOCKS; ++b) {
+            const int offset_y = y - b / PATCH_X * BLOCK_STEP;
+            const int offset_x = x - b % PATCH_X * BLOCK_STEP;
+            if (offset_y < 0 || offset_y > 15) {
+                continue;
+            }
+            const int at = b * 16 * SLOTS + offset_y * 8;
+            if ((BLOCK_STEP & 3) == 0) {
+                if (offset_x >= 0 && offset_x < 16) {
+                    sum += vec4(queue[at + (offset_x >> 1)], queue[at + (offset_x >> 1) + 1]);
+                }
+            } else {
+                [[unroll]] for (int c = 0; c < 4; ++c) {
+                    if (offset_x + c >= 0 && offset_x + c < 16) {
+                        sum[c] += queue[at + ((offset_x + c) >> 1)][(offset_x + c) & 1];
+                    }
+                }
             }
         }
-        subgroupBarrier();
-        float gf = 0.0;
-        if (ZMEAN != 0) {
-            gf = s_gf[sub];
-        }
-
-        // frequency filtering and temporal idft, per bin
-        FILTER_ALL(td);
-        TD_IDFT_ALL(td);
-
-        // gather the 16 y-bins of x-bin `lane` back into one lane for the
-        // inverse: its own y = 0..8, plus y = 9..15 held by lanes 9..15
-        subgroupBarrier();
-        for (int k = 0; k < 9; ++k) {
-            trans[tsub + (lane * 9 + k) * 2 + 0] = td[(k * TW + RADIUS) * 2 + 0];
-            trans[tsub + (lane * 9 + k) * 2 + 1] = td[(k * TW + RADIUS) * 2 + 1];
-        }
-        subgroupBarrier();
-        if (lane < 9) {
-            for (int y = 0; y < 16; ++y) {
-                const int slot = (y < 9) ? (lane * 9 + y) : (y * 9 + lane);
-                td[TB + 2 * y] = trans[tsub + slot * 2 + 0];
-                td[TB + 2 * y + 1] = trans[tsub + slot * 2 + 1];
-            }
-            idft16(td, TB, 1);
-            for (int j = 0; j < 16; ++j) {
-                trans[tsub + TR_ROW_2 * j + 2 * lane + 0] = td[TB + 2 * j];
-                trans[tsub + TR_ROW_2 * j + 2 * lane + 1] = td[TB + 2 * j + 1];
-            }
-        }
-        subgroupBarrier();
-        for (int j = 0; j < 9; ++j) {
-            td[TB + 2 * j] = trans[tsub + TR_ROW_2 * lane + 2 * j + 0];
-            td[TB + 2 * j + 1] = trans[tsub + TR_ROW_2 * lane + 2 * j + 1];
-        }
-        irdft16(td, TB);
-        subgroupBarrier();
-        for (int j = 0; j < 16; ++j) {
-            trans[tsub + TR_ROW_1 * j + lane] = td[TB + (j == 0 ? 0 : 16 - j)];
-        }
-        subgroupBarrier();
-        // Only the tile that owns this block writes it; an inactive tile ran
-        // the body for the barrier alone.
-        if (owned) {
-            const int block_offset =
-                ((iy & pc.spatial_row_mask) * hn + ix) * 256;
-            for (int j = 0; j < 16; ++j) {
-                spatial[block_offset + j * 16 + lane] =
-                    trans[tsub + TR_ROW_1 * lane + j];
-            }
-        }
+        spatial4[patch_base + n] = sum;
     }
 }
 
 #endif // ENTRY_FUSED
 
 // ---------------------------------------------------------------------------
-// col2im: overlap-add the windowed blocks back into the final plane
+// col2im: overlap-add the patches into the final plane, four samples per
+// invocation
 // ---------------------------------------------------------------------------
 
 #if defined(ENTRY_COL2IM)
 
-// col2im divides by the block step four times per output pixel, so it is
-// compiled twice: with the constant (block_step 8..16, where it measures 6-13%)
-// and with the push value (block_step 4, where the constant measures 3.5%
-// slower because the ring traffic dominates instead).
-#if defined(BLOCK_STEP_CONST)
-#define BS_VALUE BLOCK_STEP
-#else
-#define BS_VALUE pc.block_step
-#endif
-
 layout(local_size_x = 32, local_size_y = 8, local_size_z = 1) in;
 void main() {
-    const int pw = calc_pad_size(pc.width, BS_VALUE);
-    const int ph = calc_pad_size(pc.height, BS_VALUE);
-            const int hn = calc_pad_num(pc.width, BS_VALUE);
-            const int vn = calc_pad_num(pc.height, BS_VALUE);
-            const int pad_x = (pw - pc.width) / 2;
+    const int pw = calc_pad_size(pc.width, BLOCK_STEP);
+    const int ph = calc_pad_size(pc.height, BLOCK_STEP);
+    const int patches = (calc_pad_num(pc.width, BLOCK_STEP) + PATCH_X - 1) / PATCH_X;
+    const int patch_rows = (calc_pad_num(pc.height, BLOCK_STEP) + PATCH_Y - 1) / PATCH_Y;
+    const int pad_x = (pw - pc.width) / 2;
     const int pad_y = (ph - pc.height) / 2;
+    const int y = pc.y_begin + int(gl_GlobalInvocationID.y);
+    const int x0 = int(gl_GlobalInvocationID.x) * 4;
+    if (y > pc.y_end || x0 + 3 < pad_x || x0 >= pad_x + pc.width) {
+        return;
+    }
 
-    for (int y = pc.y_begin + int(gl_GlobalInvocationID.y); y <= pc.y_end;
-         y += int(gl_NumWorkGroups.y) * 8) {
-        for (int x = int(gl_GlobalInvocationID.x); x < pw; x += int(gl_NumWorkGroups.x) * 32) {
-            if (y < pad_y || y >= pad_y + pc.height || x < pad_x || x >= pad_x + pc.width) {
-                continue;
+    // The patches that cover this row, and per sample (or for all four, when
+    // steps are a multiple of 4) the ones that cover it.
+    const int pitch_x = PATCH_X * BLOCK_STEP;
+    const int pitch_y = PATCH_Y * BLOCK_STEP;
+    const int width = (PATCH_X - 1) * BLOCK_STEP + 16;
+    vec4 sum = vec4(0.0);
+    const int i1 = (y - PATCH_ROWS + pitch_y) / pitch_y;
+    const int i2 = min(y / pitch_y, patch_rows - 1);
+    for (int i = i1; i <= i2; ++i) {
+        const int row = ring_slot(i) * patches;
+        const int offset_y = y - i * pitch_y;
+        if ((BLOCK_STEP & 3) == 0) {
+            const int j2 = min(x0 / pitch_x, patches - 1);
+            for (int j = (x0 - width + pitch_x) / pitch_x; j <= j2; ++j) {
+                const int s = (x0 - j * pitch_x) >> 2;
+                sum += spatial4[((row + j) * PATCH_STRIPS + s) * PATCH_ROWS + offset_y];
             }
-
-            float sum = 0.0;
-            const int i1 = (y - 16 + BS_VALUE) / BS_VALUE;
-            const int i2 = min(y / BS_VALUE, vn - 1);
-            const int j1 = (x - 16 + BS_VALUE) / BS_VALUE;
-            const int j2 = min(x / BS_VALUE, hn - 1);
-
-            for (int i = i1; i <= i2; ++i) {
-                const int offset_y = y - i * BS_VALUE;
-                for (int j = j1; j <= j2; ++j) {
-                    const int offset_x = x - j * BS_VALUE;
-                    const int src_offset =
-                        (((i & pc.spatial_row_mask) * hn + j) * 16 + offset_y) * 16 + offset_x;
-                    const int window_offset = (pc.radius * 16 + offset_y) * 16 + offset_x;
-                    sum += spatial[src_offset] * wt[window_offset];
+        } else {
+            for (int c = 0; c < 4; ++c) {
+                const int x = clamp(x0 + c, pad_x, pad_x + pc.width - 1);
+                const int j2 = min(x / pitch_x, patches - 1);
+                for (int j = (x - width + pitch_x) / pitch_x; j <= j2; ++j) {
+                    const int offset_x = x - j * pitch_x;
+                    sum[c] += spatial4[((row + j) * PATCH_STRIPS + (offset_x >> 2)) * PATCH_ROWS + offset_y]
+                                      [offset_x & 3];
                 }
             }
+        }
+    }
 
-            store_sample((y - pad_y) * pc.dst_stride + (x - pad_x), sum);
+    // The 16-bit types exist only in buffers, so the narrowing is in the store.
+    // For half it is an OpFConvert that rounds to nearest even (declared in
+    // tools/spirv_rte_half.py) without a clamp, as a half clip wants.
+#if defined(IO_U16)
+    const uvec4 pixels = uvec4(clamp(sum / SCALE + 0.5, 0.0, PEAK));
+#else
+    const vec4 pixels = sum / SCALE;
+#endif
+    const int idx = (y - pad_y) * pc.dst_stride + x0 - pad_x;
+    if ((idx & 3) == 0 && x0 >= pad_x && x0 + 4 <= pad_x + pc.width) {
+        dst4[idx >> 2] = PIXEL4(pixels);
+    } else {
+        for (int c = 0; c < 4; ++c) {
+            if (x0 + c >= pad_x && x0 + c < pad_x + pc.width) {
+                dst[idx + c] = PIXEL(pixels[c]);
+            }
         }
     }
 }
