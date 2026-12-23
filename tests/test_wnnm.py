@@ -980,37 +980,71 @@ def test_qmax_variant_pinned(kwargs, qmax):
     assert int(match.group(1)) == qmax, err[-2000:]
 
 
-_RING_DEPTH_SCRIPT = r"""
+_CACHE_SCRIPT = r"""
+import sys
+
 import vapoursynth as vs
 
 core = vs.core
-core.num_threads = 300
-clip = core.std.BlankClip(width=320, height=180, format=vs.YUV420PS, length=2)
-core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)
+core.num_threads = int(sys.argv[1])
+clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420PS, length=2)
+core.vsfeel.WNNM(clip, sigma=3, radius=1)
 """
 
 
-def test_ring_spans_the_request_depth_without_a_slot_cap():
-    """The ring is sized from the request depth, not from a literal slot cap.
-
-    A 300-thread core keeps one request per thread in flight and this geometry
-    needs 512 slots; a 256-slot cap cut the ring below that depth, so a tag was
-    evicted before the frame that would hit it ran and every frame re-searched
-    all folds. Small geometry and a pinned thread count keep the ring inside
-    its budget, so the ring size itself is what the banner shows.
-    """
-    env = {**os.environ, "MANGOHUD": "0", "VSFEEL_WNNM_DEBUG": "1"}
+@pytest.mark.parametrize(
+    ("threads", "env", "caches"),
+    [
+        (2, {}, (8, 1)),
+        (300, {}, (8, 1)),
+        # 101 MiB of solved matrices at eight slots, half that at four.
+        (8, {"VSFEEL_WNNM_ESTBUDGET": "60"}, (4, 1)),
+        (8, {"VSFEEL_WNNM_ESTBUDGET": "30"}, (8, 0)),
+    ],
+    ids=str,
+)
+def test_caches_fit_their_budget_at_any_thread_count(threads, env, caches):
+    """The ring holds the frames around the one that records, not one slot per
+    thread, and gives up slots only where that keeps the solved matrices."""
     proc = subprocess.run(
-        [sys.executable, "-c", _RING_DEPTH_SCRIPT],
+        [sys.executable, "-c", _CACHE_SCRIPT, str(threads)],
         capture_output=True,
         text=True,
-        env=env,
+        env={**os.environ, "MANGOHUD": "0", "VSFEEL_WNNM_DEBUG": "1", **env},
         timeout=300,
     )
     assert proc.returncode == 0, proc.stderr[-2000:]
-    match = re.search(r"cache=1 ring=(\d+)", proc.stderr)
+    match = re.search(r"cache=1 ring=(\d+) .* est=(\d) ", proc.stderr)
     assert match, proc.stderr[-2000:]
-    assert int(match.group(1)) == 512, proc.stderr[-2000:]
+    assert tuple(int(v) for v in match.groups()) == caches, match.group(0)
+
+
+_REUSE_SCRIPT = r"""
+import vapoursynth as vs
+
+core = vs.core
+core.num_threads = 32
+clip = core.std.BlankClip(width=640, height=360, format=vs.GRAYS, length=200)
+node = core.std.GPUDownload(core.vsfeel.WNNM(clip, sigma=3, radius=1))
+for frame in node.frames(prefetch=32, close=True):
+    pass
+"""
+
+
+def test_parallel_frames_reuse_their_neighbours_search():
+    """32 threads finish their inputs in any order; recording them near each
+    other is what keeps a centre in the ring for the three frames that use it."""
+    proc = subprocess.run(
+        [sys.executable, "-c", _REUSE_SCRIPT],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "MANGOHUD": "0", "VSFEEL_WNNM_DEBUG": "1"},
+        timeout=300,
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    cached = [int(v) for v in re.findall(r"cached (\d) of 3 folds", proc.stderr)]
+    assert len(cached) == 200
+    assert sum(cached) >= 1.5 * 200, sum(cached) / 200
 
 
 _SRC_RING_SCRIPT = r"""
@@ -1051,53 +1085,6 @@ def test_source_ring_spans_the_in_flight_frames():
     assert sizes[16] > sizes[2], sizes
 
 
-_CACHE_LIMIT_SCRIPT = r"""
-import vapoursynth as vs
-
-core = vs.core
-core.num_threads = 32
-clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420PS, length=24)
-core.vsfeel.WNNM(clip, sigma=[3, 0], radius=1, ps_num=1, ps_range=0)
-"""
-
-
-@pytest.mark.parametrize(
-    ("knob", "cap"),
-    [("VSFEEL_LIMIT_STORAGE_RANGE", 70 << 20), ("VSFEEL_LIMIT_VRAM_BUDGET", 1 << 30)],
-    ids=["storage-range", "vram-eighth"],
-)
-def test_cache_budget_respects_the_device_limits(knob, cap):
-    """The ring halves against whichever cap binds, keeping a partial cache.
-
-    The thread count is pinned because it sets the starting ring: at 32 threads
-    a luma-only 1080p ring is 64 slots, 134.5 MiB. A 70 MiB storage range and a
-    1 GiB VRAM allowance (an eighth is 128 MiB) both halve it to 32 slots, 67.2
-    MiB. Without the VRAM term the allowance did not bound the ring at all, and
-    a small device planned a cache that competed with the core's frame cache.
-    """
-    budget = cap // 8 if knob == "VSFEEL_LIMIT_VRAM_BUDGET" else cap
-    env = {
-        **os.environ,
-        "MANGOHUD": "0",
-        "VSFEEL_WNNM_DEBUG": "1",
-        knob: str(cap),
-    }
-    proc = subprocess.run(
-        [sys.executable, "-c", _CACHE_LIMIT_SCRIPT],
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=300,
-    )
-    assert proc.returncode == 0, proc.stderr[-2000:]
-    match = re.search(r"cache=(\d+) ring=(\d+) ring=([\d.]+) MiB", proc.stderr)
-    assert match, proc.stderr[-2000:]
-    cache, ring, mib = int(match.group(1)), int(match.group(2)), float(match.group(3))
-    assert cache == 1, proc.stderr[-2000:]
-    assert ring == 32, proc.stderr[-2000:]
-    assert mib <= budget / (1 << 20), proc.stderr[-2000:]
-
-
 _PER_BUFFER_LIMIT_SCRIPT = r"""
 import vapoursynth as vs
 
@@ -1134,59 +1121,6 @@ def test_storage_range_is_per_scratch_buffer():
     acc, pmat, locs = (float(v) for v in banner.groups())
     assert max(acc, pmat, locs) < cap / (1 << 20) < acc + pmat + locs, banner.group(0)
     assert re.search(r"cache=1 ring=\d+", proc.stderr), proc.stderr[-2000:]
-
-
-_EST_BUDGET_SCRIPT = r"""
-import json
-import sys
-
-import vapoursynth as vs
-
-core = vs.core
-core.num_threads = 16
-core.max_cache_size = 8
-clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420PS, length=2)
-core.vsfeel.WNNM(clip, **json.loads(sys.argv[1]))
-"""
-
-
-@pytest.mark.parametrize(
-    ("vram_gib", "params", "est"),
-    [
-        (8, {"sigma": 3, "radius": 1}, 1),
-        (2, {"sigma": 3, "radius": 1}, 0),
-        (1, {"sigma": [0, 3, 3], "radius": 1}, 0),
-    ],
-    ids=["allowance-covers-512", "small-allowance-drops-it", "no-floor-beyond-it"],
-)
-def test_estimate_cache_budget_follows_the_device_allowance(vram_gib, params, est):
-    """The M cache is planned from the core's allowance, with no fixed floor.
-
-    Three processed 1080p planes need ~404 MiB at a 32-slot ring, which a 512
-    MiB budget (an 8 GiB allowance) covers; dropping it there cost 16.1%. The
-    old 320 MiB floor outlived the allowance: at 1 GiB it planned 135.5 MiB of
-    chroma-only cache into a 128 MiB eighth. The script pins 16 threads, which
-    is the 32-slot ring.
-    """
-    env = {
-        **os.environ,
-        "MANGOHUD": "0",
-        "VSFEEL_WNNM_DEBUG": "1",
-        "VSFEEL_LIMIT_VRAM_BUDGET": str(vram_gib << 30),
-    }
-    proc = subprocess.run(
-        [sys.executable, "-c", _EST_BUDGET_SCRIPT, json.dumps(params)],
-        capture_output=True,
-        text=True,
-        env=env,
-        timeout=300,
-    )
-    assert proc.returncode == 0, proc.stderr[-2000:]
-    match = re.search(r"est=(\d+) est=([\d.]+) MiB", proc.stderr)
-    assert match, proc.stderr[-2000:]
-    assert int(match.group(1)) == est, match.group(0)
-    if est:
-        assert float(match.group(2)) > 400, match.group(0)
 
 
 @pytest.mark.parametrize(
