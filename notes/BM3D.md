@@ -108,9 +108,21 @@ here are in the code; this section records only what a reader cannot infer.
   (scatter, normalizes, source copies).
   A request the cursor cannot reach (seek, or a frame it has passed) uses a private
   one-window ring with `focus` set. A forward seek re-anchors the cursor to
-  `n+1-r` unless a pending frame inside `kMaxJump` (=24) would be stranded. The copy
-  source test is "the first frame the cursor would copy is at or above the request's
-  `arInitial` lower bound" — fetching frames nobody requested would be unsafe.
+  `n+1-r` unless a pending frame inside `kMaxJump` (=24) would be stranded. A
+  backward seek moves it after `kRewindAfter` (=4) requests in a row with none
+  waiting at or past it; moving sooner lets two alternating readers thrash it.
+- **A request may only fetch what it asked for at `arInitial`.** Advancing the cursor
+  fetches the sources not yet copied *and* the centre frame of every older pending
+  request it finishes on the way, so both must be at or above the request's lower
+  bound; otherwise it runs isolated and the older frame waits for its own request.
+  The range reaches back to the oldest pending request, not to the cursor: with
+  none older a frame asks for its own window, so a broken source elsewhere cannot
+  fail it. Requests queued behind a failing one still share its fate once.
+- **A failed frame restarts the cursor, it does not poison it.** `restart_cursor` only
+  clears the slot tags and counters; every slot is zeroed or copied again before use,
+  in a later submission on the same queue behind a full barrier, so it needs no wait
+  for work in flight. An abandoned recording never runs, so nothing on the GPU needs
+  undoing. `arError` drops the request from `pending`, or the cursor waits for it.
 - **Rings.** Accumulator ring `2*max_radius+1` slots (capped by clip length), keyed
   by frame index, zeroed on assignment and reused only after retirement; every entry
   uses that floor, so a spatial plane stays live until the widest window completes.
@@ -194,6 +206,11 @@ Current-frame mechanisms only; superseded numbers live (at most) in Historical.
   500..2999 looped, 1080p f32, r=2, 5 s x3). Without it every later frame recomputed
   a full window; unconditional re-anchoring strands vspipe's prefetch batch
   (1169 → 793 fps), so it is gated on no pending frame inside `kMaxJump`.
+- **A backward seek moves it too: 5.0 → 1.2 match passes per frame** over the first
+  100 frames (r=2; 9.0 → 1.4 at r=4), linear unchanged at 1.01. Two positions read one
+  or two frames at a time stay at the old 3.0; runs of four or five frames with
+  nothing in flight at the other position are the worst case (+31% passes at r=2,
+  +37% at r=4), and runs of twelve or more are cheaper than before.
 - Color costs the planes: 4:2:0 is 1.5x the luma-only estimate/source footprint and
   4:4:4/RGB 3x, inside the same `maxStorageBufferRange` budget.
 
@@ -399,6 +416,6 @@ All flags are `VSFEEL_BM3D_<FLAG>`, read through `vsfeel.h`'s helpers; `TRACE` a
   origin, else a creation error. Waits the traced frame out.
 - `VSFEEL_BM3D_DUMP=1` / `VSFEEL_BM3D_GPUTRACE=1` — slot dump / GPU timestamps
   (never a benchmark).
-- `VSFEEL_BM3D_FAULT=<n>` — fail frame `n`'s estimation on a fresh instance,
-  after its reservations but before any command buffer; pins the private-slot
-  release on the error path.
+- `VSFEEL_BM3D_FAULT=<n>` — fail frame `n`: radius 0 after its reservations but
+  before any command buffer (pins the private-slot release), radius > 0 by
+  abandoning its recording after the cursor advanced (pins the restart).

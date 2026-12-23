@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
@@ -444,9 +445,6 @@ struct BM3DData {
     // dependency across the two submissions. (The per-slot tables live in each
     // Bm3dGroup.)
     //
-    // Set when a temporal frame fails before its submission, so a later frame
-    // does not try to build on a partially updated cursor.
-    bool failed {};
     // Temporal cursor (radius > 0). Frames are processed in order: one centre
     // is scattered into every accumulator it touches, then the frame whose
     // contributors are all in is normalized. An out-of-order request restarts
@@ -458,6 +456,21 @@ struct BM3DData {
         int retired_up_to {};   // first output frame not yet normalized
         int converted_up_to {}; // first source frame not yet in the ring
     } cursor {};
+    // Move the cursor to a frame and forget the ring. This is host bookkeeping
+    // only: the next centre zeroes and copies every slot it uses, behind a
+    // barrier that covers whatever is still in flight.
+    void restart_cursor(int next) {
+        cursor.valid = true;
+        cursor.next_ref = std::max(0, next - max_radius);
+        cursor.retired_up_to = next;
+        cursor.converted_up_to = std::max(0, next - 2 * max_radius);
+        for (int gi = 0; gi < n_groups; ++gi) {
+            std::fill(groups[gi].acc_frame.begin(), groups[gi].acc_frame.end(),
+                      -1);
+        }
+    }
+    // Requests served in a row with nobody waiting at or past the cursor.
+    int behind_run {};
     // Frames already normalized ahead of their request. vspipe's request order
     // is close to, but not exactly, frame order; serving a cached frame beats
     // restarting the whole window for a request that arrived late. The cap is
@@ -475,10 +488,6 @@ struct BM3DData {
     // only if it is needed now or still pending, so a prefetch that jumps ahead
     // costs the window it advances through, not a normalize per frame.
     std::multiset<int> pending {};
-    // Source-window lower bound each queued request was given at arInitial.
-    // A request whose range only covers its own [n-2r, n+2r] cannot advance a
-    // cursor that is further back; the duplicate case keeps the narrower bound.
-    std::map<int, int> request_lo {};
     // Keeps the cursor state single-writer while the core may still enter the
     // filter concurrently for different frames (fmParallel).
     std::mutex temporal_lock {};
@@ -1745,8 +1754,8 @@ static void reap_emitted(BM3DData * d, const VSAPI * vsapi, int keep) {
 // A request the cursor cannot advance to (a seek, or a frame it has already
 // passed) is computed in its own one-window ring: the centres around it are
 // scattered with only the requested frame kept, and the main ring keeps its
-// state. This is what lets the cursor stay monotonic when vspipe asks for one
-// frame far ahead and then returns to the frames in between.
+// state. This is what lets the cursor stay put when vspipe asks for one frame
+// far ahead and then returns to the frames in between.
 static VSFrame * record_isolated(BM3DData * d, int n, VSFrameContext * frameCtx,
                                  VSCore * core, const VSAPI * vsapi) {
     const int r = d->max_radius;
@@ -1798,6 +1807,9 @@ static VSFrame * record_isolated(BM3DData * d, int n, VSFrameContext * frameCtx,
             record_center_cmd(d, cmd, m, frameCtx, vsapi, n, n, converted, true,
                               holds);
         }
+        if (n == d->fault_frame) {
+            throw std::runtime_error("injected estimation fault");
+        }
         VSFrame * out =
             normalize_cmd(d, cmd, ctx, n, frameCtx, core, vsapi, n, true);
         for (const VSFrame * h : holds) {
@@ -1842,29 +1854,13 @@ static VSFrame * record_isolated(BM3DData * d, int n, VSFrameContext * frameCtx,
 // The temporal frame path: process centres in order, scatter each into the
 // per-frame accumulators, and normalize every frame whose last contributor is
 // in. One command buffer per request carries the whole advance; the pool then
-// overlaps it with the next request.
-static const VSFrame * temporalFrame(BM3DData * d, int n,
+// overlaps it with the next request. req_lo is the first source frame this
+// request asked for at arInitial.
+static const VSFrame * temporalFrame(BM3DData * d, int n, int req_lo,
                                      VSFrameContext * frameCtx, VSCore * core,
                                      const VSAPI * vsapi) {
     std::lock_guard lock(d->temporal_lock);
     vsfeel_trace_frame_begin();
-    if (d->failed) {
-        vsfeel_trace_error(d->name, n, "a previous frame failed", d->gpu.get());
-        vsapi->setFilterError(
-            (std::string(d->name) + ": a previous frame failed").c_str(),
-            frameCtx);
-        return nullptr;
-    }
-    if (n == d->fault_frame) {
-        d->failed = true;
-        d->cursor.valid = false;
-        vsfeel_trace_error(d->name, n, "injected estimation fault",
-                           d->gpu.get());
-        vsapi->setFilterError(
-            (std::string(d->name) + ": injected estimation fault").c_str(),
-            frameCtx);
-        return nullptr;
-    }
     if (n < 0 || n >= d->nframes) {
         return nullptr;
     }
@@ -1895,11 +1891,6 @@ static const VSFrame * temporalFrame(BM3DData * d, int n,
         }
     }
     const int r = d->max_radius;
-    int req_lo = std::max(0, n - 2 * r);
-    if (const auto it = d->request_lo.find(n); it != d->request_lo.end()) {
-        req_lo = it->second;
-        d->request_lo.erase(it);
-    }
     // A frame normalized earlier (this request is late, or another consumer
     // asked for it) is served from the emitted ring.
     if (const auto it = d->emitted.find(n); it != d->emitted.end()) {
@@ -1915,12 +1906,21 @@ static const VSFrame * temporalFrame(BM3DData * d, int n,
     // keeps a small out-of-order step from costing a restart. A seek, or a
     // request for a frame the ring has already dropped, restarts.
     constexpr int kMaxJump = 24;
-    // What the cursor would have to copy for this request: only source frames
-    // at or above this one are fetched. The arInitial range the request was
-    // given must cover that, or advancing would fetch frames nobody requested.
+    // Move the cursor back after this many requests in a row with none at or
+    // past it. Playback returning there would then cost two extra windows, so
+    // two positions read in turn must not trigger it.
+    constexpr int kRewindAfter = 4;
+    // What the cursor would have to fetch for this request: the sources it has
+    // not copied yet, and the centre frame of every older request it finishes
+    // on the way. Both must be in the range the request was given at arInitial.
     const int copy_from = std::max(c.converted_up_to, c.next_ref - r);
-    const bool sources_ok = copy_from >= req_lo;
-    if (n < c.retired_up_to || n - c.retired_up_to > kMaxJump || !sources_ok) {
+    const auto oldest = d->pending.lower_bound(c.retired_up_to);
+    d->behind_run = oldest == d->pending.end() ? d->behind_run + 1 : 0;
+    // This request is pending itself, so oldest exists unless it is behind.
+    const bool reachable = n >= c.retired_up_to &&
+                           n - c.retired_up_to <= kMaxJump &&
+                           std::min(copy_from, *oldest) >= req_lo;
+    if (!reachable) {
         // A seek or a frame the cursor has passed: compute it in its own ring
         // so the main cursor is not disturbed.
         try {
@@ -1943,14 +1943,9 @@ static const VSFrame * temporalFrame(BM3DData * d, int n,
                     break;
                 }
             }
-            if (n >= c.retired_up_to && !waiting) {
-                c.next_ref = std::max(0, n + 1 - r);
-                c.retired_up_to = n + 1;
-                c.converted_up_to = std::max(0, n + 1 - 2 * r);
-                for (int gi = 0; gi < d->n_groups; ++gi) {
-                    std::fill(d->groups[gi].acc_frame.begin(),
-                              d->groups[gi].acc_frame.end(), -1);
-                }
+            if ((n >= c.retired_up_to && !waiting) ||
+                d->behind_run >= kRewindAfter) {
+                d->restart_cursor(n + 1);
             }
             const auto [it, inserted] = d->emitted.emplace(n, out);
             if (!inserted) {
@@ -1963,8 +1958,7 @@ static const VSFrame * temporalFrame(BM3DData * d, int n,
             reap_emitted(d, vsapi, n);
             return vsapi->addFrameRef(it->second);
         } catch (const std::exception & e) {
-            d->failed = true;
-            c.valid = false;
+            // The main ring was not touched, so the cursor stands.
             if (const auto p = d->pending.find(n); p != d->pending.end()) {
                 d->pending.erase(p);
             }
@@ -2026,6 +2020,9 @@ static const VSFrame * temporalFrame(BM3DData * d, int n,
                 break;
             }
         }
+        if (n == d->fault_frame) {
+            throw std::runtime_error("injected estimation fault");
+        }
         for (const VSFrame * h : holds) {
             d->gpu->api->gpuExecReadsFrame(ctx, h);
         }
@@ -2061,8 +2058,10 @@ static const VSFrame * temporalFrame(BM3DData * d, int n,
         for (const VSFrame * h : holds) {
             vsapi->freeFrame(h);
         }
-        d->failed = true;
-        c.valid = false;
+        // The cursor advanced over work that will never run. Only this frame
+        // fails: restart past it, and drop the finished frames, some of which
+        // belong to the abandoned recording.
+        d->restart_cursor(n + 1);
         for (auto & [frame, node] : d->emitted) {
             (void)frame;
             vsapi->freeFrame(node);
@@ -2071,7 +2070,6 @@ static const VSFrame * temporalFrame(BM3DData * d, int n,
         if (const auto it = d->pending.find(n); it != d->pending.end()) {
             d->pending.erase(it);
         }
-        d->request_lo.erase(n);
         vsfeel_trace_error(d->name, n, e.what(), d->gpu.get());
         vsapi->setFilterError((std::string(d->name) + ": " + e.what()).c_str(),
                               frameCtx);
@@ -2093,9 +2091,6 @@ static const VSFrame * temporalFrame(BM3DData * d, int n,
     if (const auto p = d->pending.find(n); p != d->pending.end()) {
         d->pending.erase(p);
     }
-    d->request_lo.erase(n);
-    d->failed = true;
-    c.valid = false;
     vsapi->setFilterError(
         (std::string(d->name) + ": the requested frame did not normalize")
             .c_str(),
@@ -2105,7 +2100,7 @@ static const VSFrame * temporalFrame(BM3DData * d, int n,
 
 static const VSFrame * VS_CC BM3DGetFrame(int n, int activationReason,
                                           void * instanceData,
-                                          [[maybe_unused]] void ** frameData,
+                                          void ** frameData,
                                           VSFrameContext * frameCtx,
                                           VSCore * core, const VSAPI * vsapi) {
 
@@ -2116,10 +2111,9 @@ static const VSFrame * VS_CC BM3DGetFrame(int n, int activationReason,
         int lo = std::clamp(n - 2 * r, 0, d->nframes - 1);
         const int hi = std::clamp(n + 2 * r, 0, d->nframes - 1);
         if (r > 0) {
-            // A request the cursor can advance to needs the sources of every
-            // centre it will pass, not just its own window. The cursor only
-            // moves forward (an unreachable request is computed in its own
-            // ring), so the range the cursor had here still covers the work.
+            // A request can run before older ones and then finishes them on its
+            // way, so it asks for sources back to the oldest one waiting. With
+            // none waiting, a broken source outside its window cannot fail it.
             constexpr int kMaxJump = 24;
             std::lock_guard lock(d->temporal_lock);
             d->pending.insert(n);
@@ -2127,22 +2121,15 @@ static const VSFrame * VS_CC BM3DGetFrame(int n, int activationReason,
                 // Start the cursor here rather than at the first execution: the
                 // requests behind this one then get source ranges relative to a
                 // position the cursor can actually advance from.
-                auto & c = d->cursor;
-                c.valid = true;
-                c.next_ref = std::max(0, n - r);
-                c.retired_up_to = n;
-                c.converted_up_to = std::max(0, n - 2 * r);
-                for (int gi = 0; gi < d->n_groups; ++gi) {
-                    std::fill(d->groups[gi].acc_frame.begin(),
-                              d->groups[gi].acc_frame.end(), -1);
-                }
+                d->restart_cursor(n);
             }
-            if (n >= d->cursor.retired_up_to &&
-                n - d->cursor.retired_up_to <= kMaxJump) {
-                lo = std::clamp(d->cursor.retired_up_to - 2 * r, 0,
-                                d->nframes - 1);
+            const int at = d->cursor.retired_up_to;
+            if (n >= at && n - at <= kMaxJump) {
+                lo = std::max(0, *d->pending.lower_bound(at) - 2 * r);
             }
-            d->request_lo[n] = lo;
+            // Per request, not per frame number: two outside requests for the
+            // same frame can overlap with different ranges.
+            frameData[0] = std::bit_cast<void *>(static_cast<intptr_t>(lo));
         }
         for (int idx = lo; idx <= hi; ++idx) {
             vsapi->requestFrameFilter(idx, d->node, frameCtx);
@@ -2150,9 +2137,18 @@ static const VSFrame * VS_CC BM3DGetFrame(int n, int activationReason,
                 vsapi->requestFrameFilter(idx, d->ref_node, frameCtx);
             }
         }
+    } else if (activationReason == arError) {
+        // A source frame failed, so this one will never run: nothing may wait
+        // for it.
+        std::lock_guard lock(d->temporal_lock);
+        if (const auto p = d->pending.find(n); p != d->pending.end()) {
+            d->pending.erase(p);
+        }
     } else if (activationReason == arAllFramesReady) {
         if (d->max_radius > 0) {
-            return temporalFrame(d, n, frameCtx, core, vsapi);
+            const auto req_lo =
+                static_cast<int>(std::bit_cast<intptr_t>(frameData[0]));
+            return temporalFrame(d, n, req_lo, frameCtx, core, vsapi);
         }
         // The centre source frame is the property donor and, for a plane below
         // its sigma threshold, the plane's owner: newVideoFrame2 propagates GPU
