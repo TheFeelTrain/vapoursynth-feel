@@ -3,8 +3,7 @@
 *vsfeel's Vulkan port of nnedi3vk (refs `VapourSynth-nnedi3vk` / `vapoursynth-zipcu` / CPU `znedi3`).*
 
 Status: **shipped on the R80 GPU API.** Core owns transfers; filter owns
-pipelines, three weight buffers, one exec pool. `num_streams`/`device_id` are
-registered no-ops. Kernels read the source at its pitch (in place, or a
+pipelines, three weight buffers, one exec pool. Kernels read the source at its pitch (in place, or a
 per-frame private copy on NVIDIA; Historical), field row `f` → `DH ? f :
 2f+parity`, interpolated row `r` → `2r + (1-parity)` (output plane, or a
 per-frame private copy on NVIDIA). `ENTRY_KEEP` copies kept rows. `DH` is spec

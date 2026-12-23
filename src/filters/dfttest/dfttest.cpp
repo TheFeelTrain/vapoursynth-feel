@@ -1645,9 +1645,6 @@ static void VS_CC DftCreate(const VSMap * in, VSMap * out,
                          "locations must be distinct.");
     }
 
-    // device_id and num_streams are registered but never read: the core owns
-    // the one device and sizes in-flight depth itself (exec pool ring).
-
     d->radius = (tbsize - 1) / 2;
     d->block_step = sbsize - sosize;
     d->tw = 2 * d->radius + 1;
@@ -2345,8 +2342,6 @@ void vsfeel_register_dfttest(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "ssx:float[]:opt;"
                              "ssy:float[]:opt;"
                              "sst:float[]:opt;"
-                             "planes:int[]:opt;"
-                             "device_id:int:opt;"
-                             "num_streams:int:opt;",
+                             "planes:int[]:opt;",
                              "clip:vnode:gpu;", DftCreate, nullptr, plugin);
 }

@@ -1196,9 +1196,6 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
         }
     }
 
-    // device_id and num_streams are registered but never read: the core owns
-    // the one device and sizes in-flight depth itself (exec pool ring).
-
     if (d->field > 1) {
         if (d->vi_out.numFrames > INT32_MAX / 2) {
             return set_error("resulting clip is too long.");
@@ -2019,8 +2016,6 @@ void vsfeel_register_nnedi3(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "nns:int:opt;"
                              "qual:int:opt;"
                              "etype:int:opt;"
-                             "pscrn:int:opt;"
-                             "device_id:int:opt;"
-                             "num_streams:int:opt;",
+                             "pscrn:int:opt;",
                              "clip:vnode:gpu;", Nnedi3Create, nullptr, plugin);
 }

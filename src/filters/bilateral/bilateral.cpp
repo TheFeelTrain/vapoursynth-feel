@@ -604,9 +604,6 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
         }
     }
 
-    // device_id and num_streams are registered but never read: the core owns
-    // the one device and sizes in-flight depth itself (exec pool ring).
-
     bool use_shared_memory =
         !!vsapi->mapGetInt(in, "use_shared_memory", 0, &error);
     if (error) {
@@ -1104,8 +1101,6 @@ void vsfeel_register_bilateral(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "sigma_spatial:float[]:opt;"
                              "sigma_color:float[]:opt;"
                              "radius:int[]:opt;"
-                             "device_id:int:opt;"
-                             "num_streams:int:opt;"
                              "use_shared_memory:int:opt;"
                              "ref:vnode:gpu:opt;"
                              "block_x:int:opt;"

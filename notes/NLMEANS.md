@@ -12,7 +12,7 @@ one round's live set ≤ VRAM/8. u16/f16/f32 by format (half = storage width:
 window holds 2-byte samples, weights/accumulators/LDS stay f32, finish narrows
 once RNE). 16-bit UV packs into one 32-bit pair tile (`VSFEEL_NLMEANS_PAIR=0`
 for scalar). Accuracy vs vszipcl: ≤1 LSB u16 (≤2 joint YUV444), ≤4.4e-6 f32,
-≤1 half step f16, whole surface. `num_streams`/`device_id` are no-ops.
+≤1 half step f16, whole surface.
 
 Scoreboard — jpbd 1080p YUV420P16, `d=2 a=2 s=4 h=0.2`, medians of 3:
 UV 1270.7 vs vszipcl 456.8 / knlmvk 599.6 (2.78x/2.12x); Y 329.7 vs 175.1/239.5

@@ -858,8 +858,6 @@ void vsfeel_register_box(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
     vspapi->registerFunction("Box",
                              "clip:vnode:gpu;"
                              "width:int:opt;"
-                             "height:int:opt;"
-                             "device_id:int:opt;"
-                             "num_streams:int:opt;",
+                             "height:int:opt;",
                              "clip:vnode:gpu;", BoxCreate, nullptr, plugin);
 }

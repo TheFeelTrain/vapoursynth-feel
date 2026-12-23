@@ -986,9 +986,6 @@ static void VS_CC NLMeansCreate(const VSMap * in, VSMap * out,
         return set_error("\"wref\" must be >= 0.");
     }
 
-    // device_id and num_streams are registered but never read: the core owns
-    // the one device and sizes in-flight depth itself (exec pool ring).
-
     const char * chstr = vsapi->mapGetData(in, "channels", 0, &error);
     if (error || !chstr) {
         chstr = "auto";
@@ -1671,8 +1668,6 @@ void vsfeel_register_nlmeans(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "wmode:int:opt;"
                              "wref:float:opt;"
                              "channels:data:opt;"
-                             "rclip:vnode:gpu:opt;"
-                             "device_id:int:opt;"
-                             "num_streams:int:opt;",
+                             "rclip:vnode:gpu:opt;",
                              "clip:vnode:gpu;", NLMeansCreate, nullptr, plugin);
 }

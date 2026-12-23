@@ -661,8 +661,6 @@ void vsfeel_register_repair(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "repair:vnode:gpu:opt;"
                              "mode:int[]:opt;"
                              "planes:int[]:opt;"
-                             "device_id:int:opt;"
-                             "num_streams:int:opt;"
                              "repairclip:vnode:gpu:opt;",
                              "clip:vnode:gpu;", RepairCreate, nullptr, plugin);
 }

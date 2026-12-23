@@ -104,9 +104,9 @@ def test_bm3d_v2_errors_use_the_invoked_name(clip_grays):
 
 
 def test_positional_extractor_exp_is_the_documented_slot(clip_grays):
-    """clip, ref, sigma, ..., chroma, extractor_exp, then the compat pair.
+    """clip, ref, sigma, ..., chroma, extractor_exp, as documented.
 
-    The ignored num_streams used to sit between chroma and extractor_exp, so a
+    An undocumented argument used to sit between chroma and extractor_exp, so a
     documented positional call silently bound the wrong argument.
     """
     args = [clip_grays, None, [0.0], 8, 9, 0, 2, 4, 0.0, 0, 999]
@@ -960,29 +960,6 @@ def test_bm3d_rejects_an_unknown_matrix():
             sigma=0.7,
             matrix=3,
         )
-
-
-def test_bm3d_device_id(clip_grays):
-    """device_id and num_streams are accepted no-ops.
-
-    Under the R80 GPU API the core owns the one Vulkan device per process and
-    sizes in-flight depth itself, so both arguments are registered only so
-    existing scripts keep loading. Any value, including a negative one, must be
-    ignored and produce the default result (measured max diff ~2e-8, the
-    atomic-order run-to-run floor).
-    """
-    b = _run(clip_grays)
-    for kwargs in (
-        dict(device_id=0),
-        dict(device_id=-1),
-        dict(device_id=99),
-        dict(num_streams=0),
-        dict(num_streams=64),
-    ):
-        a = _run(clip_grays, **kwargs)
-        for n in (0, 11, 23):
-            d = frame_to_ndarray(a.get_frame(n)) - frame_to_ndarray(b.get_frame(n))
-            assert np.abs(d).max() < 1e-5, f"{kwargs} differs from default at frame {n}"
 
 
 def test_bm3d_preserves_gray_frame_props(clip_grays):

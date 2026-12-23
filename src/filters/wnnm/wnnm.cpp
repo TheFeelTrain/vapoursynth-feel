@@ -3052,9 +3052,6 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
 } // namespace
 
 void vsfeel_register_wnnm(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
-    // rclip is the last documented argument, matching the reference and README;
-    // device_id/num_streams are the ignored compatibility pair every filter
-    // carries.
     vspapi->registerFunction("WNNM",
                              "clip:vnode:gpu;"
                              "sigma:float[]:opt;"
@@ -3067,8 +3064,6 @@ void vsfeel_register_wnnm(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "ps_range:int:opt;"
                              "residual:int:opt;"
                              "adaptive_aggregation:int:opt;"
-                             "rclip:vnode:gpu:opt;"
-                             "device_id:int:opt;"
-                             "num_streams:int:opt;",
+                             "rclip:vnode:gpu:opt;",
                              "clip:vnode:gpu;", WNNMCreate, nullptr, plugin);
 }

@@ -33,7 +33,7 @@ submit. Scratch is two `createGPUBuffer`s (padded window + block ring, 63 MB at
 `gpu_barrier` at each later plane's start orders the previous `col2im` reads
 against the new `pad` writes (comment in `dfttest.cpp`). That sharing is the
 whole win (139.9 → 72.7 MiB in flight) at no frame cost. Depth is the core's
-exec ring, not `num_streams` (registered no-op with `device_id`).
+exec ring.
 
 Staged source ring: `min(tw+1, numFrames)` slots keyed by frame; only a miss
 copies (windows overlap by `tw-1` slices). Byte copy, so pitch still addresses
