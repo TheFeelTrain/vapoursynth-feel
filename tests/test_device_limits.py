@@ -617,7 +617,7 @@ def test_bilateral_lds_gate_has_four_ordered_tiers():
 
 
 # ---------------------------------------------------------------------------
-# GaussBlur: the fused path's tile vs the guaranteed workgroup memory
+# GaussBlur: the single pass' tile vs the guaranteed workgroup memory
 # ---------------------------------------------------------------------------
 
 _GAUSS_SCRIPT = r"""
@@ -626,21 +626,25 @@ import sys
 import vapoursynth as vs
 
 core = vs.core
-clip = core.std.BlankClip(width=640, height=360, format=vs.GRAYS, length=3)
+clip = core.std.BlankClip(width=int(sys.argv[2]), height=360, format=vs.GRAYS, length=3)
 core.vsfeel.GaussBlur(clip, sigma=float(sys.argv[1]))
 """
 
 
-def _gauss_lds(sigma, env=None):
+def _gauss_lds(sigma, limit, width=640):
     """The `lds=` of every gaussblur pipeline that creation created.
 
-    The fused small path makes one pipeline carrying the tile; the two-pass path
-    makes two (vert + horiz) with no shared memory at all, so the numbers say
-    which path each config took.
+    The single pass is one pipeline. Two passes are two, and the first of them
+    uses no shared memory.
     """
-    run_env = {**os.environ, "MANGOHUD": "0", "VSFEEL_DEBUG": "1", **(env or {})}
+    run_env = {
+        **os.environ,
+        "MANGOHUD": "0",
+        "VSFEEL_DEBUG": "1",
+        "VSFEEL_LIMIT_SHARED_MEMORY": str(limit),
+    }
     proc = subprocess.run(
-        [sys.executable, "-c", _GAUSS_SCRIPT, str(sigma)],
+        [sys.executable, "-c", _GAUSS_SCRIPT, str(sigma), str(width)],
         capture_output=True,
         text=True,
         timeout=600,
@@ -650,56 +654,18 @@ def _gauss_lds(sigma, env=None):
     return [int(m) for m in re.findall(r"pipeline gaussblur .* lds=(\d+)", proc.stderr)]
 
 
-def test_gaussblur_small_path_fits_the_guaranteed_workgroup_memory():
-    """The fused path's largest tile is 1 680 B, far under the 16 KiB floor.
+def test_gaussblur_takes_two_passes_where_its_tile_does_not_fit():
+    """The single pass wants up to 32 KiB; Vulkan guarantees 16.
 
-    The tile is `VRT*BLK_Y*(BLK_X + 2*RAD)` floats, so the bound follows the
-    crossover: at radius 3 with the shipped 64x2 block the largest is
-    3*2*(64+6)*4 = 1 680 B. The crossover is pinned here because it is a per-GPU
-    value now (2 on Turing, 3 on the AMD baseline); this test is about the tile
-    geometry, not the tuning, and the pin is what makes its numbers say which
-    path a config took.
+    There only a narrow plane still fits. Anything else gets the two passes,
+    with a horizontal tile that gives up rows and then lanes until it fits:
+    sigma 50 under 8 KiB stands in for the widest kernels, which need both.
     """
-    floor = {  # the Vulkan minimum, and the compile-time crossover
-        "VSFEEL_LIMIT_SHARED_MEMORY": "16384",
-        "VSFEEL_GAUSS_THRESHOLD": "3",
-    }
-    lds = [v for sigma in (0.5, 1.0, 1.2) for v in _gauss_lds(sigma, floor)]
-    assert 1680 in lds, lds  # radius 3, the largest the small path asks for
-    assert max(lds) <= 16384, lds  # and it fits the floor
-    # Sigma 1.4 is radius 4, already two-pass: it creates two pipelines (vert +
-    # horiz). The vertical pass asks for no shared memory; the horizontal one
-    # stages its input span (`VSFEEL_GAUSS_HORIZ_LDS`), so its tile is positive
-    # and must fit the same floor - which is what makes the numbers say both
-    # which path a config took and that the tile is device-safe. The tile is
-    # forced on: its vendor default is an A/B result, not a device limit.
-    two_pass = _gauss_lds(1.4, {**floor, "VSFEEL_GAUSS_HORIZ_LDS": "1"})
-    assert len(two_pass) == 2 and two_pass[0] == 0, two_pass
-    # BLK_Y * h_tile_stride(ksize 9) * 4; pinned so a tile-geometry edit fails.
-    assert two_pass[1] == 5472, two_pass
-
-
-def test_gaussblur_fused_crossover_comes_from_the_device_table():
-    """Turing's fused path stops at radius 2; the AMD baseline keeps radius 3.
-
-    Measured on a 2080 Ti (TU102, 1080p u16, same-session ABBA n=12): fused
-    wins by 22% at sigma 0.5 and 11% at 1.0, and loses 9.8% at sigma 1.2
-    (radius 3), so Turing carries 2. The identity seam pins each
-    GPU on any machine, and the pipeline lines say which path a radius took:
-    the fused path makes one pipeline, the two-pass pair starts with a zero-LDS
-    vertical pass.
-    """
-    turing = {"VSFEEL_LIMIT_VENDOR_ID": "4318", "VSFEEL_LIMIT_DEVICE_ID": "7684"}
-    assert len(_gauss_lds(1.0, turing)) == 1  # radius 2: still fused
-    two_pass = _gauss_lds(1.2, turing)  # radius 3: the two-pass pair
-    assert len(two_pass) == 2 and two_pass[0] == 0, two_pass
-
-    amd = {
-        "VSFEEL_LIMIT_VENDOR_ID": "4098",
-        "VSFEEL_LIMIT_DEVICE_ID": "29772",
-        "VSFEEL_LIMIT_DRIVER_ID": "3",
-    }
-    assert len(_gauss_lds(1.2, amd)) == 1  # radius 3: fused
+    assert len(_gauss_lds(1.4, 16384, width=64)) == 1
+    for sigma, limit in ((1.4, 16384), (20.0, 16384), (50.0, 16384), (50.0, 8192)):
+        lds = _gauss_lds(sigma, limit)
+        assert len(lds) == 2 and lds[0] == 0, (sigma, limit, lds)
+        assert 0 < lds[1] <= limit, (sigma, limit, lds)
 
 
 # ---------------------------------------------------------------------------
@@ -982,7 +948,7 @@ def test_eedi3_family_scratch_range_is_a_creation_error():
 
 
 def test_gaussblur_scratch_range_is_a_creation_error():
-    """sigma=20 takes the two-pass path: the scratch is a creation error.
+    """sigma=40 takes the two-pass path: the scratch is a creation error.
 
     The 640x360 u16 plane (460 800 B) fits a 512 KiB range and the 921 600-byte
     two-pass scratch does not.
@@ -995,7 +961,7 @@ def test_gaussblur_scratch_range_is_a_creation_error():
                 "w": 640,
                 "h": 360,
                 "format": "GRAY16",
-                "kwargs": {"sigma": 20.0},
+                "kwargs": {"sigma": 40.0},
             }
         ],
         {"VSFEEL_LIMIT_STORAGE_RANGE": str(512 << 10)},
@@ -1137,10 +1103,10 @@ def test_two_dimensional_grid_overflow_is_reported():
         {"label": "box", "filter": "box"},
         {"label": "dfttest", "filter": "dfttest"},
     ]
-    res = _run_limits(cases, {"VSFEEL_LIMIT_GRID_X": "4"})
+    res = _run_limits(cases, {"VSFEEL_LIMIT_GRID_X": "2"})
     for case in cases:
         err = res[case["label"]].get("error", "")
-        assert "workgroup grid" in err and "4x" in err, res[case["label"]]
+        assert "workgroup grid" in err and "2x" in err, res[case["label"]]
 
     # The same config must still evaluate when the device advertises enough X.
     default = _run_limits([{"label": "dfttest", "filter": "dfttest"}])

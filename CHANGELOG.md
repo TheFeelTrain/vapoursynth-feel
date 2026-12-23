@@ -28,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - DFTTest is about 2x faster, up to 2.5x at `tbsize=7`. The output differs only by rounding.
 - EEDI3, EEDI3H, and EEDI3AA are 2x to 4x faster on a Radeon 8060S and 2.2x to 3.6x on an RTX 5090, and use less VRAM, with the same output
 - EEDI3, EEDI3H, and EEDI3AA compute one frame instead of up to eight for a seek, so scrubbing is faster and uses less VRAM
+- GaussBlur is up to 1.7x faster on the RTX 5070 Ti Laptop and 5090, and 1.6x to 3.9x on a Radeon 8060S. It uses less VRAM up to a sigma of 27, or 13 on NVIDIA. The output is the same, except that a few 16-bit float samples round the other way.
 - Repair is 9-20% faster depending on the mode
 - WNNM with a `group_size` above 8 uses less VRAM and is much faster: on a Radeon 8060S more than 2x at 16 and 8x at 32, and 3x and 15x with `radius=1`
 - WNNM is about 16% faster at `radius=0` and uses less VRAM for the same output

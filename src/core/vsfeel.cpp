@@ -798,8 +798,6 @@ vsfeel_devices::Tuning vsfeel_tuning(const GPUDevice & gpu) {
         env_flag_or("VSFEEL_OSTAGE", env_flag_or("VSFEEL_STAGE", t.ostage));
     t.gauss_large_threshold =
         env_int("VSFEEL_GAUSS_THRESHOLD", t.gauss_large_threshold);
-    t.gauss_horiz_lds =
-        env_flag_or("VSFEEL_GAUSS_HORIZ_LDS", t.gauss_horiz_lds);
     t.nlmeans_weight_preload =
         env_flag_or("VSFEEL_NLMEANS_WEIGHT_PRELOAD", t.nlmeans_weight_preload);
     t.nnedi3_stage_field =
