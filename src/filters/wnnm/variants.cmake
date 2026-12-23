@@ -45,11 +45,12 @@ list(APPEND VK_VARIANTS
     "wnnm_solve|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_SOLVE -DQMAX=8 -DWG=256"
     "wnnm_apply|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_APPLY -DQMAX=8 -DWG=128"
     "wnnm_apply_cas|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_APPLY -DQMAX=8 -DWG=128 -DNO_FLOAT_ATOMICS"
-    # The split matching (radius 0): every candidate's SSD, then the selection.
-    "wnnm_dist|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_DIST -DQMAX=8"
-    "wnnm_select|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_SELECT -DQMAX=8"
-    # The fused spatial matcher (radius 0): one 32-lane subgroup per group.
+    # The fused spatial matcher (radius 0): one 32-lane subgroup per group, 128
+    # threads of any subgroup width sharing one staged window, and the same
+    # reading the plane for a window that does not fit in shared memory.
     "wnnm_spatial|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_SPATIAL -DQMAX=8 -DWG=32"
+    "wnnm_spatial_wide|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_SPATIAL -DQMAX=8 -DWG=128"
+    "wnnm_spatial_far|${CMAKE_CURRENT_LIST_DIR}/wnnm.comp|-DENTRY_SPATIAL -DQMAX=8 -DWG=128 -DNO_WINDOW"
     "wnnm_copy_u16|${CMAKE_CURRENT_LIST_DIR}/wnnm_copy.comp|-DIO_U16"
     "wnnm_copy_f16|${CMAKE_CURRENT_LIST_DIR}/wnnm_copy.comp|-DIO_F16")
 
