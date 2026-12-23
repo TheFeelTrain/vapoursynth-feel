@@ -3326,6 +3326,12 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
             }
         }
         if (mclip_on) {
+            // row_words[]: the row's predicate words and two on either side.
+            const GpuWorkgroup dilate_group {
+                .x = 64,
+                .shared_bytes =
+                    4 * ((static_cast<uint32_t>(spec.width) + 31) / 32 + 4)
+            };
             if (key.horiz) {
                 if (auto e =
                         add(d->maskpack_code[fmt], d->maskpack_size[fmt],
@@ -3336,13 +3342,13 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
                 if (auto e =
                         add(d->maskdilate_tr_code[fmt],
                             d->maskdilate_tr_size[fmt], "eedi3-maskdilate-tr",
-                            0, &p.maskdilate_tr, GpuWorkgroup { .x = 64 })) {
+                            0, &p.maskdilate_tr, dilate_group)) {
                     return e;
                 }
-            } else if (auto e = add(d->maskdilate_raw_code[fmt],
-                                    d->maskdilate_raw_size[fmt],
-                                    "eedi3-maskdilate", 0, &p.maskdilate_raw,
-                                    GpuWorkgroup { .x = 64 })) {
+            } else if (auto e =
+                           add(d->maskdilate_raw_code[fmt],
+                               d->maskdilate_raw_size[fmt], "eedi3-maskdilate",
+                               0, &p.maskdilate_raw, dilate_group)) {
                 return e;
             }
         }

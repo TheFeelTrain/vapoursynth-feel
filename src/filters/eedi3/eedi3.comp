@@ -2202,16 +2202,18 @@ void main() {
 // with MASK_TRANS == 1 it is the packed transposed predicate matrix that
 // ENTRY_MASKPACK produced (row r of (WIDTH+31)/32 u32 words).
 //
-// One workgroup per row, one output u32 word per thread. The five source words
-// around the output word hold the whole MDIS window (+-40 columns = +-2 words),
-// and the doubling composition (radius 1,2,4,8,16,rest; every shift is <= 16
-// so 32-bit words are enough) runs entirely in registers, so the row costs one
-// barrier.
+// One workgroup per row, one u32 word per thread. The row's predicate words go
+// through shared memory, so each mask sample is read once. The five words around
+// the output word hold the whole MDIS window (+-40 columns = +-2 words), and the
+// doubling composition (radius 1,2,4,8,16,rest; every shift is <= 16 so 32-bit
+// words are enough) runs in registers.
 layout(local_size_x = 64) in;
+
+// Two empty words on either side of the row.
+shared uint row_words[(WIDTH + 31) / 32 + 4];
 
 // Source predicate bits for word i of row r (32 columns starting at 32*i).
 uint row_word(int r, int i) {
-    if (i < 0 || i >= (WIDTH + 31) / 32) return 0u;
 #if MASK_TRANS == 1
     return dilsrc_bits[pc.raw_base + r * ((WIDTH + 31) / 32) + i];
 #else
@@ -2233,11 +2235,16 @@ void main() {
     const int nwords = (WIDTH + 31) / 32;
     const int base = pc.bmask_base + r * nwords;
 
+    for (int i = tid; i < nwords + 4; i += lsz) {
+        row_words[i] = (i >= 2 && i < nwords + 2) ? row_word(r, i - 2) : 0u;
+    }
+    barrier();
+
     for (int i = tid; i < nwords; i += lsz) {
         // L[0..4] cover words i-2..i+2; the output word is L[2].
         uint p[5], s[5];
         for (int j = 0; j < 5; ++j) {
-            p[j] = row_word(r, i - 2 + j);
+            p[j] = row_words[i + j];
             s[j] = p[j];
         }
         int radius = 0;
