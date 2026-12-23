@@ -157,11 +157,13 @@ core.vsfeel.DFTTest(clip clip[,
     float   tbeta=2.5,              # kaiser-bessel beta (twin=4 only)
     int     zmean=1,                # subtract the windowed mean before filtering
     float   f0beta=1.0,             # ftype=0 exponent, > 0 (1.0 = Wiener, 0.5 = sqrt)
-    int     ssystem=0,              # slocation scale: 0 = relative to block size, 1 = absolute
+    int     ssystem=0,              # 0 = look sigma up per axis and multiply the three
+                                    # 1 = look it up once, at the combined distance from frequency 0
     float[] slocation,              # frequency-dependent sigma: [freq, sigma, freq, sigma, ...]
-    float[] ssx,                    # slocation along the X axis only
-    float[] ssy,                    # slocation along the Y axis only
-    float[] sst,                    # slocation along time only
+                                    #   must cover 0.0 to 1.0, as must ssx, ssy, and sst
+    float[] ssx,                    # slocation along the X axis only (ssystem=0)
+    float[] ssy,                    # slocation along the Y axis only (ssystem=0)
+    float[] sst,                    # slocation along time only; ssystem=1 uses it for every axis
     int[]   planes])                # planes to process; default: all
 ```
 
