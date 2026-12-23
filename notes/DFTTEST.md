@@ -148,8 +148,8 @@ probes (listed in git history).
   What the steps gave there, 1080p: shared scratch +4%, 4-wide strips without the
   first and last transposes and vec4 col2im +20% (tbsize 1), sigma choice as a
   constant and lane-innermost tables +4%, columns queued across slices +38%
-  (tbsize 7), 4x2 groups +11% (tbsize 3), padded ring +4-5%, summed
-  patches (Performance). It replaced the staged-source ring, 9 of the 27
+  (tbsize 7), 4x2 groups +11% (tbsize 3), padded ring +4-5%, staging off +5-22%,
+  summed patches (Performance). It replaced the staged-source ring, 9 of the 27
   blobs and the two col2im pipelines below.
 - **2026-11-29 — temporal window becomes a persistent ring** (+8.9% tbsize 7
   RTX 5060; copies overlapped kernels, 68 µs saved is nearly all of it; XTX
@@ -200,6 +200,11 @@ probes (listed in git history).
 
 ## Open work
 
+- Input staging is off on the RTX 5090 and 5070 Ti Laptop, where the copy only
+  cost time, also for frames fresh from an upload. It stays on for the other
+  NVIDIA parts until one is measured with this kernel: a plane is now read once,
+  but on the RTX 5060 it was the first read that was slow. Compare `pad` in
+  `VSFEEL_DFTTEST_GPUTRACE=20` under `VSFEEL_DFT_STAGE=0` and `1`.
 - An integer accumulator like vszip's would remove the handoff and `col2im`, but
   changes the rounding of every sample.
 - Transforming the real input over time first saves spatial transforms at tbsize
