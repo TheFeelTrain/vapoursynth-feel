@@ -482,10 +482,6 @@ struct GPUDevice {
     // shaderBufferFloat32AtomicAdd specifically -- atomic exchange support
     // alone does not let a kernel use atomicAdd on a float buffer.
     bool feat_atomic_float32_add { false };
-    // shaderFloat16: optional in every core version (see the core's feature
-    // table), so a kernel that computes in half rather than only storing it
-    // has to ask. Gates NNEDI3's packed half predictor.
-    bool feat_shader_float16 { false };
 
     // The shaders' other extensions are deliberately unchecked, because the
     // core's device baseline guarantees them on the logical device (see
@@ -1457,7 +1453,8 @@ inline std::string vsfeel_upload_table(const GPUDevice & g, VSCore * core,
     mb.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
     mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     mb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-    mb.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+    mb.dstAccessMask =
+        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_UNIFORM_READ_BIT;
     VkDependencyInfo dep {};
     dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
     dep.memoryBarrierCount = 1;
@@ -1576,6 +1573,29 @@ inline void gpu_push_buffer_array(const GPUDevice & g, VkCommandBuffer cmd,
                                  1, &write);
 }
 
+// Bind a uniform buffer to one binding as an array of `count` blocks, for
+// tables larger than the 64 KiB a uniform range may hold.
+inline void gpu_push_uniform_blocks(const GPUDevice & g, VkCommandBuffer cmd,
+                                    VkPipelineLayout layout, uint32_t binding,
+                                    VkBuffer buffer, VkDeviceSize block_bytes,
+                                    uint32_t count) {
+    assert(count <= GPU_MAX_BINDINGS);
+    VkDescriptorBufferInfo infos[GPU_MAX_BINDINGS] {};
+    for (uint32_t i = 0; i < count; ++i) {
+        infos[i].buffer = buffer;
+        infos[i].offset = i * block_bytes;
+        infos[i].range = i + 1 < count ? block_bytes : VK_WHOLE_SIZE;
+    }
+    VkWriteDescriptorSet write {};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstBinding = binding;
+    write.descriptorCount = count;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    write.pBufferInfo = infos;
+    g.vk->vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0,
+                                 1, &write);
+}
+
 inline void gpu_push_constants(const GPUDevice & g, VkCommandBuffer cmd,
                                VkPipelineLayout layout, const void * data,
                                uint32_t bytes) {
@@ -1636,8 +1656,9 @@ inline void gpu_barrier(const GPUDevice & g, VkCommandBuffer cmd,
     g.vk->vkCmdPipelineBarrier2(cmd, &dep);
 }
 
-// Descriptor set layout for `bindings` storage buffers, in push descriptor
-// form: no pool, no allocation, nothing to free but the layout itself.
+// Descriptor set layout for `bindings` buffers, in push descriptor form: no
+// pool, no allocation, nothing to free but the layout itself. They are storage
+// buffers up to binding `uniform_from`, uniform buffers from there on.
 // A push-descriptor layout's binding count is bounded by maxPushDescriptors
 // (VUID-VkDescriptorSetLayoutCreateInfo-flags-00281), not by the per-stage
 // pool limits -- which is what lets the 7..10 buffer bindings above sit on a
@@ -1646,7 +1667,8 @@ inline void gpu_barrier(const GPUDevice & g, VkCommandBuffer cmd,
 // assumed.
 inline std::variant<VkDescriptorSetLayout, std::string>
 gpu_push_set_layout(const GPUDevice & g, const uint32_t * counts,
-                    uint32_t bindings) {
+                    uint32_t bindings,
+                    uint32_t uniform_from = GPU_MAX_BINDINGS) {
     if (bindings > GPU_MAX_BINDINGS) {
         return "a pipeline needs more than " +
                std::to_string(GPU_MAX_BINDINGS) +
@@ -1666,7 +1688,9 @@ gpu_push_set_layout(const GPUDevice & g, const uint32_t * counts,
     VkDescriptorSetLayoutBinding b[GPU_MAX_BINDINGS] {};
     for (uint32_t i = 0; i < bindings; ++i) {
         b[i].binding = i;
-        b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        b[i].descriptorType = i < uniform_from
+                                  ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
+                                  : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         b[i].descriptorCount = counts[i];
         b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     }

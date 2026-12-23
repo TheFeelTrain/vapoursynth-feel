@@ -151,31 +151,6 @@ def test_default_shapes_are_used_when_the_device_allows_them():
         assert res[case["label"]].get("finite") is True, res[case["label"]]
 
 
-def test_shared_memory_limit_selects_the_small_predict_tile():
-    """A 16 KiB device runs the PXP=4 predictor from its 12 KiB tile.
-
-    The predict module is chosen by window size: `n4` (288 vec4 rows, 18 KiB)
-    covers every window and `n4m` (192 rows, 12 KiB) all but the 48x6 network.
-    A 12288-byte limit is the sharp one: `n4` cannot be created under it at all,
-    so the FS=96 case only survives if the host picked `n4m` -- and its pixels
-    have to stay bit-identical to the unconstrained run. FS=288 has no smaller
-    tile, so the same device must report 18432 against 16384.
-    """
-    wide = {"label": "fs96", "filter": "nnedi3", "params": {"nsize": 1, "nns": 3}}
-    huge = {"label": "fs288", "filter": "nnedi3", "params": {"nsize": 3, "nns": 3}}
-    cases = [wide, huge]
-    default = _run_limits(cases)
-    small = _run_limits(cases, {"VSFEEL_LIMIT_SHARED_MEMORY": "12288"})
-
-    assert default["fs96"].get("finite") is True, default["fs96"]
-    assert default["fs288"].get("finite") is True, default["fs288"]
-    assert small["fs96"].get("finite") is True, small["fs96"]
-    assert small["fs96"]["sha1"] == default["fs96"]["sha1"], "tile variant changed pixels"
-
-    err = small["fs288"].get("error", "")
-    assert "18432" in err and "12288" in err, small["fs288"]
-
-
 # ---------------------------------------------------------------------------
 # Tuned allocation targets vs the VRAM budget
 # ---------------------------------------------------------------------------
@@ -826,29 +801,29 @@ def test_box_shape_follows_the_device():
 def test_nnedi3_scratch_range_is_a_creation_error():
     """The list/indirect scratch is checked before the first frame.
 
-    A 1080p field needs ~3.95 MiB; 2 MiB leaves the weight buffers (about
-    1.2 MiB) room and makes the per-frame scratch the first thing over the
-    limit.
+    A 1080p field needs ~0.99 MiB; 512 KiB leaves the weight buffers (32 KiB at
+    the default network) room and makes the per-frame scratch the first thing
+    over the limit.
     """
     res = _run_limits(
         [{"label": "nnedi3", "filter": "nnedi3_large"}],
-        {"VSFEEL_LIMIT_STORAGE_RANGE": str(2 << 20)},
+        {"VSFEEL_LIMIT_STORAGE_RANGE": str(512 << 10)},
     )
     err = res["nnedi3"].get("error", "")
     assert "per-frame scratch" in err and "maxStorageBufferRange" in err, res["nnedi3"]
-    assert str(2 << 20) in err, res["nnedi3"]
+    assert str(512 << 10) in err, res["nnedi3"]
 
 
 def test_nnedi3_scratch_is_budgeted_against_the_vram_allowance():
     """The list scratch must also fit an eighth of the VRAM allowance.
 
-    1080p f32 at field=1 is a 540-row field: 1920 * 540 * 4 = 4.05 MiB of list
-    per in-flight frame, which the eighth of a 24 MiB allowance (3 MiB) cannot
+    1080p f32 at field=1 is a 540-row field: 480 * 540 * 4 = 0.99 MiB of list
+    per in-flight frame, which the eighth of a 6 MiB allowance (768 KiB) cannot
     host. The range check passes there, so this is the allowance's own error and
     the same clip still renders at the device's real allowance.
     """
     case = [{"label": "nnedi3", "filter": "nnedi3_large"}]
-    res = _run_limits(case, {"VSFEEL_LIMIT_VRAM_BUDGET": str(24 << 20)})
+    res = _run_limits(case, {"VSFEEL_LIMIT_VRAM_BUDGET": str(6 << 20)})
     err = res["nnedi3"].get("error", "")
     assert "per-frame scratch" in err and "VRAM allowance" in err, res["nnedi3"]
     assert "eighth" in err, res["nnedi3"]
@@ -860,7 +835,7 @@ def test_nnedi3_scratch_is_budgeted_against_the_vram_allowance():
 def test_nnedi3_output_plane_range_is_a_creation_error():
     """A doubled output plane no buffer can hold fails on the constructor.
 
-    1080p f32 at field=1 writes a 1920x1080 output (8.29 MB) from a 4.05 MB
+    1080p f32 at field=1 writes a 1920x1080 output (8.29 MB) from a 1.04 MB
     scratch, so a 6 MiB range accepts the weights and the scratch and rejects
     the plane the predictor would write: the alternative is an allocation error
     on every get_frame.
@@ -1168,25 +1143,31 @@ def test_subgroup_size_requests_require_compute_stage_support():
 
     Requesting requiredSubgroupSize for a stage outside
     requiredSubgroupSizeStages is invalid usage, so with the mask cleared the
-    filters whose default width already fits (DFTTest, NLMeans, BM3D) must run
-    unchanged. NNEDI3 and EEDI3 need exactly 32 lanes: the resolver falls back
-    to the driver's default when it cannot request that size, so a 32-lane
-    device runs them unchanged, and a device with another default must say
-    "32-lane subgroups" instead of handing the driver an invalid required size.
+    filters whose default width already fits (DFTTest, NLMeans, BM3D, NNEDI3)
+    must run unchanged. EEDI3 needs exactly 32 lanes: the resolver falls back to
+    the driver's default when it cannot request that size, so a 32-lane device
+    runs it unchanged, and a device with another default must say "32-lane
+    subgroups" instead of handing the driver an invalid required size.
     """
-    labels = ["dfttest", "nlmeans", "bm3d"]
+    labels = ["dfttest", "nlmeans", "nnedi3", "bm3d"]
     cases = [{"label": name, "filter": name} for name in labels]
     default = _run_limits(cases)
     cleared = _run_limits(cases, {"VSFEEL_LIMIT_SUBGROUP_STAGES": "0"})
     for label in labels:
         assert default[label].get("finite") is True, default[label]
         assert cleared[label].get("finite") is True, cleared[label]
+    # RADV can run a device that reports 64 lanes at 32, as an unpinned SPIR-V
+    # 1.6 module may; elsewhere the variable does nothing.
+    varied = _run_limits(
+        cases[2:3], {"VSFEEL_LIMIT_SUBGROUP_STAGES": "0", "RADV_PERFTEST": "cswave32"}
+    )
+    assert varied["nnedi3"]["sha1"] == default["nnedi3"]["sha1"], varied["nnedi3"]
     # BM3D aggregates with atomicAdd, so its last bits differ run to run and a
-    # digest cannot be compared across processes; the other two are exact.
-    for label in ("dfttest", "nlmeans"):
+    # digest cannot be compared across processes; the others are exact.
+    for label in ("dfttest", "nlmeans", "nnedi3"):
         assert cleared[label]["sha1"] == default[label]["sha1"], label
 
-    strict = [{"label": "nnedi3", "filter": "nnedi3"}, {"label": "eedi3", "filter": "eedi3"}]
+    strict = [{"label": "eedi3", "filter": "eedi3"}]
     strict_cleared = _run_limits(strict, {"VSFEEL_LIMIT_SUBGROUP_STAGES": "0"})
     if _device_subgroup_size() == 32:
         # The driver's default is already the required width, which is the

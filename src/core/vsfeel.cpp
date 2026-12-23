@@ -1021,12 +1021,9 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
     VkPhysicalDeviceVulkan13Features f13 {};
     f13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     f13.pNext = feature_tail;
-    VkPhysicalDeviceVulkan12Features f12 {};
-    f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-    f12.pNext = &f13;
     VkPhysicalDeviceFeatures2 features {};
     features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-    features.pNext = &f12;
+    features.pNext = &f13;
     vk->vkGetPhysicalDeviceFeatures2(handles.physicalDevice, &features);
     // The subgroup size-control features are read out of the same 1.3 chain;
     // the core's baseline requires them, but a pipeline may only request a
@@ -1041,10 +1038,6 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
     // fast is workload-specific and decided where it is used.
     dev->feat_atomic_float32_add =
         has_atomic_float && atomic_float.shaderBufferFloat32AtomicAdd;
-    // shaderFloat16 rides the 1.2 feature block: optional in every core
-    // version, enabled by the core when the device reports it, so a kernel
-    // that computes in half has to read the bit rather than assume it.
-    dev->feat_shader_float16 = f12.shaderFloat16 == VK_TRUE;
 
     configure_pipeline_cache(*dev, props.properties);
 
@@ -1090,12 +1083,11 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
                 handles.transferQueueFamily, handles.transferQueueIndex);
         fprintf(stderr,
                 "[vsfeel] optional features: float32AtomicAdd=%d (float=%d "
-                "float2=%d add=%d atomics=%d) shaderFloat16=%d\n",
+                "float2=%d add=%d atomics=%d)\n",
                 dev->feat_atomic_float32_add, has_atomic_float,
                 has_atomic_float2,
                 atomic_float.shaderBufferFloat32AtomicAdd == VK_TRUE,
-                atomic_float.shaderBufferFloat32Atomics == VK_TRUE,
-                dev->feat_shader_float16);
+                atomic_float.shaderBufferFloat32Atomics == VK_TRUE);
     }
 
     // insert_or_assign, not emplace: the lookup above falls through on an

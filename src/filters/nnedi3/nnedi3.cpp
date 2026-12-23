@@ -47,10 +47,10 @@ using namespace std::string_literals;
 // pool publishes.
 //
 // Per plane (nnedi3.comp):
-//   ENTRY_KEEP      kept rows straight into the output plane
-//   ENTRY_PRESCREEN cubic taps + prescreener decision, compacts rejected
-//                   pixel indices and maintains the indirect grid size
-//   ENTRY_PREDICT   the network over the listed pixels, launched indirectly
+//   ENTRY_PRESCREEN kept rows, cubic taps + prescreener decision; lists the
+//                   groups of four with a rejected pixel and maintains the
+//                   indirect grid size
+//   ENTRY_PREDICT   the network over the listed groups, launched indirectly
 // ---------------------------------------------------------------------------
 
 // Window / network tables indexed by the filter arguments.
@@ -58,19 +58,10 @@ constexpr int NNEDI3_XDIM[7] { 8, 16, 32, 48, 8, 16, 32 };
 constexpr int NNEDI3_YDIM[7] { 6, 6, 6, 6, 4, 4, 4 };
 constexpr int NNEDI3_NNS[5] { 16, 32, 64, 128, 256 };
 
-// Static LDS of each predict module: `shared vec4 shTile[4 * SHSTRIDE]`
-// (nnedi3.comp:319) times the four subgroups of the 128-thread workgroup. The
-// window is `xdim * ydim` rows per subgroup, so 288 covers every network
-// (xdim 48) and 192 covers all but that one. Re-derive with
-// `uv run python tools/shader_limits.py`.
-constexpr uint32_t kPredictLdsPxp8 = 4 * 256 * 16; // 16 KiB
-constexpr uint32_t kPredictLdsN4 = 4 * 288 * 16;   // 18 KiB
-constexpr uint32_t kPredictLdsN4m = 4 * 192 * 16;  // 12 KiB
-constexpr uint32_t kPredictLdsN4s = 4 * 64 * 16;   // 4 KiB
-// The packed half predictor's tile is f16vec4 rows (two window elements
-// each), FS rows per subgroup: 4 subgroups x SHSTRIDE=288 rows x 8 B = 9 KiB,
-// which covers every network (the Vulkan shared-memory floor is 16 KiB).
-constexpr uint32_t kPredictLdsF16 = 4 * 288 * 8;
+constexpr uint32_t kPrescreenInvocations = 64;
+constexpr uint32_t kPredictInvocations = 256;
+// Vulkan 1.4 guarantees this much per uniform range, and NVIDIA has no more.
+constexpr VkDeviceSize kUniformRange = 65536;
 
 // Weight blob linked into the binary (see CMakeLists.txt): the assembler's
 // .incbin everywhere except Windows, which embeds the same bytes as an RCDATA
@@ -174,44 +165,6 @@ static double vec_mean(const float * v, size_t n) {
         acc += v[i];
     }
     return acc / static_cast<double>(n);
-}
-
-// float -> IEEE half, round to nearest even (the same conversion nnedi3vk
-// uses to build its f16 weight matrix; SPIR-V's OpFConvert is the same
-// rounding, so the shader's loads and this host packing agree).
-static uint16_t float_to_half(float f) {
-    uint32_t x;
-    std::memcpy(&x, &f, sizeof(x));
-    const uint32_t sign = (x >> 16) & 0x8000u;
-    const uint32_t absx = x & 0x7fffffffu;
-    if (absx >= 0x7f800000u) { // inf/nan
-        return static_cast<uint16_t>(sign | 0x7c00u |
-                                     ((absx > 0x7f800000u) ? 0x200u : 0u));
-    }
-    if (absx >= 0x477ff000u) { // overflows to inf
-        return static_cast<uint16_t>(sign | 0x7c00u);
-    }
-    if (absx < 0x38800000u) { // subnormal or zero
-        if (absx < 0x33000001u) {
-            return static_cast<uint16_t>(sign);
-        }
-        const int shift = 125 - static_cast<int>(absx >> 23);
-        const uint32_t mant = (absx & 0x7fffffu) | 0x800000u;
-        uint32_t half = mant >> (shift + 1);
-        const uint32_t rem = mant & ((2u << shift) - 1);
-        const uint32_t halfway = 1u << shift;
-        if (rem > halfway || (rem == halfway && (half & 1u))) {
-            half++;
-        }
-        return static_cast<uint16_t>(sign | half);
-    }
-    uint32_t half =
-        ((absx >> 13) & 0x3ffu) | ((((absx >> 23) - 112u) & 0x1fu) << 10);
-    const uint32_t rem = absx & 0x1fffu;
-    if (rem > 0x1000u || (rem == 0x1000u && (half & 1u))) {
-        half++;
-    }
-    return static_cast<uint16_t>(sign | half);
 }
 
 // Prescreener prep: subtract each layer-0 neuron's own mean and scale by
@@ -399,26 +352,21 @@ struct Nnedi3Plane {
     int rows {}; // field rows == interpolated output rows
     uint32_t pre_grid_x {}, pre_grid_y { 1 }; // prescreen dispatch
     uint32_t pred_grid_direct_x {}, pred_grid_direct_y { 1 }; // direct predict
-    uint32_t keep_grid_x {}, keep_grid_y {};
-    VkPipeline
-        pre_pipeline {}; // null when pscrn == 0 or the plane is skipped under dh
-    VkPipeline pred_pipeline {};
-    VkPipeline keep_pipeline {};
-    // Regions of the per-frame scratch buffer (the rejected-pixel list and
-    // the indirect dispatch struct), one pair per plane.
-    VkDeviceSize ind_offset {};
-    int32_t list_elem {}; // uint element offsets into the scratch
-    int32_t ind_elem {};
+    size_t direct_short {}; // which predictor that grid is for
+    VkPipeline pre_pipeline {};
+    // For long lists and for short ones; the second may be null.
+    std::array<VkPipeline, 2> pred_pipelines {};
+    int32_t list_elem {}; // the rejected-group list, uint offset into scratch
     // Source row *indices* of one field, one list per parity, so staging can
     // copy a field instead of a plane (the byte offset is row_index * stride,
     // filled per frame). Empty under dh, where the field is the whole plane.
     std::array<std::vector<int32_t>, 2> stage_rows;
 };
 
-// VSFEEL_NNEDI3_GPUTRACE=<frame>: one warm frame stamps six points into a query
+// VSFEEL_NNEDI3_GPUTRACE=<frame>: one warm frame stamps five points into a query
 // pool, whose results the same command buffer copies into a mapped buffer. The
 // host waits that submission out once to read them. The stages are head /
-// staged-input / keep done / prescreen done / predict done / publish done, so a
+// staged-input / prescreen done / predict done / publish done, so a
 // per-theory cost is separable instead of folded into two sums.
 struct Nnedi3Probe {
     VkQueryPool query {};
@@ -438,20 +386,20 @@ struct Nnedi3Data {
     bool use_list {}; // prescreen compacts a list (pscrn > 0)
     int peak {}, elem_bytes {};
     bool half {}; // stFloat + 16 bits: a 2-byte element that is a float
-    // f16 input on a device with shaderFloat16: the predictor runs the packed
-    // half GEMV (see nnedi3.comp). VSFEEL_NNEDI3_PRED16=0 opts out.
-    bool pred16 {};
     int xdim {}, ydim {}, nns {};
     bool process[3] { true, true, true };
 
     std::shared_ptr<GPUDevice> gpu;
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
-    // Prescreener / predictor weights: pure device-local, filled through one
-    // staging upload at creation (see vsfeel_upload_table).
-    GpuBuffer ps {};
-    GpuBuffer pdw {};
-    GpuBuffer pdb {};
+    // The prescreener's weights with the predictor's biases, and the
+    // predictor's weights: pure device-local uniform buffers, filled through
+    // one staging upload at creation (see vsfeel_upload_table).
+    GpuBuffer tables {};
+    GpuBuffer weights {};
+    // The weights are bound as an array of blocks (BLOCK_PAIRS in the shader).
+    VkDeviceSize block_bytes {};
+    uint32_t blocks {};
 
     VkDeviceSize scratch_bytes { 4 };
     std::array<Nnedi3Plane, 3> planes {};
@@ -519,13 +467,13 @@ struct Nnedi3Data {
             pool = nullptr;
         }
         VkDevice dev = gpu->device;
-        // One pipeline per (plane, role): three planes times pre/pred/keep.
+        // One pipeline per (plane, role): three planes times pre/long/short.
         std::vector<VkPipeline> pipes_all;
         pipes_all.reserve(planes.size() * 3);
         for (const auto & plane : planes) {
             pipes_all.push_back(plane.pre_pipeline);
-            pipes_all.push_back(plane.pred_pipeline);
-            pipes_all.push_back(plane.keep_pipeline);
+            pipes_all.insert(pipes_all.end(), plane.pred_pipelines.begin(),
+                             plane.pred_pipelines.end());
         }
         vsfeel_destroy_pipelines(*gpu, pipes_all);
         if (pipeline_layout) {
@@ -534,9 +482,8 @@ struct Nnedi3Data {
         if (set_layout) {
             gpu->vk->vkDestroyDescriptorSetLayout(dev, set_layout, nullptr);
         }
-        gpu_destroy_buffer(*gpu, ps);
-        gpu_destroy_buffer(*gpu, pdw);
-        gpu_destroy_buffer(*gpu, pdb);
+        gpu_destroy_buffer(*gpu, tables);
+        gpu_destroy_buffer(*gpu, weights);
         if (probe.query) {
             gpu->vk->vkDestroyQueryPool(dev, probe.query, nullptr);
         }
@@ -549,36 +496,37 @@ struct Nnedi3Data {
 // ---------------------------------------------------------------------------
 
 struct Nnedi3Spec {
-    int32_t width, rows, peak, pscrn, xdim, ydim, nns, qual, use_list, dh;
+    int32_t width, rows, peak, pscrn, xdim, ydim, nns, qual, dh;
     // The staged source buffer is a compact field (field row f at row f).
     int32_t field_staged;
+    uint32_t lanes;
+    int32_t pinned;
+    uint32_t short_list, short_wg, long_wg, invocations;
+    int32_t slices, is_short, block_pairs;
 };
 
-static constexpr std::array<VkSpecializationMapEntry, 11> spec_entries = [] {
-    std::array<VkSpecializationMapEntry, 11> e {};
-    for (uint32_t i = 0; i < 11; ++i) {
+static constexpr std::array<VkSpecializationMapEntry, 19> spec_entries = [] {
+    std::array<VkSpecializationMapEntry, 19> e {};
+    for (uint32_t i = 0; i < 19; ++i) {
         e[i] = { i, i * static_cast<uint32_t>(sizeof(int32_t)),
                  sizeof(int32_t) };
     }
     return e;
 }();
 
-// The cooperative kernels (prescreen, predict) keep subgroup-uniform control
-// flow and run subgroup intrinsics, so they ask for full 32-lane subgroups;
-// the kept-row writer is a plain copy and takes the driver's default width.
 static std::variant<VkPipeline, std::string>
 create_pipeline(const GPUDevice & gpu, const Nnedi3Spec & spec,
                 const uint32_t * code, size_t code_size,
-                VkPipelineLayout layout, uint32_t required_subgroup_size = 0,
-                GpuWorkgroup workgroup = {}, bool full_subgroups = false) {
+                VkPipelineLayout layout, GpuWorkgroup workgroup,
+                uint32_t required_subgroup_size = 0) {
 
     return gpu_create_pipeline(
         gpu, code, code_size, layout, spec_entries.data(), &spec,
         static_cast<uint32_t>(spec_entries.size()), sizeof(spec), "nnedi3",
-        required_subgroup_size, workgroup, full_subgroups);
+        required_subgroup_size, workgroup, required_subgroup_size != 0);
 }
 
-// The indirect struct arrives through vkCmdFillBuffer, and prescreen's
+// The indirect struct arrives through vkCmdUpdateBuffer, and prescreen's
 // atomics feed the indirect launch: both need explicit edges, back-to-back
 // commands order nothing.
 static void barrier_transfer_to_compute(const GPUDevice & g,
@@ -769,28 +717,33 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
         }
     }
     if (gputrace) {
-        d->gpu->vk->vkCmdResetQueryPool(cmd, d->probe.query, 0, 6);
+        d->gpu->vk->vkCmdResetQueryPool(cmd, d->probe.query, 0, 5);
         d->gpu->vk->vkCmdWriteTimestamp2(
             cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, d->probe.query, 0);
     }
 
-    // Reset every processed plane's indirect struct to
-    // {groupsX, groupsY, groupsZ, count} = {0, 1, 1, 0} in one transfer batch;
-    // the regions are disjoint, so one barrier covers them all.
+    // Every plane's two indirect structs, {groupsX, groupsY, groupsZ} with the
+    // count behind the first, sit at the head of the scratch, so one update
+    // resets them all.
     if (d->use_list) {
-        for (int p = 0; p < numPlanes; ++p) {
-            if (!d->process[p]) {
-                continue;
+        static constexpr std::array<uint32_t, 3 * 8> reset = [] {
+            std::array<uint32_t, 3 * 8> r {};
+            for (size_t i = 0; i < r.size(); i += 4) {
+                r[i + 1] = r[i + 2] = 1;
             }
-            const VkDeviceSize base = d->planes[p].ind_offset;
-            d->gpu->vk->vkCmdFillBuffer(cmd, scratch.buffer, base + 0, 4, 0);
-            d->gpu->vk->vkCmdFillBuffer(cmd, scratch.buffer, base + 4, 8, 1);
-            d->gpu->vk->vkCmdFillBuffer(cmd, scratch.buffer, base + 12, 4, 0);
-        }
+            return r;
+        }();
+        d->gpu->vk->vkCmdUpdateBuffer(cmd, scratch.buffer, 0, sizeof(reset),
+                                      reset.data());
         barrier_transfer_to_compute(*d->gpu, cmd);
     }
 
-    rt_lap(kLapFills); // scratch + indirect fills + their barrier
+    rt_lap(kLapFills); // scratch + indirect reset + its barrier
+
+    gpu_push_uniform_blocks(*d->gpu, cmd, d->pipeline_layout, 3,
+                            d->tables.buffer, kUniformRange, 1);
+    gpu_push_uniform_blocks(*d->gpu, cmd, d->pipeline_layout, 4,
+                            d->weights.buffer, d->block_bytes, d->blocks);
 
     // Plane dispatches touch disjoint buffers (and disjoint scratch regions),
     // so no barrier separates them; only the two stages of one list-mode plane
@@ -825,7 +778,7 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
             static_cast<int>(vsapi->getStride(dst, p) / d->elem_bytes);
         rt_lap(kLapBind); // plane fetch, range checks and strides
 
-        // Keep, prescreen and predict all read the source field, in place or
+        // Prescreen and predict both read the source field, in place or
         // from a private device-local copy; the copy is what makes those reads
         // fast where the in-place read is the tax (see gpu_stage_field).
         //
@@ -870,7 +823,7 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
         }
         rt_lap(kLapStageIn);
 
-        // Keep and predict both write the output plane; into a core plane those
+        // Both kernels write the output plane; into a core plane those
         // stores measured slower than into a private buffer, so stage them and
         // publish with one bulk copy (VSFEEL_NNEDI3_OSTAGE=0 opts out).
         GpuBuffer out_stage {};
@@ -889,33 +842,10 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
                 cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, d->probe.query, 1);
         }
 
-        // All seven bindings re-pushed per dispatch; the scratch slots stand
-        // in where this entry statically reads nothing (see nnedi3.comp).
-        const VkBuffer buffers[7] { src_buffer,
-                                    dst_buffer,
-                                    d->ps.buffer,
-                                    d->pdw.buffer,
-                                    d->pdb.buffer,
-                                    d->use_list ? scratch.buffer : src_buffer,
+        // The scratch slot has a stand-in where pscrn=0 reads nothing.
+        const VkBuffer buffers[3] { src_buffer, dst_buffer,
                                     d->use_list ? scratch.buffer : src_buffer };
-        gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 7);
-
-
-        // Kept rows straight into the output plane; they overlap nothing the
-        // network writes.
-        {
-            const int32_t push[5] { 0, src_stride, dst_stride, parity, 0 };
-            gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, push,
-                               sizeof(push));
-            d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                          cfg.keep_pipeline);
-            d->gpu->vk->vkCmdDispatch(cmd, cfg.keep_grid_x, cfg.keep_grid_y, 1);
-        }
-
-        if (gputrace && p == probe_plane) {
-            d->gpu->vk->vkCmdWriteTimestamp2(
-                cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, d->probe.query, 2);
-        }
+        gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 3);
 
         // max_grid_x rides along so the compaction can cap X and publish the Y
         // extent it folded into; clamped to INT32_MAX so the int32 push word
@@ -924,46 +854,45 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
                                 src_stride,
                                 dst_stride,
                                 parity,
-                                cfg.ind_elem,
+                                p * 8,
                                 static_cast<int32_t>(std::min<uint32_t>(
                                     d->gpu->limits.maxComputeWorkGroupCount[0],
                                     INT32_MAX)) };
-        if (d->use_list) {
-            // Prescreen: cubic stores into the output plane plus rejected-pixel
-            // compaction into the list.
-            gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, push,
-                               sizeof(push));
-            d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                          cfg.pre_pipeline);
-            d->gpu->vk->vkCmdDispatch(cmd, cfg.pre_grid_x, cfg.pre_grid_y, 1);
-        }
+        gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, push,
+                           sizeof(push));
+        d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                      cfg.pre_pipeline);
+        d->gpu->vk->vkCmdDispatch(cmd, cfg.pre_grid_x, cfg.pre_grid_y, 1);
         if (gputrace && p == probe_plane) {
             d->gpu->vk->vkCmdWriteTimestamp2(
-                cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, d->probe.query, 3);
+                cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, d->probe.query, 2);
         }
         if (d->use_list) {
-            // The predictor launches off the count prescreen accumulated.
-            // (An over-launch probe measured 2026-09-05: a full-grid direct
-            // launch was SLOWER -- exiting subgroups still pay the window
-            // gather -- so the exact indirect grid stays.)
+            // The predictors launch off the count prescreen accumulated, and at
+            // most one of them has work. (An over-launch probe measured
+            // 2026-09-05: a full-grid direct launch was SLOWER -- exiting
+            // subgroups still pay the window gather -- so the exact indirect
+            // grid stays.)
             barrier_prescreen_to_predict(*d->gpu, cmd);
-            gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, push,
-                               sizeof(push));
-            d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                          cfg.pred_pipeline);
-            d->gpu->vk->vkCmdDispatchIndirect(cmd, scratch.buffer,
-                                              cfg.ind_offset);
+            for (size_t i = 0; i < cfg.pred_pipelines.size(); ++i) {
+                if (cfg.pred_pipelines[i]) {
+                    d->gpu->vk->vkCmdBindPipeline(
+                        cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                        cfg.pred_pipelines[i]);
+                    d->gpu->vk->vkCmdDispatchIndirect(
+                        cmd, scratch.buffer,
+                        (static_cast<VkDeviceSize>(p) * 2 + i) * 16);
+                }
+            }
         } else {
-            gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, push,
-                               sizeof(push));
             d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                          cfg.pred_pipeline);
+                                          cfg.pred_pipelines[cfg.direct_short]);
             d->gpu->vk->vkCmdDispatch(cmd, cfg.pred_grid_direct_x,
                                       cfg.pred_grid_direct_y, 1);
         }
         if (gputrace && p == probe_plane) {
             d->gpu->vk->vkCmdWriteTimestamp2(
-                cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, d->probe.query, 4);
+                cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, d->probe.query, 3);
         }
         // Every plane that reaches here is processed (the loop head skips the
         // rest), so the output stage always has a full plane to publish.
@@ -972,14 +901,14 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
         }
         if (gputrace && p == probe_plane) {
             d->gpu->vk->vkCmdWriteTimestamp2(
-                cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, d->probe.query, 5);
+                cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, d->probe.query, 4);
         }
         rt_lap(kLapDispatch); // push descriptors, dispatches, publish copy
     }
 
     if (gputrace) {
         d->gpu->vk->vkCmdCopyQueryPoolResults(
-            cmd, d->probe.query, 0, 6, d->probe.buf.buffer, 0, sizeof(uint64_t),
+            cmd, d->probe.query, 0, 5, d->probe.buf.buffer, 0, sizeof(uint64_t),
             VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
     }
     rt_lap(kLapDeclare); // reads/writes declaration
@@ -1032,10 +961,10 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
             };
             const uint64_t * ts = d->probe.map;
             fprintf(stderr,
-                    "[nnedi3-gpu] n=%d stage=%.1f keep=%.1f pre=%.1f "
-                    "pred=%.1f publish=%.1f total=%.1fus\n",
+                    "[nnedi3-gpu] n=%d stage=%.1f pre=%.1f pred=%.1f "
+                    "publish=%.1f total=%.1fus\n",
                     n, us(ts[0], ts[1]), us(ts[1], ts[2]), us(ts[2], ts[3]),
-                    us(ts[3], ts[4]), us(ts[4], ts[5]), us(ts[0], ts[5]));
+                    us(ts[3], ts[4]), us(ts[0], ts[4]));
         } else {
             fprintf(stderr, "[nnedi3-gpu] probe wait failed: %s\n", perr);
         }
@@ -1120,8 +1049,7 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
         d->process[i] = (std::get<uint32_t>(plane_mask) >> i) & 1u;
     }
     if (d->dh) {
-        // Every doubled output plane needs both the kept-row writer and the
-        // predictor; an unprocessed plane would have no interpolated rows.
+        // An unprocessed plane would have no interpolated rows.
         for (int p = 0; p < fmt.numPlanes; ++p) {
             if (!d->process[p]) {
                 return set_error(
@@ -1166,7 +1094,7 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     }
     d->use_list = d->pscrn > 0;
 
-    // The keep and predict writers together cover exactly 2*rows output rows
+    // The two kernels together cover exactly 2*rows output rows
     // per plane (rows is the field height, so 2*rows is `height` when dh is
     // off and the whole doubled plane when it is on). The core sizes a
     // subsampled plane as `height >> subSamplingH`, which under dh is one row
@@ -1233,19 +1161,6 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     // (src/core/vsfeel_devices.h), not the OS.
     d->stage_field = vsfeel_tuning(*d->gpu).nnedi3_stage_field;
 
-    // The packed half predictor computes in half, which needs the optional
-    // shaderFloat16 feature; a device without it keeps the storage-only f16
-    // kernels (f32 arithmetic, one half rounding on store).
-    d->pred16 = d->half && d->gpu->feat_shader_float16 &&
-                env_flag_default_on("VSFEEL_NNEDI3_PRED16");
-    if (d->half && !d->pred16 && vsfeel_device_info_enabled()) {
-        // The storage-only f16 kernels run this file's f32 arithmetic and are
-        // bit-exact with the f32 path; say why the packed one is not in use.
-        fprintf(stderr,
-                "[nnedi3] packed half predictor off (shaderFloat16=%d)\n",
-                d->gpu->feat_shader_float16);
-    }
-
     // Weights: parse the embedded blob, prep, and pack the GPU layouts.
     PsOldWeights ps_old {};
     PsNewWeights ps_new {};
@@ -1266,10 +1181,10 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     const size_t nns = static_cast<size_t>(d->nns);
     const size_t num_q = static_cast<size_t>(d->qual);
 
-    // prescreener vec4 blob: transposed layer-0 + inline deeper layers
-    std::vector<float> ps_blob;
+    // Prescreener weights as vec4s: transposed layer-0 + inline deeper layers;
+    // the predictor's biases follow from vec4 70 on, its weights' sums from 326.
+    std::vector<float> ps_blob((70 + 2 * 256) * 4);
     if (d->pscrn == 1) {
-        ps_blob.resize(63 * 4, 0.0f);
         for (int k = 0; k < 48; ++k) {
             for (int n = 0; n < 4; ++n) {
                 ps_blob[k * 4 + n] = ps_old.k0[n][k];
@@ -1296,7 +1211,6 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
             ps_blob[62 * 4 + n] = ps_old.b2[n];
         }
     } else if (d->pscrn >= 2) {
-        ps_blob.resize(70 * 4, 0.0f);
         for (int k = 0; k < 64; ++k) {
             for (int n = 0; n < 4; ++n) {
                 ps_blob[k * 4 + n] = ps_new.k0[n][k];
@@ -1313,80 +1227,99 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
         for (int n = 0; n < 4; ++n) {
             ps_blob[69 * 4 + n] = ps_new.b1[n];
         }
-    } else {
-        ps_blob.resize(4, 0.0f);
     }
 
-    // predictor weights: (softmax, elliott) pairs in [q][k][p] order. The
-    // packed half variant stores (sm[2k], sm[2k+1], el[2k], el[2k+1]) per
-    // f16vec4 instead, i.e. two window elements per element of [q][k/2][p].
-    std::vector<float> pdw_blob;
-    std::vector<uint16_t> pdw16_blob;
-    if (d->pred16) {
-        pdw16_blob.resize(num_q * (fs / 2) * nns * 4);
-        for (size_t q = 0; q < num_q; ++q) {
-            const std::vector<float> & sm = q == 0 ? model.sm1 : model.sm2;
-            const std::vector<float> & el = q == 0 ? model.el1 : model.el2;
-            for (size_t k2 = 0; k2 < fs / 2; ++k2) {
-                for (size_t p = 0; p < nns; ++p) {
-                    const size_t base = ((q * (fs / 2) + k2) * nns + p) * 4;
-                    pdw16_blob[base + 0] =
-                        float_to_half(sm[p * fs + k2 * 2 + 0]);
-                    pdw16_blob[base + 1] =
-                        float_to_half(sm[p * fs + k2 * 2 + 1]);
-                    pdw16_blob[base + 2] =
-                        float_to_half(el[p * fs + k2 * 2 + 0]);
-                    pdw16_blob[base + 3] =
-                        float_to_half(el[p * fs + k2 * 2 + 1]);
+    // Predictor weights and biases: (softmax, elliott) of two neurons per vec4,
+    // the weights in [q][pair][k] order.
+    std::vector<float> pdw_blob(num_q * nns * fs * 2);
+    for (size_t q = 0; q < num_q; ++q) {
+        const std::vector<float> * const tab[2] {
+            q == 0 ? &model.sm1 : &model.sm2, q == 0 ? &model.el1 : &model.el2
+        };
+        const std::vector<float> * const bias[2] {
+            q == 0 ? &model.sm_b1 : &model.sm_b2,
+            q == 0 ? &model.el_b1 : &model.el_b2
+        };
+        for (size_t p = 0; p < nns; ++p) {
+            const size_t pair = q * nns / 2 + p / 2;
+            for (size_t i = 0; i < 2; ++i) {
+                const size_t lane = p % 2 * 2 + i;
+                double sum = 0.0;
+                for (size_t k = 0; k < fs; ++k) {
+                    const float w = (*tab[i])[p * fs + k];
+                    pdw_blob[(pair * fs + k) * 4 + lane] = w;
+                    sum += w;
                 }
-            }
-        }
-    } else {
-        pdw_blob.resize(num_q * fs * nns * 2);
-        for (size_t q = 0; q < num_q; ++q) {
-            const std::vector<float> & sm = q == 0 ? model.sm1 : model.sm2;
-            const std::vector<float> & el = q == 0 ? model.el1 : model.el2;
-            for (size_t k = 0; k < fs; ++k) {
-                for (size_t p = 0; p < nns; ++p) {
-                    pdw_blob[((q * fs + k) * nns + p) * 2 + 0] = sm[p * fs + k];
-                    pdw_blob[((q * fs + k) * nns + p) * 2 + 1] = el[p * fs + k];
-                }
+                ps_blob[(70 + pair) * 4 + lane] = (*bias[i])[p];
+                ps_blob[(326 + pair) * 4 + lane] = static_cast<float>(sum);
             }
         }
     }
-    // predictor biases: (smB, elB) pairs in [q][p] order. The packed half
-    // variant appends the prepped f32 weight row sums per neuron, which the
-    // kernel needs to undo the window centering exactly ((x-mean)/std instead
-    // of x/std), and which are only approximately zero after the half
-    // rounding of the weights.
-    std::vector<float> pdb_blob(num_q * (d->pred16 ? 4 : 2) * nns);
-    for (size_t q = 0; q < num_q; ++q) {
-        const std::vector<float> & sm = q == 0 ? model.sm1 : model.sm2;
-        const std::vector<float> & el = q == 0 ? model.el1 : model.el2;
-        const std::vector<float> & sm_b = q == 0 ? model.sm_b1 : model.sm_b2;
-        const std::vector<float> & el_b = q == 0 ? model.el_b1 : model.el_b2;
-        const size_t qbase = q * (d->pred16 ? 4 : 2) * nns;
-        for (size_t p = 0; p < nns; ++p) {
-            pdb_blob[qbase + p * 2 + 0] = sm_b[p];
-            pdb_blob[qbase + p * 2 + 1] = el_b[p];
-            if (!d->pred16) {
-                continue;
-            }
-            double sm_sum = 0.0, el_sum = 0.0;
-            for (size_t k = 0; k < fs; ++k) {
-                sm_sum += sm[p * fs + k];
-                el_sum += el[p * fs + k];
-            }
-            pdb_blob[qbase + (nns + p) * 2 + 0] = static_cast<float>(sm_sum);
-            pdb_blob[qbase + (nns + p) * 2 + 1] = static_cast<float>(el_sum);
-        }
+
+    // How many teams share a group's neurons. For a long list: enough that no
+    // invocation of a large network runs for long on its own, few enough that a
+    // small one is not all window reads.
+    const size_t pairs = num_q * nns / 2;
+    const size_t group_macs = pairs * fs * 16;
+    // Neuron pairs per uniform block, whole passes only.
+    const auto block_pairs = [&](size_t n) {
+        return kUniformRange / 16 / fs / (2 * n) * (2 * n);
+    };
+    const uint32_t lanes = d->gpu->subgroup_size;
+    // Uniform buffers besides the tables: what the push descriptors leave, or
+    // the device's limit. Vulkan guarantees 15, enough for every network but
+    // nsize=3 with nns=4 and qual=2 once the slices give way.
+    const uint32_t max_uniform =
+        d->gpu->limits.maxPerStageDescriptorUniformBuffers;
+    const size_t max_blocks = std::min(24u, max_uniform - 1);
+    // Whether `n` teams fit a workgroup, the neurons of a pass and the blocks.
+    const auto fits = [&](size_t n, uint32_t invocations) {
+        return n * lanes <= invocations && 4 * n <= nns &&
+               pairs <= max_blocks * block_pairs(n);
+    };
+    size_t slices = 1;
+    while (group_macs > 24576 * slices &&
+           fits(slices * 2, kPredictInvocations)) {
+        slices *= 2;
+    }
+    // A short list takes as long as one invocation, so it gets as many teams as
+    // fit. A workgroup has to fit one compute unit, so a larger one leaves fewer
+    // registers: RADV spills with eight 64-lane subgroups.
+    const uint32_t short_max = std::min(
+        { lanes > 32 ? 256u : 512u,
+          d->gpu->limits.maxComputeWorkGroupInvocations,
+          d->gpu->limits.maxComputeSharedMemorySize / (32 * d->qual) });
+    size_t short_slices = slices;
+    while (fits(short_slices * 2, short_max)) {
+        short_slices *= 2;
+    }
+    const uint32_t short_invocations = std::max(
+        kPredictInvocations, static_cast<uint32_t>(short_slices) * lanes);
+    // Up to about the work that keeps a large GPU busy for one invocation's time.
+    const uint32_t short_list =
+        short_slices > slices
+            ? static_cast<uint32_t>((size_t { 1 } << 29) / group_macs)
+            : 0;
+    d->blocks = static_cast<uint32_t>((pairs + block_pairs(short_slices) - 1) /
+                                      block_pairs(short_slices));
+    d->block_bytes = block_pairs(short_slices) * fs * 16;
+    if (d->blocks > max_blocks) {
+        return set_error("this network needs " + std::to_string(d->blocks + 1) +
+                         " uniform buffers; this device allows " +
+                         std::to_string(max_uniform) +
+                         " per shader (maxPerStageDescriptorUniformBuffers). "
+                         "Lower \"nns\" or \"qual\", or use a smaller "
+                         "\"nsize\" window.");
     }
 
     // Push descriptor layout: one whole-buffer binding per shader buffer, so
     // each dispatch rebinds its own view of the planes and nothing is
     // allocated from a descriptor pool.
     {
-        const auto result = gpu_push_set_layout(*d->gpu, 7);
+        // Source plane, output plane, scratch, and the two uniform buffers.
+        const uint32_t counts[5] { 1, 1, 1, 1, d->blocks };
+        const auto result = gpu_push_set_layout(*d->gpu, counts, 5,
+                                                /*uniform_from=*/3);
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }
@@ -1410,304 +1343,65 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
         }
     }
 
-    // The predictor streams the whole matrix per subgroup, so the weights go in
-    // pure device-local memory: the device-local-and-host-visible type is a BAR
+    // Every subgroup streams the matrix, so the weights go in pure
+    // device-local memory: the device-local-and-host-visible type is a BAR
     // window whose shader reads measured several times slower (see
     // vsfeel_upload_table). One staging upload at creation.
     auto make_weights = [&](GpuBuffer & buf, const void * data, size_t bytes,
                             const char * what) -> std::string {
         std::string e =
-            vsfeel_upload_table(*d->gpu, core, d->pool, data, bytes, buf);
+            vsfeel_upload_table(*d->gpu, core, d->pool, data, bytes, buf,
+                                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
         if (!e.empty()) {
             return std::string(what) + " buffer: " + e;
         }
         return {};
     };
     if (std::string e =
-            make_weights(d->ps, ps_blob.data(), ps_blob.size() * sizeof(float),
-                         "prescreener weights");
+            make_weights(d->tables, ps_blob.data(),
+                         ps_blob.size() * sizeof(float), "prescreener weights");
         !e.empty()) {
         return set_error(e);
     }
-    if (d->pred16) {
-        if (std::string e = make_weights(d->pdw, pdw16_blob.data(),
-                                         pdw16_blob.size() * sizeof(uint16_t),
-                                         "predictor weights");
-            !e.empty()) {
-            return set_error(e);
-        }
-    } else if (std::string e = make_weights(d->pdw, pdw_blob.data(),
-                                            pdw_blob.size() * sizeof(float),
-                                            "predictor weights");
-               !e.empty()) {
-        return set_error(e);
-    }
     if (std::string e =
-            make_weights(d->pdb, pdb_blob.data(),
-                         pdb_blob.size() * sizeof(float), "predictor biases");
+            make_weights(d->weights, pdw_blob.data(),
+                         pdw_blob.size() * sizeof(float), "predictor weights");
         !e.empty()) {
         return set_error(e);
     }
 
-    // Shader blobs for this io depth (the entry point by role; dh is a
-    // specialization constant).
-    const uint32_t * pre_code = nullptr;
-    size_t pre_size = 0;
-    const uint32_t * pred_code = nullptr;
-    size_t pred_size = 0;
-    const uint32_t * pred_n4_code = nullptr;
-    size_t pred_n4_size = 0;
-    const uint32_t * pred_n4m_code = nullptr;
-    size_t pred_n4m_size = 0;
-    const uint32_t * pred_n4s_code = nullptr;
-    size_t pred_n4s_size = 0;
-    const uint32_t * keep_code = nullptr;
-    size_t keep_size = 0;
-    if (d->elem_bytes == 2 && !d->half) {
+    // Shader blobs for this io depth.
+    const uint32_t * pre_code = nnedi3_f32_prescreen_spv;
+    size_t pre_size = nnedi3_f32_prescreen_spv_size;
+    const uint32_t * pred_code = nnedi3_f32_predict_spv;
+    size_t pred_size = nnedi3_f32_predict_spv_size;
+    if (d->half) {
+        pre_code = nnedi3_f16_prescreen_spv;
+        pre_size = nnedi3_f16_prescreen_spv_size;
+        pred_code = nnedi3_f16_predict_spv;
+        pred_size = nnedi3_f16_predict_spv_size;
+    } else if (d->elem_bytes == 2) {
         pre_code = nnedi3_u16_prescreen_spv;
         pre_size = nnedi3_u16_prescreen_spv_size;
         pred_code = nnedi3_u16_predict_spv;
         pred_size = nnedi3_u16_predict_spv_size;
-        pred_n4_code = nnedi3_u16_predict_n4_spv;
-        pred_n4_size = nnedi3_u16_predict_n4_spv_size;
-        pred_n4m_code = nnedi3_u16_predict_n4m_spv;
-        pred_n4m_size = nnedi3_u16_predict_n4m_spv_size;
-        pred_n4s_code = nnedi3_u16_predict_n4s_spv;
-        pred_n4s_size = nnedi3_u16_predict_n4s_spv_size;
-        keep_code = nnedi3_u16_keep_spv;
-        keep_size = nnedi3_u16_keep_spv_size;
-    } else if (d->half) {
-        // One packed module covers every network (its f16vec4 tile is 9 KiB at
-        // SHSTRIDE=288); the storage-only modules stay for a device without
-        // shaderFloat16, where the f32 modules' PXP/stride selection applies.
-        // Plain assignments (no ternary) keep tools/shader_limits.py able to
-        // resolve which module each call site passes.
-        if (d->pred16) {
-            pre_code = nnedi3_f16_prescreen16_spv;
-            pre_size = nnedi3_f16_prescreen16_spv_size;
-            pred_code = nnedi3_f16_predict16_spv;
-            pred_size = nnedi3_f16_predict16_spv_size;
-        } else {
-            pre_code = nnedi3_f16_prescreen_spv;
-            pre_size = nnedi3_f16_prescreen_spv_size;
-            pred_code = nnedi3_f16_predict_spv;
-            pred_size = nnedi3_f16_predict_spv_size;
-        }
-        pred_n4_code = nnedi3_f16_predict_n4_spv;
-        pred_n4_size = nnedi3_f16_predict_n4_spv_size;
-        pred_n4m_code = nnedi3_f16_predict_n4m_spv;
-        pred_n4m_size = nnedi3_f16_predict_n4m_spv_size;
-        pred_n4s_code = nnedi3_f16_predict_n4s_spv;
-        pred_n4s_size = nnedi3_f16_predict_n4s_spv_size;
-        keep_code = nnedi3_f16_keep_spv;
-        keep_size = nnedi3_f16_keep_spv_size;
-    } else {
-        pre_code = nnedi3_f32_prescreen_spv;
-        pre_size = nnedi3_f32_prescreen_spv_size;
-        pred_code = nnedi3_f32_predict_spv;
-        pred_size = nnedi3_f32_predict_spv_size;
-        pred_n4_code = nnedi3_f32_predict_n4_spv;
-        pred_n4_size = nnedi3_f32_predict_n4_spv_size;
-        pred_n4m_code = nnedi3_f32_predict_n4m_spv;
-        pred_n4m_size = nnedi3_f32_predict_n4m_spv_size;
-        pred_n4s_code = nnedi3_f32_predict_n4s_spv;
-        pred_n4s_size = nnedi3_f32_predict_n4s_spv_size;
-        keep_code = nnedi3_f32_keep_spv;
-        keep_size = nnedi3_f32_keep_spv_size;
     }
 
-    // The cooperative predictor needs one 32-lane subgroup per 4 pixels, and it
-    // counts active lanes with the subgroup arithmetic intrinsics -- which
-    // Vulkan does not mandate (only BASIC is). The prescreen ballots on top of
-    // that; the kept-row writer uses no subgroup op at all.
-    constexpr uint32_t kCoopInvocations = 128; // local_size_x of every kernel
-    if (!d->gpu->has_subgroup_ops(VK_SUBGROUP_FEATURE_ARITHMETIC_BIT)) {
-        return set_error(
-            "device cannot run the NNEDI3 predictor kernel (it needs "
-            "subgroup arithmetic operations).");
-    }
-    if (d->use_list &&
-        !d->gpu->has_subgroup_ops(VK_SUBGROUP_FEATURE_BALLOT_BIT)) {
+    // The prescreen compacts with subgroup arithmetic and ballots, which Vulkan
+    // does not mandate (only BASIC is).
+    if (!d->gpu->has_subgroup_ops(VK_SUBGROUP_FEATURE_ARITHMETIC_BIT |
+                                  VK_SUBGROUP_FEATURE_BALLOT_BIT)) {
         return set_error(
             "device cannot run the NNEDI3 prescreen kernel (it needs "
-            "subgroup ballot operations).");
+            "subgroup arithmetic and ballot operations).");
     }
+    // The predictors split their workgroup by subgroup where the device's default
+    // size can be pinned, and by invocation index where it cannot (0 here).
     uint32_t pred_subgroup_size = 0;
-    if (!d->gpu->resolve_subgroup_size(32, kCoopInvocations,
-                                       pred_subgroup_size)) {
-        return set_error("device cannot run 32-lane subgroups "
-                         "(required by the predictor kernel).");
-    }
-
-    // Predictor tile. One module serves the whole clip (the window and the io
-    // depth are creation-time state), so it is resolved once, here, and named
-    // in the banner. The measured rule stays the default: the PXP=8 module for
-    // a narrow network, the 4 KiB tile for a window it covers, the 12 KiB one
-    // where the device cannot hold 18 KiB, else the 18 KiB one that covers
-    // every PXP=4 window. VSFEEL_NNEDI3_TILE / VSFEEL_NNEDI3_PXP force a
-    // variant for a sweep; PXP is baked into the module's shared stride, so the
-    // two must agree and a window the tile cannot hold is rejected here rather
-    // than as a read past it.
-    enum class PredictTile { kPxp8, kN4, kN4m, kN4s, kPacked };
-    const int net_fs = d->xdim * d->ydim;
-    const bool narrow = ((d->nns + 31) / 32 <= 2) && (net_fs <= 128);
-    const uint32_t max_shared = d->gpu->limits.maxComputeSharedMemorySize;
-    const auto tile_name = [](PredictTile t) {
-        switch (t) {
-        case PredictTile::kPxp8:
-            return "pxp8";
-        case PredictTile::kN4:
-            return "n4";
-        case PredictTile::kN4m:
-            return "n4m";
-        case PredictTile::kN4s:
-            return "n4s";
-        default:
-            return "packed";
-        }
-    };
-    const auto tile_lds = [](PredictTile t) {
-        switch (t) {
-        case PredictTile::kPxp8:
-            return kPredictLdsPxp8;
-        case PredictTile::kN4:
-            return kPredictLdsN4;
-        case PredictTile::kN4m:
-            return kPredictLdsN4m;
-        case PredictTile::kN4s:
-            return kPredictLdsN4s;
-        default:
-            return kPredictLdsF16;
-        }
-    };
-    // A PXP=4 row is one vec4, so `4 * SHSTRIDE` holds 4 subgroups of SHSTRIDE
-    // rows each; the packed module's f16vec4 tile covers every network.
-    const auto tile_window = [](PredictTile t) {
-        switch (t) {
-        case PredictTile::kN4s:
-            return 64;
-        case PredictTile::kN4m:
-            return 192;
-        default:
-            return 288;
-        }
-    };
-    const auto default_tile = [&] {
-        if (net_fs <= 64) {
-            return PredictTile::kN4s;
-        }
-        if (net_fs <= 192 && max_shared < kPredictLdsN4) {
-            return PredictTile::kN4m;
-        }
-        return PredictTile::kN4;
-    };
-    const char * const tile_env = env_str("VSFEEL_NNEDI3_TILE");
-    const int pxp_env = env_int("VSFEEL_NNEDI3_PXP", 0);
-    if (pxp_env != 0 && pxp_env != 4 && pxp_env != 8) {
-        return set_error(
-            "\"VSFEEL_NNEDI3_PXP\" must be 4 or 8; leave it unset for auto.");
-    }
-    const auto tile_auto = [&]() {
-        if (d->pred16) {
-            return PredictTile::kPacked;
-        }
-        if (pxp_env == 8) {
-            return PredictTile::kPxp8;
-        }
-        if (pxp_env == 0 && narrow) {
-            return PredictTile::kPxp8;
-        }
-        return default_tile();
-    };
-    PredictTile pick = tile_auto();
-    if (tile_env != nullptr && std::strcmp(tile_env, "auto") != 0) {
-        if (std::strcmp(tile_env, "packed") == 0) {
-            pick = PredictTile::kPacked;
-        } else if (std::strcmp(tile_env, "pxp8") == 0) {
-            pick = PredictTile::kPxp8;
-        } else if (std::strcmp(tile_env, "n4") == 0) {
-            pick = PredictTile::kN4;
-        } else if (std::strcmp(tile_env, "n4m") == 0) {
-            pick = PredictTile::kN4m;
-        } else if (std::strcmp(tile_env, "n4s") == 0) {
-            pick = PredictTile::kN4s;
-        } else {
-            return set_error(
-                "\"VSFEEL_NNEDI3_TILE\" must be auto, packed, pxp8, n4, n4m "
-                "or n4s.");
-        }
-    }
-    if (pick == PredictTile::kPacked && !d->pred16) {
-        return set_error(
-            "\"VSFEEL_NNEDI3_TILE=packed\" needs an f16 clip and the "
-            "shaderFloat16 feature.");
-    }
-    if (pick != PredictTile::kPacked && d->pred16) {
-        return set_error(
-            "the packed half predictor is one module at 4 pixels per subgroup; "
-            "use a u16 or f32 clip to sweep \"VSFEEL_NNEDI3_TILE\".");
-    }
-    if (pick == PredictTile::kPxp8 && pxp_env == 4) {
-        return set_error(
-            "\"VSFEEL_NNEDI3_TILE=pxp8\" runs the PXP=8 module; drop "
-            "\"VSFEEL_NNEDI3_PXP=4\" or the tile.");
-    }
-    if (pick != PredictTile::kPxp8 && pick != PredictTile::kPacked &&
-        pxp_env == 8) {
-        return set_error("\"" + std::string(tile_name(pick)) +
-                         "\" is a PXP=4 module; drop \"VSFEEL_NNEDI3_PXP=8\" "
-                         "or the tile.");
-    }
-    if (pick == PredictTile::kPxp8 && !narrow) {
-        return set_error("the PXP=8 predictor needs at most two 32-neuron "
-                         "network blocks and a window of at most 128 pixels; "
-                         "this network is nns=" +
-                         std::to_string(d->nns) + " over " +
-                         std::to_string(net_fs) + " pixels.");
-    }
-    if (pick != PredictTile::kPxp8 && pick != PredictTile::kPacked &&
-        net_fs > tile_window(pick)) {
-        return set_error("\"" + std::string(tile_name(pick)) +
-                         "\" holds a window of at most " +
-                         std::to_string(tile_window(pick)) +
-                         " pixels; this network is " + std::to_string(net_fs) +
-                         ".");
-    }
-    const uint32_t pred_lds = tile_lds(pick);
-    if (pred_lds > max_shared) {
-        return set_error(
-            "the " + std::string(tile_name(pick)) + " predictor tile needs " +
-            std::to_string(pred_lds) +
-            " bytes of workgroup memory, more than this device's " +
-            std::to_string(max_shared) + ".");
-    }
-    const uint32_t * pred_sel_code = pred_code;
-    size_t pred_sel_size = pred_size;
-    if (pick == PredictTile::kN4) {
-        pred_sel_code = pred_n4_code;
-        pred_sel_size = pred_n4_size;
-    } else if (pick == PredictTile::kN4m) {
-        pred_sel_code = pred_n4m_code;
-        pred_sel_size = pred_n4m_size;
-    } else if (pick == PredictTile::kN4s) {
-        pred_sel_code = pred_n4s_code;
-        pred_sel_size = pred_n4s_size;
-    }
-    if (vsfeel_device_info_enabled()) {
-        // One line per created filter naming the predictor that will run: a
-        // feature- or env-selected variant is invisible in the pixels, so this
-        // is what a test pins it by.
-        fprintf(stderr, "[nnedi3] io=%s predictor=%s tile=%s lds=%u B\n",
-                d->half ? "f16" : (d->elem_bytes == 2 ? "u16" : "f32"),
-                d->pred16 ? "f16-packed" : (d->half ? "f16-storage" : "f32"),
-                tile_name(pick), pred_lds);
-    }
+    d->gpu->resolve_subgroup_size(lanes, short_invocations, pred_subgroup_size);
 
     // Per-plane geometry, grids and pipelines, deduplicated across identical
-    // planes. The predictor module is the one resolved above for every plane.
-    const uint32_t max_grid_x = d->gpu->limits.maxComputeWorkGroupCount[0];
-    const uint32_t max_grid_y = d->gpu->limits.maxComputeWorkGroupCount[1];
-
+    // planes.
     // A dispatch may not exceed the device's per-dimension workgroup count
     // (Vulkan guarantees only 65535, and this box reports exactly that in Y), so
     // a 1D grid wider than X is folded into Y -- every kernel here linearizes
@@ -1727,16 +1421,13 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     };
     std::array<Key, 3> keys {};
     std::array<VkPipeline, 3> pre_pipes {};
-    std::array<VkPipeline, 3> pred_pipes {};
-    std::array<VkPipeline, 3> keep_pipes {};
+    std::array<std::array<VkPipeline, 2>, 3> pred_pipes {};
     int n_keys = 0;
-    VkDeviceSize list_run = 0;
+    VkDeviceSize list_run = 3 * 32; // the indirect structs come first
 
     for (int plane = 0; plane < fmt.numPlanes; ++plane) {
         // Geometry follows the INPUT clip (d->vi), not the output: rows is
-        // the field height (input rows in dh mode, half otherwise). dh
-        // requires every plane to be processed, so there is no skipped-plane
-        // keep writer any more.
+        // the field height (input rows in dh mode, half otherwise).
         if (!d->process[plane]) {
             continue;
         }
@@ -1747,8 +1438,10 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
             plane == 0 ? d->vi->height : d->vi->height >> fmt.subSamplingH;
         cfg.width = in_w;
         cfg.rows = d->dh ? in_h : in_h / 2;
-        if (static_cast<int64_t>(cfg.width) * cfg.rows >= (int64_t(1) << 31) ||
-            cfg.rows < 1 || cfg.width < 1) {
+        // A list word holds the group's index above four mask bits.
+        const int64_t groups =
+            (static_cast<int64_t>(cfg.width) + 3) / 4 * cfg.rows;
+        if (groups >= (int64_t(1) << 28) || cfg.rows < 1 || cfg.width < 1) {
             return set_error("plane geometry out of range.");
         }
 
@@ -1766,60 +1459,34 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
             }
         }
 
-        // prescreen: one thread per pixel group (P=1 old, P=4 new), one
-        // group of 128 threads. The shader groups pixels per ROW as
-        // ceil(width/P), so the grid must cover rows*ceil(width/P)
-        // threads -- never ceil(width*rows/P), which leaves the tail of
-        // every non-divisible row unwritten. Only the list path dispatches
-        // it, so only that path has to fit the device's group count.
-        if (d->use_list) {
-            const uint32_t pps = d->pscrn == 1 ? 1 : 4;
-            const uint32_t groups_per_row =
-                (static_cast<uint32_t>(cfg.width) + pps - 1) / pps;
-            if (auto e = fold_grid(
-                    (static_cast<uint32_t>(cfg.rows) * groups_per_row + 127) /
-                        128,
-                    "prescreen", cfg.pre_grid_x, cfg.pre_grid_y)) {
-                return set_error(*e);
-            }
+        // One prescreen invocation covers TILE_ROWS groups on top of each other.
+        // Both kernels count in groups of four pixels, ceil(width/4) per row --
+        // never ceil(width*rows/4), which leaves the tail of every
+        // non-divisible row unwritten.
+        const auto groups_of = [](uint64_t n, uint64_t size) {
+            return (n + size - 1) / size;
+        };
+        if (auto e = fold_grid(
+                groups_of(groups_of(cfg.width, 4) *
+                              groups_of(cfg.rows, d->pscrn == 1 ? 1 : 4),
+                          kPrescreenInvocations),
+                "prescreen", cfg.pre_grid_x, cfg.pre_grid_y)) {
+            return set_error(*e);
         }
-        // cooperative direct grid (pscrn==0): 4 subgroups x PXP pixels per
-        // 128-thread workgroup, with the selected module's PXP (the packed half
-        // predictor is PXP=4).
-        const uint32_t ppg =
-            static_cast<uint32_t>(pick == PredictTile::kPxp8 ? 4 * 8 : 4 * 4);
-        if (auto e = fold_grid((static_cast<uint32_t>(cfg.width) *
-                                    static_cast<uint32_t>(cfg.rows) +
-                                ppg - 1) /
-                                   ppg,
-                               "direct predictor", cfg.pred_grid_direct_x,
-                               cfg.pred_grid_direct_y)) {
+        cfg.direct_short = groups <= short_list ? 1 : 0;
+        if (auto e = fold_grid(
+                cfg.direct_short
+                    ? groups_of(groups * short_slices, short_invocations)
+                    : groups_of(groups * slices, kPredictInvocations),
+                "direct predictor", cfg.pred_grid_direct_x,
+                cfg.pred_grid_direct_y)) {
             return set_error(*e);
         }
 
-        // Scratch regions: the list holds one uint per field pixel, then this
-        // plane's 16-byte indirect struct.
-        const VkDeviceSize list_offset = align32(list_run);
-        list_run = align32(list_offset + static_cast<VkDeviceSize>(cfg.width) *
-                                             cfg.rows * sizeof(uint32_t));
-        cfg.ind_offset = align32(list_run);
-        list_run = align32(cfg.ind_offset + 16);
-        cfg.list_elem = static_cast<int32_t>(list_offset / 4);
-        cfg.ind_elem = static_cast<int32_t>(cfg.ind_offset / 4);
-
-        // The kept-row writer's grid is linearized over x and y, and each
-        // 256-thread workgroup covers 1024 samples (four per thread), so a 4K
-        // double-rate plane stays under the 65535-group x limit.
-        {
-            const int64_t total = static_cast<int64_t>(cfg.rows) * cfg.width;
-            const int64_t per_group = 256 * 4;
-            const int64_t gx = std::clamp<int64_t>(
-                (total + per_group - 1) / per_group, 1, max_grid_x);
-            cfg.keep_grid_x = static_cast<uint32_t>(gx);
-            cfg.keep_grid_y = static_cast<uint32_t>(std::clamp<int64_t>(
-                (total + per_group * gx - 1) / (per_group * gx), 1,
-                max_grid_y));
-        }
+        // The list holds one uint per group.
+        list_run = align32(list_run);
+        cfg.list_elem = static_cast<int32_t>(list_run / 4);
+        list_run += static_cast<VkDeviceSize>(groups) * sizeof(uint32_t);
 
         int ki = 0;
         for (; ki < n_keys; ++ki) {
@@ -1831,59 +1498,59 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
             }
         }
         if (ki == n_keys) {
-            const Nnedi3Spec spec { cfg.width,
-                                    cfg.rows,
-                                    d->peak,
-                                    d->pscrn,
-                                    d->xdim,
-                                    d->ydim,
-                                    d->nns,
-                                    d->qual,
-                                    d->use_list ? 1 : 0,
-                                    d->dh ? 1 : 0,
-                                    (d->stage && d->stage_field && !d->dh)
-                                        ? 1
-                                        : 0 };
-            // Each handle lands in d->planes the moment it is created: a later
-            // create for this key (keep is the 256-invocation one) can still
-            // fail, and the destructor walks only d->planes, so a handle left
-            // in a local staging array would leak.
-            if (d->process[plane]) {
-                if (d->use_list) {
-                    const auto result =
-                        create_pipeline(*d->gpu, spec, pre_code, pre_size,
-                                        d->pipeline_layout, pred_subgroup_size,
-                                        GpuWorkgroup { .x = kCoopInvocations },
-                                        /*full_subgroups=*/true);
-                    if (std::holds_alternative<std::string>(result)) {
-                        return set_error(std::get<std::string>(result));
-                    }
-                    pre_pipes[n_keys] = std::get<VkPipeline>(result);
-                    cfg.pre_pipeline = pre_pipes[n_keys];
-                }
-                {
-                    const auto result = create_pipeline(
-                        *d->gpu, spec, pred_sel_code, pred_sel_size,
-                        d->pipeline_layout, pred_subgroup_size,
-                        GpuWorkgroup { .x = kCoopInvocations,
-                                       .shared_bytes = pred_lds },
-                        /*full_subgroups=*/true);
-                    if (std::holds_alternative<std::string>(result)) {
-                        return set_error(std::get<std::string>(result));
-                    }
-                    pred_pipes[n_keys] = std::get<VkPipeline>(result);
-                    cfg.pred_pipeline = pred_pipes[n_keys];
-                }
-            }
+            Nnedi3Spec spec {
+                cfg.width,
+                cfg.rows,
+                d->peak,
+                d->pscrn,
+                d->xdim,
+                d->ydim,
+                d->nns,
+                d->qual,
+                d->dh ? 1 : 0,
+                (d->stage && d->stage_field && !d->dh) ? 1 : 0,
+                lanes,
+                pred_subgroup_size != 0 ? 1 : 0,
+                short_list,
+                short_invocations / static_cast<uint32_t>(short_slices),
+                kPredictInvocations / static_cast<uint32_t>(slices),
+                kPredictInvocations,
+                static_cast<int32_t>(slices),
+                0,
+                static_cast<int32_t>(block_pairs(short_slices))
+            };
+            // Each handle lands in d->planes the moment it is created: the next
+            // create can still fail, and the destructor walks only d->planes,
+            // so a handle left in a local would leak.
             {
                 const auto result = create_pipeline(
-                    *d->gpu, spec, keep_code, keep_size, d->pipeline_layout, 0,
-                    GpuWorkgroup { .x = 256 });
+                    *d->gpu, spec, pre_code, pre_size, d->pipeline_layout,
+                    GpuWorkgroup { .x = kPrescreenInvocations });
                 if (std::holds_alternative<std::string>(result)) {
                     return set_error(std::get<std::string>(result));
                 }
-                keep_pipes[n_keys] = std::get<VkPipeline>(result);
-                cfg.keep_pipeline = keep_pipes[n_keys];
+                pre_pipes[n_keys] = std::get<VkPipeline>(result);
+                cfg.pre_pipeline = pre_pipes[n_keys];
+            }
+            // For long lists, then for short ones where that takes more teams.
+            for (size_t i = 0; i < (short_list != 0 ? 2 : 1); ++i) {
+                if (i == 1) {
+                    spec.invocations = short_invocations;
+                    spec.slices = static_cast<int32_t>(short_slices);
+                    spec.is_short = 1;
+                }
+                // Its teams share two vec4 per invocation and qual pass.
+                const auto result = create_pipeline(
+                    *d->gpu, spec, pred_code, pred_size, d->pipeline_layout,
+                    GpuWorkgroup { .x = spec.invocations,
+                                   .shared_bytes =
+                                       spec.invocations * 32 * d->qual },
+                    pred_subgroup_size);
+                if (std::holds_alternative<std::string>(result)) {
+                    return set_error(std::get<std::string>(result));
+                }
+                pred_pipes[n_keys][i] = std::get<VkPipeline>(result);
+                cfg.pred_pipelines[i] = pred_pipes[n_keys][i];
             }
             keys[n_keys] = { cfg.width, cfg.rows, d->pscrn, d->xdim,
                              d->ydim,   d->nns,   d->qual };
@@ -1891,11 +1558,10 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
         } else {
             // A key already built by an earlier plane: share its handles.
             cfg.pre_pipeline = pre_pipes[ki];
-            cfg.pred_pipeline = pred_pipes[ki];
-            cfg.keep_pipeline = keep_pipes[ki];
+            cfg.pred_pipelines = pred_pipes[ki];
         }
     }
-    d->scratch_bytes = d->use_list ? std::max<VkDeviceSize>(list_run, 16) : 4;
+    d->scratch_bytes = d->use_list ? list_run : 4;
     if (d->scratch_bytes > d->gpu->limits.maxStorageBufferRange) {
         return set_error(
             "the per-frame scratch (" + std::to_string(d->scratch_bytes) +
@@ -1953,7 +1619,7 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
             .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
             .flags = 0,
             .queryType = VK_QUERY_TYPE_TIMESTAMP,
-            .queryCount = 6
+            .queryCount = 5
         };
         if (d->gpu->vk->vkCreateQueryPool(d->gpu->device, &qp_info, nullptr,
                                           &d->probe.query) != VK_SUCCESS) {
@@ -1963,7 +1629,7 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     }
     if (d->gpu_trace) {
         auto e =
-            gpu_make_buffer(*d->gpu, core, 6 * sizeof(uint64_t), d->probe.buf,
+            gpu_make_buffer(*d->gpu, core, 5 * sizeof(uint64_t), d->probe.buf,
                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                             0, VK_BUFFER_USAGE_TRANSFER_DST_BIT);

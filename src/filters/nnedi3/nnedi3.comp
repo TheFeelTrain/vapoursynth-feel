@@ -1,71 +1,35 @@
 #version 450
 #extension GL_EXT_shader_16bit_storage : require
-// PRED16 packs the predictor GEMV: two window elements per f16vec4 weight and
-// a packed half accumulation, which needs real half arithmetic (Float16
-// capability), not just 16-bit storage. The host selects it only on a device
-// that reports shaderFloat16 and keeps the storage-only f16 variants for one
-// that does not.
-#if defined(PRED16)
-#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
-#endif
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
 
 /*
  * NNEDI3 — intra-field interpolator (vsfeel's own implementation of the
  * algorithm both references compute: nnedi3vk and vszipcu agree bit-exactly,
  * so matching their math lands within ~1 LSB of both).
  *
- * Structure: the prescreen kernel writes cheap cubic results and compacts
- * the predictor-rejected pixel indices into a list (one atomic per
- * subgroup); the cooperative predict kernel runs the network over the
- * listed pixels only (one 32-lane subgroup per 4 pixels, window stats and
- * wae5 reductions via subgroup adds, GEMV from shared memory), launching
- * indirectly off the prescreen-maintained count. No prescreening
- * (pscrn=0) runs predict directly over every pixel.
+ *   ENTRY_PRESCREEN — copies the kept rows, interpolates with the cubic where
+ *                     the prescreener accepts it, and lists the groups of four
+ *                     pixels that hold a rejected one. pscrn=0 only copies.
+ *   ENTRY_PREDICT   — the network over the listed (or all) groups, launched
+ *                     indirectly off the count the prescreen maintains.
  *
- * Exactly one of ENTRY_PRESCREEN / ENTRY_PREDICT / ENTRY_KEEP is defined at
- * compile time:
- *
- *   ENTRY_PRESCREEN — per output pixel group: cubic taps, prescreener
- *                     decision, cubic store or list compaction
- *   ENTRY_PREDICT   — predictor network over listed (or all) pixels
- *   ENTRY_KEEP      — kept rows straight into the output frame plane
+ * Both work on groups of four neighbouring pixels in one invocation, because
+ * the windows overlap: 66 samples in registers serve four 8x6 windows. The
+ * weights are uniform buffers, which NVIDIA reads as an operand of the
+ * multiply-add and RADV through scalar registers, so the network's inner loop
+ * loads nothing (notes/NNEDI3.md has the operand rates this layout is built on).
  *
  * The kernels read the source frame plane at its own row pitch (or a field the
  * host staged compactly, FIELD_STAGED), field row f mapping to source row
- * DH ? f : 2f+parity, and write interpolated rows straight into the output
- * frame plane at row 2r + (1-parity), so the host moves no pixels at all.
+ * DH ? f : 2f+parity, and write interpolated row r to output row 2r+1-parity.
  *
- * Formula order mirrors the references so results agree to ~1 LSB:
- * - cubic and all prescreener dots accumulate `precise` (no FMA contraction,
- *   no reassociation), ascending-k order;
- * - predictor MACs are explicit fma() (the references' __fmaf_rn);
- * - exp/sqrt/divide are the plain builtins (all *_APPROX are 0 off the
- *   tensor-core path);
- * - integer store rounds to nearest even and saturates (rintf semantics).
- *
- * The model weights arrive mean-subtracted from the host (same projection
- * the references bake in), so the shared window tile is normalized by m2 and
- * the window mean is re-added only in the final wae5 blend.
- *
- * Compile-time variants: -DIO_U16 / -DIO_F16 / -DIO_F32 (uint16_t /
- * float16_t / float IO). A half element is a storage width: it widens
- * exactly on load and narrows once on store (OpFConvert, round-to-nearest
- * even), so the storage-only f16 path runs this file's f32 arithmetic and
- * lands within one half step of the f32 one.
- *
- * -DPRED16 (f16 only, needs shaderFloat16) additionally runs the predictor
- * GEMV in packed half: the window tile and the weight matrix are f16, two
- * window elements ride one f16vec4, and ACO lowers the accumulate to
- * v_pk_fmac_f16. The window is centered before scaling ((x - mean)/std
- * instead of x/std) so the half accumulation stays conditioned, and the
- * exact difference, rowSum * mean/std, is added back in f32 from per-neuron
- * weight row sums the host computes. Same projection as nnedi3vk's f16
- * predict kernel.
+ * The prescreener and the cubic accumulate `precise` in the references' order,
+ * which leaves only its divisions to the driver: a score within one rounding step
+ * of the threshold may still differ between devices. Compile-time variants:
+ * -DIO_U16 / -DIO_F16 / -DIO_F32. A half element is a storage width: it widens
+ * exactly on load and narrows once on store.
  */
-
-#if !defined(IO_U16) && !defined(IO_F32) && !defined(IO_F16)
-#define IO_U16 1
-#endif
 
 #if defined(IO_U16)
 #define IO_TYPE uint16_t
@@ -75,9 +39,6 @@
 #define IO_TYPE float
 #endif
 
-const int MARGIN_H = 24;
-const int MARGIN_V = 3;
-
 layout(constant_id = 0) const int WIDTH = 1920;
 layout(constant_id = 1) const int ROWS = 540;
 layout(constant_id = 2) const int PEAK = 65535;
@@ -86,634 +47,450 @@ layout(constant_id = 4) const int XDIM = 32;
 layout(constant_id = 5) const int YDIM = 4;
 layout(constant_id = 6) const int NNS = 32;
 layout(constant_id = 7) const int QUAL = 1;
-layout(constant_id = 8) const int USE_LIST = 1;
 // dh doubles the height: the whole source plane is the field, otherwise the
 // field is every second source row starting at pc.parity.
-layout(constant_id = 9) const int DH = 0;
-// The source buffer handed to the kernel is a compact field: field row f sits
-// at row f at the plane's stride, because the host staged exactly the field's
-// rows into a buffer of that shape. Distinct from DH, which describes the clip:
-// under FIELD_STAGED the addressing no longer maps f to 2f+parity.
-layout(constant_id = 10) const int FIELD_STAGED = 0;
+layout(constant_id = 8) const int DH = 0;
+// The host staged exactly the field's rows: field row f sits at row f.
+layout(constant_id = 9) const int FIELD_STAGED = 0;
+// The predictor's subgroup size, the device's own, and whether the driver
+// guarantees it. A SPIR-V 1.6 module may run at another size otherwise.
+layout(constant_id = 10) const uint LANES = 32u;
+layout(constant_id = 11) const int PINNED = 1;
+// There are two predictors where that pays: one for lists of up to SHORT_LIST
+// groups, whose time is that of a single invocation, and one for longer lists.
+// Each launches off its own indirect struct and leaves the other's lists alone.
+layout(constant_id = 12) const uint SHORT_LIST = 0u;
+layout(constant_id = 13) const uint SHORT_WG = 32u; // groups per workgroup
+layout(constant_id = 14) const uint LONG_WG = 128u;
 
-const int FS = XDIM * YDIM;
-
-// The source frame plane at its own row pitch (the whole plane buffer, so
-// there is no element base).
+const int GROUPS_X = (WIDTH + 3) / 4;
 layout(std430, binding = 0) readonly buffer FieldBuf { IO_TYPE fieldBuf[]; };
-// The output frame plane at its own row pitch.
-layout(std430, binding = 1) buffer DstBuf { IO_TYPE dstBuf[]; };
-// Rejected-pixel list (prescreen writes, predict reads) and the indirect
-// dispatch struct {groupsX, groupsY, groupsZ, count} (host fills {0,1,1,0},
-// prescreen bumps via subgroup-aggregated atomics, predict reads count and
-// launches indirectly off groupsX). Both are regions of one per-frame scratch
-// buffer; pc.a_base / pc.d_base select this plane's regions.
-layout(std430, binding = 5) buffer ListBuf { uint listBuf[]; };
-layout(std430, binding = 6) buffer IndBuf { uint indBuf[]; };
-// Prescreener weights as vec4s: layer-0 transposed (vec k holds all four
-// neurons' weights for window element k), deeper layers at fixed indices.
-layout(std430, binding = 2) readonly restrict buffer PsWeights { vec4 psW[]; };
-// Predictor weights per qual pass: (softmax, elliott) pairs in [q][k][p]
-// order, biases (smB, elB) per [q][p]. PRED16 instead packs two window
-// elements and both activations of one neuron into one f16vec4:
-// (sm[2k], sm[2k+1], el[2k], el[2k+1]) at [q][k/2][p], and its bias buffer
-// carries the per-neuron f32 row sums after the biases (see ENTRY_PREDICT).
-#if defined(PRED16)
-layout(std430, binding = 3) readonly restrict buffer PdWeights {
-    f16vec4 pdW[];
+layout(std430, binding = 1) writeonly buffer DstBuf { IO_TYPE dstBuf[]; };
+// Per plane: the list, one word per group holding a rejected pixel (group
+// index << 4 | rejected pixels), and {groupsX, groupsY, groupsZ} of the
+// predictors for long and for short lists, with the count behind the first.
+layout(std430, binding = 2) buffer ScratchBuf { uint scratch[]; };
+// Prescreener weights (layer 0 transposed: vec k holds all four neurons'
+// weights for window element k), then the predictor's biases, a (softmax,
+// elliott) pair per neuron, and the sums of its weights in the same form.
+layout(std140, binding = 3) uniform Tables {
+    vec4 psW[70];
+    vec4 pdB[256];
+    vec4 pdSum[256];
 };
-#else
-layout(std430, binding = 3) readonly restrict buffer PdWeights { vec2 pdW[]; };
-#endif
-layout(std430, binding = 4) readonly restrict buffer PdBias { vec2 pdB[]; };
 
-// Per-dispatch values: the two frame-plane row pitches in IO_TYPE elements,
-// the source field parity, and the list / indirect-struct region bases of
-// this plane's scratch (uint elements).
 layout(push_constant) uniform PushConstants {
     int a_base;
     int src_stride;
     int dst_stride;
     int parity;
-    int d_base;
+    int d_base;       // this plane's indirect structs
     int max_grid_x;   // device maxComputeWorkGroupCount[0], for the Y fold below
 } pc;
 
-// Window read fused from the pad kernel: pad[i][x] =
-// field[clamp(i-(MARGIN_V-fp))][clamp(x-MARGIN_H)] with fp=1-parity.
-// The clamp runs in field space; the field row then maps to its source plane
-// row (every second row starting at parity, or the whole plane under dh).
-float loadPad(int row, int col) {
-    const int fp = 1 - pc.parity;
-    const int f = clamp(row - (MARGIN_V - fp), 0, ROWS - 1);
-    const int c = clamp(col - MARGIN_H, 0, WIDTH - 1);
-    const int sy = (DH != 0 || FIELD_STAGED != 0) ? f : (2 * f + pc.parity);
-    const int idx = sy * pc.src_stride + c;
-#if defined(IO_F32) || defined(IO_F16)
-    return float(fieldBuf[idx]); // half -> float is exact
+// Window samples repeat the field's edges.
+int fieldRow(int f) {
+    f = clamp(f, 0, ROWS - 1);
+    return ((DH != 0 || FIELD_STAGED != 0) ? f : 2 * f + pc.parity) *
+        pc.src_stride;
+}
+
+float fieldAt(int row, int x) {
+    const int i = row + clamp(x, 0, WIDTH - 1);
+#if defined(IO_U16)
+    return float(int(fieldBuf[i]));
 #else
-    return float(int(fieldBuf[idx]));
+    return float(fieldBuf[i]);
 #endif
 }
 
-// Interpolated field row r lands on output row 2r + fp at the output pitch.
+// The grids fold into Y where they exceed the device's X group limit.
+uint workgroupIndex() {
+    return gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+}
+
 void storeDst(int r, int x, float v) {
-    const int idx = (2 * r + (1 - pc.parity)) * pc.dst_stride + x;
-#if defined(IO_F32) || defined(IO_F16)
-    // OpFConvert narrows with the declared round-to-nearest-even and no
-    // saturation (the reference's storePix for a float format is a plain cast)
-    dstBuf[idx] = IO_TYPE(v);
+    const int i = (2 * r + 1 - pc.parity) * pc.dst_stride + x;
+#if defined(IO_U16)
+    // Round to nearest even and saturate. glslc -O chokes on a direct
+    // float->uint16_t, hence the uint and the mask.
+    dstBuf[i] = uint16_t(uint(clamp(roundEven(v), 0.0, float(PEAK))) & 0xFFFFu);
 #else
-    // glslc -O chokes on direct float->uint16_t (OpUConvert); go through
-    // uint with an explicit mask (same workaround as the other filters)
-    dstBuf[idx] = uint16_t(uint(clamp(roundEven(v), 0.0, float(PEAK))) & 0xFFFFu);
+    dstBuf[i] = IO_TYPE(v);
 #endif
-}
-
-// 4-tap cubic on the padded column, reference tap order.
-float cubicRow(int r, int col) {
-    precise float acc = 0.0;
-    acc += (-3.0 / 32.0) * loadPad(r + 1, col);
-    acc += (19.0 / 32.0) * loadPad(r + 2, col);
-    acc += (19.0 / 32.0) * loadPad(r + 3, col);
-    acc += (-3.0 / 32.0) * loadPad(r + 4, col);
-    return acc;
-}
-
-float elliott(float x) {
-    return x / (1.0 + abs(x));
-}
-
-// needs the predictor network.
-bool verdictOld(int x, int r) {
-    precise float st0 = 0.0, st1 = 0.0, st2 = 0.0, st3 = 0.0;
-    for (int k = 0; k < 48; k++) {
-        const float v = loadPad(r + 1 + k / 12, x - 5 + k % 12 + MARGIN_H);
-        const vec4 w = psW[k];
-        st0 += w.x * v;
-        st1 += w.y * v;
-        st2 += w.z * v;
-        st3 += w.w * v;
-    }
-    const vec4 b0 = psW[48];
-    precise float st[8];
-    st[0] = st0 + b0.x;
-    st[1] = elliott(st1 + b0.y);
-    st[2] = elliott(st2 + b0.z);
-    st[3] = elliott(st3 + b0.w);
-    const vec4 b1 = psW[53];
-    for (int n = 0; n < 4; n++) {
-        const vec4 w = psW[49 + n];
-        precise float acc = 0.0;
-        acc += w.x * st[0];
-        acc += w.y * st[1];
-        acc += w.z * st[2];
-        acc += w.w * st[3];
-        st[4 + n] = elliott(acc + b1[n]);
-    }
-    const vec4 b2 = psW[62];
-    float lo_max = -3.4028235e+38;
-    float hi_max = -3.4028235e+38;
-    for (int n = 0; n < 4; n++) {
-        const vec4 wa = psW[54 + n * 2];
-        const vec4 wb = psW[55 + n * 2];
-        precise float acc = 0.0;
-        acc += wa.x * st[0];
-        acc += wa.y * st[1];
-        acc += wa.z * st[2];
-        acc += wa.w * st[3];
-        acc += wb.x * st[4];
-        acc += wb.y * st[5];
-        acc += wb.z * st[6];
-        acc += wb.w * st[7];
-        const float v = acc + b2[n];
-        if (n < 2)
-            lo_max = max(lo_max, v);
-        else
-            hi_max = max(hi_max, v);
-    }
-    return hi_max > lo_max;
-}
-
-// New prescreener (pscrn>=2): the 16x4 layer-0 window is shared by four
-// consecutive pixels (anchored at the group base); layer-1 row n verdicts
-// pixel xbase+n.
-vec4 prescreenL0New(int xbase, int r) {
-    precise float st0 = 0.0, st1 = 0.0, st2 = 0.0, st3 = 0.0;
-    for (int k = 0; k < 64; k++) {
-        const float v = loadPad(r + 1 + k / 16, xbase - 6 + k % 16 + MARGIN_H);
-        const vec4 w = psW[k];
-        st0 += w.x * v;
-        st1 += w.y * v;
-        st2 += w.z * v;
-        st3 += w.w * v;
-    }
-    const vec4 b0 = psW[64];
-    return vec4(elliott(st0 + b0.x), elliott(st1 + b0.y),
-                elliott(st2 + b0.z), elliott(st3 + b0.w));
-}
-
-bool verdictNew(vec4 st, int n) {
-    const vec4 w = psW[65 + n];
-    const vec4 b1 = psW[69];
-    precise float acc = 0.0;
-    acc += w.x * st.x;
-    acc += w.y * st.y;
-    acc += w.z * st.z;
-    acc += w.w * st.w;
-    return !(acc + b1[n] > 0.0);
 }
 
 #if defined(ENTRY_PRESCREEN)
 
-#extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_KHR_shader_subgroup_ballot : require
 
-layout(local_size_x = 128) in;
+layout(local_size_x = 64) in;
+
+// One invocation covers TILE_ROWS groups on top of each other, whose 16x4
+// windows overlap in the 16x(TILE_ROWS + 3) samples it holds. The original
+// prescreener computes four times as much per group, too much for the registers.
+const int TILE_ROWS = PSCRN == 1 ? 1 : 4;
+// The group's first pixel within the window's columns.
+const int WIN_X = PSCRN == 1 ? 5 : 6;
+float win[TILE_ROWS + 3][16];
+
+vec4 elliott(vec4 x) {
+    return x / (1.0 + abs(x));
+}
+
+float dot4(vec4 w, vec4 v, float acc_in) {
+    precise float acc = acc_in;
+    acc += w.x * v.x;
+    acc += w.y * v.y;
+    acc += w.z * v.z;
+    acc += w.w * v.w;
+    return acc;
+}
+
+// Original prescreener: a 12x4 window per pixel, three layers.
+bool rejectedOld(int t, int n) {
+    precise vec4 acc = vec4(0.0);
+    [[unroll]] for (int k = 0; k < 48; ++k)
+        acc += psW[k] * win[t + k / 12][n + k % 12];
+    acc += psW[48];
+    const vec4 a = vec4(acc.x, elliott(acc).yzw);
+    vec4 b;
+    [[unroll]] for (int i = 0; i < 4; ++i)
+        b[i] = dot4(psW[49 + i], a, 0.0) + psW[53][i];
+    b = elliott(b);
+    vec4 o;
+    [[unroll]] for (int i = 0; i < 4; ++i)
+        o[i] = dot4(psW[55 + i * 2], b, dot4(psW[54 + i * 2], a, 0.0)) +
+            psW[62][i];
+    return max(o.z, o.w) > max(o.x, o.y);
+}
+
+// New prescreener: one 16x4 window and two layers decide a group's pixels.
+uint rejectedNew(int t) {
+    precise vec4 acc = vec4(0.0);
+    [[unroll]] for (int k = 0; k < 64; ++k)
+        acc += psW[k] * win[t + k / 16][k % 16];
+    const vec4 a = elliott(acc + psW[64]);
+    uint mask = 0u;
+    [[unroll]] for (int n = 0; n < 4; ++n)
+        if (!(dot4(psW[65 + n], a, 0.0) + psW[69][n] > 0.0))
+            mask |= 1u << n;
+    return mask;
+}
+
+// Make an indirect grid cover `count` groups. Counts only grow, so atomicMax will
+// do; the host leaves Y at 1 for an empty plane.
+void growGrid(int at, uint count, uint per_workgroup) {
+    const uint n = (count + per_workgroup - 1u) / per_workgroup;
+    const uint limit = uint(pc.max_grid_x);
+    atomicMax(scratch[at], min(n, limit));
+    atomicMax(scratch[at + 1], (n + limit - 1u) / limit);
+}
 
 void main() {
-    const int P = (PSCRN == 1) ? 1 : 4; // pixels per thread
-    const int xg = (WIDTH + P - 1) / P;
-    // The grid folds into Y when the pixel groups exceed the device's X group
-    // limit, so the work index is ID.y * NumWorkGroups.x + ID.x (the host sizes
-    // the grid the same way); ID.x alone would leave the fold unwritten.
-    const int gid = int((uint(gl_WorkGroupID.y) * uint(gl_NumWorkGroups.x) +
-                         uint(gl_WorkGroupID.x)) * 128u + gl_LocalInvocationIndex);
-    const int r = gid / xg;
-    const int xbase = (gid % xg) * P;
-    const bool valid = r < ROWS;
+    const uint tile = workgroupIndex() * 64u + gl_LocalInvocationIndex;
+    const int gx = int(tile % uint(GROUPS_X));
+    const int x0 = gx * 4;
+    const int r0 = int(tile / uint(GROUPS_X)) * TILE_ROWS;
 
-    uint needMask = 0u;
-    vec4 stNew = vec4(0.0);
-    if (valid) {
-        if (PSCRN == 1) {
-            if (verdictOld(xbase, r))
-                needMask = 1u;
-        } else {
-            stNew = prescreenL0New(xbase, r);
-            for (int n = 0; n < 4; n++) {
-                if (verdictNew(stNew, n))
-                    needMask |= 1u << n;
+    if (PSCRN != 0) {
+        [[unroll]] for (int i = 0; i < TILE_ROWS + 3; ++i) {
+            const int row = fieldRow(r0 + i - 1 - pc.parity);
+            [[unroll]] for (int c = 0; c < 16; ++c)
+                win[i][c] = fieldAt(row, x0 - WIN_X + c);
+        }
+    }
+
+    // A listed group's word, 0 for the others.
+    uint found[TILE_ROWS];
+    uint cnt = 0u;
+    // No lane leaves this loop early: the subgroup operations below need all.
+    [[unroll]] for (int t = 0; t < TILE_ROWS; ++t) {
+        const int r = r0 + t;
+        found[t] = 0u;
+        if (r < ROWS) {
+            const int src = fieldRow(r) + x0;
+            const int dst = (2 * r + pc.parity) * pc.dst_stride + x0;
+            [[unroll]] for (int n = 0; n < 4; ++n)
+                if (x0 + n < WIDTH)
+                    dstBuf[dst + n] = fieldBuf[src + n];
+        }
+        if (r < ROWS && PSCRN != 0) {
+            uint mask = 0u;
+            if (PSCRN == 1) {
+                [[unroll]] for (int n = 0; n < 4; ++n)
+                    mask |= rejectedOld(t, n) ? 1u << n : 0u;
+            } else {
+                mask = rejectedNew(t);
+            }
+            [[unroll]] for (int n = 0; n < 4; ++n) {
+                if (x0 + n >= WIDTH) {
+                    mask &= ~(1u << n);
+                } else if ((mask & (1u << n)) == 0u) {
+                    precise float acc = 0.0;
+                    acc += (-3.0 / 32.0) * win[t][WIN_X + n];
+                    acc += (19.0 / 32.0) * win[t + 1][WIN_X + n];
+                    acc += (19.0 / 32.0) * win[t + 2][WIN_X + n];
+                    acc += (-3.0 / 32.0) * win[t + 3][WIN_X + n];
+                    storeDst(r, x0 + n, acc);
+                }
+            }
+            if (mask != 0u) {
+                found[t] = uint(r * GROUPS_X + gx) << 4 | mask;
+                ++cnt;
             }
         }
     }
+    if (PSCRN == 0)
+        return;
 
-    int cnt = 0;
-    uint pixIdx[4];
-    if (valid) {
-        for (int n = 0; n < P; n++) {
-            const int x = xbase + n;
-            if (x >= WIDTH)
-                break;
-            const uint idx = uint(r) * uint(WIDTH) + uint(x);
-            if ((needMask & (1u << n)) != 0u)
-                pixIdx[cnt++] = idx;
-            else
-                storeDst(r, x, cubicRow(r, x + MARGIN_H));
-        }
-    }
-
-    // Compaction: one atomic per subgroup, in-subgroup offsets via an
-    // exclusive scan (the reference pattern — no shared memory, no
-    // subgroup-size assumption). The indirect groupsX is maintained here
-    // with atomicMax off the atomicAdd return value (reference pattern),
-    // so no count kernel is needed. indBuf words at pc.d_base:
-    // {groupsX, groupsY, groupsZ, count}; PPG = 4 subgroups x PXP pixels
-    // per predict workgroup (PXP rule mirrors ENTRY_PREDICT).
-    const uint total = subgroupAdd(uint(cnt));
+    // Compaction: one reservation per subgroup of any size.
+    const uint total = subgroupAdd(cnt);
     uint base = 0u;
     // subgroupElect() is implementation-defined; elect the first active lane
     // explicitly so the atomic reservation and the broadcast cannot disagree.
     const uint leader = subgroupBroadcastFirst(gl_SubgroupInvocationID);
     if (gl_SubgroupInvocationID == leader && total > 0u) {
-        base = atomicAdd(indBuf[pc.d_base + 3], total);
-#if defined(PRED16)
-        // The packed predictor is always 4 pixels per subgroup.
-        const uint ppg = 16u;
-#else
-        const uint ppg = uint(4 * ((((NNS + 31) / 32) <= 2) && (FS <= 128) ? 8 : 4));
-#endif
-        // X is capped at the device's per-dimension limit and the rest goes into
-        // Y, which the predictor folds back in. Both counts only grow, so
-        // atomicMax is enough; the host leaves Y at 1 for an empty plane.
-        const uint groups = (base + total + ppg - 1u) / ppg;
-        atomicMax(indBuf[pc.d_base], min(groups, uint(pc.max_grid_x)));
-        atomicMax(indBuf[pc.d_base + 1],
-                  (groups + uint(pc.max_grid_x) - 1u) / uint(pc.max_grid_x));
+        base = atomicAdd(scratch[pc.d_base + 3], total);
+        const uint count = base + total;
+        if (SHORT_LIST != 0u)
+            growGrid(pc.d_base + 4, min(count, SHORT_LIST), SHORT_WG);
+        if (count > SHORT_LIST)
+            growGrid(pc.d_base, count, LONG_WG);
     }
-    base = subgroupBroadcastFirst(base);
-    const uint off = base + subgroupExclusiveAdd(uint(cnt));
-    for (int c = 0; c < cnt; c++)
-        listBuf[pc.a_base + int(off) + c] = pixIdx[c];
+    uint at = uint(pc.a_base) + subgroupBroadcastFirst(base) +
+        subgroupExclusiveAdd(cnt);
+    [[unroll]] for (int t = 0; t < TILE_ROWS; ++t)
+        if (found[t] != 0u)
+            scratch[at++] = found[t];
 }
 
 #elif defined(ENTRY_PREDICT)
 
-#extension GL_KHR_shader_subgroup_basic : require
-#extension GL_KHR_shader_subgroup_arithmetic : require
-#extension GL_EXT_control_flow_attributes : require
+layout(local_size_x_id = 15) in;
+layout(constant_id = 15) const uint INVOCATIONS = 256u;
+// Teams that share a group's neurons.
+layout(constant_id = 16) const int SLICES = 1;
+// Whether this is the predictor for short lists.
+layout(constant_id = 17) const int SHORT = 0;
+// Neuron pairs per block of weights.
+layout(constant_id = 18) const int BLOCK_PAIRS = 32;
 
-// Cooperative predictor (PXP pixels per subgroup; see notes).
-layout(local_size_x = 128) in;
-#ifndef PXP
-const int PXP = ((((NNS + 31) / 32) <= 2) && (FS <= 128)) ? 8 : 4;
-#endif
-const int EPLX = (FS + 31) / 32;
-const int PPL = (NNS + 31) / 32;
+const uint GROUPS_WG = INVOCATIONS / uint(SLICES);
+const int FS = XDIM * YDIM;
+// Four windows side by side.
+const int WIN_W = XDIM + 3;
+// Neuron pairs accumulated together, and per pass of a workgroup.
+const int STEP = 2;
+const int PASS = STEP * SLICES;
+const int PAIRS = NNS / 2;
+// A uniform range holds 64 KiB on NVIDIA, so the weights are an array of
+// blocks. The host sizes them so that a pass never straddles two, which keeps
+// the index into the array uniform for the workgroup.
+const int BLOCKS = (PAIRS * QUAL + BLOCK_PAIRS - 1) / BLOCK_PAIRS;
+// (softmax, elliott) weights of two neurons per window element.
+layout(std140, binding = 4) uniform Weights { vec4 w[4096]; } pdW[BLOCKS];
 
-// Shared tile stride in vec4 rows: one row per window element (PXP=4) or 256
-// for the two-pixel-pair PXP=8 form. Must always be a -D: the array dimension
-// below cannot depend on PXP/FS (spec constants), and the old GLSL-const
-// fallback silently disagreed with the #if that sized the array, so PXP=8
-// addressed 256 while 288 was allocated. The host picks the module from FS and
-// the device's shared-memory limit: the default variant for PXP=8 (256), n4 for
-// PXP=4 (288, every window), n4m for FS<=192 (192, for 16 KiB devices) and n4s
-// for FS<=64 (64). A stride below FS would read another subgroup's rows, so the
-// host's table is what keeps these in range.
-#ifndef SHSTRIDE
-#define SHSTRIDE 288u
-#endif
+// Hold a small window in registers, else read it again for every pass, a row at
+// a time: unrolled, those reads pile up and spill (RADV was 4x slower at 48x6).
+const bool HELD = WIN_W * YDIM <= 80;
+float held[HELD ? WIN_W * YDIM : 1];
+// The windows' top left corner.
+int row0, col0;
+// Samples are taken relative to one of their own, which keeps the network's sums
+// free of the rounding a large common offset brings. The host projects the mean
+// out of the weights, but only up to their rounding: what is left (pdSum) times
+// the offset goes back in, or some networks shift by a tenth of a code.
+float origin;
 
-#if defined(PRED16)
-// Packed f16 predictor: 4 pixels per subgroup, two window elements per
-// f16vec4. PX16/PAIRS16 mirror nnedi3vk's f16 kernel (its PX=4 was measured
-// the winner; the tile is FS f16vec4 per subgroup, so SHSTRIDE=288 covers
-// every network in 9 KiB).
-const int PX16 = 4;
-const int PAIRS16 = (FS / 2 + 31) / 32;
-shared f16vec4 shTile16[4 * SHSTRIDE];
-#else
-shared vec4 shTile[4 * SHSTRIDE];
-#endif
-
-#if !defined(PRED16)
-
-// ---- one work unit (PXP pixels at FIRST, NPX valid): window stats into
-// shared, vec4 GEMV, wae5 blend, store. Used by both the fast path and
-// the cold loop tail below.
-#define PREDICT_UNIT(FIRST, NPX) \
-    { \
-        [[unroll]] for (int px = 0; px < 8; px++) { \
-            if (px >= PXP) \
-                break; \
-            const uint li = min((FIRST) + uint(px), npix - 1u); \
-            const uint idx = (USE_LIST != 0) ? listBuf[pc.a_base + int(li)] : li; \
-            idxs[px] = idx; \
-            const int col0 = int(idx % uint(WIDTH)) - (XDIM / 2 - 1) + MARGIN_H; \
-            const int row0 = int(idx / uint(WIDTH)) + ((YDIM == 6) ? 0 : 1); \
-            float sum = 0.0; \
-            const uint shBase = warp * SHSTRIDE + uint(px / 4) * 128u; \
-            float vt[9]; \
-            [[unroll]] for (int t = 0; t < EPLX; t++) { \
-                const int e = int(lane) + t * 32; \
-                float v = 0.0; \
-                if (e < FS) { \
-                    v = loadPad(row0 + e / XDIM, col0 + e % XDIM); \
-                    sum += v; \
-                } \
-                vt[t] = v; \
-            } \
-            const float mean = subgroupAdd(sum) / float(FS); \
-            float s2 = 0.0; \
-            [[unroll]] for (int t = 0; t < EPLX; t++) { \
-                const int e = int(lane) + t * 32; \
-                if (FS % 32 != 0 && e >= FS) \
-                    continue; \
-                const float d = vt[t] - mean; \
-                s2 += d * d; \
-            } \
-            const float variance = subgroupAdd(s2) / float(FS); \
-            float m0 = mean, m1, m2; \
-            if (variance < 1.1920929e-7) { \
-                m1 = 0.0; \
-                m2 = 0.0; \
-            } else { \
-                m1 = sqrt(variance); \
-                m2 = 1.0 / m1; \
-            } \
-            mstd0[px] = m0; \
-            mstd1[px] = m1; \
-            result[px] = 0.0; \
-            [[unroll]] for (int t = 0; t < EPLX; t++) { \
-                const int e = int(lane) + t * 32; \
-                if (FS % 32 != 0 && e >= FS) \
-                    continue; \
-                shTile[shBase + uint(e)][px % 4] = vt[t] * m2; \
-            } \
-        } \
-        subgroupMemoryBarrierShared(); \
-        subgroupBarrier(); \
-        [[unroll]] for (int q = 0; q < QUAL; q++) { \
-            const int bBase = q * NNS; \
-            const int wBase = q * FS * NNS; \
-            const uint shSub = warp * SHSTRIDE; \
-            vec4 accSa[8], accSb[8], accEa[8], accEb[8]; \
-            [[unroll]] for (int t = 0; t < PPL; t++) { \
-                accSa[t] = vec4(0.0); \
-                accSb[t] = vec4(0.0); \
-                accEa[t] = vec4(0.0); \
-                accEb[t] = vec4(0.0); \
-            } \
-            for (int k = 0; k < FS; k++) { \
-                const vec4 xa = shTile[shSub + uint(k)]; \
-                vec4 xb = vec4(0.0); \
-                if (PXP == 8) \
-                    xb = shTile[shSub + 128u + uint(k)]; \
-                [[unroll]] for (int t = 0; t < PPL; t++) { \
-                    const int pp = int(lane) + t * 32; \
-                    if (pp >= NNS) \
-                        continue; \
-                    const vec2 w = pdW[wBase + k * NNS + pp]; \
-                    accSa[t] = fma(vec4(w.x), xa, accSa[t]); \
-                    accEa[t] = fma(vec4(w.y), xa, accEa[t]); \
-                    if (PXP == 8) { \
-                        accSb[t] = fma(vec4(w.x), xb, accSb[t]); \
-                        accEb[t] = fma(vec4(w.y), xb, accEb[t]); \
-                    } \
-                } \
-            } \
-            [[unroll]] for (int px = 0; px < 8; px++) { \
-                if (px >= PXP || uint(px) >= (NPX)) \
-                    break; \
-                float vsum = 0.0, wsum = 0.0; \
-                [[unroll]] for (int t = 0; t < PPL; t++) { \
-                    const int pp = int(lane) + t * 32; \
-                    if (pp >= NNS) \
-                        continue; \
-                    const vec2 b = pdB[bBase + pp]; \
-                    const float aS = (px < 4 ? accSa[t][px] : accSb[t][px - 4]) + b.x; \
-                    const float aE = (px < 4 ? accEa[t][px] : accEb[t][px - 4]) + b.y; \
-                    const float e = exp(clamp(aS, -80.0, 80.0)); \
-                    vsum = fma(e, elliott(aE), vsum); \
-                    wsum += e; \
-                } \
-                vsum = subgroupAdd(vsum); \
-                wsum = subgroupAdd(wsum); \
-                result[px] += (wsum > 1e-10) \
-                    ? fma((5.0 * vsum) / wsum, mstd1[px], mstd0[px]) \
-                    : mstd0[px]; \
-            } \
-        } \
-        if (lane == 0u) { \
-            [[unroll]] for (int px = 0; px < 8; px++) { \
-                if (px >= PXP || uint(px) >= (NPX)) \
-                    break; \
-                const uint si = idxs[px]; \
-                storeDst(int(si / uint(WIDTH)), int(si % uint(WIDTH)), \
-                         result[px] / float(QUAL)); \
-            } \
-        } \
-    }
-
-void main() {
-    const uint lane = gl_SubgroupInvocationID;
-    const uint warp = gl_SubgroupID;
-    const uint npix = (USE_LIST != 0) ? indBuf[pc.d_base + 3] : uint(WIDTH) * uint(ROWS);
-    uint idxs[8];
-    float mstd0[8], mstd1[8], result[8];
-
-    // Exact-sized grids in both modes (indirect off the compacted count,
-    // direct off the host-computed pixel grid): one work unit per subgroup;
-    // out-of-range subgroups exit immediately, no loop tail. Four subgroups
-    // per 128-thread workgroup.
-    // Same Y fold as the prescreen: the grid can be wider than the device's
-    // per-dimension group limit (indirect, so the count comes from the
-    // compaction above), and ID.x alone would drop everything past that limit.
-    const uint wg = uint(gl_WorkGroupID.y) * uint(gl_NumWorkGroups.x) +
-        uint(gl_WorkGroupID.x);
-    const uint firstPix = (wg * 4u + warp) * uint(PXP);
-    if (firstPix >= npix)
-        return;
-    PREDICT_UNIT(firstPix, min(uint(PXP), npix - firstPix))
+float sampleAt(int row, int x) {
+    return fieldAt(row, col0 + x) - origin;
 }
 
-#else // PRED16
-
-// Packed half predictor (nnedi3vk's f16 shape, adapted to the in-place plane
-// reads and the list/indirect plumbing this file already has). PX16 is fixed
-// at 4 (no -D overrides it), so the pixel loops below are literal:
-//  - the window is centered and scaled, (x - mean)/std, so the half
-//    accumulation never sees a large constant offset;
-//  - the GEMV accumulates in f16vec4 (two elements x two pixels per
-//    instruction group), with the weight matrix stored as f16vec4;
-//  - the exact difference, rowSum * mean/std, plus the bias is added in f32
-//    from the per-neuron row sums the host appends to the bias buffer.
-void main() {
-    const uint lane = gl_SubgroupInvocationID;
-    const uint warp = gl_SubgroupID;
-    const uint npix = (USE_LIST != 0) ? indBuf[pc.d_base + 3] : uint(WIDTH) * uint(ROWS);
-    uint idxs[4];
-    float mstd0[4], mstd1[4], mstd2[4], result[4];
-    // Even-pixel pairs wait here for their odd partner: a partial f16vec4
-    // shared store would be a read-modify-write.
-    f16vec2 pending[PAIRS16];
-
-    const uint wg = uint(gl_WorkGroupID.y) * uint(gl_NumWorkGroups.x) +
-        uint(gl_WorkGroupID.x);
-    const uint firstPix = (wg * 4u + warp) * uint(PX16);
-    if (firstPix >= npix)
-        return;
-    const int npx = int(min(uint(PX16), npix - firstPix));
-
-    [[unroll]] for (int px = 0; px < 4; px++) {
-        const uint li = min(firstPix + uint(px), npix - 1u);
-        const uint idx = (USE_LIST != 0) ? listBuf[pc.a_base + int(li)] : li;
-        idxs[px] = idx;
-        const int col0 = int(idx % uint(WIDTH)) - (XDIM / 2 - 1) + MARGIN_H;
-        const int row0 = int(idx / uint(WIDTH)) + ((YDIM == 6) ? 0 : 1);
-        float v0[PAIRS16], v1[PAIRS16];
-        float sum = 0.0;
-        [[unroll]] for (int t = 0; t < PAIRS16; t++) {
-            const int k2 = int(lane) + t * 32;
-            if ((FS / 2) % 32 != 0 && k2 >= FS / 2)
-                continue;
-            // XDIM is even, so an element pair never straddles a row: one
-            // row/column computation serves both taps.
-            const int e = k2 * 2;
-            const int lr = row0 + e / XDIM;
-            const int lc = col0 + e % XDIM;
-            v0[t] = loadPad(lr, lc);
-            v1[t] = loadPad(lr, lc + 1);
-            sum += v0[t] + v1[t];
-        }
-        const float mean = subgroupAdd(sum) / float(FS);
-        float s2 = 0.0;
-        [[unroll]] for (int t = 0; t < PAIRS16; t++) {
-            const int k2 = int(lane) + t * 32;
-            if ((FS / 2) % 32 != 0 && k2 >= FS / 2)
-                continue;
-            const float d0 = v0[t] - mean;
-            const float d1 = v1[t] - mean;
-            s2 += d0 * d0 + d1 * d1;
-        }
-        const float variance = subgroupAdd(s2) / float(FS);
-        float m0 = mean, m1, m2;
-        if (variance < 1.1920929e-7) {
-            m1 = 0.0;
-            m2 = 0.0;
-        } else {
-            m1 = sqrt(variance);
-            m2 = 1.0 / m1;
-        }
-        mstd0[px] = m0;
-        mstd1[px] = m1;
-        mstd2[px] = m2;
-        result[px] = 0.0;
-        const int shBase = int(warp) * int(SHSTRIDE) +
-                           (px / 2) * (FS / 2);
-        [[unroll]] for (int t = 0; t < PAIRS16; t++) {
-            const int k2 = int(lane) + t * 32;
-            if ((FS / 2) % 32 != 0 && k2 >= FS / 2)
-                continue;
-            const f16vec2 val = f16vec2((v0[t] - mean) * m2, (v1[t] - mean) * m2);
-            if (px % 2 == 0)
-                pending[t] = val;
-            else
-                shTile16[shBase + k2] = f16vec4(pending[t], val);
-        }
+// BODY(sample x of row y) for every row y of the window.
+#define EACH_ROW(BODY)                                          \
+    if (HELD) {                                                 \
+        [[unroll]] for (int y = 0; y < YDIM; ++y)               \
+            BODY(held[y * WIN_W + x])                           \
+    } else {                                                    \
+        [[dont_unroll]] for (int y = 0; y < YDIM; ++y) {        \
+            const int row = fieldRow(row0 + y);                 \
+            BODY(sampleAt(row, x))                              \
+        }                                                       \
     }
-    subgroupMemoryBarrierShared();
-    subgroupBarrier();
 
-    [[unroll]] for (int q = 0; q < QUAL; q++) {
-        const int bBase = q * 2 * NNS;
-        const int wBase = q * (FS / 2) * NNS;
-        const uint shSub = warp * SHSTRIDE;
-        f16vec4 accS0[8], accS1[8], accE0[8], accE1[8];
-        [[unroll]] for (int t = 0; t < PPL; t++) {
-            accS0[t] = f16vec4(0.0);
-            accS1[t] = f16vec4(0.0);
-            accE0[t] = f16vec4(0.0);
-            accE1[t] = f16vec4(0.0);
+// The mean and variance of the four windows, which share all but three columns
+// at either end. Both are taken about the mean of the shared columns: an edge
+// that only some of the windows see must not reach a flat one beside it.
+void windowStats(out vec4 mean, out vec4 var) {
+    float centre = 0.0;
+#define ADD(V)                                 \
+    [[unroll]] for (int x = 3; x < XDIM; ++x)  \
+        centre += V;
+    EACH_ROW(ADD)
+#undef ADD
+    centre /= float((XDIM - 3) * YDIM);
+    // Sums of the differences and of their squares.
+    vec2 middle = vec2(0.0);
+    vec2 edge[6];
+    [[unroll]] for (int i = 0; i < 6; ++i)
+        edge[i] = vec2(0.0);
+#define ADD(V)                                 \
+    [[unroll]] for (int x = 0; x < WIN_W; ++x) { \
+        const float d = (V) - centre;          \
+        const vec2 v = vec2(d, d * d);         \
+        if (x < 3)                             \
+            edge[x] += v;                      \
+        else if (x >= XDIM)                    \
+            edge[x - XDIM + 3] += v;           \
+        else                                   \
+            middle += v;                       \
+    }
+    EACH_ROW(ADD)
+#undef ADD
+    const vec2 left = middle + edge[2], right = middle + edge[3];
+    const mat4x2 sums = mat4x2(
+        left + edge[1] + edge[0], left + edge[1] + edge[3],
+        right + edge[2] + edge[4], right + edge[4] + edge[5]);
+    [[unroll]] for (int p = 0; p < 4; ++p) {
+        const vec2 v = sums[p] / float(FS);
+        mean[p] = origin + (centre + v.x);
+        var[p] = v.y - v.x * v.x;
+    }
+}
+
+// Each team's elliott and softmax sums per qual pass.
+shared vec4 part[INVOCATIONS * QUAL * 2];
+
+// The four pixels of one qual pass from its sums.
+vec4 blend(vec4 vsum, vec4 wsum, vec4 sd, vec4 mean) {
+    vec4 o = mean;
+    [[unroll]] for (int p = 0; p < 4; ++p)
+        if (wsum[p] > 1e-10)
+            o[p] = fma(5.0 * vsum[p] / wsum[p], sd[p], mean[p]);
+    return o;
+}
+
+// The four pixels of a group share an invocation. That alone would leave a
+// nearly empty list waiting for a few very long invocations, so SLICES teams of
+// LANES invocations each take every SLICES-th neuron of the same groups.
+void main() {
+    // Any split of the workgroup into teams of LANES is correct. Taking the
+    // subgroups for it, where they have that size, shows the compiler that a
+    // subgroup reads one weight at a time (1.8x on RADV).
+    const uint team =
+        PINNED != 0 ? gl_SubgroupID : gl_LocalInvocationIndex / LANES;
+    const uint lane =
+        PINNED != 0 ? gl_SubgroupInvocationID : gl_LocalInvocationIndex % LANES;
+    const uint me = team * LANES + lane;
+    const int slice = int(team) % SLICES;
+    const uint i = workgroupIndex() * GROUPS_WG +
+        team / uint(SLICES) * LANES + lane;
+    const uint count = PSCRN != 0 ? scratch[pc.d_base + 3]
+                                  : uint(GROUPS_X) * uint(ROWS);
+    const bool live = i < count && (count <= SHORT_LIST) == (SHORT != 0);
+    int r = 0, x0 = 0;
+    uint mask = 15u;
+    vec4 mean = vec4(0.0), sd = vec4(0.0);
+    vec4 result = vec4(0.0);
+    if (live) {
+        uint group = i;
+        if (PSCRN != 0) {
+            mask = scratch[uint(pc.a_base) + i];
+            group = mask >> 4;
         }
-        for (int k2 = 0; k2 < FS / 2; k2++) {
-            const f16vec4 x0 = shTile16[shSub + uint(k2)];
-            const f16vec4 x1 = shTile16[shSub + uint(FS / 2) + uint(k2)];
-            [[unroll]] for (int t = 0; t < PPL; t++) {
-                const int pp = int(lane) + t * 32;
-                if (pp >= NNS)
-                    continue;
-                const f16vec4 w = pdW[wBase + k2 * NNS + pp];
-                accS0[t] = fma(w.xyxy, x0, accS0[t]);
-                accS1[t] = fma(w.xyxy, x1, accS1[t]);
-                accE0[t] = fma(w.zwzw, x0, accE0[t]);
-                accE1[t] = fma(w.zwzw, x1, accE1[t]);
+        r = int(group / uint(GROUPS_X));
+        x0 = int(group % uint(GROUPS_X)) * 4;
+        col0 = x0 - XDIM / 2 + 1;
+        origin = fieldAt(fieldRow(r), x0);
+        row0 = r - YDIM / 2 + 1 - pc.parity;
+        if (HELD)
+            [[unroll]] for (int y = 0; y < YDIM; ++y) {
+                const int row = fieldRow(row0 + y);
+                [[unroll]] for (int x = 0; x < WIN_W; ++x)
+                    held[y * WIN_W + x] = sampleAt(row, x);
+            }
+
+        vec4 var;
+        windowStats(mean, var);
+        vec4 scale = vec4(0.0);
+        [[unroll]] for (int p = 0; p < 4; ++p)
+            if (var[p] >= 1.1920929e-7) {
+                sd[p] = sqrt(var[p]);
+                scale[p] = 1.0 / sd[p];
+            }
+
+        // The window's scale can wait for the finished sums.
+        [[unroll]] for (int q = 0; q < QUAL; ++q) {
+            // Nothing indexed by q lives across the loop over the passes: a
+            // driver that does not unroll q would keep it in private memory.
+            vec4 vsum = vec4(0.0), wsum = vec4(0.0);
+            // Two passes unrolled side by side spill on RADV, 5x slower.
+            [[dont_unroll]] for (int n = 0; n < PAIRS; n += PASS) {
+                const int at = q * PAIRS + n;
+                const int block = at / BLOCK_PAIRS;
+                const int own = slice * STEP;
+                const int first = (at % BLOCK_PAIRS + own) * FS;
+                vec4 acc[4 * STEP];
+                [[unroll]] for (int t = 0; t < 4 * STEP; ++t)
+                    acc[t] = pdSum[at + own + t % STEP] * origin;
+#define ACCUMULATE(V)                                             \
+    [[unroll]] for (int x = 0; x < WIN_W; ++x) {                  \
+        const vec4 v = vec4(V);                                   \
+        [[unroll]] for (int p = 0; p < 4; ++p)                    \
+            if (x >= p && x < p + XDIM)                           \
+                [[unroll]] for (int t = 0; t < STEP; ++t)         \
+                    acc[p * STEP + t] =                           \
+                        fma(pdW[block].w[first + t * FS +         \
+                                         y * XDIM + x - p],       \
+                            v, acc[p * STEP + t]);                \
+    }
+                EACH_ROW(ACCUMULATE)
+#undef ACCUMULATE
+                [[unroll]] for (int t = 0; t < STEP; ++t) {
+                    const vec4 bias = pdB[at + own + t];
+                    [[unroll]] for (int p = 0; p < 4; ++p) {
+                        const vec4 a =
+                            fma(acc[p * STEP + t], vec4(scale[p]), bias);
+                        // `precise` with explicit fma: exp(80) leaves so
+                        // little headroom that the two divisions brought over
+                        // one denominator overflow (seen on NVIDIA).
+                        precise const vec2 e = exp(clamp(a.xz, -80.0, 80.0));
+                        precise const vec2 l = a.yw / (1.0 + abs(a.yw));
+                        precise const float v =
+                            fma(e.y, l.y, fma(e.x, l.x, vsum[p]));
+                        vsum[p] = v;
+                        wsum[p] += e.x + e.y;
+                    }
+                }
+            }
+            if (SLICES > 1) {
+                part[(me * QUAL + q) * 2] = vsum;
+                part[(me * QUAL + q) * 2 + 1] = wsum;
+            } else {
+                result += blend(vsum, wsum, sd, mean);
             }
         }
-        [[unroll]] for (int px = 0; px < 4; px++) {
-            if (px >= npx)
-                break;
-            float vsum = 0.0, wsum = 0.0;
-            [[unroll]] for (int t = 0; t < PPL; t++) {
-                const int pp = int(lane) + t * 32;
-                if (pp >= NNS)
-                    continue;
-                const vec2 b = pdB[bBase + pp];
-                const f16vec4 bS = (px < 2) ? accS0[t] : accS1[t];
-                const f16vec4 bE = (px < 2) ? accE0[t] : accE1[t];
-                const f16vec2 aS = (px % 2 == 0) ? bS.xy : bS.zw;
-                const f16vec2 aE = (px % 2 == 0) ? bE.xy : bE.zw;
-                const vec2 rowSum = pdB[bBase + NNS + pp];
-                const float corr = mstd0[px] * mstd2[px];
-                const float aSf = float(aS.x) + float(aS.y) +
-                                  fma(rowSum.x, corr, b.x);
-                const float aEf = float(aE.x) + float(aE.y) +
-                                  fma(rowSum.y, corr, b.y);
-                const float e = exp(clamp(aSf, -80.0, 80.0));
-                vsum = fma(e, elliott(aEf), vsum);
-                wsum += e;
+    }
+
+    if (SLICES > 1) {
+        memoryBarrierShared();
+        barrier();
+        if (live && slice == 0)
+            [[unroll]] for (int q = 0; q < QUAL; ++q) {
+                vec4 vsum = vec4(0.0), wsum = vec4(0.0);
+                [[unroll]] for (int s = 0; s < SLICES; ++s) {
+                    vsum += part[((me + s * LANES) * QUAL + q) * 2];
+                    wsum += part[((me + s * LANES) * QUAL + q) * 2 + 1];
+                }
+                result += blend(vsum, wsum, sd, mean);
             }
-            vsum = subgroupAdd(vsum);
-            wsum = subgroupAdd(wsum);
-            result[px] += (wsum > 1e-10)
-                ? fma((5.0 * vsum) / wsum, mstd1[px], mstd0[px])
-                : mstd0[px];
-        }
     }
-    if (lane == 0u) {
-        [[unroll]] for (int px = 0; px < 4; px++) {
-            if (px >= npx)
-                break;
-            const uint si = idxs[px];
-            storeDst(int(si / uint(WIDTH)), int(si % uint(WIDTH)),
-                     result[px] / float(QUAL));
-        }
-    }
-}
-
-#endif // PRED16
-
-#elif defined(ENTRY_KEEP)
-
-// Kept-row writer: output rows of parity pc.parity are copies of their source
-// row (identity when dh=0, the field row when dh=1). Four samples per thread,
-// so the 256-thread launch covers a 1K-element block; the host grid uses the
-// same 4x factor.
-//
-// The grid is linearized across x and y (i = ID.y * groups.x * 1024 + ID.x),
-// which keeps a 4K double-rate plane (16.6M pixels) under the guaranteed
-// 65535 workgroup limit in x.
-layout(local_size_x = 256, local_size_y = 1) in;
-
-void main() {
-    // Unsigned: the host allows a field up to 2^31-1 pixels, where the
-    // per-group stride (groups.x * 1024) itself no longer fits a positive int.
-    const uint per_group = gl_NumWorkGroups.x * 1024u;
-    const uint base = gl_GlobalInvocationID.y * per_group +
-                      gl_WorkGroupID.x * 1024u + gl_LocalInvocationIndex;
-    const uint total = uint(ROWS) * uint(WIDTH);
-    for (uint j = 0u; j < 4u; ++j) {
-        const uint i = base + j * 256u;
-        if (i >= total)
-            break;
-        const int x = int(i % uint(WIDTH));
-        const int r = int(i / uint(WIDTH));
-        const int y = 2 * r + pc.parity;
-        const int sy = (DH != 0 || FIELD_STAGED != 0) ? r : y;
-        dstBuf[y * pc.dst_stride + x] = fieldBuf[sy * pc.src_stride + x];
-    }
+    if (live && slice == 0)
+        [[unroll]] for (int p = 0; p < 4; ++p)
+            if ((mask & (1u << p)) != 0u && x0 + p < WIDTH)
+                storeDst(r, x0 + p, result[p] / float(QUAL));
 }
 
 #endif
-

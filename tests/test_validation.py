@@ -59,7 +59,6 @@ FILTERS = [
     "EEDI3H_f16_mask",
     "NNEDI3",
     "NNEDI3_f16",
-    "NNEDI3_f16_storage",
     "Box",
     "Box_f16",
     "Box_f32",
@@ -265,15 +264,6 @@ _SCRIPT = textwrap.dedent(f"""\
     elif name == "NNEDI3":
         node = core.vsfeel.NNEDI3(g16, field=1)
     elif name == "NNEDI3_f16":
-        # The packed half predictor is a separate SPIR-V module that computes
-        # in f16 (Float16 capability, which the logical device must have
-        # enabled) with a 9 KiB f16vec4 shared tile: a different binding view
-        # and LDS footprint from the u16/f32 modules above.
-        node = core.vsfeel.NNEDI3(gh, field=1)
-    elif name == "NNEDI3_f16_storage":
-        # The opt-out keeps half as a storage width only, which must not
-        # declare the Float16 capability (the GaussBlur_f16 case above).
-        os.environ["VSFEEL_NNEDI3_PRED16"] = "0"
         node = core.vsfeel.NNEDI3(gh, field=1)
     else:
         raise SystemExit("unknown filter %r" % name)
@@ -382,11 +372,11 @@ _LEAK_SCRIPT = textwrap.dedent("""\
 
 # The knob that makes a *later* kernel fail, after the earlier ones were built:
 # EEDI3's hpfill is fixed at 256 invocations while its row and vcheck kernels fit
-# 128 (a simulated device: no 1.4 driver reports it), and NNEDI3's 48x6
-# predictor needs 18 KiB after the prescreen (the real floor).
+# 128 (a simulated device: no 1.4 driver reports it), and NNEDI3's
+# predictor needs 8 KiB after the prescreen, which needs none.
 _LEAK_LIMITS = {
     "EEDI3": {"VSFEEL_LIMIT_INVOCATIONS": "128"},
-    "NNEDI3": {"VSFEEL_LIMIT_SHARED_MEMORY": "12288"},
+    "NNEDI3": {"VSFEEL_LIMIT_SHARED_MEMORY": "4096"},
 }
 
 
@@ -394,11 +384,9 @@ _LEAK_LIMITS = {
 def test_failed_creation_does_not_leak_pipelines(filter_name):
     """A creation that fails partway must destroy the pipelines it already made.
 
-    NNEDI3 under ``VSFEEL_LIMIT_SHARED_MEMORY=12288`` loses the prescreen
-    before the 18 KiB predictor, a real Vulkan 1.4 floor. EEDI3 has no
-    late-failing pipeline at any limit a 1.4 device may report, so its case
-    simulates a 128-invocation device (``VSFEEL_LIMIT_INVOCATIONS``) purely to
-    make hpfill fail after row and vcheck were built; no driver reports it.
+    Both cases simulate a device no Vulkan 1.4 driver reports: NNEDI3 with 4 KiB
+    of workgroup memory loses the predictor after the prescreen was built, and
+    EEDI3 with 128 invocations loses hpfill after row and vcheck were.
     Either way an abandoned partial set is exactly the pipelines already
     built -- which the validation layer names at ``vkDestroyDevice``
     (``VUID-vkDestroyDevice-device-05137``).

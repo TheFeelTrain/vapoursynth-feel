@@ -13,17 +13,13 @@ Agreement measured on the noise clip (see notes/NNEDI3.md):
 
 * GRAY16 / YUV420P16, every mode tested (field 0/1/2/3, dh, planes subsets,
   nsize 0..6, nns 0..4, qual 1/2, etype 0/1, pscrn 0..4): vsfeel == nnedi3vk
-  within 1 LSB (max diff 0 on most content, 1 on rare rounding flips from
-  the serial-vs-subgroup reduction order — mechanism documented in
-  notes/NNEDI3.md).
-* GRAYS: within ~3e-8 absolute (a few ulps); bound 1e-6.
-* GRAYH: within 1-5 half ulp of nnedi3vk's f16 output (bound F16_PACKED_MAX),
-  measured up to 1.95e-3 on GRAYH and 2.44e-3 on RGBH. Both sides run a half
-  GEMV, but the driver's half FMA and reduction order differ from the
-  reference's, so the agreement is ulp-level rather than exact; the u16 and f32
-  sweeps stay bit-exact and are the primary oracles. The storage-only fallback
-  (VSFEEL_NNEDI3_PRED16=0, or a device without the feature) instead runs the
-  f32 arithmetic and lands within the reference's own f16 error.
+  within 1 LSB (about 1 sample in 1000 rounds the other way, because the
+  sums are taken in a different order), 2 at nsize=3 with nns=4 and qual=2.
+* GRAYS: within 1.4e-6 at the worst sample, where each side is up to 1.1e-6 off
+  an f64 evaluation; bound 2e-6.
+* GRAYH: within one half step of the f32 path, which is the primary oracle.
+  nnedi3vk accumulates in half and is itself up to 2e-3 off its f32 result, so
+  the bound against it is F16_REFERENCE_MAX.
 
 Self-consistency (determinism across runs, multi-stream == single) is exact.
 
@@ -31,10 +27,6 @@ Run from the repository root:  tools/test.sh tests/test_nnedi3.py -q
 """
 
 import json
-import os
-import re
-import subprocess
-import sys
 import textwrap
 
 import numpy as np
@@ -47,9 +39,8 @@ from conftest import (
     CLIP_FRAMES,
     CLIP_PATH,
     COMPARE_PRELUDE,
-    F16_PACKED_MAX,
     F16_STEP,
-    F16_STORAGE_MAX,
+    F16_REFERENCE_MAX,
     ReferenceUnavailable,
     assert_changes_on_clip,
     assert_preserves_frame_props,
@@ -159,8 +150,8 @@ _SWEEP_SCRIPT = COMPARE_PRELUDE + textwrap.dedent(f"""\
             kwargs.setdefault("field", 1)
             kwargs.update(ref_kwargs)
             node = core.nnedi3vk.NNEDI3(clip, **kwargs)
-            ref_frames.append([[read_plane(node.get_frame(n), 0, np.uint16)
-                                for n in frames]])
+            ref_frames.append([read_plane(node.get_frame(n), 0, np.uint16)
+                               for n in frames])
     except Exception as exc:
         print("REF unavailable: %s: %s" % (type(exc).__name__, exc), flush=True)
         raise SystemExit(2)
@@ -173,18 +164,19 @@ _SWEEP_SCRIPT = COMPARE_PRELUDE + textwrap.dedent(f"""\
             kwargs.setdefault("field", 1)
             node = core.std.GPUDownload(
                 clip=core.vsfeel.NNEDI3(clip, **kwargs))
-            worst = 0.0
-            for n, rplanes in zip(frames, rframes):
+            worst, above, bias = 0.0, 0, 0.0
+            for n, b in zip(frames, rframes, strict=True):
                 a = read_plane(node.get_frame(n), 0, np.uint16)
-                b = rplanes[0]
                 if not (np.isfinite(a.astype(np.float64)).all()
                         and np.isfinite(b.astype(np.float64)).all()):
                     print("VSFEEL fail: non-finite at frame %d for %s"
                           % (n, kwargs), flush=True)
                     raise SystemExit(3)
-                worst = max(worst, float(np.abs(a.astype(np.float64)
-                                                - b.astype(np.float64)).max()))
-            results.append(worst)
+                diff = a.astype(np.float64) - b.astype(np.float64)
+                worst = max(worst, float(np.abs(diff).max()))
+                above += int((np.abs(diff) > 1).sum())
+                bias += float(diff.mean()) / len(frames)
+            results.append((worst, above, bias))
     except SystemExit:
         raise
     except Exception as exc:
@@ -194,8 +186,9 @@ _SWEEP_SCRIPT = COMPARE_PRELUDE + textwrap.dedent(f"""\
 """)
 
 
-def _sweep_max_diffs(cases, frames=(0, 11, 23)) -> list[float]:
-    """Worst diff against nnedi3vk for every case, in one subprocess."""
+def _sweep_diffs(cases, frames=(0, 11, 23)) -> list[tuple[float, int, float]]:
+    """Per case the worst diff against nnedi3vk, how many samples are off by more
+    than 1, and the mean signed diff, in one subprocess."""
     reference_or_skip("nnedi3vk", "NNEDI3")
     return compare_or_skip(
         _SWEEP_SCRIPT,
@@ -229,17 +222,30 @@ REFERENCE_CASES_U16 = [
     {"nsize": 5},
     {"nns": 1},
     {"nns": 3},
-    # n4s: 48/64-pixel nets with nns=256 select the 4 KiB predictor tile
     {"nsize": 0, "nns": 4},
     {"nsize": 5, "nns": 4},
+    # this network's rounded weights keep the largest mean, which moves 4% of the
+    # samples up by a code when it is dropped
+    {"nsize": 5, "nns": 0, "qual": 2, "pscrn": 0},
 ]
+
+# The one network whose activations reach the exp(80) clamp on this clip: a
+# predictor that merges its two divisions overflows there (35,700 codes). It is
+# also the worst conditioned, so the exact value of one sample, 25764.1, lies
+# between ours and the reference's.
+CLAMPED_NETWORK = {"nsize": 3, "nns": 4, "qual": 2}
 
 
 def test_nnedi3_matches_reference_u16(clip_gray16):
     """The full GRAY16 sweep, batched into one reference subprocess."""
-    maxdiffs = _sweep_max_diffs(REFERENCE_CASES_U16)
-    for kwargs, worst in zip(REFERENCE_CASES_U16, maxdiffs):
-        assert worst <= 1, f"gray16 max diff {worst} ({kwargs})"
+    *diffs, (clamped, _, _) = _sweep_diffs([*REFERENCE_CASES_U16, CLAMPED_NETWORK])
+    for kwargs, (worst, above, bias) in zip(REFERENCE_CASES_U16, diffs, strict=True):
+        # pscrn=1 decides two samples of this clip by one f32 rounding step (f64
+        # scores 2e-7 and 3e-7 apart), so devices may send them either way.
+        ties = 2 if kwargs == {"pscrn": 1} else 0
+        assert above <= ties, f"gray16: {above} samples off, max {worst} ({kwargs})"
+        assert abs(bias) <= 2e-3, f"gray16: shifted by {bias} codes ({kwargs})"
+    assert clamped <= 2, f"gray16 max diff {clamped} ({CLAMPED_NETWORK})"
 
 
 def test_nnedi3_pscrn0_within_1lsb(clip_gray16):
@@ -299,29 +305,29 @@ REFERENCE_CASES_F32 = [
 
 
 @pytest.mark.parametrize(
-    "kwargs", REFERENCE_CASES_F32, ids=[str(sorted(k.items())) for k in REFERENCE_CASES_F32]
+    "clip, kwargs",
+    [
+        *(("grays", k) for k in REFERENCE_CASES_F32),
+        # A flat window beside an edge: 0.15% under the variance below which the
+        # mean is returned, so the edge must not leak into it from its neighbours.
+        ("grays_dither_edge", {"nsize": 0, "nns": 4, "qual": 2}),
+    ],
+    ids=str,
 )
-def test_nnedi3_matches_reference_f32(clip_grays, kwargs):
-    payload = _ref_compare("grays", (0, 11), kwargs)
-    assert payload["maxdiff"] <= 1e-6, kwargs
+def test_nnedi3_matches_reference_f32(clip_grays, clip, kwargs):
+    """Two roundings of one sum: against an f64 evaluation the worst sample is
+    1.1e-6 off here and 1.0e-6 off in the reference (measured 1.4e-6 apart)."""
+    payload = _ref_compare(clip, (0, 11), kwargs)
+    assert payload["maxdiff"] <= 2e-6, kwargs
 
 
 # ---------------------------------------------------------------------------
 # Reference agreement, float16
 # ---------------------------------------------------------------------------
 #
-# Half is an io width for most filters, but NNEDI3 computes in it: with the
-# optional shaderFloat16 feature the predictor GEMV runs packed half, the
-# arithmetic nnedi3vk's own f16 kernel uses. The two are not bit-exact: their
-# half FMA and reduction order differ, measured 1-5 half ulp (up to 1.95e-3 on
-# GRAYH, 2.44e-3 on RGBH), which is ulp-level noise rather than an indexing
-# error -- the f32 predictor over the same weights is bit-exact. Without the
-# feature, or with VSFEEL_NNEDI3_PRED16=0, the f16 kernels keep the f32
-# arithmetic and land within one half step of the f32 path.
-#
-# So the f16 reference comparisons all share the measured F16_PACKED_MAX; the
-# storage-only path is separately held against the f32 path, and u16/f32 stay
-# the bit-exact oracles.
+# Half is an io width: the kernels run the f32 arithmetic and round once on
+# store. nnedi3vk's f16 kernel accumulates in half instead, so the distance to it
+# is mostly its own error; the f32 path over the same samples is the tight oracle.
 
 REFERENCE_CASES_F16 = [
     {},
@@ -349,32 +355,9 @@ REFERENCE_CASES_F16 = [
     "kwargs", REFERENCE_CASES_F16, ids=[str(sorted(k.items())) for k in REFERENCE_CASES_F16]
 )
 def test_nnedi3_matches_reference_f16(clip_grayh, kwargs):
-    """Default f16 mode: the reference's f16 arithmetic within 1-5 half ulp."""
+    """Within the reference's own f16 error plus our one half step."""
     payload = _ref_compare("grayh", (0, 11, 23), kwargs)
-    assert payload["maxdiff"] <= F16_PACKED_MAX, kwargs
-
-
-F16_STORAGE_CASES = [
-    {},
-    {"pscrn": 0},
-    {"pscrn": 1},
-    {"nsize": 3},
-    {"nns": 4},
-    {"field": 0},
-    {"field": 3},
-    {"dh": True},
-    {"qual": 2, "etype": 1},
-]
-
-
-@pytest.mark.parametrize(
-    "kwargs", F16_STORAGE_CASES, ids=[str(sorted(k.items())) for k in F16_STORAGE_CASES]
-)
-def test_nnedi3_f16_storage_only_matches_reference(clip_grayh, kwargs):
-    """The storage-only f16 path is graded against the reference's own f16
-    arithmetic, so the bound is the reference's error plus our one half step."""
-    payload = _ref_compare("grayh", (0, 11), kwargs, env={"VSFEEL_NNEDI3_PRED16": "0"})
-    assert payload["maxdiff"] <= F16_STORAGE_MAX, kwargs
+    assert payload["maxdiff"] <= F16_REFERENCE_MAX, kwargs
 
 
 # The device-independent half of the oracle: f16 in/out against the f32 path
@@ -427,7 +410,7 @@ print("RESULT " + json.dumps({"maxdiff": worst}), flush=True)
 )
 
 
-def _f16_vs_f32(kwargs, env=None):
+def _f16_vs_f32(kwargs):
     """Run the vsfeel-only f16-vs-f32 oracle.
 
     Both sides are vsfeel, so a subprocess that cannot materialise the f32 side
@@ -437,7 +420,6 @@ def _f16_vs_f32(kwargs, env=None):
         return run_compare_subprocess(
             _F16_VS_F32_SCRIPT,
             [CLIP_PATH, json.dumps(dict(kwargs, field=1)), str(CLIP_FRAMES)],
-            env=env,
         )
     except ReferenceUnavailable as exc:
         raise AssertionError(f"the f32 side of the f16 oracle failed: {exc}") from exc
@@ -446,33 +428,17 @@ def _f16_vs_f32(kwargs, env=None):
 @pytest.mark.parametrize(
     "kwargs", [{}, {"pscrn": 0}, {"nsize": 3}, {"dh": True}], ids=lambda k: str(sorted(k.items()))
 )
-def test_nnedi3_f16_storage_only_matches_f32_path(kwargs):
+def test_nnedi3_f16_matches_f32_path(kwargs):
     """f16 io with f32 arithmetic is the f32 path within one half step."""
-    payload = _f16_vs_f32(kwargs, env={"VSFEEL_NNEDI3_PRED16": "0"})
-    assert payload["maxdiff"] <= F16_STEP, kwargs
-
-
-@pytest.mark.parametrize(
-    "kwargs", [{}, {"pscrn": 0}, {"nsize": 3}, {"dh": True}], ids=lambda k: str(sorted(k.items()))
-)
-def test_nnedi3_f16_matches_f32_path_within_reference(kwargs):
-    """The packed half arithmetic costs at most the reference's own f16 error.
-
-    Measured 2.03e-3 at the default config, the reference's own f16-vs-f32 gap
-    since RADV runs the same half GEMV; a device whose half FMA/reduction
-    lowering differs adds only ulp-level noise (see F16_PACKED_MAX), and a
-    device without shaderFloat16 falls back to the storage-only path, which is
-    tighter still.
-    """
     payload = _f16_vs_f32(kwargs)
-    assert payload["maxdiff"] <= F16_PACKED_MAX, kwargs
+    assert payload["maxdiff"] <= F16_STEP, kwargs
 
 
 def test_nnedi3_f16_field_gt1_matches_reference(clip_grayh):
     for field in (2, 3):
         payload = _ref_compare("grayh", (0, 1, 24, 47), {"field": field})
         assert payload["num_frames"] == 48
-        assert payload["maxdiff"] <= F16_PACKED_MAX
+        assert payload["maxdiff"] <= F16_REFERENCE_MAX
 
 
 def test_nnedi3_f16_yuv_matches_reference(clip_yuv420ps):
@@ -482,143 +448,7 @@ def test_nnedi3_f16_yuv_matches_reference(clip_yuv420ps):
     # (2*h) >> subSamplingH plane, last row included.
     for kwargs in ({}, {"planes": [0]}, {"planes": [1, 2]}, {"nsize": 0}, {"dh": True}):
         payload = _ref_compare("yuv420ph", (0, 11), kwargs)
-        assert payload["maxdiff"] <= F16_PACKED_MAX, kwargs
-
-
-def _creation_stderr(env=None, params=None, half=True):
-    """stderr of a creation run, with the device banner on.
-
-    The predictor variant is chosen from a device feature, the network and an
-    env knob, so it is invisible in the pixels; the creation banner is the only
-    place a test can pin it (notes/METHOD.md: a creation-time variant needs a
-    test). ``params`` reaches NNEDI3 as keyword arguments; ``half`` picks the
-    GRAYH clip, whose packed predictor has no tile to sweep.
-    """
-    code = (
-        "import vapoursynth as vs\n"
-        "core = vs.core\n"
-        f"src = core.bs.VideoSource({CLIP_PATH!r})\n"
-        "gray = core.std.ShufflePlanes(src, 0, vs.GRAY)\n"
-        "f32 = core.fmtc.bitdepth(gray, bits=32, fulls=True, fulld=True)\n"
-        + ("half = core.resize.Point(f32, format=vs.GRAYH)\n" if half else "")
-        + f"node = core.vsfeel.NNEDI3({'half' if half else 'f32'}, field=1, "
-        + f"**{params or {}})\n"
-        "core.std.GPUDownload(clip=node).get_frame(0)\n"
-    )
-    run_env = {**os.environ, "MANGOHUD": "0", "VSFEEL_DEBUG": "1", **(env or {})}
-    proc = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, env=run_env, timeout=300
-    )
-    assert proc.returncode == 0, proc.stderr[-2000:]
-    return proc.stderr
-
-
-def _creation_error(env=None, params=None, half=False):
-    """stderr of a creation run that is expected to fail."""
-    code = (
-        "import vapoursynth as vs\n"
-        "core = vs.core\n"
-        f"src = core.bs.VideoSource({CLIP_PATH!r})\n"
-        "gray = core.std.ShufflePlanes(src, 0, vs.GRAY)\n"
-        "f32 = core.fmtc.bitdepth(gray, bits=32, fulls=True, fulld=True)\n"
-        + ("half = core.resize.Point(f32, format=vs.GRAYH)\n" if half else "")
-        + f"core.vsfeel.NNEDI3({'half' if half else 'f32'}, field=1, "
-        + f"**{params or {}})\n"
-    )
-    run_env = {**os.environ, "MANGOHUD": "0", "VSFEEL_DEBUG": "1", **(env or {})}
-    proc = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, env=run_env, timeout=300
-    )
-    assert proc.returncode != 0, proc.stderr[-2000:]
-    return proc.stderr
-
-
-def _banner_tile(err):
-    match = re.search(r"tile=(\S+)", err)
-    assert match, err[-2000:]
-    return match.group(1)
-
-
-def test_nnedi3_f16_predictor_variant_pinned():
-    """The packed predictor runs by default where the device supports it, and
-    the opt-out selects the storage-only one."""
-    default = _creation_stderr()
-    feature = re.search(r"shaderFloat16=(\d)", default)
-    assert feature, default[-2000:]
-    if feature.group(1) == "1":
-        assert "predictor=f16-packed" in default, default[-2000:]
-    storage = _creation_stderr({"VSFEEL_NNEDI3_PRED16": "0"})
-    assert "predictor=f16-storage" in storage, storage[-2000:]
-
-
-@pytest.mark.parametrize(
-    ("params", "tile"),
-    [
-        ({"nsize": 0, "nns": 0}, "pxp8"),
-        ({}, "pxp8"),
-        ({"nsize": 3, "nns": 0}, "n4"),
-        ({"nsize": 0, "nns": 4}, "n4s"),
-        ({"nsize": 5, "nns": 4}, "n4s"),
-        ({"nsize": 1, "nns": 4}, "n4"),
-    ],
-    ids=["narrow", "default", "wide-window", "fs48", "fs64", "fs96"],
-)
-def test_nnedi3_predict_tile_variant_pinned(params, tile):
-    """The measured tile rule is pinned by the creation banner.
-
-    Narrow networks take the 16 KiB PXP=8 tile, a 48/64-pixel window the 4 KiB
-    one, everything else the 18 KiB `n4`; a device that cannot hold 18 KiB
-    falls to `n4m` (test_device_limits). The tile is invisible in the pixels,
-    so the banner is the only place the choice can regress silently.
-    """
-    assert _banner_tile(_creation_stderr(params=params, half=False)) == tile
-
-
-def test_nnedi3_predict_tile_override_matches_the_default(monkeypatch, clip_grays):
-    """A forced tile must produce the default's pixels, not a different port.
-
-    `n4` covers every PXP=4 window, so forcing it where the rule picks the 4
-    KiB `n4s` has to be arithmetically identical; only the shared-memory
-    footprint changes. The knob is read at creation, so the second node is
-    built after it is set.
-    """
-    default = _creation_stderr(params={"nsize": 0, "nns": 4}, half=False)
-    forced = _creation_stderr({"VSFEEL_NNEDI3_TILE": "n4"}, {"nsize": 0, "nns": 4}, half=False)
-    assert _banner_tile(default) == "n4s", default[-2000:]
-    assert _banner_tile(forced) == "n4", forced[-2000:]
-    assert "lds=4096" in default and "lds=18432" in forced, (default, forced)
-
-    a = _run(clip_grays, nsize=0, nns=4)
-    monkeypatch.setenv("VSFEEL_NNEDI3_TILE", "n4")
-    b = _run(clip_grays, nsize=0, nns=4)
-    for n in (0, 11):
-        fa, fb = a.get_frame(n), b.get_frame(n)
-        for p in range(fa.format.num_planes):
-            assert np.array_equal(_plane(fa, p), _plane(fb, p)), (n, p)
-
-
-def test_nnedi3_predict_tile_overrides_are_rejected():
-    """A tile/PXP pair the module cannot serve fails at creation, not in the kernel.
-
-    PXP is baked into the module's shared stride, so `n4` forced with PXP=8
-    would address past its tile; a 64-pixel tile on a 288-pixel window would
-    read past its rows; and the packed half predictor is a single module.
-    """
-    wide = {"nsize": 3}  # the 48x6 network, fs=288
-    cases = [
-        ({"VSFEEL_NNEDI3_TILE": "n4s"}, wide, "at most 64 pixels"),
-        ({"VSFEEL_NNEDI3_TILE": "pxp8"}, wide, "at most 128 pixels"),
-        ({"VSFEEL_NNEDI3_TILE": "n4", "VSFEEL_NNEDI3_PXP": "8"}, {}, "PXP=4 module"),
-        ({"VSFEEL_NNEDI3_TILE": "packed"}, {}, "needs an f16 clip"),
-        ({"VSFEEL_NNEDI3_TILE": "bogus"}, {}, "must be auto"),
-        ({"VSFEEL_NNEDI3_PXP": "16"}, {}, "must be 4 or 8"),
-    ]
-    for env, params, message in cases:
-        err = _creation_error(env, params)
-        assert message in err, (env, params, err[-2000:])
-    # The packed half predictor is one module, so a tile sweep cannot apply.
-    err = _creation_error({"VSFEEL_NNEDI3_TILE": "n4"}, half=True)
-    assert "packed half predictor is one module" in err, err[-2000:]
+        assert payload["maxdiff"] <= F16_REFERENCE_MAX, kwargs
 
 
 # ---------------------------------------------------------------------------
