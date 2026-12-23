@@ -46,21 +46,16 @@ namespace {
 
 constexpr int kMaxRadius = 15;
 constexpr int kMaxList = 64; // group_size cap (KMAXL in wnnm.comp)
-// group_size above this keeps the fused solver: the split estimate's eigen step
-// holds q = min(bs^2, group_size) <= 8 in registers.
+// A group_size above this takes ENTRY_ROWS: the split estimate's eigen step holds
+// the whole matrix in one thread's registers.
 constexpr int kSplitEstimateGroups = 8;
-// ps_num sizes the fused matcher's list arrays (KMAXL in wnnm.comp), so it
+// ps_num sizes the temporal matcher's list arrays (KMAXL in wnnm.comp), so it
 // stops where they do; the reference allows 256.
 constexpr int kMaxPsNum = 64;
 // Search-radius cap: the window is clamped to the plane anyway, and this keeps
 // 2*range+1 and the search rectangle well inside int.
 constexpr int kMaxRange = 4096;
 constexpr int kWorkgroup = 128;
-// Fused group kernel threads where a subgroup is 32 lanes: one warp per
-// reference block, the measured configuration. A 64-lane device runs 64 (see
-// the width selection in create()); the split estimate has its own 128/256
-// thread kernels.
-constexpr int kGroupThreads = 32;
 // Floats of split-estimate scratch per group: the Gram matrix (64), the
 // per-pixel mean (M floats when residual strips it, otherwise the reserved
 // 64) and the aggregation weight (1), rounded to 8. Must match MAT_WEIGHT in
@@ -138,7 +133,7 @@ static constexpr std::array<VkSpecializationMapEntry, 27> spec_entries { {
     { 26, offsetof(WnnmSpec, est_base), sizeof(int32_t) },
 } };
 
-// The fused spatial matcher's shapes: one 32-lane subgroup per reference block,
+// The spatial matcher's shapes: one 32-lane subgroup per reference block,
 // 128 threads sharing its staged window, or 128 threads reading the plane, for
 // a window too wide for shared memory.
 enum class SpatialKind { subgroup, wide, far };
@@ -172,11 +167,11 @@ struct WnnmPlane {
     int addr_base {};
     float sigma {}; // split by 255, as the reference's sigma / 255.0f
 
-    VkPipeline group_pipe {};
-    // The per-centre matcher, when the match phase is its own kernel and the
-    // estimate is not the split one: a group too wide for Gram/Solve/Apply keeps
-    // the fused estimate but reads the selection a cached matcher published.
+    // The matcher of a temporal plane, or of any plane the spatial and tiled
+    // kernels do not take.
     VkPipeline match_pipe {};
+    // The estimate of a group too wide for Gram/Solve/Apply.
+    VkPipeline rows_pipe {};
     VkPipeline gram_pipe {};
     VkPipeline solve_pipe {};
     VkPipeline apply_pipe {};
@@ -197,7 +192,7 @@ struct WnnmPlane {
     // The match records live in the persistent per-centre ring (temporal split
     // path with the cache on) or in the frame's own match buffer.
     bool match_ring {};
-    // Which fused spatial kernel an untiled plane matches with.
+    // Which spatial kernel an untiled plane matches with.
     SpatialKind spatial {};
     // Overlapping spatial split matcher shares 4x4 tile distances across the
     // references that contain them (8x8 blocks at step 4).
@@ -276,7 +271,7 @@ struct WnnmGpuProbe {
 };
 
 // The probe slots: a start stamp and one per recorded phase (the matcher, the
-// wide group's record estimate, Gram, solve, apply, finish).
+// wide group's estimate, Gram, solve, apply, finish).
 constexpr int kProbeSlots = 7;
 
 struct GPUWNNM {
@@ -355,13 +350,8 @@ struct GPUWNNM {
     // does not pay a padding run before each one.
     bool residual {}, adaptive {};
     bool est_cache {};
-    // The match phase is its own kernel: the fused group kernel's matcher half
-    // (MATCH_ONLY) for a temporal plane, or a spatial matcher for a spatial
-    // one. A group too wide for the split estimate keeps the fused solver and
-    // takes the MATCH_ONLY kernel alone.
-    bool split_match {};
-    // The split Gram/Solve/Apply estimate replaces the fused group kernel
-    // (group_size <= 8 and the subgroup shuffle it needs are available).
+    // The estimate is Gram/Solve/Apply (group_size <= 8, and the subgroup
+    // shuffle it needs is available), not the one kernel for wider groups.
     bool split_est {};
     // Per-centre match cache enabled (the ring fit the scratch budget).
     bool cache {};
@@ -407,8 +397,8 @@ struct GPUWNNM {
         std::vector<VkPipeline> pipes { copy_pipe };
         pipes.reserve(1 + plane.size() * 10);
         for (const auto & p : plane) {
-            pipes.push_back(p.group_pipe);
             pipes.push_back(p.match_pipe);
+            pipes.push_back(p.rows_pipe);
             pipes.push_back(p.gram_pipe);
             pipes.push_back(p.solve_pipe);
             pipes.push_back(p.apply_pipe);
@@ -453,11 +443,6 @@ static uint32_t finish_shared_bytes(int bsmax) {
            uint32_t(sizeof(float));
 }
 
-// Which pipeline a plane's per-group dispatch uses: the fused kernel (matching
-// inline), the same kernel reading the selection a cached matcher published
-// (NOMATCH), or the matcher half alone (MATCH_ONLY).
-enum class GroupKind { fused, record, match_only };
-
 struct Blob {
     const uint32_t * code;
     size_t size;
@@ -489,66 +474,6 @@ static Blob pick_finish(int io, int bsmax) {
         { wnnm_finish64_f16_spv, sizeof(wnnm_finish64_f16_spv) },
     };
     return io == 2 ? u16[c] : io == 1 ? f16[c] : f32[c];
-}
-
-// The group kernel: `fused` matches inline, `record` reads what a cached
-// matcher published, `match_only` is that matcher (whose module needs no eigen
-// workspace, so one q8 pair serves every group size).
-static Blob pick_group(int qmax, bool hw_atomics, GroupKind kind, bool wg64) {
-    if (kind == GroupKind::match_only) {
-        return wg64 ? Blob { wnnm_group_q8_mo64_spv,
-                             sizeof(wnnm_group_q8_mo64_spv) }
-                    : Blob { wnnm_group_q8_mo_spv,
-                             sizeof(wnnm_group_q8_mo_spv) };
-    }
-    // Index a table ordered fused/record, hardware/CAS atomics, 32/64 threads.
-    const size_t i = size_t(kind == GroupKind::record ? 4 : 0) +
-                     size_t(hw_atomics ? 0 : 2) + size_t(wg64 ? 1 : 0);
-    if (qmax <= 8) {
-        static constexpr Blob t[8] {
-            { wnnm_group_q8_wg32_spv, sizeof(wnnm_group_q8_wg32_spv) },
-            { wnnm_group_q8_wg64_spv, sizeof(wnnm_group_q8_wg64_spv) },
-            { wnnm_group_q8_wg32_cas_spv, sizeof(wnnm_group_q8_wg32_cas_spv) },
-            { wnnm_group_q8_wg64_cas_spv, sizeof(wnnm_group_q8_wg64_cas_spv) },
-            { wnnm_group_q8_wg32_nm_spv, sizeof(wnnm_group_q8_wg32_nm_spv) },
-            { wnnm_group_q8_wg64_nm_spv, sizeof(wnnm_group_q8_wg64_nm_spv) },
-            { wnnm_group_q8_wg32_nm_cas_spv,
-              sizeof(wnnm_group_q8_wg32_nm_cas_spv) },
-            { wnnm_group_q8_wg64_nm_cas_spv,
-              sizeof(wnnm_group_q8_wg64_nm_cas_spv) },
-        };
-        return t[i];
-    }
-    if (qmax <= 16) {
-        static constexpr Blob t[8] {
-            { wnnm_group_q16_wg32_spv, sizeof(wnnm_group_q16_wg32_spv) },
-            { wnnm_group_q16_wg64_spv, sizeof(wnnm_group_q16_wg64_spv) },
-            { wnnm_group_q16_wg32_cas_spv,
-              sizeof(wnnm_group_q16_wg32_cas_spv) },
-            { wnnm_group_q16_wg64_cas_spv,
-              sizeof(wnnm_group_q16_wg64_cas_spv) },
-            { wnnm_group_q16_wg32_nm_spv, sizeof(wnnm_group_q16_wg32_nm_spv) },
-            { wnnm_group_q16_wg64_nm_spv, sizeof(wnnm_group_q16_wg64_nm_spv) },
-            { wnnm_group_q16_wg32_nm_cas_spv,
-              sizeof(wnnm_group_q16_wg32_nm_cas_spv) },
-            { wnnm_group_q16_wg64_nm_cas_spv,
-              sizeof(wnnm_group_q16_wg64_nm_cas_spv) },
-        };
-        return t[i];
-    }
-    static constexpr Blob t[8] {
-        { wnnm_group_q32_wg32_spv, sizeof(wnnm_group_q32_wg32_spv) },
-        { wnnm_group_q32_wg64_spv, sizeof(wnnm_group_q32_wg64_spv) },
-        { wnnm_group_q32_wg32_cas_spv, sizeof(wnnm_group_q32_wg32_cas_spv) },
-        { wnnm_group_q32_wg64_cas_spv, sizeof(wnnm_group_q32_wg64_cas_spv) },
-        { wnnm_group_q32_wg32_nm_spv, sizeof(wnnm_group_q32_wg32_nm_spv) },
-        { wnnm_group_q32_wg64_nm_spv, sizeof(wnnm_group_q32_wg64_nm_spv) },
-        { wnnm_group_q32_wg32_nm_cas_spv,
-          sizeof(wnnm_group_q32_wg32_nm_cas_spv) },
-        { wnnm_group_q32_wg64_nm_cas_spv,
-          sizeof(wnnm_group_q32_wg64_nm_cas_spv) },
-    };
-    return t[i];
 }
 
 static Blob pick_spatial(SpatialKind kind) {
@@ -694,58 +619,32 @@ static bool wnnm_full_range(const VSFrame * frame, const VSVideoFormat & format,
     return error ? false : range != 0;
 }
 
-// Static LDS of the group kernel. The fused variant carries the qmax eigen
-// workspace and KMAXL-wide matcher lists; the split temporal matcher
-// (MATCH_ONLY) returns before the estimate, so the compiler drops the eigen
-// arrays and the top lists shrink to GS; the record-reading estimate (NOMATCH)
-// drops the matcher's tile, lists and staged block instead. All three keep the
-// top lists, and the two that match include the packed centre block (BS*BS
-// floats). Checked against the built modules at bs=8: q8/q16/q32 static
-// 3336/5736/15144 plus BS²*4 (256), q8 MATCH_ONLY 1780 plus 256, and the
-// record-reading q8/q16/q32 952/3352/12760.
-// tools/shader_limits.py cannot attribute these variants (their code pointer
-// comes from the runtime variant table), so that table reports them unchecked.
-static constexpr uint32_t group_shared_bytes(int qmax, int bs, int gs,
-                                             bool match_only, uint32_t tf,
-                                             bool record = false) {
-    const uint32_t q2 = uint32_t(qmax) * uint32_t(qmax);
-    // top_{e,xy,t}[TOPCAP], top_n. A record-reading arm has no distances to
-    // report, so its error list is unused and the compiler drops it.
-    const uint32_t topcap = (match_only || record) ? uint32_t(gs) : 64u;
-    const uint32_t lists = record ? 2u : 3u;
-    uint32_t bytes = topcap * lists * 4u + 4u;
-    if (!record) {
-        // cand[TFULL], tile_{e,xy}[TFULL], merg_{e,xy}[SELCAP], tile_n.
-        bytes += tf * 4u + 2u * tf * 4u + 2u * 32u * 4u + 4u;
-        // fr_{e,xy}[KMAXL], fr_n, loc_n, ctr_xy[KMAXL], ctr_n, seed_order.
-        bytes += 2u * 64u * 4u + 2u * 4u + 64u * 4u + 4u + 64u * 4u;
-    }
-    if (!match_only) {
-        // weight, kept, gm/vt/mm[QMAX^2], shr/eig[QMAX], jcs[QMAX+2], jflag.
-        bytes += 8u + 3u * q2 * 4u + 2u * uint32_t(qmax) * 4u +
-                 (uint32_t(qmax) + 2u) * 4u + 4u;
-    }
-    // refblk[BS*BS]: only the arms that compare against the centre block.
-    return record ? bytes : bytes + uint32_t(bs) * uint32_t(bs) * 4u;
+// Static LDS of the temporal matcher at `tf` threads, for gpu_create_pipeline to
+// check against the device. tools/shader_limits.py cannot attribute it.
+static constexpr uint32_t matcher_shared_bytes(int bs, int gs, uint32_t tf) {
+    // top_{e,xy,t}[GS], top_n; cand[TFULL], tile_{e,xy}[TFULL],
+    // merg_{e,xy}[SELCAP], tile_n; fr_{e,xy}[KMAXL], fr_n, loc_n,
+    // ctr_xy[KMAXL], ctr_n, seed_order[KMAXL]; refblk[BS*BS].
+    return (uint32_t(gs) * 3u + 1u + tf * 3u + 32u * 2u + 1u + 64u * 4u + 3u +
+            uint32_t(bs) * uint32_t(bs)) *
+           4u;
 }
 
 // The built modules' numbers, for the formula above to stay honest.
-static_assert(group_shared_bytes(8, 8, 8, false, 32) == 3592);
-static_assert(group_shared_bytes(8, 8, 8, true, 32) == 2036);
-static_assert(group_shared_bytes(16, 8, 8, false, 32) == 5992);
-static_assert(group_shared_bytes(32, 8, 8, false, 32) == 15400);
-// One candidate per lane at 64 threads: cand and the tile arrays grow by 32.
-static_assert(group_shared_bytes(8, 8, 8, false, 64) == 3592 + 3 * 32 * 4);
-static_assert(group_shared_bytes(8, 8, 8, true, 64) == 2036 + 3 * 32 * 4);
-static_assert(group_shared_bytes(32, 8, 8, false, 64) == 15400 + 3 * 32 * 4);
-static_assert(group_shared_bytes(8, 8, 8, false, 32, true) == 952);
-static_assert(group_shared_bytes(16, 8, 8, false, 32, true) == 3352);
-static_assert(group_shared_bytes(32, 8, 8, false, 32, true) == 12760);
+static_assert(matcher_shared_bytes(8, 8, 32) == 2036);
+static_assert(matcher_shared_bytes(8, 8, 64) == 2036 + 3 * 32 * 4);
+
+// The row solver's parked[] (rows padded to even, squared), plus its boxes where
+// the rows talk through shared memory.
+static constexpr uint32_t rows_shared_bytes(int rows, bool subgroup) {
+    const uint32_t rk = uint32_t(rows + (rows & 1));
+    return (rk * rk + (subgroup ? 0u : 32u * 32u + 2u * 32u)) * 4u;
+}
 
 // The 128-thread spatial matchers' part_{e,i}[128] and sel_{e,i}[8].
 constexpr uint32_t kSpatialListBytes = (128u + 8u) * 2u * 4u;
 
-// The fused spatial matcher's staged window, matching WIN_W/WIN_H in wnnm.comp.
+// The spatial matcher's staged window, matching WIN_W/WIN_H in wnnm.comp.
 static void spatial_window(int bs, int bm, int width, int height, int & ww,
                            int & wh) {
     const int temp_c = width - bs;
@@ -1391,7 +1290,7 @@ static const VSFrame * wnnm_frame(GPUWNNM * d, int n, VSFrameContext * frameCtx,
                                                        : dummy };
         gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 8);
     };
-    // Spatial split match: the tiled or a fused spatial kernel. Both publish
+    // Spatial match: the tiled or an untiled spatial kernel. Both publish
     // into the plane's match records; the barrier below orders them before the
     // estimate.
     if (d->split_est && !d->skip_match) {
@@ -1434,72 +1333,54 @@ static const VSFrame * wnnm_frame(GPUWNNM * d, int n, VSFrameContext * frameCtx,
             gpu_barrier(*d->gpu, cmd);
         }
     }
-    // Matcher: the temporal split's one dispatch per missing centre, the fused
-    // kernel that also estimates and scatters, or (a group too wide for the
-    // split solver) the matcher alone, whose records the fused estimate below
-    // reads instead of searching each centre again.
-    if (!d->skip_group) {
+    // Temporal matcher. Its search is serial and publishes one selection per
+    // centre, so with the cache on only the folds whose centre is not in the ring
+    // run. Each fold has its own locs region and match slot, so the dispatches are
+    // recorded back-to-back and one barrier covers them all.
+    if (!d->skip_match) {
+        bool any = false;
+        for (int p = 0; p < 3; ++p) {
+            WnnmPlane & pln = d->plane[p];
+            if (!pln.match_pipe) {
+                continue;
+            }
+            bind_estimate(dst_plane[p], match_view(pln));
+            d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                          pln.match_pipe);
+            const auto search = [&](int fold) {
+                const WnnmPush push { n, d->vi->numFrames, fold, 0.0f, 0.0f };
+                gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &push,
+                                   sizeof(push));
+                d->gpu->vk->vkCmdDispatch(cmd, pln.grid_x, pln.grid_y, 1);
+                any = true;
+            };
+            if (pln.match_ring) {
+                for (int fold : todo[p]) {
+                    search(fold);
+                }
+            } else {
+                search(0);
+            }
+        }
+        if (any) {
+            gpu_barrier(*d->gpu, cmd);
+        }
+    }
+    probe_ts();
+    // A group too wide for the split solver: one dispatch per plane estimates
+    // every fold.
+    if (!d->split_est && !d->skip_group) {
         for (int p = 0; p < 3; ++p) {
             WnnmPlane & pln = d->plane[p];
             if (!pln.process) {
                 continue;
             }
             bind_estimate(dst_plane[p], match_view(pln));
-            const bool temporal_match = d->split_match && pln.radius > 0;
-            if (temporal_match && !d->skip_match) {
-                // The predictive search is inherently serial and publishes one
-                // selection per centre; with the cache on only the folds whose
-                // centre is not in the ring run. Each fold has its own locs
-                // region and match slot, so the dispatches are recorded
-                // back-to-back and the single barrier below covers them all.
-                const WnnmPush pc_all { n, d->vi->numFrames, 0, 0, 0 };
-                for (int fold : todo[p]) {
-                    const WnnmPush one { n, d->vi->numFrames, fold, 0.0f,
-                                         0.0f };
-                    gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &one,
-                                       sizeof(one));
-                    d->gpu->vk->vkCmdBindPipeline(
-                        cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pln.match_pipe);
-                    d->gpu->vk->vkCmdDispatch(cmd, pln.grid_x, pln.grid_y, 1);
-                }
-                if (!d->cache) {
-                    gpu_push_constants(*d->gpu, cmd, d->pipeline_layout,
-                                       &pc_all, sizeof(pc_all));
-                    d->gpu->vk->vkCmdBindPipeline(
-                        cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pln.match_pipe);
-                    d->gpu->vk->vkCmdDispatch(cmd, pln.grid_x, pln.grid_y, 1);
-                }
-            } else if (!d->split_est && !temporal_match) {
-                // A spatial plane keeps the whole pipeline in the fused kernel;
-                // a split one ran its matcher above. A skipped temporal match
-                // runs neither (the estimate reads stale records, which is what
-                // that ablation asks for).
-                d->gpu->vk->vkCmdBindPipeline(
-                    cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pln.group_pipe);
-                const WnnmPush fold { n, d->vi->numFrames, 0, 0, 0 };
-                gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &fold,
-                                   sizeof(fold));
-                d->gpu->vk->vkCmdDispatch(cmd, pln.grid_x, pln.grid_y, 1);
-            }
-        }
-        gpu_barrier(*d->gpu, cmd);
-    }
-    probe_ts();
-    // A group too wide for the split solver reads the records the matcher above
-    // published and estimates every fold in one dispatch per plane. A spatial
-    // plane was matched and estimated by the fused kernel already.
-    if (d->split_match && !d->split_est && !d->skip_group) {
-        for (int p = 0; p < 3; ++p) {
-            WnnmPlane & pln = d->plane[p];
-            if (!pln.process || pln.radius == 0) {
-                continue;
-            }
-            bind_estimate(dst_plane[p], match_view(pln));
-            const WnnmPush fold { n, d->vi->numFrames, 0, 0, 0 };
-            gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &fold,
-                               sizeof(fold));
+            const WnnmPush push { n, d->vi->numFrames, 0, 0, 0 };
+            gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &push,
+                               sizeof(push));
             d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                          pln.group_pipe);
+                                          pln.rows_pipe);
             d->gpu->vk->vkCmdDispatch(cmd, pln.grid_x, pln.grid_y, 1);
         }
         gpu_barrier(*d->gpu, cmd);
@@ -1668,8 +1549,8 @@ static const VSFrame * wnnm_frame(GPUWNNM * d, int n, VSFrameContext * frameCtx,
                     (unsigned long long)ts[probe_slot - 1]);
             // One stamp pair per phase, so each line covers every plane the
             // phase dispatched.
-            // A wide group's record estimate takes the split solver's first
-            // estimate slot; the phases the other path does not run are empty.
+            // A wide group's estimate takes the split solver's first slot; the
+            // phases the other path does not run are empty.
             const char * names[6] {
                 "match",
                 d->split_est ? "" : "estimate",
@@ -1878,7 +1759,7 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
     }
     const int m = bs * bs;
     if (std::min(m, gs) > 32) {
-        // The LDS eigen workspace is sized by -DQMAX (8/16/32); the reference
+        // ENTRY_ROWS gives each matrix row one of its 32 threads; the reference
         // caps this product at 64.
         return set_error("min(\"block_size\"^2, \"group_size\") must be <= 32 "
                          "on this GPU implementation.");
@@ -1999,31 +1880,15 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
     d->stage_ring = d->elem_bytes == 4 && d->stage &&
                     env_flag_or("VSFEEL_WNNM_STAGECACHE", true);
 
-    const int qmax = d->q <= 8 ? 8 : (d->q <= 16 ? 16 : 32);
-    // The split estimate runs any radius; only a group too wide for its
-    // register-resident kernels keeps the fused solver.
     // The split Gram groups its lanes by subgroup ID and reduces them with XOR
     // shuffles, so it needs shuffle support and at least one group's worth of
-    // lanes in a subgroup. The fused kernel and the record-reading estimate use
-    // neither, so such a device takes the fused path instead of a reduction
-    // that would cross subgroup boundaries.
-    const bool nosplit = env_flag("VSFEEL_WNNM_NOSPLIT");
-    const bool shuffle_ok =
-        d->gpu->has_subgroup_ops(VK_SUBGROUP_FEATURE_SHUFFLE_BIT) &&
-        d->gpu->subgroup_size >= 8;
-    d->split_est = d->gs <= kSplitEstimateGroups && !nosplit && shuffle_ok;
-    if (!shuffle_ok && d->gs <= kSplitEstimateGroups && !nosplit &&
-        vsfeel_debug_flag_alias("VSFEEL_WNNM_DEBUG", "VSFEEL_WNNM")) {
-        fprintf(stderr,
-                "[wnnm] no 8-lane subgroup shuffle: using the fused kernel\n");
-    }
-    // A wider group keeps the fused solver but still splits its matcher off
-    // when it searches temporally: the per-centre record is what lets adjacent
-    // output frames share one centre's search.
-    d->split_match =
-        !nosplit && shuffle_ok &&
-        (d->split_est || (d->gs > kSplitEstimateGroups && d->max_radius > 0));
-    // The fused spatial matcher resolves the lanes of a 32-lane subgroup with
+    // lanes in a subgroup. Without them, and above eight patches, a group takes
+    // the temporal matcher and the one-kernel estimate at any radius.
+    d->split_est = d->gs <= kSplitEstimateGroups &&
+                   !env_flag("VSFEEL_WNNM_NOSPLIT") &&
+                   d->gpu->has_subgroup_ops(VK_SUBGROUP_FEATURE_SHUFFLE_BIT) &&
+                   d->gpu->subgroup_size >= 8;
+    // The spatial matcher resolves the lanes of a 32-lane subgroup with
     // shuffles, so it needs shuffle support and a 32-lane wave.
     bool spatial_ok = false;
     uint32_t spatial_subgroup_size = 0;
@@ -2045,14 +1910,13 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         coh_ok = d->gpu->resolve_subgroup_size(32, 128, coh_subgroup_size);
     }
 
-    // Matcher workgroup width. The group kernel owns one reference block per
+    // Matcher workgroup width. The temporal matcher owns one block per
     // workgroup and stages one candidate per lane in its selection tile, so a
     // wave64-only device fills a wave at 64 threads (TFULL=64). A device that
     // can launch 32-lane waves keeps the measured 32-thread shape even when it
-    // reports 64 as its default subgroup size: RADV does, and both the fused and
-    // the temporal matcher are ~1% slower at 64 threads on the target, which is
-    // what a 32-lane wave predicts. VSFEEL_WNNM_GROUP_WG forces one for an A/B
-    // or to exercise the other arm.
+    // reports 64 as its default subgroup size: RADV does, and it is ~1% slower
+    // at 64 threads on the target, which is what a 32-lane wave predicts.
+    // VSFEEL_WNNM_GROUP_WG forces one for an A/B or to exercise the other arm.
     const bool can_narrow =
         d->gpu->subgroup_size_control && d->gpu->min_subgroup_size <= 32;
     d->group_wg = (d->gpu->subgroup_size >= 64 && !can_narrow) ? 64u : 32u;
@@ -2062,6 +1926,13 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         }
         d->group_wg = static_cast<uint32_t>(forced);
     }
+    // The estimate for wider groups gives each thread a matrix row, and the rows
+    // exchange values in registers where one subgroup holds all 32.
+    uint32_t rows_subgroup_size = 0;
+    const bool rows_subgroup =
+        d->gpu->has_subgroup_ops(VK_SUBGROUP_FEATURE_BALLOT_BIT |
+                                 VK_SUBGROUP_FEATURE_SHUFFLE_BIT) &&
+        d->gpu->resolve_subgroup_size(32, 32, rows_subgroup_size);
     if (vsfeel_device_info_enabled()) {
         fprintf(stderr,
                 "[wnnm] matcher: %u threads (%u-lane subgroups), cohorts=%d\n",
@@ -2082,8 +1953,7 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         std::min<int64_t>(
             static_cast<int64_t>(d->gpu->limits.maxStorageBufferRange),
             vram > 0 ? vram / 8 : kCacheBudget));
-    d->cache =
-        d->split_match && d->max_radius > 0 && !env_flag("VSFEEL_WNNM_NOCACHE");
+    d->cache = d->max_radius > 0 && !env_flag("VSFEEL_WNNM_NOCACHE");
     // The ring is optional, so it claims capacity from the graph: a smaller
     // grant halves it below, or drops the cache entirely.
     if (d->cache) {
@@ -2098,7 +1968,7 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
     const int least_ring = round_up_pow2(d->max_folds + 1);
     d->ring = d->cache ? round_up_pow2(2 * d->max_folds) : d->max_folds;
     // The split estimate's per-group stride: the mean vector is M floats once
-    // residual strips it (the fused path's M*(gs+1) layout is unchanged).
+    // residual strips it.
     const int sstride = split_stride(m, d->residual);
     auto layout = [&] {
         int64_t acc_off = 0, pmat_off = 0, locs_off = 0, est_off = 0;
@@ -2222,8 +2092,9 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
                 }
             }
             // Only the lane selection is packed; keep in step with lane_sel.
-            pl.match_coh = coh_ok && d->split_match && pl.radius > 0 &&
-                           d->gs <= 8 && d->ps_num <= d->gs;
+            // ENTRY_ROWS shares the matcher's grid, one block per workgroup.
+            pl.match_coh =
+                d->split_est && coh_ok && pl.radius > 0 && d->ps_num <= d->gs;
             // The Gram/solve/apply dispatches are 1D and index only X,
             // so their workgroup count has no Y fold and must be checked here.
             if (d->split_est && !d->skip_group) {
@@ -2291,22 +2162,18 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
                 uint32_t((pl.height + kFinishTileH - 1) / kFinishTileH);
 
             pl.acc_elems = int64_t(2) * pl.width * pl.height;
-            pl.pmat_elems = d->split_est
-                                ? int64_t(pl.ng) * pl.folds * sstride
-                                : int64_t(pl.ng) * m *
-                                      (int64_t(d->gs) + (d->residual ? 1 : 0));
+            pl.pmat_elems =
+                d->split_est ? int64_t(pl.ng) * pl.folds * sstride : 0;
             if (pl.radius > 0) {
                 const int area = std::min(2 * d->bm_range + 1, temp_r + 1) *
                                  std::min(2 * d->bm_range + 1, temp_c + 1);
                 const int centers = std::min(d->ps_num, area);
                 const int rect = std::min(2 * d->ps_range + 1, temp_c + 1) *
                                  std::min(2 * d->ps_range + 1, temp_r + 1);
-                // The split temporal matcher gives each fold its own location
-                // region so its per-centre dispatches can overlap; the fused
-                // kernel loops folds in one dispatch and shares the region.
-                const int locs_folds = d->split_match ? pl.folds : 1;
+                // Each fold has its own location region, so the per-centre
+                // dispatches can overlap.
                 pl.locs_elems =
-                    int64_t(pl.ng) * locs_folds *
+                    int64_t(pl.ng) * pl.folds *
                     std::min<int64_t>(int64_t(centers) * rect,
                                       int64_t(temp_c + 1) * (temp_r + 1));
             } else {
@@ -2319,12 +2186,10 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
             // A temporal plane with the cache on reads and writes the
             // persistent ring; a spatial plane (or any plane when the cache is
             // off) keeps its records in this frame's buffer.
-            pl.match_ring = d->cache && d->split_match && pl.radius > 0;
-            pl.match_elems =
-                int64_t(pl.ng) *
-                int64_t(pl.match_ring ? d->ring
-                                      : (d->split_match ? pl.folds : 1)) *
-                (1 + 2 * d->gs);
+            pl.match_ring = d->cache && pl.radius > 0;
+            pl.match_elems = int64_t(pl.ng) *
+                             int64_t(pl.match_ring ? d->ring : pl.folds) *
+                             (1 + 2 * d->gs);
             pl.acc_base = acc_off;
             pl.pmat_base = pmat_off;
             pl.locs_base = locs_off;
@@ -2346,12 +2211,10 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         d->pmat_bytes = pmat_off * sizeof(float);
         d->locs_bytes = locs_off * sizeof(uint32_t);
         d->est_bytes = est_off * int64_t(sizeof(float));
-        if (d->split_match) {
-            // A cached ring is persistent, not per-frame scratch.
-            d->ring_bytes =
-                d->cache ? ring_match_off * int64_t(sizeof(uint32_t)) : 0;
-            d->match_bytes = frame_match_off * int64_t(sizeof(uint32_t));
-        }
+        // A cached ring is persistent, not per-frame scratch.
+        d->ring_bytes =
+            d->cache ? ring_match_off * int64_t(sizeof(uint32_t)) : 0;
+        d->match_bytes = frame_match_off * int64_t(sizeof(uint32_t));
         // The kernels address these regions with signed 32-bit indices, so
         // every region (and its base) has to stay below 2^31 elements.
         constexpr int64_t kIndexMax = INT64_C(1) << 31;
@@ -2659,8 +2522,8 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         }
     }
 
-    // Pipelines: one group + one finish per processed plane (the geometry is
-    // baked into specialization constants).
+    // Pipelines: one set per processed plane (the geometry is baked into
+    // specialization constants).
     {
         const auto result = gpu_push_set_layout(*d->gpu, 8);
         if (std::holds_alternative<std::string>(result)) {
@@ -2706,9 +2569,7 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
             continue;
         }
         const bool temporal = pl.radius > 0;
-        const bool wg64 = d->group_wg == 64;
         const WnnmAux aux = pick_aux(d->io, d->bs);
-        const int locs_folds = d->split_match ? pl.folds : 1;
         WnnmSpec spec {};
         spec.width = pl.width;
         spec.height = pl.height;
@@ -2725,8 +2586,8 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         spec.residual = d->residual ? 1 : 0;
         spec.adaptive = d->adaptive ? 1 : 0;
         spec.locs_cap = temporal
-                            ? static_cast<int32_t>(
-                                  pl.locs_elems / (int64_t(pl.ng) * locs_folds))
+                            ? static_cast<int32_t>(pl.locs_elems /
+                                                   (int64_t(pl.ng) * pl.folds))
                             : 1;
         spec.addr_base = pl.addr_base;
         spec.sigma = pl.sigma;
@@ -2734,11 +2595,7 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         spec.pmat_base = static_cast<int32_t>(pl.pmat_base);
         spec.trace = d->dump_frame >= 0 ? 1 : 0;
         spec.tr_base = static_cast<int32_t>(pl.trace_base);
-        spec.pmat_stride =
-            d->split_est
-                ? int32_t(sstride)
-                : static_cast<int32_t>(
-                      int64_t(m) * (int64_t(d->gs) + (d->residual ? 1 : 0)));
+        spec.pmat_stride = int32_t(sstride);
         spec.locs_base = static_cast<int32_t>(pl.locs_base);
         spec.match_base = static_cast<int32_t>(pl.match_base);
         // The record cache and its ring are a temporal plane's: a spatial
@@ -2759,11 +2616,12 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
                     static_cast<long long>(pl.locs_elems), spec.pmat_stride);
         }
         auto add = [&](const std::string & tag, const uint32_t * code,
-                       size_t bytes, const GpuWorkgroup & wg) -> VkPipeline {
+                       size_t bytes, const GpuWorkgroup & wg,
+                       uint32_t subgroup = 0, bool full = false) -> VkPipeline {
             auto r = gpu_create_pipeline(
                 *d->gpu, code, bytes, d->pipeline_layout, spec_entries.data(),
                 &spec, static_cast<uint32_t>(spec_entries.size()), sizeof(spec),
-                tag.c_str(), 0, wg);
+                tag.c_str(), subgroup, wg, full);
             if (std::holds_alternative<std::string>(r)) {
                 set_error(std::get<std::string>(r));
                 return VK_NULL_HANDLE;
@@ -2771,51 +2629,30 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
             return std::get<VkPipeline>(r);
         };
         const std::string tag = "wnnm group p" + std::to_string(p);
-        // A record-reading arm keeps the top list at the group size and drops
-        // the matcher's tile, lists and staged reference block; the matcher
-        // keeps the top list at the group size and drops the eigen workspace.
-        const auto group_wg = [&](GroupKind kind) {
-            return GpuWorkgroup { .x = d->group_wg,
-                                  .shared_bytes = group_shared_bytes(
-                                      qmax, d->bs, d->gs,
-                                      kind == GroupKind::match_only,
-                                      d->group_wg, kind == GroupKind::record) };
-        };
-        if (temporal && d->split_match) {
-            // The temporal matcher is the fused kernel up to the point where it
-            // publishes its selection.
-            if (pl.match_coh) {
-                const Blob matcher { wnnm_group_q8_mo4_spv,
-                                     sizeof(wnnm_group_q8_mo4_spv) };
-                const GpuWorkgroup cw {
-                    .x = 128,
-                    .shared_bytes =
-                        4u * group_shared_bytes(qmax, d->bs, d->gs, true, 32)
-                };
-                auto r = gpu_create_pipeline(
-                    *d->gpu, matcher.code, matcher.size, d->pipeline_layout,
-                    spec_entries.data(), &spec,
-                    static_cast<uint32_t>(spec_entries.size()), sizeof(spec),
-                    (tag + " matcher").c_str(), coh_subgroup_size, cw);
-                if (std::holds_alternative<std::string>(r)) {
-                    return set_error(std::get<std::string>(r));
-                }
-                pl.match_pipe = std::get<VkPipeline>(r);
-            } else {
-                const Blob matcher =
-                    pick_group(qmax, hw_atomics, GroupKind::match_only, wg64);
-                pl.match_pipe =
-                    add(tag + " matcher", matcher.code, matcher.size,
-                        group_wg(GroupKind::match_only));
-            }
+        if (temporal || !d->split_est) {
+            const uint32_t threads = pl.match_coh ? 128 : d->group_wg;
+            const Blob matcher =
+                pl.match_coh
+                    ? Blob { wnnm_match_coh4_spv, sizeof(wnnm_match_coh4_spv) }
+                : threads == 64
+                    ? Blob { wnnm_match_wg64_spv, sizeof(wnnm_match_wg64_spv) }
+                    : Blob { wnnm_match_wg32_spv, sizeof(wnnm_match_wg32_spv) };
+            pl.match_pipe =
+                add(tag + " matcher", matcher.code, matcher.size,
+                    GpuWorkgroup {
+                        .x = threads,
+                        .shared_bytes =
+                            pl.match_coh
+                                ? 4u * matcher_shared_bytes(d->bs, d->gs, 32)
+                                : matcher_shared_bytes(d->bs, d->gs, threads) },
+                    pl.match_coh ? coh_subgroup_size : 0);
             if (!pl.match_pipe) {
                 return;
             }
         }
         if (d->split_est) {
-            // The split estimate replaces the fused group kernel: the Gram and
-            // the scatter are eight-lane per group, the eigen step one thread
-            // per group (and needs no workgroup memory at all).
+            // The Gram and the scatter are eight-lane per group, the eigen step
+            // one thread per group (and needs no workgroup memory at all).
             const GpuWorkgroup lanes { .x = 128, .shared_bytes = 0 };
             const GpuWorkgroup one { .x = 256, .shared_bytes = 0 };
             pl.gram_pipe =
@@ -2836,15 +2673,25 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
                 return;
             }
         } else {
-            // The fused estimate, or the same kernel reading the records the
-            // matcher above published (a group too wide for the split solver).
-            // Its LDS footprint is a function of qmax, bs and the estimate path;
-            // gpu_create_pipeline checks it against the device.
-            const GroupKind kind =
-                pl.match_pipe ? GroupKind::record : GroupKind::fused;
-            const Blob g = pick_group(qmax, hw_atomics, kind, wg64);
-            pl.group_pipe = add(tag, g.code, g.size, group_wg(kind));
-            if (!pl.group_pipe) {
+            const Blob rows =
+                rows_subgroup
+                    ? (hw_atomics
+                           ? Blob { wnnm_rows_spv, sizeof(wnnm_rows_spv) }
+                           : Blob { wnnm_rows_cas_spv,
+                                    sizeof(wnnm_rows_cas_spv) })
+                    : (hw_atomics ? Blob { wnnm_rows_shared_spv,
+                                           sizeof(wnnm_rows_shared_spv) }
+                                  : Blob { wnnm_rows_shared_cas_spv,
+                                           sizeof(wnnm_rows_shared_cas_spv) });
+            pl.rows_pipe =
+                add(tag + (rows_subgroup ? " rows" : " rows (shared memory)"),
+                    rows.code, rows.size,
+                    GpuWorkgroup { .x = 32,
+                                   .shared_bytes =
+                                       rows_shared_bytes(d->q, rows_subgroup) },
+                    rows_subgroup ? rows_subgroup_size : 0,
+                    rows_subgroup && d->gpu->compute_full_subgroups);
+            if (!pl.rows_pipe) {
                 return;
             }
         }
@@ -2959,20 +2806,19 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
 
     if (vsfeel_debug_flag_alias("VSFEEL_WNNM_DEBUG", "VSFEEL_WNNM")) {
         const char * io = d->io == 2 ? "u16" : (d->io == 1 ? "f16" : "f32");
-        fprintf(
-            stderr,
-            "[wnnm] io=%s bs=%d step=%d gs=%d bm=%d radius=%d,%d,%d "
-            "ps=%d/%d qmax=%d split=%d solver=%d; per frame acc=%.1f MiB pmat=%.1f "
-            "MiB locs=%.1f MiB; cache=%d ring=%d ring=%.1f MiB; est=%d "
-            "est=%.1f MiB; src ring=%.1f MiB\n",
-            io, d->bs, d->step, d->gs, d->bm_range, d->plane[0].radius,
-            d->plane[1].radius, d->plane[2].radius, d->ps_num, d->ps_range,
-            qmax, d->split_match ? 1 : 0, d->split_est ? 1 : 0,
-            double(d->acc_bytes) / 1048576.0, double(d->pmat_bytes) / 1048576.0,
-            double(d->locs_bytes) / 1048576.0, d->cache ? 1 : 0, d->ring,
-            double(d->ring_bytes) / 1048576.0, d->est_cache ? 1 : 0,
-            double(d->est_bytes) / 1048576.0,
-            double(d->src_ring_bytes) / 1048576.0);
+        fprintf(stderr,
+                "[wnnm] io=%s bs=%d step=%d gs=%d bm=%d radius=%d,%d,%d "
+                "ps=%d/%d split=%d; per frame acc=%.1f MiB pmat=%.1f "
+                "MiB locs=%.1f MiB; cache=%d ring=%d ring=%.1f MiB; est=%d "
+                "est=%.1f MiB; src ring=%.1f MiB\n",
+                io, d->bs, d->step, d->gs, d->bm_range, d->plane[0].radius,
+                d->plane[1].radius, d->plane[2].radius, d->ps_num, d->ps_range,
+                d->split_est ? 1 : 0, double(d->acc_bytes) / 1048576.0,
+                double(d->pmat_bytes) / 1048576.0,
+                double(d->locs_bytes) / 1048576.0, d->cache ? 1 : 0, d->ring,
+                double(d->ring_bytes) / 1048576.0, d->est_cache ? 1 : 0,
+                double(d->est_bytes) / 1048576.0,
+                double(d->src_ring_bytes) / 1048576.0);
     }
 
     d->takes_turns = d->cache || d->stage_ring || d->elem_bytes == 2;

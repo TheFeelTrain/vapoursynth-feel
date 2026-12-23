@@ -225,24 +225,24 @@ def test_serial_group_merge_matches_vszip(clip_grays, group_size):
 
 
 @pytest.mark.parametrize("block_size", [8, 9, 16, 32])
-def test_split_residual_matches_fused(clip_grays, monkeypatch, block_size):
+def test_split_residual_matches_wide_path(clip_grays, monkeypatch, block_size):
     """The split mean vector is M floats, not the fixed 64 that block_size=8
     needs; writing into the next group's Gram used to corrupt the frame."""
     params = dict(sigma=3, block_size=block_size, group_size=8, residual=True)
     split = WNNM(clip_grays, **params)
     monkeypatch.setenv("VSFEEL_WNNM_NOSPLIT", "1")
-    fused = WNNM(clip_grays, **params)
-    worst = max_diff(split, fused, frames=(0,))
+    wide = WNNM(clip_grays, **params)
+    worst = max_diff(split, wide, frames=(0,))
     # block_size=9's uneven eight-lane columns flip one f32 shrink decision
-    # (2.4e-3), the same split/fused spread the residual=0 path has.
+    # (2.4e-3), the same split/wide spread the residual=0 path has.
     tol = 5e-3 if block_size == 9 else 1e-5
-    assert worst <= tol, f"split vs fused {worst:.3e} (block_size {block_size})"
+    assert worst <= tol, f"split vs wide path {worst:.3e} (block_size {block_size})"
 
 
 @pytest.mark.parametrize("block_size", [8, 9, 16, 32])
 def test_residual_large_block_matches_vszip(block_size):
     """residual with block_size above 8 must match the reference, not just the
-    fused path (the old split mean overran its 64-float slot)."""
+    wide path (the old split mean overran its 64-float slot)."""
     payload = _ref_payload(
         "grays",
         (0, 11, 23),
@@ -258,7 +258,7 @@ def test_residual_large_block_matches_vszip(block_size):
 
 
 @pytest.mark.parametrize("bm_range", [7, 12, 13, 20])
-def test_narrow_plane_window_matches_fused(clip_grays, monkeypatch, bm_range):
+def test_narrow_plane_window_matches_wide_path(clip_grays, monkeypatch, bm_range):
     """On a narrow plane the window's row stride is clamped by the width but
     its staged height by the height; bm_range 13+ needs more rows than
     win[1024] and used to run past the LDS."""
@@ -267,9 +267,9 @@ def test_narrow_plane_window_matches_fused(clip_grays, monkeypatch, bm_range):
     params = dict(sigma=3, block_size=8, group_size=8, bm_range=bm_range)
     split = WNNM(narrow, **params)
     monkeypatch.setenv("VSFEEL_WNNM_NOSPLIT", "1")
-    fused = WNNM(narrow, **params)
-    worst = max_diff(split, fused, frames=(0,))
-    assert worst <= 1e-5, f"split vs fused {worst:.3e} (bm_range {bm_range})"
+    wide = WNNM(narrow, **params)
+    worst = max_diff(split, wide, frames=(0,))
+    assert worst <= 1e-5, f"split vs wide path {worst:.3e} (bm_range {bm_range})"
 
 
 @pytest.mark.parametrize("bm_range", [12, 13, 20])
@@ -320,6 +320,7 @@ def test_temporal_matches_vszip(clip_grays, radius, frames):
         (dict(bm_range=15), {"VSFEEL_LIMIT_SHARED_MEMORY": "6144"}),
         (dict(radius=2), {"VSFEEL_WNNM_MATCH_COH": "0"}),
         (dict(radius=2), {"VSFEEL_WNNM_MATCH_COH": "1"}),
+        (dict(radius=1), {"VSFEEL_WNNM_MATCH_COH": "1", "VSFEEL_WNNM_NOSPLIT": "1"}),
         (dict(radius=1, group_size=4, ps_num=8), {"VSFEEL_WNNM_MATCH_COH": "0"}),
         (dict(radius=1, group_size=4, ps_num=8), {"VSFEEL_WNNM_MATCH_COH": "1"}),
     ],
@@ -371,8 +372,7 @@ PER_PLANE_RADIUS_CASES = [
     pytest.param([3, 3, 3], [0, 3, 2], {}, id="luma-spatial"),
     pytest.param([3, 2], [1, 2, 0], {}, id="last-plane-spatial"),
     pytest.param([3, 0, 5], [2, 3, 0], {}, id="unprocessed-plane"),
-    # A wide group splits its temporal planes' matcher off but still estimates a
-    # spatial plane in the fused kernel, so the two dispatch shapes share a frame.
+    # Spatial and temporal planes share the matcher and the wide groups' solver.
     pytest.param([3, 3, 3], [1, 0, 2], {"group_size": 16}, id="wide-group"),
 ]
 
@@ -392,21 +392,6 @@ def test_per_plane_radius_matches_scalar_runs(clip_yuv420ps, sigma, radius, extr
             a, b = plane(out.get_frame(n), p), plane(ref.get_frame(n), 0)
             worst = float(np.abs(a - b).max())
             assert worst < SELF_TOL, f"plane {p} (radius {r}) at frame {n}: {worst:.3e}"
-
-
-def test_per_plane_radius_fused_matches_scalar_runs(clip_yuv420ps, monkeypatch):
-    """The fused kernel takes each plane's own radius as well."""
-    monkeypatch.setenv("VSFEEL_WNNM_NOSPLIT", "1")
-    src = vs.core.std.Crop(clip_yuv420ps, left=64, top=48)
-    sigma, radius = [3, 2, 2], [1, 0, 2]
-    out = WNNM(src, sigma=sigma, radius=radius)
-    for p in range(3):
-        gray = vs.core.std.ShufflePlanes(src, p, vs.GRAY)
-        ref = WNNM(gray, sigma=sigma[p], radius=radius[p])
-        for n in (0, 23):
-            a, b = plane(out.get_frame(n), p), plane(ref.get_frame(n), 0)
-            worst = float(np.abs(a - b).max())
-            assert worst < SELF_TOL, f"plane {p} at frame {n}: {worst:.3e}"
 
 
 def test_per_plane_radius_repeats_last_entry(clip_yuv420ps):
@@ -707,23 +692,16 @@ def test_estimate_cache_matches_nocache(clip_grays, monkeypatch):
     assert worst < SELF_TOL, f"cached vs recomputed {worst:.3e}"
 
 
-@pytest.mark.parametrize("env", [None, {"VSFEEL_WNNM_NOCACHE": "1"}], ids=["cache", "nocache"])
-def test_wide_group_temporal_reads_its_cached_record(env, clip_grays, monkeypatch):
-    """A group too wide for the split solver caches the matcher and reads the
-    record from the fused estimate.
-
-    The record carries each match's layer in the centre's own window, which the
+def test_wide_group_temporal_reads_its_cached_record(clip_grays, monkeypatch):
+    """The record carries each match's layer in the centre's own window, which the
     consumer rebases onto its own table, so a record published by a neighbouring
-    frame must reproduce the fused kernel's inline search for that centre.
-    """
-    for key, value in (env or {}).items():
-        monkeypatch.setenv(key, value)
+    frame must reproduce this frame's own search for that centre."""
     params = dict(sigma=3, radius=2, group_size=16, block_size=6, block_step=3)
     cached = WNNM(clip_grays, **params)
-    monkeypatch.setenv("VSFEEL_WNNM_NOSPLIT", "1")
-    fused = WNNM(clip_grays, **params)
-    worst = max_diff(cached, fused, frames=(0, 1, 2))
-    assert worst < SELF_TOL, f"cached record vs the fused search {worst:.3e}"
+    monkeypatch.setenv("VSFEEL_WNNM_NOCACHE", "1")
+    plain = WNNM(clip_grays, **params)
+    worst = max_diff(cached, plain, frames=(0, 1, 2))
+    assert worst < SELF_TOL, f"cached record vs a fresh search {worst:.3e}"
 
 
 def test_ring_allocation_failure_matches_nocache(clip_grays, monkeypatch):
@@ -866,19 +844,19 @@ def _check_dump_record(rec, block_size, group_size, size=32):
         assert 0 <= (xy & 0xFFFF) < size and 0 <= (xy >> 16) < size, rec
 
 
-def test_dump_split_spatial_matches_fused():
-    """The split matcher's trace must carry the same selection as the fused
-    kernel, and the split solve's kept/weight must be filled."""
+def test_dump_split_spatial_matches_wide_path():
+    """The spatial matcher must select what the temporal one does at radius 0, and
+    the split solve what the wide groups' solver does."""
     params = dict(sigma=3, block_size=4, block_step=4, group_size=4, bm_range=2)
     split = _dump_records(params, 0)
-    fused = _dump_records(params, 0, {"VSFEEL_WNNM_NOSPLIT": "1"})
+    wide = _dump_records(params, 0, {"VSFEEL_WNNM_NOSPLIT": "1"})
     assert split
-    assert set(split) == set(fused)
+    assert set(split) == set(wide)
     assert {key[3] for key in split} == {0}
     for key, rec in split.items():
         _check_dump_record(rec, 4, 4)
         assert rec["nl"] == 0
-        assert rec == fused[key], key
+        assert rec == wide[key], key
 
 
 @pytest.mark.parametrize(
@@ -894,7 +872,8 @@ def test_dump_split_spatial_matches_fused():
         (dict(radius=2, bm_range=1), {"VSFEEL_WNNM_MATCH_COH": "1"}),
         (dict(radius=1, group_size=4, ps_num=8), {}),
         (dict(group_size=16), {}),
-        (dict(radius=1, group_size=16), {}),
+        (dict(group_size=16), {"VSFEEL_LIMIT_SUBGROUP_OPS": "0"}),
+        (dict(radius=1, group_size=32), {}),
     ],
     ids=str,
 )
@@ -949,9 +928,8 @@ core.std.GPUDownload(clip=node).get_frame(0)
 def _creation_stderr(args_expr, env=None):
     """Stderr of a process that creates one WNNM instance.
 
-    The QMAX variant and the eigen precision are invisible in the pixels (a
-    silent fallback passes every correctness test), so the creation banner is
-    where they are pinned.
+    The chosen kernels are invisible in the pixels (a silent fallback passes
+    every correctness test), so the creation banner is where they are pinned.
     """
     run_env = {**os.environ, "MANGOHUD": "0", "VSFEEL_DEBUG": "1", **(env or {})}
     proc = subprocess.run(
@@ -963,21 +941,6 @@ def _creation_stderr(args_expr, env=None):
     )
     assert proc.returncode == 0, proc.stderr[-2000:]
     return proc.stderr
-
-
-@pytest.mark.parametrize(
-    ("kwargs", "qmax"),
-    [
-        ("dict(sigma=3)", 8),
-        ("dict(sigma=3, group_size=16)", 16),
-        ("dict(sigma=3, block_size=8, group_size=32)", 32),
-    ],
-)
-def test_qmax_variant_pinned(kwargs, qmax):
-    err = _creation_stderr(kwargs)
-    match = re.search(r"qmax=(\d+)", err)
-    assert match, err[-2000:]
-    assert int(match.group(1)) == qmax, err[-2000:]
 
 
 _CACHE_SCRIPT = r"""
@@ -1135,19 +1098,36 @@ def test_split_falls_back_without_eight_lane_shuffle(knob):
     """The split Gram groups lanes by subgroup ID and XOR-reduces them.
 
     Without shuffle, or with subgroups narrower than one eight-lane group, the
-    fused kernel must run instead of a reduction that crosses subgroup
+    wide groups' solver must run instead of a reduction that crosses subgroup
     boundaries. The banner's `split` field is the only place the choice shows.
     """
     assert "split=1" in _creation_stderr("dict(sigma=3)"), "split path not default"
     err = _creation_stderr("dict(sigma=3)", knob)
     assert "split=0" in err, err[-2000:]
-    assert "fused kernel" in err, err[-2000:]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        dict(group_size=8),
+        dict(group_size=16, radius=1),
+        dict(group_size=31, residual=True),
+        dict(group_size=32, block_size=4),
+    ],
+    ids=str,
+)
+def test_shared_memory_solver_matches_vszip(params):
+    """Without a 32-lane subgroup the matrix rows go through shared memory."""
+    worst = _ref_compare(
+        "grays", (0, 11), dict(sigma=3, **params), env={"VSFEEL_LIMIT_SUBGROUP_OPS": "0"}
+    )
+    assert worst <= REF_TOL, f"{params}: max diff {worst:.3e}"
 
 
 def test_matcher_width_follows_a_wave64_device(clip_grays):
-    """A wave64-only device runs the group/matcher at 64 threads, same pixels.
+    """A wave64-only device runs the temporal matcher at 64 threads, same pixels.
 
-    The group kernel owns one reference block per workgroup and stages one
+    The matcher owns one reference block per workgroup and stages one
     candidate per lane, so a 64-lane wave wants 64 threads and TFULL=64. The
     target reports a 64-lane default subgroup size but can launch 32-lane waves,
     so it keeps the measured 32-thread shape (the knob is how the other arm is
@@ -1159,8 +1139,7 @@ def test_matcher_width_follows_a_wave64_device(clip_grays):
         "dict(sigma=3, group_size=32)", {"VSFEEL_WNNM_GROUP_WG": "64"}
     )
     forced = {"VSFEEL_WNNM_GROUP_WG": "64"}
-    # The fused group kernel (group_size above the split's 8) and the temporal
-    # matcher (radius > 0) are the two kernels the width applies to.
+    # It serves temporal planes, and any plane with a group_size above 8.
     for params in (dict(sigma=3, radius=2, group_size=8), dict(sigma=3, group_size=32)):
         worst = _ref_compare("grays", (0, 11), params, env=forced)
         assert worst <= REF_TOL, f"{params} at 64 threads: max diff {worst:.3e}"
@@ -1191,7 +1170,7 @@ def test_cohort_matcher_follows_the_device_row():
 
 def test_overlapping_step_selects_tile_matcher():
     """Overlapping steps with at least 2x reuse use the shared-tile matcher;
-    low-reuse overlapping steps keep the fused spatial matcher."""
+    low-reuse overlapping steps keep the untiled spatial matcher."""
     assert "pipeline wnnm tile p0" in _creation_stderr("dict(sigma=3, block_step=4)")
     assert "pipeline wnnm tile p0" in _creation_stderr("dict(sigma=3, block_size=16, block_step=8)")
     assert "pipeline wnnm spatial p0" in _creation_stderr("dict(sigma=3, block_step=3)")
