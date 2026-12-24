@@ -199,7 +199,7 @@ endif()
 # The include list is explicit rather than globbed: a new filter is one name
 # here, and CMake does not depend on a configure-time glob refresh.
 set(VK_VARIANTS)
-foreach(filter bilateral bm3d box deband deblock dfttest edging eedi3 gaussblur
+foreach(filter bilateral bm3d box deband deblock dering dfttest edging eedi3 gaussblur
         nlmeans nnedi3 repair retinex wnnm)
     include("${VSFEEL_SRC_DIR}/filters/${filter}/variants.cmake")
 endforeach()
@@ -392,6 +392,7 @@ add_library(vsfeel SHARED
     src/filters/edging/edging.cpp
     src/filters/eedi3/eedi3.cpp
     src/filters/nnedi3/nnedi3.cpp
+    src/filters/dering/dering.cpp
     src/filters/repair/repair.cpp
     src/filters/retinex/deband_mask.cpp
     src/filters/retinex/retinex.cpp

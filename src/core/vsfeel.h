@@ -1854,6 +1854,7 @@ void vsfeel_register_box(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_deband(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_deblock(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_gaussblur(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
+void vsfeel_register_dering(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_dfttest(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_nlmeans(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_edging(const VSPLUGINAPI * vspapi, VSPlugin * plugin);

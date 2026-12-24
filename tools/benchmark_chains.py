@@ -101,6 +101,13 @@ CHAINS: dict[str, ChainSpec] = {
         ref_extra="import vsdehalo",
         ref_chain="vsdehalo.edge_cleaner(clip)",
     ),
+    "hq_dering": ChainSpec(
+        title="hq_dering",
+        feel_extra="",
+        feel_chain="core.vsfeel.HQDering(clip)",
+        ref_extra="import vsdehalo",
+        ref_chain="vsdehalo.hq_dering(clip)",
+    ),
     "deband_detail_mask": ChainSpec(
         title="deband_detail_mask",
         feel_extra="",
