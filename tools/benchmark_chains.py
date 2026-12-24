@@ -58,6 +58,7 @@ REPLACEMENTS = (
     Row("core.vsfeel.EdgeCleaner(clip)", "vsdehalo.edge_cleaner(clip)"),
     Row("core.vsfeel.FineSharp(clip)", "vsrgtools.fine_sharp(clip)"),
     Row("core.vsfeel.HQDering(clip)", "vsdehalo.hq_dering(clip)"),
+    Row("core.vsfeel.Unsharpen(clip)", "vsrgtools.unsharpen(clip)"),
     # A Python function until its filter comes
     Row("vsfeel.feel_dehalo(clip, pre_ss=2)", "vsdehalo.fine_dehalo(clip, pre_ss=2)"),
 )

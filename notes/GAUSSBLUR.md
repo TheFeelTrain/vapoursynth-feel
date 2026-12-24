@@ -62,6 +62,22 @@ of one column) and `blur_tile_rows` (rows of a tile in shared memory).
 - Stores are groups of four samples, so the last one of a row may reach into its
   padding. The pitch is a multiple of 32 bytes, so it never leaves the row.
 
+### Unsharpen
+
+`core.vsfeel.Unsharpen` is `vsrgtools.unsharpen`, clip + (clip - blurred) * strength. It is
+the same entries built with `SHARPEN`, which changes only the store. That costs up to 20% at
+2160p on an RTX 5070 Ti and 5% on a Radeon 8060S. `given` does it alone, for a finished
+blurred clip. GaussBlur's own modules do not change with it.
+
+- The blurred samples of whole numbers are rounded to the clip's depth before the
+  difference, as the reference's are, and the last step is one `fma`, as akarin.Expr's is.
+- **The blur is not the one of `unsharpen(clip)`.** That is zimg on the CPU, a Gaussian
+  resize to the same size: 14-bit weights, rounded between the directions, the edge sample
+  repeated. It has one tap more on the right and below, 0.001 at sigma 1.5, which moves the
+  picture 0.005 pixels left and up. In 16 bits that is up to 55 steps on the test clip and
+  136 at most, more in the outer 5 rows and columns. With vsfeel's backend, or a finished
+  blurred clip, integers are identical and floats differ by rounding.
+
 ## Performance
 
 - **Small and medium sigma are memory-bound.** The two-pass form moved 25 MB per

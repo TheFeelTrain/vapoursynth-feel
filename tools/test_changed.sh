@@ -109,7 +109,8 @@ for path in "${paths[@]}"; do
             add_test tests/test_dering.py
             add_test tests/test_hysteresis.py
             add_test tests/test_awarp.py
-            add_test tests/test_sharp.py ;;
+            add_test tests/test_sharp.py
+            add_test tests/test_unsharpen.py ;;
         tests/composed_deband_mask.py)
             add_test tests/test_deband_mask.py ;;
         tests/bm3d_oracle.py)
@@ -132,6 +133,9 @@ for path in "${paths[@]}"; do
                     add_test tests/test_eedi3.py
                     add_test tests/test_eedi3aa.py
                     add_test tests/test_eedi3h.py ;;
+                gaussblur)
+                    add_test tests/test_gaussblur.py
+                    add_test tests/test_unsharpen.py ;;
                 retinex)
                     add_test tests/test_retinex.py
                     add_test tests/test_deband_mask.py ;;

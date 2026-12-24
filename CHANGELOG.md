@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - ContraSharp, a GPU version of `vsrgtools.contrasharpening`
 - `vsfeel.feel_degrain`, a GPU version of `vsdenoise.mc_degrain`
 - Super, Analyse, AnalyseMany, Recalculate, and Degrain, GPU versions of MVUtensils' filters
+- Unsharpen, a GPU version of `vsrgtools.unsharpen`
 - Bilateral: `fast=1` is about twice as fast and slightly less exact, like vszip's Bilateral
 - Repair supports all of zsmooth's modes, `0-24`, and accepts `repairclip`, zsmooth's name for its reference clip
 
