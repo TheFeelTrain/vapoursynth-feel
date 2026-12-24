@@ -386,6 +386,11 @@ dehaloed = vsfeel.feel_dehalo(clip, pre_ss=2)
 # deblock_qed with Deblock, DCTFilter, and its expressions on the GPU
 deblocked = vsfeel.feel_deblock(clip)
 
+# deband_detail_mask, so a GPU deband can be merged without leaving the GPU
+# (rg_mode 13-16, and most modes other than the default on float clips, still use the CPU)
+mask = vsfeel.feel_deband_mask(src)
+debanded = core.std.MaskedMerge(core.vsfeel.Deband(src), src, mask, first_plane=True)
+
 # contrasharpening and fine_sharp; passing vsrgtools.fine_sharp keeps the call on the GPU
 contra = vsfeel.feel_contrasharp(denoised, src, sharp=fine_sharp)
 sharpened = vsfeel.feel_sharp(clip)

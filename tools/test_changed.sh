@@ -102,7 +102,9 @@ for path in "${paths[@]}"; do
             add_shared "$path" ;;
         tests/harness.py)
             add_test tests/test_gaussblur.py
-            add_test tests/test_repair.py ;;
+            add_test tests/test_repair.py
+            add_test tests/test_retinex.py
+            add_test tests/test_deband_mask.py ;;
         tests/bm3d_oracle.py)
             add_test tests/test_bm3d_matcher.py ;;
         src/core/config.h.in)
