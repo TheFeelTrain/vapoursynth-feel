@@ -527,6 +527,10 @@ def build_clip(spec):
         # distance is a small multiple of 2^-12, so most candidates tie.
         clip = core.std.Lut(gray(), function=lambda x: x & 1)
         clip = core.std.Expr(clip, "x 64 /", vs.GRAYS)
+    elif kind == "grays_strays":
+        # Zero, with a sample one 8-bit code off here and there, like flat chroma.
+        clip = core.std.Lut(gray(), function=lambda x: x % 41 == 0)
+        clip = core.std.Expr(clip, "x 255 /", vs.GRAYS)
     elif kind == "grays_dither_edge":
         # One line of 10-bit dither on a flat that ends at a black bar. The
         # variance of an 8x6 window at (64, 5) is 1.1903e-7.

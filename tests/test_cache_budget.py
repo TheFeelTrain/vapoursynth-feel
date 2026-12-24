@@ -119,20 +119,21 @@ node = core.vsfeel.DFTTest(node, tbsize=3, sigma=5.0)
 node.get_frame(0)
 """
 
-# 105 MiB funds the 22.4 MiB centre ring and leaves 82.6 MiB, too little for the
-# 89.6 MiB estimate cache: the 10.5 MiB DFTTest ring behind them fits only because
-# the ring handed back the difference between its grant and its bytes.
+# WNNM's ring takes 10.5 MiB a frame here: under 90 MiB it plans eight frames, and
+# the 2.6 MiB DFTTest ring behind it fits only because it handed back the
+# difference between its grant and its bytes.
 _TRUEUP_SCRIPT = r"""
 import vapoursynth as vs
 
 core = vs.core
 clip = core.std.BlankClip(width=1280, height=720, format=vs.YUV420P16, length=5)
 node = core.vsfeel.WNNM(clip, sigma=3.0, radius=2)
+node = core.std.CropAbs(node, 640, 360)
 node = core.vsfeel.DFTTest(node, tbsize=3, sigma=5.0)
 """
 
-# WNNM's caches are performance structures like DFTTest's ring, but the
-# fallback regroups the same arithmetic: dropping them must match to a code.
+# WNNM's ring is a performance structure like DFTTest's, but a shorter one adds
+# the same patches in another order: that must match to a code.
 _WNNM_RING_SCRIPT = r"""
 import ctypes
 import sys
@@ -318,37 +319,6 @@ for f in range(4):
 np.savez(sys.argv[2], **planes)
 """
 
-# WNNM's f32 source ring only exists on the staged f32 path, and like DFTTest's
-# ring it holds copies: its retirement must not move a sample beyond atomics.
-_WNNM_PRESSURE_SCRIPT = r"""
-import ctypes
-import os
-import sys
-
-import numpy as np
-import vapoursynth as vs
-
-core = vs.core
-clip = core.bs.VideoSource(sys.argv[1])
-clip = core.std.Trim(clip, first=0, length=6)
-clip = core.resize.Bicubic(clip, width=320, height=180, format=vs.GRAYS)
-node = core.std.GPUDownload(clip=core.vsfeel.WNNM(clip, sigma=3.0, radius=2))
-planes = {}
-for f in range(5):
-    if f == 1 and len(sys.argv) > 3 and sys.argv[3]:
-        os.environ["VSFEEL_CACHE_BUDGET"] = sys.argv[3]
-    frame = node.get_frame(f)
-    view = np.ctypeslib.as_array(
-        ctypes.cast(frame.get_read_ptr(0), ctypes.POINTER(ctypes.c_float)),
-        shape=(frame.height, frame.get_stride(0) // 4),
-    )
-    planes[f"f{f}"] = view[:, : frame.width].copy()
-np.savez(sys.argv[2], **planes)
-# The budget recovers while the first instance lives: a new one gets its ring.
-os.environ.pop("VSFEEL_CACHE_BUDGET", None)
-core.vsfeel.WNNM(clip, sigma=3.0, radius=2)
-"""
-
 
 def _run(script, *args, env=None):
     proc = subprocess.run(
@@ -369,12 +339,9 @@ def _emitted_caps(stderr, count):
     return caps
 
 
-def _wnnm_caches(stderr):
-    """The (centre, estimate) cache flags each WNNM instance planned, in order."""
-    return [
-        (int(m[0]), int(m[1]))
-        for m in re.findall(r"cache=(\d) ring=\d+ ring=[\d.]+ MiB; est=(\d)", stderr)
-    ]
+def _wnnm_rings(stderr):
+    """The frames of temporal sums each WNNM instance keeps, in creation order."""
+    return [int(m) for m in re.findall(r"; ring=(\d+) ring=", stderr)]
 
 
 def _dfttest_rings(stderr):
@@ -435,43 +402,36 @@ def test_mixed_graph_shares_one_capacity():
     roomy = _run(_MIXED_SCRIPT, env=env)
     env_tight = dict(env, VSFEEL_CACHE_BUDGET=str(100 << 20))
     tight = _run(_MIXED_SCRIPT, env=env_tight)
-    # The roomy graph fits everything: full BM3D cache, both WNNM caches and
-    # the DFTTest ring.
+    # The roomy graph fits everything: full BM3D cache, WNNM's whole ring and the
+    # DFTTest ring.
     assert _emitted_caps(roomy, 1) == [5], roomy[-2000:]
-    assert _wnnm_caches(roomy) == [(1, 1)], roomy[-2000:]
+    assert _wnnm_rings(roomy) == [9], roomy[-2000:]
     assert len(_dfttest_rings(roomy)) == 1, roomy[-2000:]
     # The tight graph still builds, and at least one of the caches behind
     # BM3D gives way (which one depends on the ring sizes). BM3D claims first
     # and its five frames fit, so it keeps its plan.
     assert _emitted_caps(tight, 1) == [5], tight[-2000:]
-    tight_caches = _wnnm_caches(tight)
-    assert len(tight_caches) == 1, tight[-2000:]
-    assert tight_caches[0] != (1, 1) or not _dfttest_rings(tight), tight[-2000:]
+    tight_rings = _wnnm_rings(tight)
+    assert len(tight_rings) == 1, tight[-2000:]
+    assert tight_rings[0] < 9 or not _dfttest_rings(tight), tight[-2000:]
 
 
 def test_a_claim_sized_under_its_grant_funds_the_next_filter():
     """A ring planned smaller than its grant must hand the difference back,
-    and one that plans nothing must release: otherwise every filter created
-    after them is starved."""
+    otherwise every filter created after it is starved."""
     env = {
         "VSFEEL_DFT_STAGE": "1",
         "VSFEEL_DFTTEST_TRACE": "1",
-        "VSFEEL_CACHE_BUDGET": str(105 << 20),
+        "VSFEEL_CACHE_BUDGET": str(90 << 20),
     }
     stderr = _run(_TRUEUP_SCRIPT, env=env)
-    # The centre ring fits and keeps the cache; the estimate cache does not and
-    # releases its grant, which is what leaves the DFTTest ring its 10.5 MiB.
-    assert _wnnm_caches(stderr) == [(1, 0)], stderr[-2000:]
+    assert _wnnm_rings(stderr) == [8], stderr[-2000:]
     assert len(_dfttest_rings(stderr)) == 1, stderr[-2000:]
 
 
-def test_wnnm_dropped_caches_do_not_change_output(tmp_path):
-    """WNNM with no affordable cache must match the cached frame to a code.
-
-    Unlike DFTTest's padded-source ring (a pure copy cache), the WNNM rings
-    memoize solved values the fallback recomputes in a different regrouping,
-    so the suite's usual one-code bound applies, not bit-identity.
-    """
+def test_wnnm_short_ring_does_not_change_output(tmp_path):
+    """WNNM with room for one frame's sums must match the full ring to a code: it
+    adds the same patches in another order, so bit-identity does not apply."""
     ring = {}
     for name, budget in (("roomy", None), ("tight", 1 << 20)):
         env = {}
@@ -479,9 +439,9 @@ def test_wnnm_dropped_caches_do_not_change_output(tmp_path):
             env["VSFEEL_CACHE_BUDGET"] = str(budget)
         out = tmp_path / f"wnnm-{name}.npz"
         stderr = _run(_WNNM_RING_SCRIPT, CLIP_PATH, str(out), env=env)
-        caches = _wnnm_caches(stderr)
-        assert len(caches) == 1, stderr[-2000:]
-        ring[name] = caches[0]
+        rings = _wnnm_rings(stderr)
+        assert len(rings) == 1, stderr[-2000:]
+        ring[name] = rings[0]
         with np.load(out) as saved:
             frames = {key: saved[key].astype(np.int32) for key in saved.files}
         if name == "roomy":
@@ -491,8 +451,7 @@ def test_wnnm_dropped_caches_do_not_change_output(tmp_path):
             for key, a in roomy.items():
                 worst = int(abs(a - frames[key]).max())
                 assert worst <= 1, (key, worst)
-    assert ring["roomy"] == (1, 1), ring
-    assert ring["tight"] == (0, 0), ring
+    assert ring == {"roomy": 9, "tight": 1}
 
 
 def test_ten_dfttest_keep_their_rings_when_roomy():
@@ -613,28 +572,3 @@ def test_retiring_the_dfttest_ring_does_not_change_output(tmp_path):
     assert frames["roomy"].keys() == frames["tight"].keys()
     for key, roomy in frames["roomy"].items():
         assert np.array_equal(roomy, frames["tight"][key]), key
-
-
-def test_retiring_the_wnnm_source_ring_does_not_change_output(tmp_path):
-    """WNNM's f32 source ring is a copy cache too: dropping it under pressure
-    must stay inside the suite's float tolerance for the same computation."""
-    frames = {}
-    retired = {}
-    env = {
-        "VSFEEL_CACHE_POLL_MS": "0",
-        "VSFEEL_WNNM_STAGE": "1",
-        "VSFEEL_WNNM_STAGECACHE": "1",
-    }
-    for name, budget in (("roomy", ""), ("tight", str(64 << 10))):
-        out = tmp_path / f"wnnm-pressure-{name}.npz"
-        stderr = _run(_WNNM_PRESSURE_SCRIPT, CLIP_PATH, str(out), budget, env=env)
-        retired[name] = "source slot ring retired" in stderr
-        assert "src ring=0.0" not in stderr, stderr
-        with np.load(out) as saved:
-            frames[name] = {key: saved[key] for key in saved.files}
-    assert not retired["roomy"], "the roomy arm retired its ring"
-    assert retired["tight"], "the tight arm did not retire its ring"
-    assert frames["roomy"].keys() == frames["tight"].keys()
-    for key, roomy in frames["roomy"].items():
-        worst = float(np.abs(roomy.astype(np.float64) - frames["tight"][key]).max())
-        assert worst <= 1e-6, (key, worst)

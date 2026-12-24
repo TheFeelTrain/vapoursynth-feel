@@ -677,11 +677,11 @@ inline VkDeviceSize vsfeel_vram_limit(const GPUDevice & dev, VSCore * core) {
 //
 // Creating a cache is cheap; resizing one is not. BM3D's finished frames are
 // plain frame references and can be dropped at any frame boundary, and a copy
-// cache (DFTTest's staged-source ring, WNNM's f32 source ring) can hand its
+// cache (DFTTest's staged-source ring) can hand its
 // buffers to the submission being recorded and fall back to its per-frame path.
 // Those caches poll (vsfeel_cache_poll) and retire under pressure. A ring whose
-// size is baked into pipeline specialization constants (WNNM's match and
-// estimate rings) cannot shrink after creation: it is planned once against the
+// size is baked into pipeline specialization constants (WNNM's temporal
+// sums) cannot shrink after creation: it is planned once against the
 // pressure-aware capacity and fails soft at creation instead.
 //
 // Polling has hysteresis so a driver budget that drifts by a few percent cannot

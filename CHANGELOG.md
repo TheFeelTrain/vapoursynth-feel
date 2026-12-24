@@ -35,6 +35,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - NNEDI3 is more exact in 16-bit float: samples move by up to 0.0024 on real footage
 - NNEDI3 works on GPU drivers without 32-wide subgroups
 - Repair is 9-20% faster depending on the mode, and with 16-bit integer clips another 1.1-1.4x on an RTX 5090 and 1.3x on an RTX 5070 Ti Laptop. The output is the same.
+- WNNM is 2x faster at its defaults on an RTX 5070 Ti Laptop and 1.7x on a Radeon 860M, 2.8x to 3.4x on both with `radius` above 0, and 5.5x and 3x at `group_size=16`. It uses less VRAM with `radius` above 0. Blocks above 8x8 gain about 1.1-1.3x.
+- WNNM is much closer to vszip with a `group_size` up to 16: on real footage about 1 luma sample in a million differs by more than 0.0001, down from 200 to 800. Overlapping blocks at `radius=0` differ as before.
 - WNNM with a `group_size` above 8 uses less VRAM and is much faster: on a Radeon 8060S more than 2x at 16 and 8x at 32, and 3x and 15x with `radius=1`
 - WNNM is about 16% faster at `radius=0` and uses less VRAM for the same output
 - WNNM at `radius=0` with a `bm_range` of 13 or more uses much less VRAM for the same output, and is about 3x faster on a Radeon 8060S
