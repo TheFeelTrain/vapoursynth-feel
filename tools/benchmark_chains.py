@@ -105,8 +105,18 @@ CHAINS: dict[str, ChainSpec] = {
         title="based_aa (supersampler=Point)",
         feel_extra="import vsfeel\nfrom vskernels import Point",
         feel_chain="vsfeel.feel_aa(clip, supersampler=Point())",
-        ref_extra="import vsaa\nfrom vskernels import Point",
-        ref_chain="vsaa.based_aa(clip, supersampler=Point())",
+        # vs-jetpack 3.0.0 calls vszip.Bilateral in based_aa's default postfilter,
+        # and vszip 25 renamed that to BilateralRecursive. This is the same
+        # postfilter with the new name; drop it once a vs-jetpack release does so.
+        ref_extra=(
+            "import vsaa\n"
+            "from vskernels import Point\n"
+            "from vsrgtools import MeanMode\n"
+            "def _postfilter(aa, ss, luma):\n"
+            "    blur = aa.vszip.BilateralRecursive(luma, sigmaS=2.0, sigmaR=1 / 255)\n"
+            "    return MeanMode.MEDIAN(aa, ss, blur)"
+        ),
+        ref_chain="vsaa.based_aa(clip, supersampler=Point(), postfilter=_postfilter)",
     ),
 }
 

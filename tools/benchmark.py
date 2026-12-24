@@ -943,7 +943,8 @@ def _bilateral_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dic
     # thinned disk with importance weights, 173 of the 361 samples at
     # sigma_spatial=3 and about half at any sigma, and no argument turns that
     # off. Its output is another one, too: at the defaults 96% of the test
-    # clip's samples differ, by up to 190 codes. The other three do all 361.
+    # clip's samples differ, by up to 190 codes. vszipcl and vszipcu do all 361.
+    # vsfeel does either: all of them by default, vszip's with fast=1.
     #
     # BilateralRecursive, the renamed VapourSynth-Bilateral, is a CPU-only
     # approximation and not an arm.
@@ -954,6 +955,8 @@ def _bilateral_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dic
         vsfeel_args += f", block_x={ns.bilateral_block_x}"
     if getattr(ns, "bilateral_block_y", 0):
         vsfeel_args += f", block_y={ns.bilateral_block_y}"
+    if getattr(ns, "bilateral_fast", 0):
+        vsfeel_args += ", fast=1"
     return {
         "vsfeel": f"core.vsfeel.Bilateral({clip}, {vsfeel_args})",
         "vszip": f"core.vszip.BilateralDirect({clip}, {args})",
@@ -1364,6 +1367,7 @@ FILTERS: dict[str, FilterSpec] = {
                 0,
                 "workgroup height (0 = the filter's rule)",
             ),
+            Arg("fast", "bilateral_fast", int, 0, "1 = the samples vszip reads"),
         ],
         build=_bilateral_build,
         # vsfeel's and vszip's bilaterals are vnode:gpu; the OpenCL/CUDA
@@ -1373,7 +1377,7 @@ FILTERS: dict[str, FilterSpec] = {
     "gaussblur": FilterSpec(
         title="GaussBlur",
         args=[
-            Arg("sigma", "gauss_sigma", float, 56.0),
+            Arg("sigma", "gauss_sigma", float, 3.0),
         ],
         build=_gauss_build,
         # vsfeel's and vszip's GaussBlur are vnode:gpu; the OpenCL/CUDA
@@ -1635,6 +1639,24 @@ FILTERS: dict[str, FilterSpec] = {
         gpu_plugins=frozenset({"vsfeel"}),
     ),
 }
+
+# The README's filter table: its rows and the reference each is graded against,
+# the fastest plugin that does the same work on GPU frames. No plugin does that
+# for Repair, so zsmooth's stands in, which runs on the CPU.
+README_ROWS = {
+    "bilateral": "vszip",
+    "bm3d": "vszip",
+    "deband": "vszip",
+    "dfttest": "vszip",
+    "eedi3": "vszip",
+    "gaussblur": "vszip",
+    "nlmeans": "vszip",
+    "nnedi3": "vszip",
+    "repair": "zsmooth",
+    "wnnm": "nss_vk",
+}
+# vsfeel arguments that make a row the same work (see _bilateral_build).
+README_ARGS = {"bilateral": "fast=1"}
 
 
 # ---------------------------------------------------------------------------
@@ -2503,8 +2525,8 @@ def _measure_rounds(
                 runs[plugin].append(timing)
 
 
-def bench_filter(fname: str, ns: argparse.Namespace, schedule: RunSchedule) -> bool:
-    """Benchmark one filter; True when at least one measured arm produced a timing."""
+def bench_filter(fname: str, ns: argparse.Namespace, schedule: RunSchedule) -> dict[str, float]:
+    """Benchmark one filter; the median fps of every arm that produced a timing."""
     spec = FILTERS[fname]
     plan = _prepare_filter(fname, ns)
     print(
@@ -2591,7 +2613,30 @@ def bench_filter(fname: str, ns: argparse.Namespace, schedule: RunSchedule) -> b
                 ratio = f"  ({fps / base:.3f}x vs {base_name})"
             print(f"  {rank}. {plugin:10s} {fps:9.2f} fps{ratio}")
         print()
-    return bool(valid)
+    return dict(valid)
+
+
+def bench_readme(ns: argparse.Namespace, schedule: RunSchedule) -> None:
+    """Run README_ROWS in every format (or the one --format names) and print the table."""
+    formats = [ns.format] if ns.format else list(FORMAT_TYPES)
+    ns.adaptive_cache = True  # no arm pays a transfer, zsmooth on the CPU included
+    columns = []
+    for ns.format in formats:
+        cells = []
+        for fname, reference in README_ROWS.items():
+            ns.plugins = ["vsfeel", reference]
+            if fname in README_ARGS:
+                setattr(ns, f"{fname}_args", README_ARGS[fname])
+            fps = bench_filter(fname, ns, schedule)
+            feel, ref = fps.get("vsfeel", 0.0), fps.get(reference, 0.0)
+            ratio = feel / ref if ref else 0.0
+            cells.append((f"{feel:.0f}", f"{ref:.0f}" if ref else "---", f"({ratio:.2f}x)"))
+        a, b, c = (max(map(len, part)) for part in zip(*cells))
+        columns.append([f"`{x:>{a}} / {y:<{b}} {z:>{c}}`" for x, y, z in cells])
+    print("| Filter     | Reference |" + "".join(f" {f} |" for f in formats))
+    print("|------------|-----------|" + "---:|" * len(formats))
+    for (fname, reference), cells in zip(README_ROWS.items(), zip(*columns)):
+        print(f"| {FILTERS[fname].title:10} | {reference:9} | " + " | ".join(cells) + " |")
 
 
 # ---------------------------------------------------------------------------
@@ -3232,6 +3277,13 @@ def parse_args() -> argparse.Namespace:
         "build and is newer than every source",
     )
     parser.add_argument(
+        "--readme",
+        action="store_true",
+        help="run the rows of the README's filter table, vsfeel against one "
+        "reference each, in every format or the one --format names, and print "
+        "the table",
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="print the generated scripts' regime line "
@@ -3331,6 +3383,11 @@ def main() -> None:
     if ns.check_fresh:
         check_fresh(ns.vsfeel_so or _default_plugin_so(), ns.build_so)
     ab = _ab_active(ns)
+    if ns.readme:
+        if ab or ns.plugins or ns.filter != "all":
+            sys.exit("--readme picks its own filters and plugins")
+        bench_readme(ns, schedule)
+        return
     filters = list(FILTERS) if ns.filter == "all" else [ns.filter]
     for fname in FILTERS:
         if getattr(ns, f"{fname}_args", None) and fname not in filters:

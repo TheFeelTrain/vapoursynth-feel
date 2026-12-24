@@ -126,6 +126,11 @@ class FilterTests:
     cases: list  # of Case
     rejects: list  # of (format, args, error message)
 
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if not cls.switches:  # an empty list would leave three skipped tests
+            cls.test_switch_changes_nothing = None
+
     def pytest_generate_tests(self, metafunc):
         tables = {
             "case": self.cases,

@@ -435,7 +435,31 @@ def test_benchmark_all_arms_failed_is_reported(monkeypatch):
     )
     monkeypatch.setattr(bench, "_prepare_filter", lambda *a, **k: plan)
     monkeypatch.setattr(bench, "_run_plan_once", lambda *a, **k: None)
-    assert bench.bench_filter("box", ns, bench._make_schedule(ns)) is False
+    assert not bench.bench_filter("box", ns, bench._make_schedule(ns))
+
+
+def test_benchmark_readme_table(monkeypatch, capsys):
+    """--readme prints one row per filter, also where the reference has no result."""
+    bench = _load_module("benchmark", BENCHMARK)
+    monkeypatch.setattr(sys, "argv", ["benchmark.py", "--readme", "--synthetic"])
+
+    def fake_bench(fname, ns, schedule):
+        spec, reference = bench.FILTERS[fname], bench.README_ROWS[fname]
+        assert ns.plugins == ["vsfeel", reference]
+        bench._apply_filter_args(ns, fname, spec)
+        calls = spec.build(ns, "clip", spec)
+        assert reference in calls
+        assert ("fast=1" in calls["vsfeel"]) == (fname == "bilateral")
+        fps = {"vsfeel": 12345.6}
+        return fps if (fname, ns.format) == ("dfttest", "f16") else {**fps, reference: 987.6}
+
+    monkeypatch.setattr(bench, "bench_filter", fake_bench)
+    bench.main()
+    rows = capsys.readouterr().out.splitlines()
+    assert rows[0] == "| Filter     | Reference | u16 | f16 | f32 |"
+    assert len(rows) == 2 + len(bench.README_ROWS)
+    full, none = "`12346 / 988 (12.50x)`", "`12346 / ---  (0.00x)`"
+    assert f"| DFTTest    | vszip     | {full} | {none} | {full} |" in rows
 
 
 def test_plugin_library_name_follows_the_platform(monkeypatch):

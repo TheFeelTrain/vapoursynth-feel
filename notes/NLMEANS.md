@@ -61,7 +61,13 @@ geometry.
   a whole frame takes up to 8.6 s, and 0.67 s for one plane at `a=64 d=8 s=8`.
 - The size follows the compute units because a GPU with fewer than four tiles for
   each is not full: with one the frame takes 2x to 3x as long, with two 1.1x to 1.3x.
-  Cutting costs the RTX 8% (`a=32 d=4`, `a=64 d=4`) to 32% (`a=64 d=8`, two each).
+  Cutting costs the RTX 6% at 1080p `a=32 d=4`, 5% at 960x544 `a=64 d=4` and 28% at
+  `a=64 d=8` (two each). At `a=2`, 8 and 16 with `d=1` it cuts nothing.
+- The limit bounds one submission, not how long a desktop waits: many long parts
+  queued back to back can still keep the graphics queue waiting on a small GPU.
+- Twice the limit for 16-bit clips would give the RTX back about 4% at `a=32 d=4`
+  (estimated, 7 ms per part) and double the longest submission. Not done. Float
+  takes about twice as long per sample as 16-bit.
 - A tile is the smallest submission. Creation refuses the searches whose tables
   outgrew 64 MiB before the fused kernel (`a=64` from `d=9` on), because one tile of
   them takes the 860M half a second with one plane, and longer with more.
