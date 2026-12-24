@@ -664,13 +664,12 @@ inline VkDeviceSize vsfeel_vram_limit(const GPUDevice & dev, VSCore * core) {
 
 // --- Graph-wide cache capacity ----------------------------------------------
 //
-// BM3D, WNNM and DFTTest each keep an optional persistent cache and size it
-// against a fraction of the core's allowance: a quarter, an eighth, a capped
-// 160 MiB. Those fractions bound one instance, not a graph. Several instances
-// add up, and the core cannot reclaim a filter-owned ring the way it reclaims a
-// cached frame, because a submission may still be reading it. So the optional
-// caches draw on one shared capacity here: they plan smaller when it is already
-// spoken for, and every claim re-checks it while it runs.
+// BM3D and WNNM each keep an optional persistent cache and size it against a
+// quarter of the core's allowance. That bounds one instance, not a graph.
+// Several instances add up, and the core cannot reclaim a filter-owned ring the
+// way it reclaims a cached frame, because a submission may still be reading it.
+// So the optional caches draw on one shared capacity here: they plan smaller
+// when it is already spoken for, and every claim re-checks it while it runs.
 //
 // The capacity is three quarters of the allowance, further capped by what the
 // core has not already allocated: a graph whose frames and scratch fill the
@@ -681,13 +680,11 @@ inline VkDeviceSize vsfeel_vram_limit(const GPUDevice & dev, VSCore * core) {
 // allocated, so nothing is declared twice.
 //
 // Creating a cache is cheap; resizing one is not. BM3D's finished frames are
-// plain frame references and can be dropped at any frame boundary, and a copy
-// cache (DFTTest's staged-source ring) can hand its
-// buffers to the submission being recorded and fall back to its per-frame path.
-// Those caches poll (vsfeel_cache_poll) and retire under pressure. A ring whose
-// size is baked into pipeline specialization constants (WNNM's temporal
-// sums) cannot shrink after creation: it is planned once against the
-// pressure-aware capacity and fails soft at creation instead.
+// plain frame references and can be dropped at any frame boundary, so it polls
+// (vsfeel_cache_poll) and shrinks under pressure. A ring whose size is baked
+// into pipeline specialization constants (WNNM's temporal sums) cannot shrink
+// after creation: it is planned once against the pressure-aware capacity and
+// fails soft at creation instead.
 //
 // Polling has hysteresis so a driver budget that drifts by a few percent cannot
 // make a cache flap: a grant only shrinks on a drop of an eighth or more, growth

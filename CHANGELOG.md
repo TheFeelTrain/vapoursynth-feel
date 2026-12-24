@@ -27,9 +27,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - NLMeans 2x to 3x on NVIDIA GPUs and 4x to 9x on AMD GPUs
   - EEDI3, EEDI3H, and EEDI3AA 2x to 3.5x, and more on Turing
   - NNEDI3 1.6x to 3x
-  - DFTTest 1.8x to 2.5x
+  - DFTTest 2x to 5x, most with `sosize` above 8
   - GaussBlur 1.6x to 2.3x
-  - BM3D 1.5x to 1.7x on NVIDIA GPUs and 1.2x to 1.7x on AMD GPUs
+  - BM3D 1.5x to 1.7x on NVIDIA GPUs and 1.1x to 1.7x on AMD GPUs
   - Deband about 1.5x on NVIDIA GPUs, and up to 1.4x on AMD GPUs at 4 or more rounds
   - Repair 1.2x on NVIDIA GPUs
 - EEDI3, EEDI3H, EEDI3AA, GaussBlur, NLMeans, and WNNM use less VRAM

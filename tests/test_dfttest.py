@@ -9,9 +9,9 @@ gain and the frequency-domain filter are ported exactly; only float32
 rounding order may differ by an ulp between the backends).
 
 Tolerance policy (measured): float32 reference comparisons sit at a few ulp
-(~1e-8) and use REF_TOL = 1e-6, except hard-threshold ftype=1 configs where
-a pixel within an ulp of sigma can flip to/from zero — those keep a looser
-bound. u16 output is compared as whole output codes (<= 1 LSB). There is no
+(~1e-8) and use REF_TOL = 1e-6, u16 output is compared as whole output codes
+(<= 1 LSB). ftype=1 and 3 decide per bin, so a counted number of their samples
+may lie further off (HARD_FLIPS). There is no
 f16 reference (vszipcl's DFTTest accepts u16/f32 only), so the half path is
 graded against the f32 path on the losslessly widened clip within the half
 ulp its store rounding adds (F16_TOL below). Self-consistency checks remain
@@ -92,7 +92,7 @@ def test_dfttest_deterministic_f32(clip_grays):
 
 
 def test_dfttest_preserves_frame_props(clip_grays):
-    """The temporal cache must republish the source frame's properties."""
+    """The output must carry the center frame's properties."""
     assert_preserves_frame_props(_run, clip_grays, tbsize=3)
 
 
@@ -221,7 +221,7 @@ def test_dfttest_vspipe_pipelined_chained_no_hang_u16(chained, tmp_path):
     previous processing was still in flight left the second consumer waiting
     on an already-consumed signal; RADV stalls the queue and the run hangs
     with the GPU idle. Under the R80 GPU API the filter holds no cross-frame
-    state at all — every frame is padded and filtered in its own submission
+    state at all — every frame is filtered in its own submission
     and the core's producer pairs carry the ordering — so this now guards the
     same scenario against a regression in that pipeline, and fails on a hang
     (timeout) or a non-zero exit.
@@ -269,15 +269,16 @@ def test_dfttest_vspipe_pipelined_chained_no_hang_u16(chained, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Frame-request order and short clips (temporal cache)
+# Frame-request order and short clips (temporal window)
 # ---------------------------------------------------------------------------
 
 
 def test_dfttest_frame_request_order_matches_serial():
-    """The cached temporal window must not depend on the request order.
+    """The output must not depend on the request order.
 
-    vspipe's scheduler re-requests in-flight frames, so a wrong or stale slot
-    read shows up only when the frames arrive out of sequence.
+    Each frame reads its window's source planes directly, but all frames in
+    flight share one block ring. A missing barrier shows up only when frames
+    arrive out of sequence, as vspipe's scheduler requests them.
     """
     assert_temporal_order_consistent("DFTTest", {"tbsize": 3}, tol=0.0, timeout=300)
 
@@ -341,39 +342,42 @@ def test_dfttest_no_nan_all_frames_f16(clip_grayh, tbsize):
 # Reference comparison
 # ---------------------------------------------------------------------------
 
-# One subprocess runs every config (each entry is (kwargs, tolerance)).
-# Tolerances are set from measurement: straight-line float32 math agrees
-# with vszipcl to a few ulp (~1e-8), so those configs use REF_TOL. The
-# hard-threshold ftype=1 configs keep a looser bound: a pixel whose power
-# sits within an ulp of sigma flips between zero and non-zero, which shows
-# up as isolated speckle worth up to ~sigma/255 on the normalized scale.
+# Straight-line float32 math agrees with vszipcl to a few ulp, so REF_TOL bounds
+# it, relative to samples above 1. Twice that where rounding errors add up on
+# both sides: ftype=2 multiplies them by 8 with the picture, as does ftype=3 with
+# two equal gains, and sosize=15 sums 256 blocks per sample.
+#
+# ftype=1 and 3 decide per bin (3 only between two different gains): one whose power sits within an ulp of the
+# threshold can land on the other side, on either plugin. That moves a few
+# samples of its block, so those configs may have HARD_FLIPS samples past the
+# limit, none by more than HARD_MAX. A real fault moves many.
 REF_TOL = 1e-6
+# f32, then u16 in codes. Measured on 691,200 samples: at most 1526 and 413 past
+# the limit, by up to 3.8e-4 and 6 codes, most of them vszipcl's own.
+HARD_FLIPS = {False: 2000, True: 500}
+HARD_MAX = {False: 5e-3, True: 16}
 REFERENCE_CASES = [
-    ({}, REF_TOL),  # defaults
-    ({"tbsize": 1}, REF_TOL),  # spatial only
-    ({"tbsize": 5}, REF_TOL),
-    ({"tbsize": 7, "sosize": 4}, REF_TOL),  # radius 3, 75% overlap
-    ({"sosize": 12}, REF_TOL),  # >50% overlap
-    ({"zmean": 0}, REF_TOL),  # no zero-mean
-    ({"swin": 4, "sbeta": 3.0, "twin": 2, "tbeta": 4.0}, REF_TOL),  # custom windows
-    ({"ftype": 2}, REF_TOL),  # multiply
-    ({"ftype": 3, "pmin": 10.0, "pmax": 200.0}, REF_TOL),  # bandpass
-    ({"ftype": 4, "pmin": 10.0, "pmax": 200.0}, REF_TOL),  # rnlm-like
-    ({"ftype": 0, "f0beta": 0.5}, REF_TOL),  # sqrt wiener
-    ({"slocation": [0.0, 2.0, 0.5, 8.0, 1.0, 12.0], "ssystem": 0}, REF_TOL),
-    ({"slocation": [0.0, 2.0, 0.5, 8.0, 1.0, 12.0], "ssystem": 1}, REF_TOL),
-    (
-        {
-            "ssx": [0.0, 4.0, 1.0, 9.0],
-            "ssy": [0.0, 3.0, 1.0, 7.0],
-            "sst": [0.0, 2.0, 1.0, 5.0],
-            "ssystem": 1,
-        },
-        REF_TOL,
-    ),
-    ({"swin": 4, "sbeta": 3.0, "twin": 2, "tbeta": 4.0, "ftype": 1, "sigma": 4.0}, 5e-3),
-    # ftype=1 (hard threshold) is boundary-sensitive (see above).
-    ({"ftype": 1, "sigma": 4.0}, 5e-3),
+    {},  # defaults
+    {"tbsize": 1},  # spatial only
+    {"tbsize": 5},
+    {"tbsize": 7, "sosize": 4},  # radius 3
+    {"sosize": 12},  # >50% overlap
+    {"zmean": 0},  # no zero-mean
+    {"swin": 4, "sbeta": 3.0, "twin": 2, "tbeta": 4.0},  # custom windows
+    {"ftype": 2},  # multiply
+    {"ftype": 3, "pmin": 10.0, "pmax": 200.0},  # bandpass
+    {"ftype": 4, "pmin": 10.0, "pmax": 200.0},  # rnlm-like
+    {"ftype": 0, "f0beta": 0.5},  # sqrt wiener
+    {"slocation": [0.0, 2.0, 0.5, 8.0, 1.0, 12.0], "ssystem": 0},
+    {"slocation": [0.0, 2.0, 0.5, 8.0, 1.0, 12.0], "ssystem": 1},
+    {
+        "ssx": [0.0, 4.0, 1.0, 9.0],
+        "ssy": [0.0, 3.0, 1.0, 7.0],
+        "sst": [0.0, 2.0, 1.0, 5.0],
+        "ssystem": 1,
+    },
+    {"swin": 4, "sbeta": 3.0, "twin": 2, "tbeta": 4.0, "ftype": 1, "sigma": 4.0},
+    {"ftype": 1, "sigma": 4.0},
 ]
 
 _COMPARE_SCRIPT = COMPARE_PRELUDE + textwrap.dedent(f"""\
@@ -415,7 +419,7 @@ _COMPARE_SCRIPT = COMPARE_PRELUDE + textwrap.dedent(f"""\
     dt = np.float32 if clip.format.sample_type == vs.FLOAT else np.uint16
 
     frames = tuple(json.loads(sys.argv[4])) if len(sys.argv) > 4 else (0, 11, 23)
-    relative = json.loads(sys.argv[5]) if len(sys.argv) > 5 else False
+    limit = json.loads(sys.argv[5])
 
     # --- reference phase: materialise and copy before touching vsfeel ---
     ref_frames = []
@@ -444,7 +448,7 @@ _COMPARE_SCRIPT = COMPARE_PRELUDE + textwrap.dedent(f"""\
         for kwargs, rframes in zip(cases, ref_frames):
             my_node = core.std.GPUDownload(
                 clip=core.vsfeel.DFTTest(clip, **kwargs))
-            worst = 0.0
+            worst, past = 0.0, 0
             for n, rplanes in zip(frames, rframes):
                 my_frame = my_node.get_frame(n)
                 for p, b in zip(planes, rplanes):
@@ -454,10 +458,11 @@ _COMPARE_SCRIPT = COMPARE_PRELUDE + textwrap.dedent(f"""\
                               % (n, p, kwargs), flush=True)
                         raise SystemExit(3)
                     diff = np.abs(a.astype(np.float64) - b.astype(np.float64))
-                    if relative:
+                    if dt == np.float32:
                         diff /= np.maximum(1.0, np.abs(b.astype(np.float64)))
                     worst = max(worst, float(diff.max()))
-            results.append(worst)
+                    past += int((diff > limit).sum())
+            results.append([worst, past])
     except SystemExit:
         raise
     except Exception as exc:
@@ -467,62 +472,36 @@ _COMPARE_SCRIPT = COMPARE_PRELUDE + textwrap.dedent(f"""\
 """)
 
 
-def _reference_max_diffs(
-    clip_kind="grays", cases=None, planes=(0,), frames=(0, 11, 23), relative=False
-) -> list[float]:
-    """Run every config in a single subprocess.
-
-    ``relative`` divides the difference by the reference where that exceeds 1.
+def _assert_matches_reference(clip_kind, cases, planes=(0,), frames=(0, 11, 23)):
+    """Run every config in a single subprocess against vszipcl.
 
     A missing, crashing or non-finite reference skips (via compare_or_skip); a
     vsfeel crash, exception, timeout or non-finite result fails with the
     captured tail.
     """
-    if cases is None:
-        cases = [kw for kw, _ in REFERENCE_CASES]
-    return compare_or_skip(
-        _COMPARE_SCRIPT,
-        [
-            clip_kind,
-            json.dumps(cases),
-            json.dumps(list(planes)),
-            json.dumps(list(frames)),
-            json.dumps(relative),
-        ],
-        timeout=600,
-    )
-
-
-def test_dfttest_matches_reference_f32(clip_grays):
-    """vsfeel must closely match vszipcl across the parameter surface.
-
-    The implementations are ported exactly, so only float32 rounding order
-    may differ; the per-config tolerance covers ulp-level accumulation (and
-    the few pixels that flip across a hard threshold).
-    """
     reference_or_skip("vszipcl", "DFTTest")
-    maxdiffs = _reference_max_diffs()
-    for (kwargs, tol), maxdiff in zip(REFERENCE_CASES, maxdiffs):
-        assert maxdiff < tol, f"max diff {maxdiff} vs vszipcl for {kwargs}"
+    integer = "16" in clip_kind
+    limit = 1 if integer else REF_TOL
+    args = [json.dumps(list(a)) for a in (cases, planes, frames)]
+    results = compare_or_skip(_COMPARE_SCRIPT, [clip_kind, *args, json.dumps(limit)], timeout=600)
+    assert len(results) == len(cases)
+    for kwargs, (worst, past) in zip(cases, results):
+        ftype = kwargs.get("ftype", 0)
+        flips = ftype == 1 or (ftype == 3 and kwargs.get("sigma", 8.0) != kwargs.get("sigma2", 8.0))
+        if flips:
+            assert past <= HARD_FLIPS[integer], f"{past} samples past {limit} for {kwargs}"
+            tol = HARD_MAX[integer]
+        elif not integer and (ftype in (2, 3) or kwargs.get("sosize") == 15):
+            tol = 2 * limit
+        else:
+            tol = limit
+        assert worst <= tol, f"max diff {worst} for {kwargs}"
 
 
-# The u16 sweep mirrors the f32 REFERENCE_CASES list one-for-one.
-# Measured on the noise clip: every config (incl. the hard-threshold
-# ftype=1 cases) lands within one output code, so a flat <= 1 LSB bound
-# covers the whole u16 surface.
-GRAY16_CASES = [kwargs for kwargs, _ in REFERENCE_CASES]
-
-
-def test_dfttest_matches_reference_u16(clip_gray16):
-    """u16 path: at most one code level of rounding difference.
-
-    All configs share one reference subprocess, so the sweep pays one
-    plugin/device initialization instead of one per parametrized case.
-    """
-    reference_or_skip("vszipcl", "DFTTest")
-    maxdiffs = _reference_max_diffs("gray16", GRAY16_CASES)
-    for kwargs, worst in zip(GRAY16_CASES, maxdiffs):
-        assert worst <= 1, f"gray16 max diff {worst} ({kwargs})"
+@pytest.mark.parametrize("clip_kind", ["grays", "gray16"])
+def test_dfttest_matches_reference(clip_kind):
+    """vsfeel must closely match vszipcl across the parameter surface."""
+    _assert_matches_reference(clip_kind, REFERENCE_CASES)
 
 
 def test_dfttest_sosize_last_stripe_tail_matches_reference():
@@ -532,11 +511,8 @@ def test_dfttest_sosize_last_stripe_tail_matches_reference():
     the tail is ready; the old bound left the final rows zero. 640x2192 exposes
     that on sosize 5/6/7.
     """
-    reference_or_skip("vszipcl", "DFTTest")
     cases = [{"sosize": v, "tbsize": 1} for v in (1, 2, 3, 5, 6, 7)]
-    maxdiffs = _reference_max_diffs("grays_tall", cases, frames=(0,))
-    for case, maxdiff in zip(cases, maxdiffs):
-        assert maxdiff < REF_TOL, f"max diff {maxdiff} vs vszipcl for {case}"
+    _assert_matches_reference("grays_tall", cases, frames=(0,))
 
 
 def test_dfttest_sosize_stripe_ring_lookback_matches_reference():
@@ -546,11 +522,8 @@ def test_dfttest_sosize_stripe_ring_lookback_matches_reference():
     needs the last patch row of the one before it. The 640x360/2192 fixtures are
     a single stripe.
     """
-    reference_or_skip("vszipcl", "DFTTest")
     cases = [{"sosize": v, "tbsize": 1} for v in (3, 5)]
-    maxdiffs = _reference_max_diffs("grays_wide_tall", cases, frames=(0,))
-    for case, maxdiff in zip(cases, maxdiffs):
-        assert maxdiff < REF_TOL, f"max diff {maxdiff} vs vszipcl for {case}"
+    _assert_matches_reference("grays_wide_tall", cases, frames=(0,))
 
 
 # Window indices 0..11 on both axes, sigma2, the legal sosize surface (incl.
@@ -581,28 +554,10 @@ DFTEST_PARAM_SWEEP = (
 )
 
 
-def test_dfttest_parameter_sweep_matches_reference_f32(clip_grays):
-    """Window/sigma/sosize/f0beta/ftype holes must match vszipcl.
-
-    The ftype=3 case with sigma2=16 amplifies the picture to about 10, where one
-    float step is already 1e-6, so the bound is relative above 1. sosize=15 adds
-    256 blocks per sample: vszipcl's own sum is up to 7.7e-7 off the exact one
-    there, ours 3.2e-7 in another order.
-    """
-    reference_or_skip("vszipcl", "DFTTest")
-    maxdiffs = _reference_max_diffs("grays", DFTEST_PARAM_SWEEP, (0,), relative=True)
-    assert len(maxdiffs) == len(DFTEST_PARAM_SWEEP)
-    for kwargs, maxdiff in zip(DFTEST_PARAM_SWEEP, maxdiffs):
-        tol = 2 * REF_TOL if kwargs == {"sosize": 15} else REF_TOL
-        assert maxdiff < tol, f"max diff {maxdiff} vs vszipcl for {kwargs}"
-
-
-def test_dfttest_parameter_sweep_matches_reference_u16(clip_gray16):
-    """u16 mirror of the new parameter sweep (whole output codes)."""
-    reference_or_skip("vszipcl", "DFTTest")
-    maxdiffs = _reference_max_diffs("gray16", DFTEST_PARAM_SWEEP, (0,))
-    for kwargs, maxdiff in zip(DFTEST_PARAM_SWEEP, maxdiffs):
-        assert maxdiff <= 1, f"gray16 max diff {maxdiff} for {kwargs}"
+@pytest.mark.parametrize("clip_kind", ["grays", "gray16"])
+def test_dfttest_parameter_sweep_matches_reference(clip_kind):
+    """Window/sigma/sosize/f0beta/ftype holes must match vszipcl."""
+    _assert_matches_reference(clip_kind, DFTEST_PARAM_SWEEP, frames=(0,))
 
 
 # ---------------------------------------------------------------------------
@@ -613,8 +568,8 @@ def test_dfttest_parameter_sweep_matches_reference_u16(clip_gray16):
 # float32), so the half path's oracle is the f32 path on the losslessly widened
 # clip: a Point resize between GRAYH and GRAYS is a container change (half ->
 # float is exact), so the two runs see byte-identical content and any output
-# difference is what the half path added. It stages native float16_t planes and
-# widens them for the f32 work, and every widening (half -> float) and the
+# difference is what the half path added. It reads the half planes directly and
+# widens each sample on load, and every widening (half -> float) and the
 # *255 domain scale are exact, so the only arithmetic it can add is the store's
 # round-to-nearest-even plus the last-bit f32 divergence between the two
 # SPIR-V modules (a half -> float widening contracted into a mixed-precision
@@ -682,7 +637,7 @@ def _f16_parity(half_clip, kwargs=None, frames=(0, 11, 23)):
 
 def test_dfttest_f16_is_f32_rounded(clip_grayh):
     """The half output is the f32 output rounded to half over REFERENCE_CASES."""
-    for kwargs, _ in REFERENCE_CASES:
+    for kwargs in REFERENCE_CASES:
         ratio, exact = _f16_parity(clip_grayh, kwargs)
         assert ratio <= F16_TOL, f"f16 vs f32 relative diff {ratio} for {kwargs}"
         assert exact >= F16_EXACT, f"only {exact:.5f} of samples exact for {kwargs}"
@@ -725,41 +680,6 @@ def test_dfttest_rejects_8bit(clip_gray8):
     """8-bit integer input is not supported (only u16 int, f16 and f32 float)."""
     with pytest.raises(vs.Error):
         vs.core.vsfeel.DFTTest(clip_gray8)
-
-
-def test_dfttest_rejects_unsupported_subgroup_size(clip_grays, monkeypatch):
-    """A subgroup size the device cannot provide must fail at creation.
-
-    The fused kernel's 16-lane tiles exchange shared memory across a subgroup
-    barrier, so the size in use has to be a multiple of 16; the knob forces 17,
-    which no device offers (requiredSubgroupSize has to be a power of two inside
-    the range the device reports). Creation, not the first frame, has to fail:
-    a pipeline built on an unsupported size is invalid usage from the start.
-    """
-    monkeypatch.setenv("VSFEEL_DFTTEST_SGSIZE_INVALID", "1")
-    with pytest.raises(vs.Error):
-        vs.core.vsfeel.DFTTest(clip_grays)
-
-
-def test_dfttest_env_flag_false_is_disabled(clip_grays, monkeypatch):
-    """`VAR=false` must disable a flag, not enable it.
-
-    env_flag rejected only "0", so `VSFEEL_DFTTEST_SGSIZE_INVALID=false` still
-    forced the invalid subgroup size and failed creation. It must now behave
-    exactly like the default, while "1" still forces the probe.
-    """
-    monkeypatch.delenv("VSFEEL_DFTTEST_SGSIZE_INVALID", raising=False)
-    default = _run(clip_grays)
-    monkeypatch.setenv("VSFEEL_DFTTEST_SGSIZE_INVALID", "false")
-    disabled = _run(clip_grays)
-    for n in (0, 11):
-        a = frame_to_ndarray(default.get_frame(n))
-        b = frame_to_ndarray(disabled.get_frame(n))
-        assert np.array_equal(a, b), f"VAR=false enabled the probe at frame {n}"
-
-    monkeypatch.setenv("VSFEEL_DFTTEST_SGSIZE_INVALID", "1")
-    with pytest.raises(vs.Error):
-        vs.core.vsfeel.DFTTest(clip_grays)
 
 
 # ---------------------------------------------------------------------------
@@ -1102,24 +1022,3 @@ def test_rejects_non_finite_or_negative_sigma_arrays(clip_grays, kwargs):
     """NaN/negative sigmas or duplicate locations reach sqrt/eval and poison it."""
     with pytest.raises(vs.Error, match="finite|non-negative|distinct"):
         vs.core.vsfeel.DFTTest(clip_grays, tbsize=1, **kwargs)
-
-
-def test_dfttest_staged_input_matches_the_in_place_path(clip_gray16, monkeypatch):
-    """The staged temporal window is a byte copy; output must not move.
-
-    Three arms: in place, the frame-keyed ring (the default when staging is on),
-    and the per-frame copies the ring replaced. All three must agree exactly.
-    """
-    monkeypatch.setenv("VSFEEL_DFT_STAGE", "0")
-    in_place = _run(clip_gray16)
-    monkeypatch.setenv("VSFEEL_DFT_STAGE", "1")
-    monkeypatch.setenv("VSFEEL_DFT_STAGECACHE", "0")
-    per_frame = _run(clip_gray16)
-    monkeypatch.setenv("VSFEEL_DFT_STAGECACHE", "1")
-    ring = _run(clip_gray16)
-    monkeypatch.delenv("VSFEEL_DFT_STAGE", raising=False)
-    monkeypatch.delenv("VSFEEL_DFT_STAGECACHE", raising=False)
-    for n in (0, 7, 23):
-        a = _plane(in_place.get_frame(n), 0)
-        assert np.array_equal(a, _plane(per_frame.get_frame(n), 0)), ("per-frame", n)
-        assert np.array_equal(a, _plane(ring.get_frame(n), 0)), ("ring", n)
