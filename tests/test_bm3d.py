@@ -801,13 +801,14 @@ def test_bm3d_split_kernel_matches_fused(clip_yuv420p16, monkeypatch, radius, bm
 
 def test_bm3d_split_shares_one_handoff_when_the_budget_is_tight(clip_yuv420p16, capfd, monkeypatch):
     """Matching ahead takes two handoffs per plane; without room for them it is
-    left out, and a clip that fitted before still runs. Radius 0 never does it."""
+    left out, and a clip that fitted before still runs. Radius 0 takes one per
+    plane, unless a small block step makes them large."""
     monkeypatch.setenv("VSFEEL_BM3D_SPLIT_KERNEL", "1")
     monkeypatch.setenv("VSFEEL_BM3D_VRAM", "1")
 
-    def build(radius=1):
+    def build(radius=1, step=4):
         node = BM3D(
-            clip_yuv420p16, sigma=SIGMA, radius=radius, bm_range=9, ps_range=4, block_step=4
+            clip_yuv420p16, sigma=SIGMA, radius=radius, bm_range=9, ps_range=4, block_step=step
         )
         sizes = re.search(r"handoff=([\d.]+) MiB .*total=([\d.]+) MiB", capfd.readouterr().err)
         return node, *map(float, sizes.groups())
@@ -817,7 +818,8 @@ def test_bm3d_split_shares_one_handoff_when_the_budget_is_tight(clip_yuv420p16, 
     monkeypatch.setenv("VSFEEL_LIMIT_VRAM_BUDGET", str(int((total - two_each / 4) * 4 * 2**20)))
     tight, one, _ = build()
     assert one < two_each / 2, (one, two_each)
-    assert build(radius=0)[1] == one
+    assert build(radius=0)[1] == pytest.approx(two_each / 2, abs=0.1)
+    assert build(radius=0, step=2)[1] == pytest.approx(4 * one, rel=0.1)
     for n in (0, 5, 23):
         for p in range(3):
             a, b = (

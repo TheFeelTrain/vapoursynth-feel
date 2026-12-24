@@ -218,7 +218,7 @@ here are in the code; this section records only what a reader cannot infer.
   handoffs. That takes one source frame more (`n+2r+1`), which a request only asks for if
   another is waiting or the GPU is behind (`gpu_behind`), and never again once it failed.
   The clear stops at the centre's window: the next one's newest slot still holds the frame
-  about to be normalized. Radius 0, or a budget too small for two, shares one.
+  about to be normalized. A budget too small for two leaves one for all planes.
 - **Submission.** Everything records through the exec pool; the filter owns no pool,
   timeline or fence, and one submission holds a frame. Cross-frame handoff is one
   full pipeline barrier at its start. R80 API: `clip:vnode:gpu` in/out with `ffGPUOutput`;

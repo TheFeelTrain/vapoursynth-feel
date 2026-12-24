@@ -168,7 +168,7 @@ struct Bm3dGroup {
     // The split's handoff: one count word per reference block plus 16 words of
     // members per block. At radius > 0 there are two, for even and odd centres,
     // so that one centre can be matched while the one before it is filtered.
-    // Without BM3DData::match_ahead all entries share the first one's.
+    // Without BM3DData::own_handoff all entries share the first one's.
     std::array<GpuBuffer, 2> matches {};
     // Frame held by each accumulator slot, at radius>0. -1 means the slot holds
     // no frame and must be zeroed before its next writer. The cursor keeps this
@@ -408,9 +408,10 @@ struct BM3DData {
     bool in_place {};
     // Matching and filtering are two dispatches instead of one fused kernel.
     bool split_kernel {};
-    // The split matches the next centre beside this one's filter: whenever the
-    // budget holds the handoffs that takes.
-    bool match_ahead {};
+    // Every entry has a handoff of its own, unless they take too much memory.
+    // The split then matches all entries side by side, and at radius > 0 the
+    // next centre beside this one's filter.
+    bool own_handoff {};
     int nframes {};
 
     // Cross-frame ordering at radius > 0 is a ready flag per slot, not a
@@ -938,61 +939,48 @@ static void record_filter(BM3DData * d, const Bm3dGroup & g,
     d->profile.end(cmd, timer);
 }
 
-// Zero the accumulator of one entry and dispatch its estimation, at radius 0.
-static void record_spatial_entry(BM3DData * d, const Bm3dFrame & fr,
-                                 VkCommandBuffer cmd, int n, int gi,
-                                 VkBuffer dst_plane) {
-    const auto & g = d->groups[gi];
-    // Every plane of the entry packs into one accumulator.
-    const auto zero_timer = d->profile.begin(cmd, "BM3D zero");
-    d->gpu->vk->vkCmdFillBuffer(
-        cmd, g.res.buffer, 0,
-        static_cast<VkDeviceSize>(g.n_planes) * 2 * g.pe * 4, 0);
-    d->profile.end(cmd, zero_timer);
-
-    // The zero-fill precedes the estimation dispatch.
-    bm3d_full_barrier(*d->gpu, cmd);
-
-    // The match trace rides on the destination binding, which the estimation
-    // kernel never writes: only the traced frame's dispatch records, and only
-    // the group holding the requested reference block matches in the kernel.
-    int32_t trace_xy = -1;
-    if (d->trace_frame >= 0 && n == d->trace_frame && gi == 0) {
-        trace_xy =
-            static_cast<int32_t>((d->trace_x & 0xFFFF) | (d->trace_y << 16));
+// The buffer the split hands one entry's groups of one centre over in. The fused
+// kernel does not use the binding.
+static VkBuffer handoff_buffer(const BM3DData & d, const Bm3dGroup & g,
+                               int centre) {
+    if (!d.split_kernel) {
+        return g.src.buffer;
     }
-    // The final estimate read in place has its noisy plane there instead.
-    const VkBuffer dst_bind = trace_xy >= 0             ? d->match_trace.buffer
-                              : d->in_place && d->final ? fr.source[gi]
-                                                        : dst_plane;
+    const int i = d.max_radius > 0 ? centre & 1 : 0;
+    return (d.own_handoff ? g.matches[i] : d.groups[0].matches[0]).buffer;
+}
 
-    // With the split, the same bindings and push constants serve both halves:
-    // the match buffer is binding 3 and only the pipeline changes between the
-    // two dispatches.
-    const VkBuffer aux_bind =
-        d->split_kernel ? d->groups[0].matches[0].buffer : g.src.buffer;
-    // The estimation kernel reads only the estimate stacks and the source ring;
-    // the destination binding carries the output plane and is unused here.
-    bm3d_bind(*d->gpu, cmd, d->pipeline_layout, fr.search[gi], g.res.buffer,
-              dst_bind, aux_bind);
-    {
-        const int32_t pushes[7] {
-            0, // acc_base: the accumulator slot is derived in the shader
-            n,        d->nframes,
-            0, // the one accumulator
-            0, // and the one source slot
-            trace_xy,
-            -1 // focus: radius 0 scatters every member
-        };
-        gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, pushes,
-                           sizeof(pushes));
+// Match every entry of one centre side by side, each into its own handoff.
+// `prepare` binds an entry and pushes its constants. Luma comes last: behind it
+// the small planes would leave the GPU waiting for their slowest workgroups.
+template <typename Prepare>
+static void record_matches(BM3DData * d, VkCommandBuffer cmd,
+                           const Prepare & prepare) {
+    for (int gi = d->n_groups - 1; gi >= 0; --gi) {
+        prepare(gi);
+        record_match(d, d->groups[gi], cmd);
     }
-    if (d->split_kernel) {
-        record_match(d, g, cmd);
-        // The groups must be visible to the filter: this is the whole handoff.
-        bm3d_compute_barrier(*d->gpu, cmd);
+}
+
+// Filter every entry of one centre. What `prepare` records serves both halves of
+// the split. Entries that share a handoff are matched here too, one after the
+// other.
+template <typename Prepare>
+static void record_filters(BM3DData * d, VkCommandBuffer cmd,
+                           const Prepare & prepare) {
+    const bool shared = d->split_kernel && !d->own_handoff;
+    for (int gi = 0; gi < d->n_groups; ++gi) {
+        if (shared && gi > 0) {
+            // The last entry's filter still reads the handoff.
+            bm3d_compute_barrier(*d->gpu, cmd);
+        }
+        prepare(gi);
+        if (shared) {
+            record_match(d, d->groups[gi], cmd);
+            bm3d_compute_barrier(*d->gpu, cmd);
+        }
+        record_filter(d, d->groups[gi], cmd);
     }
-    record_filter(d, g, cmd);
 }
 
 // The input planes one source frame contributes to the ring copy: the frame
@@ -1146,8 +1134,53 @@ static void record_spatial(BM3DData * d, VkCommandBuffer cmd,
             cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, d->probe.query, 0);
     }
     for (int gi = 0; gi < d->n_groups; ++gi) {
-        record_spatial_entry(d, fr, cmd, n, gi, dst_plane);
+        // Every plane of an entry packs into one accumulator.
+        const auto & g = d->groups[gi];
+        const auto timer = d->profile.begin(cmd, "BM3D zero");
+        d->gpu->vk->vkCmdFillBuffer(
+            cmd, g.res.buffer, 0,
+            static_cast<VkDeviceSize>(g.n_planes) * 2 * g.pe * 4, 0);
+        d->profile.end(cmd, timer);
     }
+    // The zero-fill precedes the estimation dispatches.
+    bm3d_full_barrier(*d->gpu, cmd);
+
+    const auto prepare = [&](int gi) {
+        const auto & g = d->groups[gi];
+        // The match trace rides on the destination binding, which the
+        // estimation kernel never writes: only the traced frame's dispatch
+        // records, and only the group holding the requested reference block
+        // matches in the kernel.
+        const int32_t trace_xy =
+            d->trace_frame >= 0 && n == d->trace_frame && gi == 0
+                ? static_cast<int32_t>((d->trace_x & 0xFFFF) |
+                                       (d->trace_y << 16))
+                : -1;
+        // The final estimate read in place has its noisy plane there instead.
+        const VkBuffer dst_bind = trace_xy >= 0 ? d->match_trace.buffer
+                                  : d->in_place && d->final ? fr.source[gi]
+                                                            : dst_plane;
+        // The estimation kernel reads only the estimate stacks and the source
+        // ring; the destination binding carries the output plane and is unused
+        // here.
+        bm3d_bind(*d->gpu, cmd, d->pipeline_layout, fr.search[gi], g.res.buffer,
+                  dst_bind, handoff_buffer(*d, g, n));
+        const int32_t pushes[7] {
+            0, // acc_base: the accumulator slot is derived in the shader
+            n,        d->nframes,
+            0, // the one accumulator
+            0, // and the one source slot
+            trace_xy,
+            -1 // focus: radius 0 scatters every member
+        };
+        gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, pushes,
+                           sizeof(pushes));
+    };
+    if (d->own_handoff) {
+        record_matches(d, cmd, prepare);
+        bm3d_compute_barrier(*d->gpu, cmd);
+    }
+    record_filters(d, cmd, prepare);
     if (gputrace) {
         d->gpu->vk->vkCmdWriteTimestamp2(
             cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, d->probe.query, 1);
@@ -1428,8 +1461,6 @@ static void record_center_cmd(BM3DData * d, VkCommandBuffer cmd, int m,
     // The bindings and push constants of one entry at one centre.
     const auto prepare = [&](int gi, int centre) {
         const auto & g = d->groups[gi];
-        const auto & handoff =
-            d->match_ahead ? g.matches[centre & 1] : d->groups[0].matches[0];
         const int32_t trace_xy =
             (d->trace_frame >= 0 && centre == d->trace_frame && gi == 0)
                 ? static_cast<int32_t>((d->trace_x & 0xFFFF) |
@@ -1439,7 +1470,7 @@ static void record_center_cmd(BM3DData * d, VkCommandBuffer cmd, int m,
                   isolated ? g.scratch_src.buffer : g.src.buffer,
                   isolated ? g.scratch_acc.buffer : g.res.buffer,
                   trace_xy >= 0 ? d->match_trace.buffer : g.src.buffer,
-                  d->split_kernel ? handoff.buffer : g.src.buffer);
+                  handoff_buffer(*d, g, centre));
         const int32_t pushes[7] {
             acc_base, centre, d->nframes, 0,
             0, // src_base: slots are frame % SRC_RING, so 0 is the ring base
@@ -1449,12 +1480,9 @@ static void record_center_cmd(BM3DData * d, VkCommandBuffer cmd, int m,
                            sizeof(pushes));
     };
     const auto match = [&](int centre) {
-        for (int gi = 0; gi < d->n_groups; ++gi) {
-            prepare(gi, centre);
-            record_match(d, d->groups[gi], cmd);
-        }
+        record_matches(d, cmd, [&](int gi) { prepare(gi, centre); });
     };
-    if (d->match_ahead) {
+    if (d->own_handoff) {
         if (d->cursor.matched != m) {
             match(m);
             bm3d_compute_barrier(*d->gpu, cmd);
@@ -1464,19 +1492,7 @@ static void record_center_cmd(BM3DData * d, VkCommandBuffer cmd, int m,
         }
         d->cursor.matched = ahead ? m + 1 : -1;
     }
-    for (int gi = 0; gi < d->n_groups; ++gi) {
-        const bool alone = d->split_kernel && !d->match_ahead;
-        if (alone && gi > 0) {
-            // The last entry's filter still reads the one handoff.
-            bm3d_compute_barrier(*d->gpu, cmd);
-        }
-        prepare(gi, m);
-        if (alone) {
-            record_match(d, d->groups[gi], cmd);
-            bm3d_compute_barrier(*d->gpu, cmd);
-        }
-        record_filter(d, d->groups[gi], cmd);
-    }
+    record_filters(d, cmd, [&](int gi) { prepare(gi, m); });
     converted = lastFrame + 1;
 }
 
@@ -1843,7 +1859,7 @@ static const VSFrame * temporalFrame(BM3DData * d, int n, int req_lo,
             const int m = c.next_ref;
             if (m <= last) {
                 vsfeel_trace_mark("est");
-                const bool ahead = d->match_ahead && m < last &&
+                const bool ahead = d->own_handoff && m < last &&
                                    std::min(last, m + 1 + r) <= req_hi;
                 if (d->trace) {
                     fprintf(stderr, "[t] n=%d centre=%d ahead=%d\n", n, m,
@@ -2006,7 +2022,7 @@ static const VSFrame * VS_CC BM3DGetFrame(int n, int activationReason,
                 // The other requests need not be here: with a download behind
                 // the filter most threads wait there for a finished frame.
                 const bool behind = gpu_behind(*d);
-                if (d->match_ahead && d->failed.count(n) == 0 &&
+                if (d->own_handoff && d->failed.count(n) == 0 &&
                     (behind || d->pending.size() > 1)) {
                     hi = std::min(hi + 1, d->nframes - 1);
                 }
@@ -3181,10 +3197,11 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     const auto handoff_size = [&](const Bm3dGroup & g) -> VkDeviceSize {
         return handoff_words(d->planes[g.planes[0]], d->groups_per_wg) * 4;
     };
+    const size_t handoffs = d->max_radius > 0 ? 2 : 1;
     VkDeviceSize own_handoffs = 0;
     VkDeviceSize shared_handoff = 0;
     for (int gi = 0; gi < d->n_groups && d->split_kernel; ++gi) {
-        own_handoffs += 2 * handoff_size(d->groups[gi]);
+        own_handoffs += handoffs * handoff_size(d->groups[gi]);
         shared_handoff = std::max(shared_handoff, handoff_size(d->groups[gi]));
     }
     for (int gi = 0; gi < d->n_groups; ++gi) {
@@ -3196,10 +3213,14 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     }
     const VkDeviceSize vram = vsfeel_vram_limit(*d->gpu, core);
     const VkDeviceSize budget = vram / 4;
-    d->match_ahead = d->split_kernel && d->max_radius > 0 &&
-                     (budget == 0 || ring_bytes + own_handoffs <= budget);
+    // Radius 0 has no budget to keep to, but at small block steps the handoffs
+    // would outgrow its other buffers, for next to no gain.
+    d->own_handoff = d->split_kernel &&
+                     (d->max_radius == 0
+                          ? 2 * own_handoffs <= ring_bytes
+                          : budget == 0 || ring_bytes + own_handoffs <= budget);
     const VkDeviceSize handoff_bytes =
-        d->match_ahead ? own_handoffs : shared_handoff;
+        d->own_handoff ? own_handoffs : shared_handoff;
     ring_bytes += handoff_bytes;
     if (budget > 0 && d->max_radius > 0 && buffers_fit) {
         const double mib = 1024.0 * 1024.0;
@@ -3290,11 +3311,11 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     // The split's handoff, sized and validated from the geometry above.
     for (int gi = 0; gi < d->n_groups && d->split_kernel; ++gi) {
         auto & g = d->groups[gi];
-        const size_t count = d->match_ahead ? 2 : gi == 0 ? 1 : 0;
+        const size_t count = d->own_handoff ? handoffs : gi == 0 ? 1 : 0;
         for (size_t i = 0; i < count; ++i) {
             if (auto e = gpu_make_buffer(
                     *d->gpu, core,
-                    d->match_ahead ? handoff_size(g) : shared_handoff,
+                    d->own_handoff ? handoff_size(g) : shared_handoff,
                     g.matches[i], VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
                 !e.empty()) {
                 return set_error("the match handoff could not be allocated: " +
