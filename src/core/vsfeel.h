@@ -481,6 +481,9 @@ struct GPUDevice {
     // shaderBufferFloat32AtomicAdd specifically -- atomic exchange support
     // alone does not let a kernel use atomicAdd on a float buffer.
     bool feat_atomic_float32_add { false };
+    // Whether the GPU has an instruction for the dot product of four unsigned
+    // bytes; without one the shader still runs, on shifts and multiplies.
+    bool fast_dot4x8 { false };
 
     // The shaders' other extensions are deliberately unchecked, because the
     // core's device baseline guarantees them on the logical device (see

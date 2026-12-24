@@ -11,6 +11,9 @@
 #extension GL_KHR_shader_subgroup_shuffle : enable
 #extension GL_KHR_shader_subgroup_basic : enable
 #extension GL_EXT_control_flow_attributes : enable
+#ifndef SPLIT_FILTER
+#extension GL_EXT_integer_dot_product : require
+#endif
 
 /*
  * BM3D collaborative-filtering kernel. A workgroup holds GROUPS independent
@@ -43,7 +46,7 @@
 
 // For the loops that index the group. NVIDIA driver 620 keeps it in private memory,
 // 640 bytes a lane and three times slower, unless the module comes unrolled. ACO
-// promotes it anyway, and unrolling the fused kernel only makes it larger.
+// promotes it anyway, and unrolling only makes the fused kernel larger and slower.
 #ifdef SPLIT_FILTER
 #define UNROLL [[unroll]]
 #else
@@ -247,35 +250,6 @@ int acc_slot(int frame) {
 int acc_base(int slot, int plane) {
     return slot * ACC_SLOT_STRIDE + plane * ACC_PLANE_STRIDE;
 }
-
-#ifndef SPLIT_FILTER
-// Prediction seeds of the temporal chain, one row per 8-lane group. They live
-// in shared memory because every lane of the group reads all of them: a
-// register array indexed by a runtime seed count would spill to scratch.
-shared int s_x[GROUPS][8];
-shared int s_y[GROUPS][8];
-// The current frame's seeds, kept so both temporal directions start from the
-// same list.
-shared int s0_x[GROUPS][8];
-shared int s0_y[GROUPS][8];
-// One reference patch per group: it depends on the group's block origin and not
-// on `sl`, so the eight lanes of a group share it. Rows, not columns, are the
-// contiguous axis (`CUR_V` below), because the SSD consumes one patch row at a
-// time and a row of 8 then reads as two 16-byte loads instead of eight 4-byte
-// ones. The 72-float group stride keeps every row 16-byte aligned and puts the
-// four groups on banks 0/8/16/24 for both the fill and the reads. See the load
-// in main().
-shared vec4 cur_v[GROUPS][18];
-
-// The seeds and the patch are private to one 8-lane group, and every group
-// lives inside one subgroup, so a subgroup barrier orders them. A workgroup
-// barrier would also make the groups of other subgroups wait for no reason.
-void sync_groups()
-{
-    subgroupMemoryBarrierShared();
-    subgroupBarrier();
-}
-#endif
 
 // The outputs are `precise`: fused into the next axis' first sums they would
 // differ in the last bit from build to build, and with them which coefficients
@@ -550,46 +524,37 @@ void transform_group(inout float v[8], int n, bool inv) {
 
 // Each lane of a group holds [member][k] for its own row or column; this swaps
 // k with the lane.
-#ifdef SPLIT_FILTER
-// NVIDIA moves the group through shared memory faster than by shuffles. The odd
+// Shared memory is faster than shuffles for this, on NVIDIA and on RDNA. The odd
 // pitch puts 32 lanes on 32 banks both ways, and two members at a time keep the
 // workgroup's share small.
 const int TURN_PITCH = GROUPS * 8 + 1;
+#ifdef SPLIT_FILTER
 shared float turned[2 * 8 * TURN_PITCH];
+#define PUT_TURNED(I, V) turned[I] = V
+#define GET_TURNED(I) turned[I]
+#else
+// What a step of the search hands to the next: sorted lists, measured errors, the
+// groups. The estimate turns its blocks in the same words: the less of this memory
+// a workgroup takes, the more of them run at once.
+shared uint s_list[2 * 8 * TURN_PITCH];
+#define PUT_TURNED(I, V) s_list[I] = floatBitsToUint(V)
+#define GET_TURNED(I) uintBitsToFloat(s_list[I])
+#endif
 
 void transpose_pack8(inout float data[64]) {
     const int lid = int(gl_LocalInvocationID.x);
     UNROLL for (int m = 0; m < 8; m += 2) {
         barrier();
         UNROLL for (int i = 0; i < 16; ++i) {
-            turned[i * TURN_PITCH + lid] = data[m * 8 + i];
+            PUT_TURNED(i * TURN_PITCH + lid, data[m * 8 + i]);
         }
         barrier();
         UNROLL for (int i = 0; i < 16; ++i) {
-            data[m * 8 + i] = turned[((i & 8) + (lid & 7)) * TURN_PITCH +
-                                     (lid & ~7) + (i & 7)];
+            data[m * 8 + i] = GET_TURNED(((i & 8) + (lid & 7)) * TURN_PITCH +
+                                         (lid & ~7) + (i & 7));
         }
     }
 }
-#else
-void transpose_pack8(inout float data[64]) {
-    const int lane = int(gl_LocalInvocationID.x) & 7;
-    for (int it = 0; it < 8; ++it) {
-        for (int b = 0; b < 3; ++b) {
-            const int mask = 1 << b;
-            float t[8];
-            for (int j = 0; j < 8; ++j) {
-                t[j] = subgroupShuffleXor(data[it * 8 + (j ^ mask)], mask);
-            }
-            for (int j = 0; j < 8; ++j) {
-                if (((j >> b) & 1) != ((lane >> b) & 1)) {
-                    data[it * 8 + j] = t[j];
-                }
-            }
-        }
-    }
-}
-#endif
 
 void transform_pack8(inout float data[64], bool inv) {
     UNROLL for (int it = 0; it < 8; ++it) {
@@ -636,291 +601,759 @@ float reduce_group8(float x) {
 }
 
 #ifndef SPLIT_FILTER
-// Sum of squared differences in the CPU reference's accumulation order: four
-// accumulators, each taking column k and column k+4 of one row before the next
-// row (the SSE path of BlockSSD, whose width is a whole multiple of 8), then
-// one left-to-right scalar fold. Near-ties and threshold boundaries are
-// decided by this order, so matching it keeps the two matchers' discrete
-// decisions together.
-#define CUR_V(H, I) cur_v[group][(I) * 2 + (H)]
+/*
+ * Block matching. Each 8-lane group owns a block, but how much a block has to
+ * search differs a lot, so all lanes of the workgroup work off the blocks' tasks
+ * together. The first GROUPS lanes keep the books, one block each.
+ *
+ * Every frame goes through this:
+ *   1. A tile is 5x5 origins. Its samples are scaled to the block's own range and
+ *      rounded to 8 bits, so four of them compare in one instruction. A block
+ *      keeps its KEEP nearest origins.
+ *   2. Those are measured exactly, nearest first, until nothing further down can
+ *      enter the group or seed the next frame.
+ *   3. Where the list ended before that, the tiles are gone through once more and
+ *      everything that may still count is measured.
+ *
+ * So 8 bits only ever rule origins out. They can do that because clamping a
+ * neighbour's sample to the block's range brings it nearer to the block's, never
+ * further away. With d the exact distance and q the one at 8 bits,
+ *     sqrt(d) >= scale_step * sqrt(q) - slack
+ * where slack is the rounding of the block, which is known, and at most half a
+ * step for each of the neighbour's 64 samples, 4 steps together.
+ */
+const int THREADS = GROUPS * 8;
+const int TILE = 5;
+const int SPAN = TILE + 7;     // samples a tile covers each way
+const int KEEP = 16;
+const int TAIL = 7;            // group members besides the block itself
+const uint NO_SEED = ~0u;
 
-// Four vertically adjacent candidates per lane step for the spatial window:
-// their eight-row windows span eleven rows, so one row load feeds four SSDs.
-// Each candidate keeps its own four accumulators and takes its rows in
-// ascending order.
-#define GR4_ADD(K, R, W0, W1, W2, W3, W4, W5, W6, W7)                      \
-    {                                                                      \
-        const int jj = (R) - (K);                                           \
-        const vec4 pr0 = CUR_V(0, jj);                                      \
-        const vec4 pr1 = CUR_V(1, jj);                                      \
-        const float q0 = pr0.x - (W0);                                      \
-        const float q1 = pr0.y - (W1);                                      \
-        const float q2 = pr0.z - (W2);                                      \
-        const float q3 = pr0.w - (W3);                                      \
-        const float q4 = pr1.x - (W4);                                      \
-        const float q5 = pr1.y - (W5);                                      \
-        const float q6 = pr1.z - (W6);                                      \
-        const float q7 = pr1.w - (W7);                                      \
-        g0_##K = g0_##K + q0 * q0;                                          \
-        g1_##K = g1_##K + q1 * q1;                                          \
-        g2_##K = g2_##K + q2 * q2;                                          \
-        g3_##K = g3_##K + q3 * q3;                                          \
-        g0_##K = g0_##K + q4 * q4;                                          \
-        g1_##K = g1_##K + q5 * q5;                                          \
-        g2_##K = g2_##K + q6 * q6;                                          \
-        g3_##K = g3_##K + q7 * q7;                                          \
-    }
-#define GR4_A(K, R) GR4_ADD(K, R, w0, w1, w2, w3, w4, w5, w6, w7)
-#define GR4_ROW(R, ADDS)                                                   \
-    {                                                                      \
-        const int wy = mcy0 + (R);                                         \
-        const int wb =                                                     \
-            anchor_pc + (IN_PLACE != 0 ? min(wy, HEIGHT - 1) : wy) * STRIDE + mcx; \
-        const float w0 = src[wb + 0];                                       \
-        const float w1 = src[wb + 1];                                       \
-        const float w2 = src[wb + 2];                                       \
-        const float w3 = src[wb + 3];                                       \
-        const float w4 = src[wb + 4];                                       \
-        const float w5 = src[wb + 5];                                       \
-        const float w6 = src[wb + 6];                                       \
-        const float w7 = src[wb + 7];                                       \
-        ADDS                                                               \
-    }
-// Rows past the clipped window's bottom still accumulate and are dropped by
-// `keep`, cheaper than breaking a shared row loop. The source ring has tail
-// padding for them; a plane read in place has not, so they are clamped.
-#define GR4_EMIT(K)                                                        \
-    {                                                                      \
-        const int cyk = mcy0 + (K);                                         \
-        const float e = ((g0_##K + g1_##K) + g2_##K) + g3_##K;              \
-        const bool inw = cyk <= bottom;                                     \
-        const bool keep = inw && e <= TH_SSE && (mcx != x || cyk != y);     \
-        insert_cand(pe, pxy, keep ? e : FLT_MAX_,                           \
-                    keep ? pack_xy(mcx, cyk) : INT_MAX_);                   \
-    }
+// An entry of a list is an origin's distance above its row and column, which count
+// from the corner of both windows together: so equal distances are in the order of
+// their keys. The windows can move apart by two PS_RANGE with every frame.
+const int WIDEST = 2 * BM_RANGE + 1 > BM_RANGE + 2 * PS_RANGE * RADIUS + 1
+                       ? 2 * BM_RANGE + 1
+                       : BM_RANGE + 2 * PS_RANGE * RADIUS + 1;
+const int SIDE_BITS = WIDEST <= 16    ? 4
+                      : WIDEST <= 32  ? 5
+                      : WIDEST <= 64  ? 6
+                      : WIDEST <= 128 ? 7
+                                      : 8;
+const int PLACE_BITS = 2 * SIDE_BITS;
+const int BM_TILES = (2 * BM_RANGE + TILE) / TILE;
+const uint Q_MAX = 64u * 255u * 255u;
+const int Q_DROP = PLACE_BITS > 10 ? PLACE_BITS - 10 : 0;
 
-// Three vertically adjacent candidates per lane step for the temporal windows,
-// which are nine rows tall: three-row items divide that exactly (no padded rows)
-// and span ten rows, so a row load feeds three SSDs -- 27 loads per candidate
-// against 36 for two-row items and 64 for the per-candidate scan.
-#define GR3_ADD(K, R, W0, W1, W2, W3, W4, W5, W6, W7)                      \
-    {                                                                      \
-        const int jj = (R) - (K);                                           \
-        const vec4 pr0 = CUR_V(0, jj);                                      \
-        const vec4 pr1 = CUR_V(1, jj);                                      \
-        const float q0 = pr0.x - (W0);                                      \
-        const float q1 = pr0.y - (W1);                                      \
-        const float q2 = pr0.z - (W2);                                      \
-        const float q3 = pr0.w - (W3);                                      \
-        const float q4 = pr1.x - (W4);                                      \
-        const float q5 = pr1.y - (W5);                                      \
-        const float q6 = pr1.z - (W6);                                      \
-        const float q7 = pr1.w - (W7);                                      \
-        g0_##K = g0_##K + q0 * q0;                                          \
-        g1_##K = g1_##K + q1 * q1;                                          \
-        g2_##K = g2_##K + q2 * q2;                                          \
-        g3_##K = g3_##K + q3 * q3;                                          \
-        g0_##K = g0_##K + q4 * q4;                                          \
-        g1_##K = g1_##K + q5 * q5;                                          \
-        g2_##K = g2_##K + q6 * q6;                                          \
-        g3_##K = g3_##K + q7 * q7;                                          \
-    }
-#define GR3_A(K, R) GR3_ADD(K, R, w0, w1, w2, w3, w4, w5, w6, w7)
-#define GR3_ROW(R, BASE, ADDS)                                             \
-    {                                                                      \
-        const int wb = (BASE) + (mcy0 + (R)) * STRIDE + mcx;               \
-        const float w0 = src[wb + 0];                                       \
-        const float w1 = src[wb + 1];                                       \
-        const float w2 = src[wb + 2];                                       \
-        const float w3 = src[wb + 3];                                       \
-        const float w4 = src[wb + 4];                                       \
-        const float w5 = src[wb + 5];                                       \
-        const float w6 = src[wb + 6];                                       \
-        const float w7 = src[wb + 7];                                       \
-        ADDS                                                               \
-    }
-// The ownership test only filters origins, so taking it at emit time (after the
-// candidates are computed from the shared rows) selects the same set.
-#define GR3_EMIT(K, OK)                                                    \
-    {                                                                      \
-        if (OK) {                                                          \
-            const int cyk = mcy0 + (K);                                     \
-            const float e = ((g0_##K + g1_##K) + g2_##K) + g3_##K;          \
-            const bool keep = e <= TH_SSE;                                  \
-            insert_cand(pe, pxy, keep ? e : FLT_MAX_,                       \
-                        keep ? pack_xy(mcx, cyk) : INT_MAX_);               \
-        }                                                                  \
-    }
+shared uint s_task[THREADS];       // block | place among its tasks << 8
+shared int s_count[GROUPS];
+shared uint s_block[GROUPS][19];   // samples at 8 bits, their energy, the scale
+shared uint s_seed[GROUPS][2];
+shared uvec2 s_rect[GROUPS][2];
+shared uvec2 s_rest[GROUPS];       // the third step measures origins after x, up to y
+shared uvec4 s_gate[GROUPS];       // and offers those better than these two
 
-// The candidate's (x, y) pair travels packed in one word: the insert shifts one
-// array per position, and folding x and y into a single word makes that two
-// arrays instead of three. Packing y in the high half makes the packed word
-// order the origins the way the CPU enumerates them -- ascending y, then
-// ascending x -- which is the tie policy for equal distances.
-int pack_xy(int cx, int cy) { return (cx & 0xFFFF) | (cy << XY_SHIFT); }
+uint block8[16];
+uint block8_energy;
+float to8_mul, to8_add;
+float scale_step, slack;
 
-// Sorted insert of one candidate into a per-lane top-8, ordered by
-// (error, y, x). The key is a strict weak ordering shared by every list in this
-// file, so per-lane lists merge into the same order the CPU's stable_sort of
-// the union produces.
-void insert_cand(inout float e[8], inout int xy[8], float err_, int xy_) {
-    if (err_ > e[7] || (err_ == e[7] && xy_ >= xy[7])) {
-        return;
-    }
-    // One compare-exchange per slot: the entry sinks to its place instead of a
-    // position scan plus a two-array shift. Same (error, xy) order as the
-    // scan-and-shift form.
-    float v = err_;
-    int vxy = xy_;
-    for (int k = 0; k < 8; ++k) {
-        const float te = e[k];
-        const int tx = xy[k];
-        const bool take = v < te || (v == te && vxy < tx);
-        e[k] = min(v, te);
-        v = max(v, te);
-        xy[k] = take ? vxy : tx;
-        vxy = take ? tx : vxy;
+// Candidates are ordered by (error, key). The key is frame order, y and x in one
+// number, which is the order the CPU keeps equal errors in.
+float tail_err[TAIL];              // the block's best seven so far, over all frames
+int tail_key[TAIL];
+float best_err[2];                 // this frame's best, the next frame's seeds
+int best_key[2];
+
+int first, pooled;                 // the block's first task, and all blocks' number
+uint wire[32];
+
+void exchange(int a, int b) {
+    const uint x = min(wire[a], wire[b]);
+    wire[b] = max(wire[a], wire[b]);
+    wire[a] = x;
+}
+
+// Batcher's odd-even merges, by hand because a loop would index registers by a
+// variable. The compiler drops what only orders entries nobody reads.
+void merge4(int at, int by) {
+    exchange(at, at + 2 * by);
+    exchange(at + by, at + 3 * by);
+    exchange(at + by, at + 2 * by);
+}
+
+void merge8(int at, int by) {
+    merge4(at, 2 * by);
+    merge4(at + by, 2 * by);
+    [[unroll]] for (int i = 1; i < 7; i += 2) {
+        exchange(at + i * by, at + (i + 1) * by);
     }
 }
 
-// 8-way merge of the per-lane lists into the group's best `n` entries, in the
-// same (error, y, x) order. Every lane walks the same tournament -- three
-// shuffle rounds pick the smallest head across the eight lists -- so all lanes
-// end up holding identical copies of the result and no LDS round trip, head
-// table or 64-entry scan is needed. A per-lane top-n recovers the group's
-// top-n: the entries each lane dropped are below its own n-th, so they are
-// below the n-th of the union too.
-void merge_group(int n, bool seeds, out int count, out float me[8], out int mxy[8],
-                 const float e[8], const int xy[8]) {
-    const int lid = int(gl_LocalInvocationID.x);
-    const int group = lid >> 3;
-    const int sl = lid & 7;
-    float ke[8];
-    int kx[8];
-    for (int i = 0; i < 8; ++i) {
-        ke[i] = i < n ? e[i] : FLT_MAX_;
-        kx[i] = i < n ? xy[i] : INT_MAX_;
+void merge16(int at, int by) {
+    merge8(at, 2 * by);
+    merge8(at + by, 2 * by);
+    [[unroll]] for (int i = 1; i < 15; i += 2) {
+        exchange(at + i * by, at + (i + 1) * by);
     }
-    count = 0;
-    for (int out_k = 0; out_k < 8; ++out_k) {
-        float be = ke[0];
-        int bx = kx[0];
-        int winner = sl;
-        for (int d = 1; d < 8; d <<= 1) {
-            const float oe = subgroupShuffleXor(be, d);
-            const int ox = subgroupShuffleXor(bx, d);
-            const int ol = subgroupShuffleXor(winner, d);
-            const bool better = oe < be || (oe == be && ox < bx);
-            be = better ? oe : be;
-            bx = better ? ox : bx;
-            winner = better ? ol : winner;
+}
+
+void merge32() {
+    merge16(0, 2);
+    merge16(1, 2);
+    [[unroll]] for (int i = 1; i < 31; i += 2) {
+        exchange(i, i + 1);
+    }
+}
+
+void sort32() {
+    [[unroll]] for (int i = 0; i < 32; i += 2) {
+        exchange(i, i + 1);
+    }
+    [[unroll]] for (int i = 0; i < 32; i += 4) {
+        merge4(i, 1);
+    }
+    [[unroll]] for (int i = 0; i < 32; i += 8) {
+        merge8(i, 1);
+    }
+    merge16(0, 1);
+    merge16(16, 1);
+    merge32();
+}
+
+// Four samples at 8 bits. Unorm packing rounds to 16; its high bytes are kept.
+uint pack8(vec4 v) {
+    v = fma(v, vec4(to8_mul), vec4(to8_add));
+    return (packUnorm2x16(v.yw) & 0xff00ff00u) |
+           ((packUnorm2x16(v.xz) >> 8) & 0x00ff00ffu);
+}
+
+// Loads the block at `at` and scales to it.
+void scale_to_block(int at) {
+    vec4 v[16];
+    [[unroll]] for (int i = 0; i < 16; ++i) {
+        const int p = at + (i >> 1) * STRIDE + (i & 1) * 4;
+        v[i] = vec4(src[p], src[p + 1], src[p + 2], src[p + 3]);
+    }
+    vec4 low = v[0];
+    vec4 high = v[0];
+    [[unroll]] for (int i = 1; i < 16; ++i) {
+        low = min(low, v[i]);
+        high = max(high, v[i]);
+    }
+    float lo = min(min(low.x, low.y), min(low.z, low.w));
+    float hi = max(max(high.x, high.y), max(high.z, high.w));
+    // Room around the block's own range tells near neighbours from far ones; too much
+    // of it makes the steps coarse, which weak noise suffers from first.
+    const float room = 1.0f / 511.0f + 0.25f * (hi - lo);
+    lo -= room;
+    hi += room;
+    to8_mul = 1.0f / (hi - lo);
+    to8_add = -lo * to8_mul;
+    scale_step = (hi - lo) * (256.0f / 65535.0f);
+    const float middle = lo + 127.5f / 256.0f * scale_step;
+    float e = 0.0f;
+    block8_energy = 0u;
+    [[unroll]] for (int i = 0; i < 16; ++i) {
+        const uint q = pack8(v[i]);
+        block8[i] = q;
+        block8_energy += dotPacked4x8EXT(q, q);
+        const vec4 d = v[i] - (vec4(q & 255u, q >> 8 & 255u, q >> 16 & 255u, q >> 24) *
+                                   scale_step +
+                               middle);
+        e += dot(d, d);
+    }
+    // The last term is what the arithmetic itself loses far away from zero.
+    slack = sqrt(e) * 1.001f + 4.1f * scale_step + max(abs(lo), abs(hi)) * 4e-6f;
+}
+
+void put_block(int b) {
+    [[unroll]] for (int i = 0; i < 16; ++i) {
+        s_block[b][i] = block8[i];
+    }
+    s_block[b][16] = block8_energy;
+    s_block[b][17] = floatBitsToUint(to8_mul);
+    s_block[b][18] = floatBitsToUint(to8_add);
+}
+
+void get_block(int b) {
+    [[unroll]] for (int i = 0; i < 16; ++i) {
+        block8[i] = s_block[b][i];
+    }
+    block8_energy = s_block[b][16];
+    to8_mul = uintBitsToFloat(s_block[b][17]);
+    to8_add = uintBitsToFloat(s_block[b][18]);
+}
+
+// 8-bit distances of a tile's origins from the block: the energies of both less
+// twice their product. A neighbour's energy is the difference of two running sums.
+void tile_distances(int at, out uint d[TILE * TILE]) {
+    uint product[TILE * TILE];
+    uint above[TILE * TILE];
+    uint energy[TILE];
+    [[unroll]] for (int i = 0; i < 25; ++i) {
+        product[i] = 0u;
+        above[i] = 0u;
+        d[i] = 0u;
+    }
+    [[unroll]] for (int c = 0; c < 5; ++c) {
+        energy[c] = 0u;
+    }
+    [[unroll]] for (int r = 0; r < 12; ++r) {
+        uint w[4];
+        w[3] = 0u;
+        [[unroll]] for (int i = 0; i < 3; ++i) {
+            const int p = at + r * STRIDE + 4 * i;
+            w[i] = pack8(vec4(src[p], src[p + 1], src[p + 2], src[p + 3]));
         }
-        // The shuffle rounds must run for every lane, so there is no early
-        // break: a sentinel head is simply not counted as an entry.
-        me[out_k] = be;
-        mxy[out_k] = bx;
-        count = be < FLT_MAX_ ? out_k + 1 : count;
-        if (seeds && be < FLT_MAX_ && out_k < PS_NUM && sl == 0) {
-            s_x[group][out_k] = bx & 0xFFFF;
-            s_y[group][out_k] = bx >> XY_SHIFT;
+        uint q[9];   // the four samples from each column on
+        [[unroll]] for (int i = 0; i < 9; ++i) {
+            const int by = 8 * (i & 3);
+            q[i] = (w[i >> 2] >> by) | (w[(i >> 2) + 1] << (24 - by) << 8);
         }
-        if (sl == winner) {
-            for (int i = 0; i < 7; ++i) {
-                ke[i] = ke[i + 1];
-                kx[i] = kx[i + 1];
+        [[unroll]] for (int c = 0; c < 5; ++c) {
+            if (r < 5) {
+                above[min(r, 4) * 5 + c] = energy[c];
             }
-            ke[7] = FLT_MAX_;
-            kx[7] = INT_MAX_;
+            energy[c] = dotPacked4x8EXT(q[c], q[c]) + energy[c];
+            energy[c] = dotPacked4x8EXT(q[c + 4], q[c + 4]) + energy[c];
+        }
+        [[unroll]] for (int i = 0; i < 25; ++i) {
+            const int row = r - i / 5;
+            if (row >= 0 && row < 8) {
+                const int c = i % 5;
+                product[i] = dotPacked4x8EXT(block8[2 * (row & 7)], q[c]) + product[i];
+                product[i] =
+                    dotPacked4x8EXT(block8[2 * (row & 7) + 1], q[c + 4]) + product[i];
+            }
+            if (row == 7) {
+                d[i] = energy[i % 5] - above[i] + block8_energy - 2u * product[i];
+            }
         }
     }
 }
 
-// Append one retained candidate to the combined group, in CPU concatenation
-// order. While the list is short the order is the concatenation itself -- the
-// CPU only sorts when it has to drop something -- and once the ninth entry
-// arrives the tail becomes the best seven, ordered by error with arrival order
-// breaking ties. The reference stays at index 0 throughout.
-void group_add(inout float ge[8], inout int gxy[8], inout int gz[8],
-               inout int gcount, inout bool overflow,
-               float err_, int xy_, int z_) {
-    if (gcount < 8) {
-        ge[gcount] = err_;
-        gxy[gcount] = xy_;
-        gz[gcount] = z_;
-        gcount += 1;
-        return;
+// The exact distance, in the CPU's BlockSSD order: four sums, each taking column
+// k and then k + 4 of a row, folded left to right. Near-ties and the threshold
+// hang on that order. The fma is spelled out because the first two terms could be
+// fused either way round.
+float exact_distance(int p, int q) {
+    vec4 s = vec4(0.0f);
+    [[unroll]] for (int r = 0; r < 8; ++r) {
+        const vec4 d0 = vec4(src[p], src[p + 1], src[p + 2], src[p + 3]) -
+                        vec4(src[q], src[q + 1], src[q + 2], src[q + 3]);
+        const vec4 d1 = vec4(src[p + 4], src[p + 5], src[p + 6], src[p + 7]) -
+                        vec4(src[q + 4], src[q + 5], src[q + 6], src[q + 7]);
+        s = fma(d1, d1, fma(d0, d0, s));
+        p += STRIDE;
+        q += STRIDE;
     }
-    if (!overflow) {
-        overflow = true;
-        // Stable insertion sort of the tail (indices 1..7) by error; equal
-        // errors keep their concatenation order.
-        for (int a = 2; a < 8; ++a) {
-            const float ke = ge[a];
-            const int kx = gxy[a];
-            const int kz = gz[a];
-            int b = a;
-            for (int s = 1; s < 7; ++s) {
-                if (b > 1 && ge[b - 1] > ke) {
-                    ge[b] = ge[b - 1];
-                    gxy[b] = gxy[b - 1];
-                    gz[b] = gz[b - 1];
-                    --b;
+    return ((s.x + s.y) + s.z) + s.w;
+}
+
+// The last list entry whose exact distance may still be `limit`.
+uint reach(float limit) {
+    const float r = (sqrt(limit) * 1.0001f + slack) / scale_step;
+    const uint q = r < 2040.0f ? min(uint(r * r), Q_MAX) : Q_MAX;
+    return (((q >> Q_DROP) + 1u) << PLACE_BITS) - 1u;
+}
+
+// All slots compare at once and then shift: a chain of exchanges would make every
+// step wait for the one before it.
+void keep_tail(inout float errs[TAIL], inout int keys[TAIL], float err, int key) {
+    bool below[TAIL];
+    [[unroll]] for (int k = 0; k < 7; ++k) {
+        below[k] = err < errs[k] || (err == errs[k] && key < keys[k]);
+    }
+    [[unroll]] for (int k = 6; k > 0; --k) {
+        errs[k] = below[k - 1] ? errs[k - 1] : below[k] ? err : errs[k];
+        keys[k] = below[k - 1] ? keys[k - 1] : below[k] ? key : keys[k];
+    }
+    errs[0] = below[0] ? err : errs[0];
+    keys[0] = below[0] ? key : keys[0];
+}
+
+void keep_best(float err, int key) {
+    const bool b0 = err < best_err[0] || (err == best_err[0] && key < best_key[0]);
+    const bool b1 = err < best_err[1] || (err == best_err[1] && key < best_key[1]);
+    best_err[1] = b0 ? best_err[0] : b1 ? err : best_err[1];
+    best_key[1] = b0 ? best_key[0] : b1 ? key : best_key[1];
+    best_err[0] = b0 ? err : best_err[0];
+    best_key[0] = b0 ? key : best_key[0];
+}
+
+uint pack_seed(int x, int y) { return uint(x) | uint(y) << 16; }
+
+// One of the frame's best as a seed.
+uint seed_of(int k, int frame_key) {
+    const int p = best_key[k] - frame_key;
+    return best_err[k] < FLT_MAX_ ? pack_seed(p % STRIDE, p / STRIDE) : NO_SEED;
+}
+
+ivec2 block_origin(int b, out bool on) {
+    const int x = (int(gl_WorkGroupID.x) * GROUPS + b) * BLOCK_STEP;
+    on = x < WIDTH - 8 + BLOCK_STEP;
+    return ivec2(min(on ? x : 0, WIDTH - 8),
+                 min(int(gl_WorkGroupID.y) * BLOCK_STEP, HEIGHT - 8));
+}
+
+// Left, top, right and bottom origin of the clipped window around a seed, as the
+// CPU's _SearchBoundary builds it; empty without a seed.
+ivec4 window(uint seed, int range) {
+    const int x = int(seed & 0xffffu);
+    const int y = int(seed >> 16);
+    return seed == NO_SEED ? ivec4(0, 0, -1, -1)
+                           : ivec4(max(x - range, 0), max(y - range, 0),
+                                   min(x + range, WIDTH - 8), min(y + range, HEIGHT - 8));
+}
+
+int tiles(ivec4 w) {
+    return ((w.z - w.x + TILE) / TILE) * ((w.w - w.y + TILE) / TILE);
+}
+
+uvec2 pack_rect(ivec4 w) {
+    return w.z < 0 ? uvec2(0u, ~0u) : uvec2(w.xz) | uvec2(w.yw) << 16;
+}
+
+ivec4 unpack_rect(uvec2 v) {
+    return ivec4(v.x & 0xffffu, v.x >> 16, v.y & 0xffffu, v.y >> 16);
+}
+
+bool is_empty(uvec2 rect) { return int(rect.y) < 0; }
+
+// The origin a block's places count from.
+ivec2 corner(int b) {
+    const ivec2 c = unpack_rect(s_rect[b][0]).xy;
+    return is_empty(s_rect[b][1]) ? c : min(c, unpack_rect(s_rect[b][1]).xy);
+}
+
+// The origins of the tile at (x, y) inside a window, a bit each.
+uint inside(ivec4 w, int x, int y) {
+    const int c0 = clamp(w.x - x, 0, TILE);
+    const int c1 = clamp(w.z - x + 1, 0, TILE);
+    const int r0 = clamp(w.y - y, 0, TILE);
+    const int r1 = clamp(w.w - y + 1, 0, TILE);
+    const uint rows = ((1u << (TILE * r1)) - (1u << (TILE * r0))) & 0x108421u;
+    return c1 <= c0 || r1 <= r0 ? 0u : ((1u << c1) - (1u << c0)) * rows;
+}
+
+// Every block brings `n` tasks to the pool.
+void share_out(int b, bool keeper, int n) {
+    barrier();
+    if (keeper) {
+        s_count[b] = n;
+    }
+    barrier();
+    first = 0;
+    pooled = 0;
+    for (int i = 0; i < GROUPS; ++i) {
+        const int c = s_count[i];
+        first += i < b ? c : 0;
+        pooled += c;
+    }
+}
+
+// Leaves the group of each block in s_list, 17 words: its members as (x and y, z),
+// then their number.
+void search_blocks() {
+    const int lid = int(gl_LocalInvocationID.x);
+    const int b = lid % GROUPS;
+    const bool keeper = lid < GROUPS;
+    const bool searching = TH_SSE > 0.0f && NOSEARCH == 0;
+    bool on;
+    const ivec2 o = block_origin(b, on);
+    const int centre = src_search(KRADIUS, 0);
+
+    // The centre frame's tiles are dealt out so that a lane stays with its block.
+    scale_to_block(centre + o.y * STRIDE + o.x);
+    if (keeper) {
+        put_block(b);
+    }
+    int loaded = b;
+    const float own_step = scale_step;
+    const float own_slack = slack;
+
+    [[unroll]] for (int k = 0; k < 7; ++k) {
+        tail_err[k] = FLT_MAX_;
+        tail_key[k] = INT_MAX_;
+    }
+    // The block itself is the first seed, and both directions start from these.
+    const uint start0 = on && searching ? pack_seed(o.x, o.y) : NO_SEED;
+    uint start1 = NO_SEED;
+    uint seed0 = start0;
+    uint seed1 = NO_SEED;
+    int total = 0;
+    int current = 0;
+
+    // The centre frame, RADIUS frames backward, then RADIUS forward. A frame that
+    // does not exist has no windows, so every lane takes every step and meets every
+    // barrier.
+    [[dont_unroll]] for (int step = 0; step <= 2 * RADIUS; ++step) {
+        const int z = step <= RADIUS ? KRADIUS - step : step;
+        const int range = step == 0 ? BM_RANGE : PS_RANGE;
+        const int frame_key = step * TEMPORAL_STRIDE;
+        const int frame = src_search(z, 0);
+        // Whether another frame starts from this one's best.
+        const bool seeding = step > 0 && step != RADIUS && step != 2 * RADIUS;
+        if (step == RADIUS + 1) {
+            seed0 = start0;
+            seed1 = start1;
+        }
+        if (src_frame(z) < 0 || src_frame(z) >= pc.nframes) {
+            seed0 = NO_SEED;
+            seed1 = NO_SEED;
+        }
+
+        // One rectangle for both windows where that takes no more tiles.
+        ivec4 rect0 = window(seed0, range);
+        ivec4 rect1 = ivec4(0, 0, -1, -1);
+        bool apart = false;
+        if (seed1 != NO_SEED) {
+            const ivec4 w = window(seed1, range);
+            const ivec4 both = ivec4(min(rect0.xy, w.xy), max(rect0.zw, w.zw));
+            apart = tiles(both) > tiles(rect0) + tiles(w);
+            if (apart) {
+                rect1 = w;
+            } else {
+                rect0 = both;
+            }
+        }
+        const int all = !keeper || seed0 == NO_SEED
+                            ? 0
+                            : tiles(rect0) + (apart ? tiles(rect1) : 0);
+        int found = 0;             // qualifying origins of this frame
+        best_err[0] = FLT_MAX_;
+        best_err[1] = FLT_MAX_;
+        best_key[0] = INT_MAX_;
+        best_key[1] = INT_MAX_;
+        barrier();
+        if (keeper) {
+            s_seed[b][0] = seed0;
+            s_seed[b][1] = seed1;
+            s_rect[b][0] = pack_rect(rect0);
+            s_rect[b][1] = pack_rect(rect1);
+        }
+        int n = all;
+        if (step == 0) {
+            first = b;
+            pooled = GROUPS * BM_TILES * BM_TILES;
+        } else {
+            share_out(b, keeper, n);
+        }
+
+        // Pass 0 ranks the tiles' origins, pass 1 measures what the lists left out.
+        [[dont_unroll]] for (int pass = 0; pass < 2 && pooled > 0; ++pass) {
+            const bool ranking = pass == 0;
+            const bool dealt = step == 0 && ranking;
+            const int hop = dealt ? GROUPS : 1;
+            int done = 0;
+            uint list[KEEP];
+            [[unroll]] for (int i = 0; i < 16; ++i) {
+                list[i] = ~0u;
+            }
+            [[dont_unroll]] for (int base = 0; base < pooled; base += THREADS) {
+                barrier();
+                s_task[lid] = ~0u;
+                barrier();
+                const int from = done;
+                if (keeper) {
+                    for (; done < n && first + done * hop < base + THREADS; ++done) {
+                        s_task[first + done * hop - base] = uint(b) | uint(done) << 8;
+                    }
+                }
+                barrier();
+                const uint task = s_task[lid];
+                uint v[KEEP];
+                [[unroll]] for (int i = 0; i < 16; ++i) {
+                    v[i] = ~0u;
+                }
+                if (task != ~0u) {
+                    const int t = int(task & 255u);
+                    if (t != loaded) {
+                        get_block(t);
+                        loaded = t;
+                    }
+                    int k = int(task >> 8);
+                    const ivec4 r0 = unpack_rect(s_rect[t][0]);
+                    const bool second = k >= tiles(r0);
+                    const ivec4 rect = second ? unpack_rect(s_rect[t][1]) : r0;
+                    k -= second ? tiles(r0) : 0;
+                    const int across = (rect.z - rect.x + TILE) / TILE;
+                    const int tx = rect.x + k % across * TILE;
+                    const int ty = rect.y + k / across * TILE;
+                    // A tile's samples stay inside the plane.
+                    const int x = max(min(tx, WIDTH - SPAN), 0);
+                    const int y = max(min(ty, HEIGHT - SPAN), 0);
+                    // Every origin of the union once, and never the block itself.
+                    uint valid =
+                        inside(ivec4(tx, ty, min(rect.zw, ivec2(tx, ty) + TILE - 1)), x, y);
+                    const uint s0 = s_seed[t][0];
+                    const uint s1 = s_seed[t][1];
+                    if (step == 0) {
+                        valid &= ~inside(window(s0, 0), x, y);
+                    } else if (s1 != NO_SEED) {
+                        const uint m = inside(window(s0, range), x, y);
+                        valid &= second                    ? ~m
+                                 : is_empty(s_rect[t][1]) ? m | inside(window(s1, range), x, y)
+                                                          : m;
+                    }
+                    uint q[TILE * TILE];
+                    tile_distances(frame + y * STRIDE + x, q);
+                    const ivec2 off = ivec2(x, y) - corner(t);
+                    const uint place = uint(off.y * (1 << SIDE_BITS) + off.x);
+                    [[unroll]] for (int i = 0; i < 25; ++i) {
+                        q[i] = (q[i] >> Q_DROP << PLACE_BITS) + place +
+                               uint(i / 5 * (1 << SIDE_BITS) + i % 5);
+                    }
+                    if (ranking) {
+                        [[unroll]] for (int i = 0; i < 32; ++i) {
+                            wire[i] = i < 25 && (valid >> min(i, 24) & 1u) != 0u ? q[min(i, 24)]
+                                                                                 : ~0u;
+                        }
+                        sort32();
+                        [[unroll]] for (int i = 0; i < 16; ++i) {
+                            v[i] = wire[i];
+                        }
+                    } else {
+                        const uvec2 rest = s_rest[t];
+                        const vec4 gate = uintBitsToFloat(s_gate[t]);
+                        const ivec4 gate_key = ivec4(s_gate[t]);
+                        uint left = 0u;
+                        [[unroll]] for (int i = 0; i < 25; ++i) {
+                            left |= q[i] > rest.x && q[i] <= rest.y ? 1u << i : 0u;
+                        }
+                        left &= valid;
+                        bool unused;
+                        const ivec2 p = block_origin(t, unused);
+                        float errs[TAIL];
+                        int keys[TAIL];
+                        [[unroll]] for (int i = 0; i < 7; ++i) {
+                            errs[i] = FLT_MAX_;
+                            keys[i] = INT_MAX_;
+                        }
+                        uint hits = 0u;
+                        while (left != 0u) {
+                            const int i = findLSB(left);
+                            left &= left - 1u;
+                            const int at = (y + i / TILE) * STRIDE + x + i % TILE;
+                            const int key = frame_key + at;
+                            const float e =
+                                exact_distance(centre + p.y * STRIDE + p.x, frame + at);
+                            hits += e <= TH_SSE ? 1u : 0u;
+                            if (e <= TH_SSE &&
+                                (e < gate.x || (e == gate.x && key < gate_key.y) ||
+                                 e < gate.z || (e == gate.z && key < gate_key.w))) {
+                                keep_tail(errs, keys, e, key);
+                            }
+                        }
+                        [[unroll]] for (int i = 0; i < 7; ++i) {
+                            v[2 * i] = floatBitsToUint(errs[i]);
+                            v[2 * i + 1] = uint(keys[i]);
+                        }
+                        v[14] = hits;
+                    }
+                }
+                [[unroll]] for (int i = 0; i < 16; ++i) {
+                    s_list[lid * KEEP + i] = v[i];
+                }
+                barrier();
+                for (int k = from; k < done; ++k) {
+                    const int at = (first + k * hop - base) * KEEP;
+                    uint w[KEEP];
+                    [[unroll]] for (int i = 0; i < 16; ++i) {
+                        w[i] = s_list[at + i];
+                    }
+                    if (ranking) {
+                        [[unroll]] for (int i = 0; i < 16; ++i) {
+                            wire[i] = list[i];
+                            wire[i + 16] = w[i];
+                        }
+                        merge32();
+                        [[unroll]] for (int i = 0; i < 16; ++i) {
+                            list[i] = wire[i];
+                        }
+                    } else {
+                        found += int(w[14]);
+                        [[unroll]] for (int i = 0; i < 7; ++i) {
+                            const float e = uintBitsToFloat(w[2 * i]);
+                            if (e < FLT_MAX_) {
+                                keep_tail(tail_err, tail_key, e, int(w[2 * i + 1]));
+                                keep_best(e, int(w[2 * i + 1]));
+                            }
+                        }
+                    }
                 }
             }
-            ge[b] = ke;
-            gxy[b] = kx;
-            gz[b] = kz;
+            if (!ranking) {
+                break;
+            }
+
+            barrier();
+            if (keeper) {
+                [[unroll]] for (int i = 0; i < 16; ++i) {
+                    s_list[2 * THREADS + b * KEEP + i] = list[i];
+                }
+            }
+            scale_step = own_step;
+            slack = own_slack;
+            const uint last = reach(TH_SSE);
+            int most = 0;
+            [[unroll]] for (int i = 0; i < 16; ++i) {
+                most += int(list[i] <= last);
+            }
+            // Zero is the least there is, and equal errors come in the order of their
+            // keys. Until a group is full, everything counts, and a trace wants the
+            // full count of every frame.
+            int want = 0;
+            float bound = 0.0f;
+            bool settled = false;
+            bool short_of = false;
+            done = 0;
+            [[dont_unroll]] for (;;) {
+                bound = tail_err[TAIL - 1];
+                if (seeding) {
+                    bound = max(bound, PS_NUM == 1 ? best_err[0] : best_err[1]);
+                }
+                settled = bound == 0.0f && TRACE == 0;
+                const int held = step == 0 || TRACE != 0 ? found : total + found;
+                short_of = held < (step == 0 ? TAIL : 8);
+                const uint limit = reach(min(bound, TH_SSE));
+                want = 0;
+                [[unroll]] for (int i = 0; i < 16; ++i) {
+                    want += int(list[i] <= limit);
+                }
+                // Without a bound yet, the first few give one.
+                const int least = step == 0 ? TAIL : seeding ? PS_NUM : 1;
+                if (bound == FLT_MAX_ && done < least) {
+                    want = least;
+                }
+                want = short_of ? max(want, done + 1) : want;
+                n = keeper && !settled ? max(min(want, most), done) : done;
+                share_out(b, keeper, n - done);
+                if (pooled == 0) {
+                    break;
+                }
+                const int start = done;
+                [[dont_unroll]] for (int base = 0; base < pooled; base += THREADS) {
+                    barrier();
+                    const int from = done;
+                    if (keeper) {
+                        for (; done < n && first + done - start < base + THREADS; ++done) {
+                            s_task[first + done - start - base] = uint(b) | uint(done) << 8;
+                        }
+                    }
+                    barrier();
+                    if (base + lid < pooled) {
+                        const uint task = s_task[lid];
+                        const int t = int(task & 255u);
+                        const uint place = s_list[2 * THREADS + t * KEEP + int(task >> 8)];
+                        const int x = int(place) & ((1 << SIDE_BITS) - 1);
+                        const int y = int(place >> SIDE_BITS) & ((1 << SIDE_BITS) - 1);
+                        const ivec2 c = corner(t);
+                        const int at = (c.y + y) * STRIDE + c.x + x;
+                        bool unused;
+                        const ivec2 p = block_origin(t, unused);
+                        s_list[2 * lid] = floatBitsToUint(
+                            exact_distance(centre + p.y * STRIDE + p.x, frame + at));
+                        s_list[2 * lid + 1] = uint(frame_key + at);
+                    }
+                    barrier();
+                    for (int k = from; k < done; ++k) {
+                        const int at = 2 * (first + k - start - base);
+                        const float e = uintBitsToFloat(s_list[at]);
+                        const int key = int(s_list[at + 1]);
+                        if (e <= TH_SSE) {
+                            ++found;
+                            keep_tail(tail_err, tail_key, e, key);
+                            keep_best(e, key);
+                        }
+                    }
+                }
+            }
+
+            const bool rest = keeper && !settled && list[KEEP - 1] <= last && done == KEEP &&
+                              want >= KEEP;
+            n = rest ? all : 0;
+            barrier();
+            if (rest) {
+                const bool any = short_of || tail_err[TAIL - 1] == FLT_MAX_;
+                const int k = PS_NUM == 1 ? 0 : 1;
+                s_rest[b] = uvec2(list[KEEP - 1], any ? last : reach(min(bound, TH_SSE)));
+                s_gate[b] = any ? uvec4(floatBitsToUint(FLT_MAX_), INT_MAX_, 0u, 0u)
+                                : uvec4(floatBitsToUint(tail_err[TAIL - 1]), tail_key[TAIL - 1],
+                                        seeding ? floatBitsToUint(best_err[k]) : 0u,
+                                        seeding ? best_key[k] : 0);
+            }
+            share_out(b, keeper, n);
+        }
+
+        found = min(found, step == 0 ? TAIL : 8);
+        total += found;
+        if (step == 0) {
+            current = 1 + total;
+            // The block's own seed comes first here.
+            start1 = PS_NUM > 1 ? seed_of(0, frame_key) : NO_SEED;
+            seed1 = start1;
+        } else {
+            seed0 = seed_of(0, frame_key);
+            seed1 = PS_NUM > 1 ? seed_of(1, frame_key) : NO_SEED;
+        }
+        if (TRACE != 0 && keeper && on && step > 0 &&
+            int(pack_seed(o.x, o.y)) == pc.trace_xy) {
+            trace[36 + 2 * step] = uint(found);
+            trace[37 + 2 * step] = uint(min(PS_NUM, found));
         }
     }
-    int pos = 8;
-    for (int k = 7; k >= 1; --k) {
-        pos = (err_ < ge[k]) ? k : pos;
-    }
-    if (pos > 7) {
-        return;
-    }
-    for (int k = 7; k > pos; --k) {
-        ge[k] = ge[k - 1];
-        gxy[k] = gxy[k - 1];
-        gz[k] = gz[k - 1];
-    }
-    ge[pos] = err_;
-    gxy[pos] = xy_;
-    gz[pos] = z_;
-}
 
-// The clipped predictive window of one seed, as the CPU's _SearchBoundary
-// builds it at search_step = 1: [max(seed - range, 0), min(seed + range, dim - 8)].
-// A candidate enumerated inside one window is always in the image, so the
-// clipped and unclipped membership tests agree for it. Every use site builds it
-// from scalars and walks it with scalars: a Window/Walk struct, or a wrapper
-// taking the candidate list and the reference patch, is staged in scratch, and
-// all of this runs once per candidate.
-
-// True when no earlier window in the union covers this origin, so this is the
-// window that scans it. Scalars only: passed an array, the caller's coordinates
-// would be read out of scratch once per candidate instead of a register.
-bool is_first_owner(int grp, int cc, int rr, int i, int px0, int py0) {
-    // The default ps_num is 2, so there is at most one earlier window and its
-    // seed is the hoisted seed 0: skip the loop and its LDS path entirely.
-    if (PS_NUM <= 2) {
-        if (i == 0) {
-            return true;
+    barrier();
+    if (keeper) {
+        const int members = on ? 1 + min(total, TAIL) : 0;
+        const int at = b * 17;
+        s_list[at] = pack_seed(o.x, o.y);
+        s_list[at + 1] = uint(KRADIUS);
+        s_list[at + 16] = uint(members);
+        const bool traced = TRACE != 0 && on && int(pack_seed(o.x, o.y)) == pc.trace_xy;
+        if (traced) {
+            trace[0] = 0x0B3D0001u;
+            trace[1] = uint(members);
+            trace[2] = uint(members);
+            trace[3] = total > TAIL ? 1u : 0u;
+            trace[4] = uint(current);
+            trace[5] = uint(min(PS_NUM, current));
+            trace[6] = uint(o.x);
+            trace[7] = uint(o.y);
+            trace[8] = uint(KRADIUS);
+            trace[9] = 0u;
         }
-        return abs(cc - px0) > PS_RANGE || abs(rr - py0) > PS_RANGE;
-    }
-    for (int j = 0; j < PS_NUM; ++j) {
-        if (j < i) {
-            const int px = j == 0 ? px0 : s_x[grp][j];
-            const int py = j == 0 ? py0 : s_y[grp][j];
-            if (abs(cc - px) <= PS_RANGE && abs(rr - py) <= PS_RANGE) {
-                return false;
+        int order[TAIL];
+        [[unroll]] for (int k = 0; k < 7; ++k) {
+            order[k] = tail_key[k] / TEMPORAL_STRIDE;
+        }
+        [[unroll]] for (int k = 0; k < 7; ++k) {
+            // The CPU only sorts a group that has to drop something: until then it
+            // is in the order it was found, by frame and then by error.
+            int place = 0;
+            [[unroll]] for (int i = 0; i < 7; ++i) {
+                const bool before = order[i] < order[k] || (order[i] == order[k] && i < k);
+                place += i < members - 1 && before ? 1 : 0;
+            }
+            place = 1 + (total <= TAIL ? place : k);
+            if (k < members - 1) {
+                const int p = tail_key[k] - order[k] * TEMPORAL_STRIDE;
+                const int z = order[k] <= RADIUS ? KRADIUS - order[k] : order[k];
+                s_list[at + 2 * place] = pack_seed(p % STRIDE, p / STRIDE);
+                s_list[at + 2 * place + 1] = uint(z);
+                if (traced) {
+                    trace[6 + 4 * place] = uint(p % STRIDE);
+                    trace[7 + 4 * place] = uint(p / STRIDE);
+                    trace[8 + 4 * place] = uint(z);
+                    trace[9 + 4 * place] = floatBitsToUint(tail_err[k]);
+                }
             }
         }
     }
-    return true;
+    barrier();
 }
-
 #endif // !SPLIT_FILTER
 
 // The group-axis noise standard deviation scales with the square root of the
@@ -1136,11 +1569,9 @@ void main() {
     const int x = min(is_active ? x0 : 0, WIDTH - 8);
     y = min(y, HEIGHT - 8);
 
-#ifdef SPLIT_FILTER
-    // The filter half carries no search state at all: no reference patch, no
-    // candidate lists, no seeds, no walk. It reads the group the match half
-    // selected and runs the estimate, which is what lets the search run at its
-    // own register count rather than the fused kernel's.
+#ifndef SPLIT_FILTER
+    search_blocks();
+#endif
     int gxy[8];
     int gz[8];
     int n = 0;
@@ -1149,6 +1580,7 @@ void main() {
         gz[k] = 0;
     }
     if (is_active) {
+#ifdef SPLIT_FILTER
         const uint bid = block_index(gid, wgy, group);
         const uint base = MATCH_MEM_OFF + bid * 16u;
         n = min(int(match_words[bid]), 8);
@@ -1156,245 +1588,14 @@ void main() {
             gxy[k] = int(match_words[base + uint(k) * 2u]);
             gz[k] = int(match_words[base + uint(k) * 2u + 1u]);
         }
-    }
-    estimate_patch(is_active, sl, n, gxy, gz);
 #else
-    const int anchor_pc = src_search(KRADIUS, 0);
-    // The reference patch depends on the group's block origin, not on `sl`, so
-    // all lanes of a group share one copy. In shared memory it costs 72 floats
-    // per group instead of 64 registers per lane. `k` is the row-major index, so
-    // lane `sl` fills column `sl` of every row, and each group's lanes read one
-    // coalesced run of a source row per step.
-    for (int k = sl; k < 16; k += 8) {
-        cur_v[group][k] = vec4(
-            src[anchor_pc + (y + (k >> 1)) * STRIDE + x + (k & 1) * 4 + 0],
-            src[anchor_pc + (y + (k >> 1)) * STRIDE + x + (k & 1) * 4 + 1],
-            src[anchor_pc + (y + (k >> 1)) * STRIDE + x + (k & 1) * 4 + 2],
-            src[anchor_pc + (y + (k >> 1)) * STRIDE + x + (k & 1) * 4 + 3]);
-    }
-    sync_groups();
-    // The reference block is the group's first member and is never matched
-    // again: the current-frame scan excludes it by origin. A zero threshold
-    // stops the search here, which is the CPU's `thMSE <= 0` reference-only
-    // group.
-    const bool searching = TH_SSE > 0.0f && NOSEARCH == 0;
-
-    float ge[8];
-    int gxy[8];
-    int gz[8];
-    for (int k = 0; k < 8; ++k) {
-        ge[k] = 0.0f;
-        gxy[k] = pack_xy(x, y);
-        gz[k] = KRADIUS;
-    }
-    int gcount = 1;
-    bool goverflow = false;
-
-    // ---- current frame: the reference plus its best seven other origins ----
-    {
-        float pe[8];
-        int pxy[8];
+        n = int(s_list[group * 17 + 16]);
         for (int k = 0; k < 8; ++k) {
-            pe[k] = FLT_MAX_;
-            pxy[k] = INT_MAX_;
+            const int at = group * 17 + 2 * (k < n ? k : 0);
+            gxy[k] = int(s_list[at]);
+            gz[k] = int(s_list[at + 1]);
         }
-        if (is_active && searching) {
-            const int left = max(x - BM_RANGE, 0);
-            const int right = min(x + BM_RANGE, WIDTH - 8);
-            const int top = max(y - BM_RANGE, 0);
-            const int bottom = min(y + BM_RANGE, HEIGHT - 8);
-            const int rw = right - left + 1;
-            // Each lane step covers one column and four rows, so the eleven rows
-            // the four windows need are loaded once. A partial last group has
-            // rows past `bottom`, which GR4_EMIT drops.
-            const int nrg = (bottom - top + 4) / 4;
-            const int nitems = rw * nrg;
-            int icol = sl % rw;
-            int irow = sl / rw;
-            for (int it = sl; it < nitems; it += 8) {
-                const int mcx = left + icol;
-                const int mcy0 = top + irow * 4;
-                float g0_0 = 0.0f, g1_0 = 0.0f, g2_0 = 0.0f, g3_0 = 0.0f;
-                float g0_1 = 0.0f, g1_1 = 0.0f, g2_1 = 0.0f, g3_1 = 0.0f;
-                float g0_2 = 0.0f, g1_2 = 0.0f, g2_2 = 0.0f, g3_2 = 0.0f;
-                float g0_3 = 0.0f, g1_3 = 0.0f, g2_3 = 0.0f, g3_3 = 0.0f;
-                GR4_ROW(0, GR4_A(0, 0))
-                GR4_ROW(1, GR4_A(0, 1) GR4_A(1, 1))
-                GR4_ROW(2, GR4_A(0, 2) GR4_A(1, 2) GR4_A(2, 2))
-                GR4_ROW(3, GR4_A(0, 3) GR4_A(1, 3) GR4_A(2, 3) GR4_A(3, 3))
-                GR4_ROW(4, GR4_A(0, 4) GR4_A(1, 4) GR4_A(2, 4) GR4_A(3, 4))
-                GR4_ROW(5, GR4_A(0, 5) GR4_A(1, 5) GR4_A(2, 5) GR4_A(3, 5))
-                GR4_ROW(6, GR4_A(0, 6) GR4_A(1, 6) GR4_A(2, 6) GR4_A(3, 6))
-                GR4_ROW(7, GR4_A(0, 7) GR4_A(1, 7) GR4_A(2, 7) GR4_A(3, 7))
-                GR4_ROW(8, GR4_A(1, 8) GR4_A(2, 8) GR4_A(3, 8))
-                GR4_ROW(9, GR4_A(2, 9) GR4_A(3, 9))
-                GR4_ROW(10, GR4_A(3, 10))
-                GR4_EMIT(0)
-                GR4_EMIT(1)
-                GR4_EMIT(2)
-                GR4_EMIT(3)
-                icol += 8;
-                while (icol >= rw) {
-                    icol -= rw;
-                    irow += 1;
-                }
-            }
-        }
-        float ce[8];
-        int cxy[8];
-        int cc;
-        merge_group(8, false, cc, ce, cxy, pe, pxy);
-        // At most seven non-reference entries, so the combined list cannot
-        // overflow here and the CPU's stable_sort of a short list is exactly
-        // this concatenation order.
-        for (int k = 0; k < 8; ++k) {
-            // ce is ascending by (error, xy) and an overflowed group keeps its
-            // tail sorted, so once one entry cannot beat the tail's worst none
-            // of the rest can: group_add would drop them all anyway.
-            if (goverflow && k < cc && k < 7 && ce[k] >= ge[7]) {
-                break;
-            }
-            if (k < cc && k < 7) {
-                group_add(ge, gxy, gz, gcount, goverflow, ce[k], cxy[k], KRADIUS);
-            }
-        }
-    }
-    const int current_count = gcount;
-    const int seed_count = min(PS_NUM, current_count);
-
-    // Both temporal directions restart from this list, so keep a copy that the
-    // backward chain cannot overwrite.
-    if (sl == 0) {
-        for (int k = 0; k < 8; ++k) {
-            s0_x[group][k] = gxy[k] & 0xFFFF;
-            s0_y[group][k] = gxy[k] >> XY_SHIFT;
-            s_x[group][k] = gxy[k] & 0xFFFF;
-            s_y[group][k] = gxy[k] >> XY_SHIFT;
-        }
-    }
-    sync_groups();
-
-    for (int direction = -1; direction <= 1; direction += 2) {
-        // Everyone is done reading the seeds of the previous direction before
-        // the forward chain rewrites them.
-        sync_groups();
-        if (direction > 0 && sl == 0) {
-            for (int k = 0; k < 8; ++k) {
-                s_x[group][k] = s0_x[group][k];
-                s_y[group][k] = s0_y[group][k];
-            }
-        }
-        int ns = seed_count;
-        const int nt = searching ? min(KRADIUS, (direction < 0)
-                                                     ? m
-                                                     : pc.nframes - 1 - m)
-                                 : 0;
-        for (int t = 1; t <= nt; ++t) {
-            const int z = KRADIUS + direction * t;
-            // Publishes the seeds the previous frame retained (or the restart).
-            sync_groups();
-            float pe[8];
-            int pxy[8];
-            for (int k = 0; k < 8; ++k) {
-                pe[k] = FLT_MAX_;
-                pxy[k] = INT_MAX_;
-            }
-            if (is_active && ns > 0) {
-                // Union of the clipped predictive windows: each origin belongs to
-                // the first window that has it.
-                const int spc = src_search(z, 0);
-                // Seed 0 is hoisted out of the per-candidate ownership test;
-                // with PS_NUM == 2 the test needs no LDS load at all.
-                const int px0 = s_x[group][0];
-                const int py0 = s_y[group][0];
-                for (int i = 0; i < ns; ++i) {
-                    const int sx = s_x[group][i];
-                    const int sy = s_y[group][i];
-                    const int left = max(sx - PS_RANGE, 0);
-                    const int right = min(sx + PS_RANGE, WIDTH - 8);
-                    const int top = max(sy - PS_RANGE, 0);
-                    const int bottom = min(sy + PS_RANGE, HEIGHT - 8);
-                    const int rw = right - left + 1;
-                    const int nrg = (bottom - top + 3) / 3;
-                    const int nitems = rw * nrg;
-                    int icol = sl % rw;
-                    int irow = sl / rw;
-                    for (int it = sl; it < nitems; it += 8) {
-                        const int mcx = left + icol;
-                        const int mcy0 = top + irow * 3;
-                        // Ownership first: an item whose three origins an earlier
-                        // window already covered computes no SSD at all, which is
-                        // what the per-candidate scan got for free.
-                        const bool o0 = mcy0 + 0 <= bottom &&
-                            is_first_owner(group, mcx, mcy0 + 0, i, px0, py0);
-                        const bool o1 = mcy0 + 1 <= bottom &&
-                            is_first_owner(group, mcx, mcy0 + 1, i, px0, py0);
-                        const bool o2 = mcy0 + 2 <= bottom &&
-                            is_first_owner(group, mcx, mcy0 + 2, i, px0, py0);
-                        if (o0 || o1 || o2) {
-                            float g0_0 = 0.0f, g1_0 = 0.0f, g2_0 = 0.0f, g3_0 = 0.0f;
-                            float g0_1 = 0.0f, g1_1 = 0.0f, g2_1 = 0.0f, g3_1 = 0.0f;
-                            float g0_2 = 0.0f, g1_2 = 0.0f, g2_2 = 0.0f, g3_2 = 0.0f;
-                            GR3_ROW(0, spc, GR3_A(0, 0))
-                            GR3_ROW(1, spc, GR3_A(0, 1) GR3_A(1, 1))
-                            GR3_ROW(2, spc, GR3_A(0, 2) GR3_A(1, 2) GR3_A(2, 2))
-                            GR3_ROW(3, spc, GR3_A(0, 3) GR3_A(1, 3) GR3_A(2, 3))
-                            GR3_ROW(4, spc, GR3_A(0, 4) GR3_A(1, 4) GR3_A(2, 4))
-                            GR3_ROW(5, spc, GR3_A(0, 5) GR3_A(1, 5) GR3_A(2, 5))
-                            GR3_ROW(6, spc, GR3_A(0, 6) GR3_A(1, 6) GR3_A(2, 6))
-                            GR3_ROW(7, spc, GR3_A(0, 7) GR3_A(1, 7) GR3_A(2, 7))
-                            GR3_ROW(8, spc, GR3_A(1, 8) GR3_A(2, 8))
-                            GR3_ROW(9, spc, GR3_A(2, 9))
-                            GR3_EMIT(0, o0)
-                            GR3_EMIT(1, o1)
-                            GR3_EMIT(2, o2)
-                        }
-                        icol += 8;
-                        while (icol >= rw) {
-                            icol -= rw;
-                            irow += 1;
-                        }
-                    }
-                }
-            }
-            float fe[8];
-            int fxy[8];
-            int fc;
-            merge_group(8, true, fc, fe, fxy, pe, pxy);
-            for (int k = 0; k < 8; ++k) {
-                if (goverflow && k < fc && fe[k] >= ge[7]) {
-                    break;
-                }
-                if (k < fc) {
-                    group_add(ge, gxy, gz, gcount, goverflow, fe[k], fxy[k], z);
-                }
-            }
-            if (TRACE != 0 && is_active && sl == 0 && gxy[0] == pc.trace_xy) {
-                const int base = 38 + ((direction < 0 ? 0 : KRADIUS) + t - 1) * 2;
-                trace[base] = uint(fc);
-                trace[base + 1] = uint(min(PS_NUM, fc));
-            }
-            ns = min(PS_NUM, fc);
-        }
-    }
-
-    const int n = min(gcount, 8);
-
-    if (TRACE != 0 && is_active && sl == 0 && gxy[0] == pc.trace_xy) {
-        trace[0] = 0x0B3D0001u;
-        trace[1] = uint(n);
-        trace[2] = uint(gcount);
-        trace[3] = goverflow ? 1u : 0u;
-        trace[4] = uint(current_count);
-        trace[5] = uint(seed_count);
-        for (int k = 0; k < 8; ++k) {
-            trace[6 + 4 * k + 0] = uint(gxy[k] & 0xFFFF);
-            trace[6 + 4 * k + 1] = uint(gxy[k] >> XY_SHIFT);
-            trace[6 + 4 * k + 2] = uint(gz[k]);
-            trace[6 + 4 * k + 3] = floatBitsToUint(ge[k]);
-        }
-    }
-
-    estimate_patch(is_active, sl, n, gxy, gz);
 #endif
+    }
+    estimate_patch(is_active, sl, n, gxy, gz);
 }

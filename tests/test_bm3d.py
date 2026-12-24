@@ -303,7 +303,7 @@ def test_bm3d_cas_bound_rejects_oversized_search_range(clip_grays):
         ("1", 8, 8, False, 0),
         ("0", 250, 66, False, 1),
         ("0", 250, 66, True, 1),
-        ("0", 8, 8, False, 1),
+        ("0", 8, 8, False, 0),
     ],
 )
 def test_bm3d_in_place_source_matches_the_copy(
@@ -311,8 +311,8 @@ def test_bm3d_in_place_source_matches_the_copy(
 ):
     """Radius 0 reads a float plane where it is instead of copying it first.
 
-    An input plane has no rows behind its last one, unlike the copy, and the
-    split has to copy one whose rows are shorter than its matcher's tile anyway.
+    An input plane has no rows behind its last one, unlike the copy, and either
+    kernel has to copy one that is smaller than its matcher's tile anyway.
     Beside a temporal chroma plane a radius 0 luma still goes through the ring.
     """
     clip = clip_grays.std.CropAbs(width=width, height=height)
@@ -736,18 +736,23 @@ def test_bm3d_rejects_oversized_split_handoff(monkeypatch):
         BM3D(src, sigma=SIGMA, radius=0, block_step=1)
 
 
-@pytest.mark.parametrize("radius", [0, 2], ids=["spatial", "temporal"])
-def test_bm3d_split_kernel_matches_fused(clip_yuv420p16, monkeypatch, radius):
+@pytest.mark.parametrize(
+    "radius,bm_range,ps_range",
+    [(0, BM_RANGE, PS_RANGE), (2, BM_RANGE, PS_RANGE), (2, 127, 32)],
+    ids=["spatial", "temporal", "widest"],
+)
+def test_bm3d_split_kernel_matches_fused(clip_yuv420p16, monkeypatch, radius, bm_range, ps_range):
     """The split's shared handoff must not race across the three YUV groups.
 
     YUV420 gives one entry per processed plane, so the match half of the next
     entry writes the same buffer while the previous entry's filter half reads
     it. Both radius paths had a missing write-after-read barrier (one chunk per
     position at radius 0, the per-centre cursor above it); this compares every
-    plane against the fused path.
+    plane against the fused path. The widest ranges are the last ones a place in
+    the fused kernel's lists has bits for.
     """
     kwargs = dict(
-        sigma=SIGMA, radius=radius, bm_range=BM_RANGE, ps_range=PS_RANGE, block_step=BLOCK_STEP
+        sigma=SIGMA, radius=radius, bm_range=bm_range, ps_range=ps_range, block_step=BLOCK_STEP
     )
     monkeypatch.setenv("VSFEEL_BM3D_SPLIT_KERNEL", "0")
     fused = BM3D(clip_yuv420p16, **kwargs)
@@ -869,19 +874,22 @@ def test_bm3d_matrix_banner_names_the_resolution_rule():
 
 
 _POLICY_BANNER_SCRIPT = r"""
+import json
+import sys
+
 import vapoursynth as vs
 
 core = vs.core
-clip = core.std.BlankClip(width=320, height=180, format=vs.GRAY16, length=1)
-core.vsfeel.BM3D(clip, sigma=0.7)
+clip = core.std.BlankClip(width=320, height=180, format=vs.YUV444P16, length=1)
+core.vsfeel.BM3D(clip, sigma=0.7, **json.loads(sys.argv[1]))
 """
 
 
-def _policy_banner(env=None):
+def _policy_banner(env=None, **kwargs):
     """stderr of a BM3D creation run with the creation banner on."""
     run_env = {**os.environ, "MANGOHUD": "0", "VSFEEL_DEBUG": "1", **(env or {})}
     proc = subprocess.run(
-        [sys.executable, "-c", _POLICY_BANNER_SCRIPT],
+        [sys.executable, "-c", _POLICY_BANNER_SCRIPT, json.dumps(kwargs)],
         capture_output=True,
         text=True,
         env=run_env,
@@ -913,9 +921,11 @@ def test_bm3d_codegen_policy_comes_from_the_device_table():
             env["VSFEEL_LIMIT_DRIVER_ID"] = str(driver)
         return _policy_banner(env)
 
-    # AMD on RADV is the 7900 XTX baseline: the fused kernel. Driver 3 is RADV.
+    # AMD on RADV is the 7900 XTX baseline: the fused kernel, where this machine's
+    # GPU has the dot product it needs. Driver 3 is RADV.
     amd = _row(4098, 29772, 3)  # NAVI31, RX 7900 XTX
-    assert _estimation(amd) == ("fused match/estimate", "AMD RADV 7900 XTX baseline")
+    kernel = "fused match/estimate" if "dot4x8=1" in amd else "match + filter split"
+    assert _estimation(amd) == (kernel, "AMD RADV 7900 XTX baseline")
 
     # The same part on another AMD compiler (driver 1, proprietary) is
     # unmeasured, because the AMD values were measured on RADV.
@@ -940,6 +950,19 @@ def test_bm3d_codegen_policy_comes_from_the_device_table():
     # source rather than the GPU group.
     forced = _policy_banner({"VSFEEL_BM3D_SPLIT_KERNEL": "0"})
     assert _estimation(forced) == ("fused match/estimate", "VSFEEL_BM3D_SPLIT_KERNEL")
+
+    # Each plane is searched at its own radius, a joint entry at the widest one. The
+    # fused kernel's lists end at windows of 256 origins.
+    planes = dict(radius=[6, 2, 2], ps_range=[4, 24, 24])
+    fits = _policy_banner({"VSFEEL_BM3D_SPLIT_KERNEL": "0"}, **planes)
+    assert _estimation(fits)[0] == "fused match/estimate"
+    for wide in (
+        dict(radius=[2, 6, 2], ps_range=[4, 24, 24]),
+        dict(radius=[2, 6, 2], ps_range=[24, 4, 4], chroma=True),
+        dict(ps_num=3),
+    ):
+        split = _policy_banner({"VSFEEL_BM3D_SPLIT_KERNEL": "0"}, **wide)
+        assert _estimation(split) == ("match + filter split", "search beyond the fused kernel")
 
 
 def test_bm3d_rejects_an_unknown_matrix():
