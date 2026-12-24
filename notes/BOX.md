@@ -36,22 +36,41 @@ is what `feel_aa` does (see `notes/EEDI3AA.md`).
 
 ## Implementation
 
-`src/filters/box/box.cpp` + `box.comp`. Per plane: both scales both axes
-(vertical into a transient per-frame scratch in the frame's own sample type,
-then horizontal into the output plane, barrier between), vertical only when
-width is unchanged (writes the output directly: same pitch, `store_mid`/
-`store_dst` round identically), horizontal only when height is unchanged (reads
-the source), vertical alone as the copy for an identity plane. The scratch is a
-buffer pitched at the source plane's stride, so the horizontal pass reads
-contiguous taps.
+`src/filters/box/box.cpp` + `box.comp`. One dispatch per plane: a thread
+averages the rows of its box for each column, rounds that to the sample type,
+then averages the columns. An axis that keeps its size or grows is the same loop
+with one tap. A shrinking plane reads each source sample about once, since a box
+window rarely overlaps its neighbour's. When one axis grows and the other
+shrinks, neighbouring outputs average the same rows again: 1920x1080 to 3840x270
+loads each sample twice.
 
-The *rounded* intermediate is not an optimisation choice: resize2 quantises the
-vertical result to the sample type before the horizontal pass (a single-pass
-float accumulate differs by 1 code on ~0.2% of pixels). `store_mid` rounds half
-away from zero for u16 (resize2's integer output, not the `roundEven` other
-filters use) and narrows half with round-to-nearest-even (`tools/spirv_rte_half.py`);
-the f16 path loads half, keeps accumulators f32, narrows once per pass — f32
-arithmetic with the reference's own storage rounding at every depth.
+From a reduction of 2, a row is read in groups of four samples, and those outside
+the window are dropped before the sum. Below 2, where a window has one or two
+columns, single loads are 10-20% faster. A thread loads up to four rows and four
+groups of each row together (`ROWS` and `FOURS`, from the plane's reduction). Both
+matter where the output is small. The loads do not depend on each other, but a loop
+issues the next round only after the last, so few threads with many rounds wait on
+memory. And the groups of a row share a cache line: one group per pass over the
+rows fetches each line again for the next group, which ran at 0.43x of the two-pass
+kernels at 1/16 in f32 on an RTX 2080 Ti. Loaded together it is 1.29x. The order of
+the additions is the same either way.
+
+The workgroup is 64x2, on every device. The shape hardly matters on most cards, but
+16x8 ran 1920x1080 to 3840x2160 in f32 at 0.74x of the two-pass kernels on an RTX
+5090 and 64x2 at 1.06x. The GPU was waiting there, at half its usual power.
+
+An axis that keeps its size does not read its tap table (`SAME_X`, `SAME_Y`). The
+two-pass kernels ran such a scale as a single pass too, so there is no scratch to
+save, and the extra table load made 1920x1080 to 960x1080 0.67x to 0.93x.
+
+The *rounded* column average is not an optimisation choice: resize2 quantises
+the vertical result to the sample type before the horizontal pass (a plain float
+accumulate differs by 1 code on ~0.2% of pixels). `quantize` rounds half away
+from zero for u16 (resize2's integer output, not the `roundEven` other filters
+use) and to the nearest half, ties to even, for f16. **The half rounding is
+integer arithmetic on the float's bits**: lavapipe drops a conversion to half and
+back, which left 2-8% of f16 samples a step off. Accumulators are f32 at every
+depth.
 
 **The tap window is a host-computed table, not a formula** (`box_taps()` in
 `box.cpp`, whose comment carries the full derivation): resize2's box averages
@@ -75,14 +94,13 @@ frame, so a subsampled axis gets one table per siting at creation and the frame
 picks its table offset (a push constant). At large enough ratios (3x down in
 4:2:0) a shifted window crosses one edge; zimg mirrors it, so edge samples count
 twice. The table keeps those taps out of range and the shader mirrors them behind the
-`MIRROR` specialization constant, which is 0 (compiled out) for every pass where
-no window crosses. At exactly 2x every siting picks the same samples as centre.
+`MIRROR_X` and `MIRROR_Y` specialization constants, which are 0 (compiled out) for
+an axis where no window crosses. At exactly 2x every siting picks the same samples as centre.
 
 An output size a subsampled format cannot store is rejected at creation (the
 stride-probe frame is allocated at the requested size and the core treats an
-illegal subsampled size as fatal). Pass flags are `run_vert`/`run_horiz` per
-plane; strides are read off scratch frames at creation; six SPIR-V variants (two
-passes × three depths, half is `stFloat`+16).
+illegal subsampled size as fatal). Strides are read off scratch frames at
+creation; the tables are uploaded to VRAM; one SPIR-V module per depth.
 
 ### Tests
 `tests/test_box.py` — reference comparison per downscale ratio × depth and per
@@ -97,17 +115,55 @@ chain that uses it, including a Box supersampler that stays resident.
 
 ## Performance
 
-Two dispatches, one load per tap, no shared memory. Subtracting the no-filter
-control, Box's own work is ~30 µs/frame at 1080p→540p, ~65 µs at 4K→1080p;
-total-to-total it is 1.5x the CPU resizer at 1080p and 1.4x at 4K with device
-frames both sides. An upscale is the same gathers with a 1-tap table (1080p→4K
-u16 16 279 vs resize2 1 215 fps: the CPU interpolates 4K output, the device only
-gathers it). Everything else standalone is the round trip (~100 µs per u16
-1080p transfer). The device-frame win is driver-dependent exactly as
-`feel_aa`'s is (`notes/EEDI3AA.md`).
+One dispatch, no shared memory. 1080p u16 to half size moves 5.2 MB; two passes
+moved 9.3. Speed over the two-pass kernels, 1920x1080 source, u16 / f32: GPU time,
+and fps at 16 requests on the RTX 5090 (2026-12-24):
+
+| to | RTX 5060 (580.126.09) | RTX 3060 (580.126.09) | RTX 2080 Ti (595.112.07) | RTX 5070 Ti Laptop (615.78.08) | RTX 5090 (620.85.02), fps |
+|---|---|---|---|---|---|
+| 3840x2160 | 1.28 / 1.61 | 1.56 / 1.60 | 1.66 / 1.65 | 1.15 / 1.37 | 1.00 / 1.06 |
+| 1280x720 | 1.81 / 1.69 | 2.33 / 2.05 | 2.27 / 2.12 | 1.74 / 1.72 | 1.17 / 1.16 |
+| 960x540 | 2.06 / 2.09 | 2.48 / 1.87 | 2.46 / 1.94 | 2.61 / 1.75 | 1.21 / 1.16 |
+| 480x270 | 1.90 / 1.57 | 1.75 / 1.42 | 1.70 / 1.45 | 2.79 / 1.30 | 1.17 / 1.11 |
+| 240x135 | 1.32 / 1.19 | 1.41 / 1.31 | 1.47 / 1.35 | 1.54 / 1.07 | 1.07 / 1.05 |
+| 120x68 | 1.29 / 1.28 | 1.32 / 1.28 | 1.49 / 1.30 | 1.74 / 1.39 | 1.03 / 1.02 |
+| 80x45 | 0.64 / 1.15 | 0.91 / 1.12 | 0.91 / 0.87 | 0.50 / 0.81 | 0.81 / 0.65 |
+| 1920x540 | 1.04 / 1.01 | 1.37 / 1.07 | 1.37 / 1.15 | 1.04 / 1.02 | 0.99 / 1.00 |
+| 960x1080 | 1.08 / 1.25 | 1.01 / 1.02 | 0.96 / 1.02 | 1.03 / 1.09 | 0.99 / 1.01 |
+| 3840x270 | 0.88 / 1.01 | 1.56 / 1.36 | 1.41 / 1.66 | 0.98 / 0.98 | – |
+
+On the RTX 5090 2160p to 1080p in 4:2:0 u16 is 2.06x. A Radeon
+8060S (RADV 26.2.4), fps at 8 requests: 1.5x / 1.6x at 1/2 and 1.3x / 1.4x at 1/4.
+
+Slower:
+
+- 1/24 per axis on most cards, up to 11 us a frame, since 3,600 threads do 12 rounds
+  of loads each.
+- 1/8 and 1/16 on the Radeon, 0.88x to 0.93x in fps, though one frame's GPU time is
+  not longer. Between two blurs it is level. Four rows and four groups at once is the
+  best of the combinations measured there, and 16x8 is at most 3% faster.
+- Growing one axis while the other shrinks a lot (3840x270) on the RTX 5060 in u16,
+  since neighbours average the same rows again.
+- On the RTX 5090 in f32, 1920x1080 to 3840x1080 and 1280x720 to 3840x2160, 0.94x.
+
+fps, 8 requests, RTX 5060 / RTX 5070 Ti Laptop: 1.6x / 2.0x at 1/2 in u16, 1.5x /
+1.6x in f32, 1.1x to 1.2x at 1/8 and 1/16. Between two GaussBlurs 1.3x at 1/2, 1.2x
+at 1/4 and 1.1x at 1/8.
+
+The rest of this section is from the two-pass kernels. Subtracting the no-filter
+control, Box's own work was ~30 µs/frame at 1080p→540p, ~65 µs at 4K→1080p. An
+upscale is the same gathers with a 1-tap table (1080p→4K u16 16 279 vs resize2
+1 215 fps: the CPU interpolates 4K output, the device only gathers it).
+Everything else standalone is the round trip (~100 µs per u16 1080p transfer).
+The device-frame win is driver-dependent exactly as `feel_aa`'s is
+(`notes/EEDI3AA.md`).
 
 ## Historical
 
+- **2026-12-24 — one pass instead of two.** The scratch between the passes was
+  almost half of the traffic. An earlier note held that one pass reads each sample
+  twice; that is true of a thread that averages a whole row, not of one that
+  averages its own box.
 - **2026-11-24 — Box grew upscales, and `feel_aa`'s Box supersampler stayed
   resident.** The kernel already reproduced zimg's loop, so `dst > src` became
   a single-tap table (bit-exact; mixed up/down exact because the gather commutes
@@ -119,8 +175,8 @@ gathers it). Everything else standalone is the round trip (~100 µs per u16
   and an identity plane runs that pass as its copy — hence `run_vert`/
   `run_horiz` flags. Height-only +12.5% at 1080p, +41% at 2160p (same-harness
   deltas; both-axes/width-only unchanged).
-- **2026-11-10 — workgroup shape swept: 64x4 ships, 32x8 is noise.** 16x8 left
-  half a 64-byte sector per u16 row; 64x4 is +1-2%, chosen at creation when the
+- **2026-11-10 — workgroup shape swept: 64x4 shipped until 2026-12-24, 32x8 is
+  noise.** 16x8 left half a 64-byte sector per u16 row; 64x4 is +1-2%, chosen at creation when the
   device allows 256 invocations and a 64-wide group (else 16x8). Pixels do not
   move (local size only; sha1 across shapes in `tests/test_device_limits.py`).
 - **2026-10-12 — the Merge composition.** The first version reproduced
@@ -140,14 +196,6 @@ gathers it). Everything else standalone is the round trip (~100 µs per u16
 
 ## Open work
 
-- **A fused both-axis upscale is unmeasured.** Growing both axes runs two exact
-  gathers through scratch; one dispatch could read the source directly. Measure
-  before adding a variant.
-- **A fused single-pass downscale is not worth building.** At ratio 2 the fused
-  gather reads each source sample twice — exactly the scratch round-trip it
-  removes — and touches every other column across lanes. Only an LDS-staged tile
-  could win, at a rewrite of both passes. (Barrier count is not the limiter:
-  one barrier per plane instead of per plane measured exactly neutral.)
 - **The u16 residual is zimg's coefficient quantization, not a float divide.**
   Exactness needs zimg's error-diffused 14-bit table and int32 MAC; until then
   the bound is content-dependent (fixture ≤2 codes; full-range reaches 4 at
@@ -161,10 +209,13 @@ gathers it). Everything else standalone is the round trip (~100 µs per u16
 - **Staged input** (-9.45% on an RTX 5060) and **staged output** (-2%): Box
   reads/writes are already coalesced single-pass, so both copies are pure
   overhead.
-- **Block 16 or 64 as such**: 16 measured 0.43x (too few lanes per row); 64 is
-  already the default where it fits.
+- **Another workgroup shape.** 128x1 is level with 64x2, but 0.97x of the two-pass
+  kernels at 1/16 in u16 on an RTX 5090. 64x4 needs 256 threads and is no faster.
+  16x8 loses on large f32 upscales there. 8x4 won at tiny outputs only while a thread
+  read one group at a time.
+- **Eight groups of a row together** instead of four: the same down to 1/16. At
+  1/24 u16 still loses (0.79x on an RTX 5060, 0.55x on an RTX 5070 Ti Laptop).
 
 ## Debug env vars
 
-- `VSFEEL_BOX_BLK_X=16|64` — forces the workgroup width (64x4 vs 16x8); creation
-  refuses a shape the device cannot launch. `VSFEEL_DEBUG=1` prints `[box] shape=`.
+- None of its own. `VSFEEL_DEBUG=1|2` and `VSFEEL_TRACE=1|2` are the shared trail.

@@ -63,6 +63,7 @@ RATIOS = [
     (3.5, 1, 2.4e-7),
     (5, 2, 2.4e-7),
     (6, 1, 3.0e-7),
+    (20, 1, 2.4e-7),  # four rows and four groups at once
 ]
 
 # The per-ratio bounds for the ratios the color sweep uses, so a color case is
@@ -96,9 +97,9 @@ COLOR_CASES = [
 ]
 
 # Half is a storage width, not a precision: the f16 path reads and writes the
-# clip's own 2-byte samples, every accumulator is f32, and the two passes round
-# the intermediate and the output to half (OpFConvert, round-to-nearest-even,
-# the reference's vstore_half_rte). Measured against resize2 on the GRAYH
+# clip's own 2-byte samples, every accumulator is f32, and the column averages
+# and the output are rounded to half (round-to-nearest-even, the reference's
+# vstore_half_rte). Measured against resize2 on the GRAYH
 # fixture over all 24 frames: bit-exact at 2, 4, 1.5, 1.25, 1.75, 1.1
 # and 4/3, and one half step (4.88e-4 at the unit peak) at 3, 2.5, 3.5, 5 (our
 # f32 divide can flip a half tie) and at 6, 8 (resize2's own f16 tap window
@@ -648,14 +649,14 @@ def test_odd_width_matches_resize2_f16(clip_grayh):
 
 
 def test_odd_height_matches_resize2_f32(clip_grays):
-    """The vertical pass has the same boundary rule."""
+    """Rows have the same boundary rule."""
     cropped = clip_grays.std.Crop(bottom=7)  # 353 high
     _, worst = _worst_f32(cropped, 640, 176, [0])
     assert worst <= 1.2e-7, f"353->176: {worst} of peak"
 
 
 def test_one_axis_omitted_matches_resize2(clip_gray16):
-    """Width-only and height-only requests exercise the one-pass paths."""
+    """An axis that keeps its size takes the source's and passes through."""
     for kwargs, width, height in (
         ({"width": 320}, 320, clip_gray16.height),
         ({"height": 180}, clip_gray16.width, 180),
