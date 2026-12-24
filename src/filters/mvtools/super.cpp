@@ -58,7 +58,7 @@ struct SuperData {
     std::shared_ptr<GPUDevice> gpu;
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
-    std::vector<VkPipeline> pipelines;
+    GpuPipelines pipelines;
     // By level; the steps of one level do not depend on each other.
     std::vector<std::vector<SuperStep>> levels;
     VSGPUExecPool * pool {};
@@ -72,7 +72,7 @@ struct SuperData {
         if (pool) {
             gpu->api->freeGPUExecPool(pool);
         }
-        vsfeel_destroy_pipelines(*gpu, pipelines);
+        pipelines.destroy(*gpu);
         if (pipeline_layout) {
             gpu->vk->vkDestroyPipelineLayout(gpu->device, pipeline_layout,
                                              nullptr);
@@ -384,17 +384,12 @@ static void VS_CC SuperCreate(const VSMap * in, VSMap * out,
     for (uint32_t i = 0; i < entries.size(); ++i) {
         entries[i] = { i, 4 * i, 4 };
     }
-    const auto build = [&](const Kernel & kernel, const SuperSpec & spec) {
-        const auto result = gpu_create_pipeline(
-            *d->gpu, kernel.code, kernel.size, d->pipeline_layout,
-            entries.data(), &spec, static_cast<uint32_t>(entries.size()),
-            sizeof(spec), "super", 0, kernel.workgroup);
-        if (std::holds_alternative<std::string>(result)) {
-            wrong = std::get<std::string>(result);
-            return VkPipeline {};
-        }
-        d->pipelines.push_back(std::get<VkPipeline>(result));
-        return d->pipelines.back();
+    const auto add = [&](VkPipeline & pipeline, const Kernel & kernel,
+                         const SuperSpec & spec) {
+        d->pipelines.add(pipeline, kernel.code, kernel.size, d->pipeline_layout,
+                         entries.data(), &spec,
+                         static_cast<uint32_t>(entries.size()), sizeof(spec),
+                         "super", 0, kernel.workgroup);
     };
     const auto groups = [](int samples, int per_lane) {
         return static_cast<uint32_t>((samples + 8 * per_lane - 1) /
@@ -404,34 +399,32 @@ static void VS_CC SuperCreate(const VSMap * in, VSMap * out,
     d->levels.resize(g.levels);
     for (int c = 0; c <= g.chroma; ++c) {
         const int parts = c + 1; // U and V lie side by side
-        VkPipeline reduce {};
         for (int l = 0; l < g.levels; ++l) {
             const MvPlane & p =
                 c ? layout.level[l].chroma : layout.level[l].luma;
             const int padded_w = p.w + 2 * p.pad_x;
-            SuperStep step { .first = c };
+            // Room for both, as the pipelines' places must not move.
+            d->levels[l].reserve(2);
+            SuperStep & step = d->levels[l].emplace_back();
+            step.first = c;
             if (l == 0) {
-                step.pipeline =
-                    build(io_kernels[c],
-                          { .width = d->vi->width >> (c ? g.ss_w : 0),
-                            .height = d->vi->height >> (c ? g.ss_h : 0),
-                            .stride = stride[c],
-                            .offset = static_cast<int32_t>(p.offset),
-                            .pitch = p.pitch,
-                            .rows = p.rows,
-                            .padded_w = padded_w,
-                            .pad_x = p.pad_x,
-                            .pad_y = p.pad_y,
-                            .parts = parts });
+                add(step.pipeline, io_kernels[c],
+                    { .width = d->vi->width >> (c ? g.ss_w : 0),
+                      .height = d->vi->height >> (c ? g.ss_h : 0),
+                      .stride = stride[c],
+                      .offset = static_cast<int32_t>(p.offset),
+                      .pitch = p.pitch,
+                      .rows = p.rows,
+                      .padded_w = padded_w,
+                      .pad_x = p.pad_x,
+                      .pad_y = p.pad_y,
+                      .parts = parts });
                 step.grid_x = groups(padded_w, 4 / parts);
                 step.grid_y = groups(p.rows, 4);
             } else {
-                if (!reduce) {
-                    reduce = build(io_kernels[2], { .parts = parts });
-                }
+                add(step.pipeline, io_kernels[2], { .parts = parts });
                 const MvPlane & q =
                     c ? layout.level[l - 1].chroma : layout.level[l - 1].luma;
-                step.pipeline = reduce;
                 // To the first sample inside the padding.
                 step.push = { .src_at = static_cast<int32_t>(q.offset) +
                                         q.pad_y * q.pitch + q.pad_x * parts,
@@ -445,15 +438,14 @@ static void VS_CC SuperCreate(const VSMap * in, VSMap * out,
                 step.grid_x = groups(padded_w, 1);
                 step.grid_y = groups(p.rows, 1);
             }
-            if (!wrong.empty()) {
-                return set_error(wrong);
-            }
             const auto & most = d->gpu->limits.maxComputeWorkGroupCount;
             if (step.grid_x > most[0] || step.grid_y > most[1]) {
                 return set_error("the frame is too large for this device.");
             }
-            d->levels[l].push_back(step);
         }
+    }
+    if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
+        return set_error(e);
     }
 
     {

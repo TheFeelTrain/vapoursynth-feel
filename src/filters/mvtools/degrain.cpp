@@ -55,6 +55,7 @@ struct DegrainData {
     std::shared_ptr<GPUDevice> gpu;
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
+    GpuPipelines pipelines;
     VkPipeline count {}, weigh {};
     std::array<VkPipeline, 2> render {}; // luma, chroma
     std::array<std::array<uint32_t, 2>, 2> grid {};
@@ -72,7 +73,7 @@ struct DegrainData {
         if (pool) {
             gpu->api->freeGPUExecPool(pool);
         }
-        vsfeel_destroy_pipelines(*gpu, { count, weigh, render[0], render[1] });
+        pipelines.destroy(*gpu);
         if (pipeline_layout) {
             gpu->vk->vkDestroyPipelineLayout(gpu->device, pipeline_layout,
                                              nullptr);
@@ -648,27 +649,18 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
     };
     constexpr GpuWorkgroup line { .x = 64 };
     constexpr GpuWorkgroup block { .x = 8, .y = 8 };
-    const auto build = [&](const Kernel & kernel, VkPipeline & pipeline) {
-        const auto result = gpu_create_pipeline(
-            *d->gpu, kernel.code, kernel.size, d->pipeline_layout,
-            entries.data(), &spec, static_cast<uint32_t>(entries.size()),
-            sizeof(spec), "degrain", 0, kernel.workgroup);
-        if (std::holds_alternative<std::string>(result)) {
-            return std::get<std::string>(result);
-        }
-        pipeline = std::get<VkPipeline>(result);
-        return ""s;
+    const auto add = [&](const Kernel & kernel, VkPipeline & pipeline) {
+        d->pipelines.add(pipeline, kernel.code, kernel.size, d->pipeline_layout,
+                         entries.data(), &spec,
+                         static_cast<uint32_t>(entries.size()), sizeof(spec),
+                         "degrain", 0, kernel.workgroup);
     };
     const std::array<Kernel, 2> block_kernels {
         { { degrain_count_spv, degrain_count_spv_size, line },
           { degrain_weight_spv, degrain_weight_spv_size, block } }
     };
-    if (auto e = build(block_kernels[0], d->count); !e.empty()) {
-        return set_error(e);
-    }
-    if (auto e = build(block_kernels[1], d->weigh); !e.empty()) {
-        return set_error(e);
-    }
+    add(block_kernels[0], d->count);
+    add(block_kernels[1], d->weigh);
 
     const std::array<std::array<Kernel, 2>, 3> render_kernels {
         std::array<Kernel, 2> {
@@ -717,10 +709,10 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
             static_cast<uint32_t>((spec.width + 8 * tile - 1) / (8 * tile)),
             static_cast<uint32_t>((spec.height + 8 * tile - 1) / (8 * tile))
         };
-        if (auto e = build(io_kernels[tile == 4 ? 0 : 1], d->render[c]);
-            !e.empty()) {
-            return set_error(e);
-        }
+        add(io_kernels[tile == 4 ? 0 : 1], d->render[c]);
+    }
+    if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
+        return set_error(e);
     }
 
     d->weight_bytes =
