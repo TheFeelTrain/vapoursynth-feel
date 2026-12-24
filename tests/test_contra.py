@@ -219,8 +219,8 @@ def test_feel_contrasharp_validation(clip_gray16, denoised):
     with pytest.raises(Exception, match="radius=1"):
         feel_contrasharp(denoised, clip_gray16, radius=2)
 
-    with pytest.raises(Exception, match="no GPU kernel"):
-        feel_contrasharp(denoised, clip_gray16, mode=5)
+    with pytest.raises(Exception, match="between 0 and 24"):
+        feel_contrasharp(denoised, clip_gray16, mode=25)
 
     eight = vs.core.std.BlankClip(width=64, height=32, format=vs.GRAY8, length=2)
     with pytest.raises(Exception, match="input bitdepth"):

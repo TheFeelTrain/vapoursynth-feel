@@ -247,11 +247,11 @@ _SCRIPT = textwrap.dedent(f"""\
         yuv = core.resize.Bicubic(src, format=vs.YUV420P16)
         node = core.vsfeel.Deband(yuv, iterations=2, planes=[1, 2])
     elif name.startswith("Repair"):
-        # One plane per kernel shape: with the centre sample (mode 3) and
-        # without it (mode 12), on two different input clips.
+        # One plane per kind of mode: ranks, opposite pairs and distances, on two
+        # different input clips.
         fmt = dict(Repair=vs.YUV420P16, Repair_f16=vs.YUV420PH, Repair_f32=vs.YUV420PS)
         yuv = core.resize.Point(core.resize.Bicubic(src, format=vs.YUV420PS), format=fmt[name])
-        node = core.vsfeel.Repair(yuv, core.std.FlipHorizontal(yuv), mode=[3, 12])
+        node = core.vsfeel.Repair(yuv, core.std.FlipHorizontal(yuv), mode=[3, 8, 20])
     elif name == "WNNM":
         node = core.vsfeel.WNNM(gs, sigma=3.0, radius=0)
     elif name == "WNNM_u16":

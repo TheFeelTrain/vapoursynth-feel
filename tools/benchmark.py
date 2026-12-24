@@ -1301,8 +1301,6 @@ def _repair_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
     # the cheapest distinct reference: two nodes per frame and no extra VRAM, and
     # the content is irrelevant to a throughput grade.
     ref = f"(core.std.Trim({clip}, 1) + core.std.Trim({clip}, 0, 0))"
-    if ns.repair_mode not in (1, 2, 3, 4, 11, 12, 13, 14):
-        sys.exit(f"--repair-args mode={ns.repair_mode}: vsfeel only ports modes 1-4 and 11-14")
     return {
         "vsfeel": f"core.vsfeel.Repair({clip}, {ref}, mode={ns.repair_mode})",
         "zsmooth": f"core.zsmooth.Repair({clip}, {ref}, [{ns.repair_mode}])",
@@ -1624,7 +1622,7 @@ FILTERS: dict[str, FilterSpec] = {
     "repair": FilterSpec(
         title="Repair",
         args=[
-            Arg("mode", "repair_mode", int, 3, "repair mode (1-4, 11-14)"),
+            Arg("mode", "repair_mode", int, 3, "repair mode (1-24)"),
         ],
         build=_repair_build,
         # vsfeel's Repair is vnode:gpu under the R80 GPU API; zsmooth is a

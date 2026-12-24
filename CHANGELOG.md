@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - `vsfeel.feel_deblock`, a GPU version of `vsdenoise.deblock_qed`
-- Repair accepts `repairclip`, zsmooth's name for its reference clip
+- Repair has all of zsmooth's modes, `0-24`, and accepts `repairclip`, zsmooth's name for its reference clip
 
 ### Removed
 

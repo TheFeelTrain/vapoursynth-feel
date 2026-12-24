@@ -22,38 +22,28 @@ using namespace std::string_literals;
 // Filter state
 // ---------------------------------------------------------------------------
 //
-// Repair ports zsmooth's square order-statistic modes: every output sample is
-// one of the clip's or the reference's own samples (an order statistic of the
-// reference's 3x3 neighbourhood, used to clamp the clip), so no arithmetic runs
-// on the pixels and no store can round. One dispatch per processed plane, a
-// group of neighbouring samples per thread. The rank and the plane's size are
-// specialization constants, so three planes cost at most three pipelines over
-// two modules (with and without the centre cell).
+// Repair has all of zsmooth's modes. One dispatch per processed plane, a group of
+// neighbouring samples per thread. The mode and the plane's size are
+// specialization constants of one module, so three planes cost at most three
+// pipelines.
 
 constexpr int kBlkX = 16;
 constexpr int kBlkY = 8;
 constexpr int kGroupBytes =
     16; // what one thread filters: 8 samples, or 4 of f32
 
-// The modes with a kernel: the square order statistics. zsmooth's four-pair
-// clipping modes (5-9, 15-24) and its closest-pixel mode (10) are not ported.
-static bool mode_supported(int mode) {
-    return (mode >= 1 && mode <= 4) || (mode >= 11 && mode <= 14);
-}
+struct RepairSpec {
+    int32_t mode;
+    int32_t width;
+    int32_t height;
+    VkBool32 chroma; // float samples from -0.5 to 0.5
 
-static bool mode_uses_centre(int mode) {
-    return mode >= 1 && mode <= 4;
-}
-
-static int mode_rank(int mode) {
-    return mode <= 4 ? mode - 1 : mode - 11;
-}
+    bool operator==(const RepairSpec &) const = default;
+};
 
 struct RepairPlane {
-    int w {}, h {};
+    RepairSpec spec {};
     uint32_t grid_x {}, grid_y {};
-    bool centre {}; // sort the centre cell with the neighbourhood
-    int rank {};
     VkPipeline pipeline {};
 };
 
@@ -110,16 +100,11 @@ struct RepairPush {
 // Pipeline creation
 // ---------------------------------------------------------------------------
 
-struct RepairSpec {
-    int32_t rank;
-    int32_t width;
-    int32_t height;
-};
-
-static constexpr std::array<VkSpecializationMapEntry, 3> spec_entries { {
+static constexpr std::array<VkSpecializationMapEntry, 4> spec_entries { {
     { 0, 0, sizeof(int32_t) },
     { 1, 4, sizeof(int32_t) },
     { 2, 8, sizeof(int32_t) },
+    { 3, 12, sizeof(VkBool32) },
 } };
 
 static std::variant<VkPipeline, std::string>
@@ -432,7 +417,7 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
     d->out_vi = *d->vi;
 
     // Per-plane modes, the vszip surface: an absent entry repeats the previous
-    // one and the first defaults to the reference's own default. Only the
+    // one and the first defaults to 3 (zsmooth has no default). Only the
     // planes the clip has are read, so an entry past them is never validated
     // and cannot fail creation (Deband's arrays behave the same way).
     std::array<int, 3> modes {};
@@ -441,11 +426,8 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
         if (error) {
             modes[i] = i > 0 ? modes[i - 1] : 3;
         }
-        if (modes[i] != 0 && !mode_supported(modes[i])) {
-            return set_error(
-                "mode " + std::to_string(modes[i]) +
-                " has no GPU kernel; the square order statistics (1-4, 11-14) "
-                "do.");
+        if (modes[i] < 0 || modes[i] > 24) {
+            return set_error("\"mode\" must be between 0 and 24.");
         }
     }
 
@@ -467,9 +449,14 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
         }
         d->process[p] = true;
         ++d->num_planes;
-        RepairPlane & cfg = d->planes[p];
-        cfg.centre = mode_uses_centre(modes[p]);
-        cfg.rank = mode_rank(modes[p]);
+        d->planes[p].spec = {
+            .mode = modes[p],
+            .width = p == 0 ? d->vi->width : d->vi->width >> fmt.subSamplingW,
+            .height =
+                p == 0 ? d->vi->height : d->vi->height >> fmt.subSamplingH,
+            .chroma =
+                fmt.sampleType == stFloat && fmt.colorFamily == cfYUV && p > 0,
+        };
     }
 
     {
@@ -484,8 +471,6 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
 
     // Geometry and the core's row pitch. The output has the input's format and
     // dimensions, so one probe serves both sides.
-    const int subW = fmt.subSamplingW;
-    const int subH = fmt.subSamplingH;
     int strides[3] {};
     if (auto e = vsfeel_probe_strides(vsapi, core, fmt, d->vi->width,
                                       d->elem_bytes, strides);
@@ -497,25 +482,24 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
             continue;
         }
         RepairPlane & cfg = d->planes[p];
-        cfg.w = p == 0 ? d->vi->width : d->vi->width >> subW;
-        cfg.h = p == 0 ? d->vi->height : d->vi->height >> subH;
+        const int w = cfg.spec.width;
+        const int h = cfg.spec.height;
         const int stride = p == 0 ? strides[0] : strides[1];
         if (auto e = vsfeel_plane_range_error(
-                static_cast<VkDeviceSize>(stride), cfg.h, d->elem_bytes,
-                *d->gpu, ("plane " + std::to_string(p)).c_str());
+                static_cast<VkDeviceSize>(stride), h, d->elem_bytes, *d->gpu,
+                ("plane " + std::to_string(p)).c_str());
             !e.empty()) {
             return set_error(e);
         }
-        const int64_t last =
-            static_cast<int64_t>(cfg.h - 1) * stride + cfg.w - 1;
+        const int64_t last = static_cast<int64_t>(h - 1) * stride + w - 1;
         if (last > INT32_MAX) {
             return set_error(
                 "plane " + std::to_string(p) +
                 " is too large for the kernel's 32-bit addressing");
         }
         const int64_t span = kBlkX * (kGroupBytes / d->elem_bytes);
-        const int64_t gx = (cfg.w + span - 1) / span;
-        const int64_t gy = (static_cast<int64_t>(cfg.h) + kBlkY - 1) / kBlkY;
+        const int64_t gx = (w + span - 1) / span;
+        const int64_t gy = (static_cast<int64_t>(h) + kBlkY - 1) / kBlkY;
         if (gx > d->gpu->limits.maxComputeWorkGroupCount[0] ||
             gy > d->gpu->limits.maxComputeWorkGroupCount[1]) {
             return set_error(
@@ -548,29 +532,20 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
         d->pipeline_layout = std::get<VkPipelineLayout>(result);
     }
 
-    // Two modules per element type: the neighbourhood with and without its
-    // centre cell. Plain assignments rather than a ternary, because
-    // tools/shader_limits.py resolves a module from the symbols assigned to the
-    // variable the creation helper is passed.
-    const uint32_t * code_centre = nullptr;
-    size_t code_centre_size = 0;
-    const uint32_t * code_ring = nullptr;
-    size_t code_ring_size = 0;
+    // Plain assignments rather than a ternary, because tools/shader_limits.py
+    // resolves a module from the symbols assigned to the variable the creation
+    // helper is passed.
+    const uint32_t * code = nullptr;
+    size_t code_size = 0;
     if (d->half) {
-        code_centre = repair_f16_spv;
-        code_centre_size = repair_f16_spv_size;
-        code_ring = repair_f16_nocenter_spv;
-        code_ring_size = repair_f16_nocenter_spv_size;
+        code = repair_f16_spv;
+        code_size = repair_f16_spv_size;
     } else if (d->bits == 16) {
-        code_centre = repair_u16_spv;
-        code_centre_size = repair_u16_spv_size;
-        code_ring = repair_u16_nocenter_spv;
-        code_ring_size = repair_u16_nocenter_spv_size;
+        code = repair_u16_spv;
+        code_size = repair_u16_spv_size;
     } else {
-        code_centre = repair_f32_spv;
-        code_centre_size = repair_f32_spv_size;
-        code_ring = repair_f32_nocenter_spv;
-        code_ring_size = repair_f32_nocenter_spv_size;
+        code = repair_f32_spv;
+        code_size = repair_f32_spv_size;
     }
 
     for (int p = 0; p < fmt.numPlanes; ++p) {
@@ -580,12 +555,7 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
         RepairPlane & cfg = d->planes[p];
         // Planes that agree in every compile-time value share a kernel.
         for (int q = 0; q < p; ++q) {
-            if (!d->process[q]) {
-                continue;
-            }
-            if (d->planes[q].centre == cfg.centre &&
-                d->planes[q].rank == cfg.rank && d->planes[q].w == cfg.w &&
-                d->planes[q].h == cfg.h) {
+            if (d->process[q] && d->planes[q].spec == cfg.spec) {
                 cfg.pipeline = d->planes[q].pipeline;
                 break;
             }
@@ -593,13 +563,8 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
         if (cfg.pipeline) {
             continue;
         }
-        const uint32_t * code = cfg.centre ? code_centre : code_ring;
-        const size_t code_size = cfg.centre ? code_centre_size : code_ring_size;
-        const RepairSpec spec { .rank = cfg.rank,
-                                .width = cfg.w,
-                                .height = cfg.h };
-        const auto result =
-            create_pipeline(*d->gpu, d->pipeline_layout, code, code_size, spec);
+        const auto result = create_pipeline(*d->gpu, d->pipeline_layout, code,
+                                            code_size, cfg.spec);
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }
@@ -615,9 +580,9 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
             if (!d->process[p]) {
                 continue;
             }
-            const RepairPlane & cfg = d->planes[p];
-            fprintf(stderr, "[repair]   plane %d %dx%d centre=%d rank=%d\n", p,
-                    cfg.w, cfg.h, cfg.centre ? 1 : 0, cfg.rank);
+            const RepairSpec & spec = d->planes[p].spec;
+            fprintf(stderr, "[repair]   plane %d %dx%d mode=%d\n", p,
+                    spec.width, spec.height, spec.mode);
         }
     }
 
