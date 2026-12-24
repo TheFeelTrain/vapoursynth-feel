@@ -86,12 +86,12 @@ layout(constant_id = 18) const int TRACE = 0;
 // 8-lane groups per workgroup. The launch size itself is constant_id 19, set by
 // the host from the same number; this one sizes the per-group shared arrays.
 layout(constant_id = 20) const int GROUPS = 8;
-// Accumulator slots of the per-frame ring (radius 0: the private slot count).
+// Accumulator slots of the per-frame ring (radius 0: one, shared by all frames).
 layout(constant_id = 21) const int RES_CAP = 6;
 // The host's temporal cursor is active: source and accumulator addressing is
 // ring-keyed by frame even for an entry whose own radius is 0 (a spatial plane
-// beside a temporal one). Without it, radius 0 keeps its private per-frame
-// slots, which is the purely spatial mode.
+// beside a temporal one). Without it, every frame uses the one slot of the
+// purely spatial mode.
 layout(constant_id = 22) const int RINGED = 0;
 // Radius 0 reads its input planes in place: the final estimate's two clips are
 // then two buffers.
@@ -200,7 +200,7 @@ layout(push_constant) uniform PushConstants {
     int res_off;   // float offset of this plane's result region
     int nmod;      // centre frame index of the window
     int nframes;   // total frame count (temporal bounds)
-    int src_slot;  // radius 0: the frame's private result slot
+    int src_slot;  // radius 0: the result slot, 0
     int src_base;  // absolute frame of source ring slot 0; radius 0: the source's
                    // slot
     int trace_xy;  // TRACE: packed origin to record, else -1
@@ -214,9 +214,8 @@ int src_frame(int z) {
     return pc.nmod - KRADIUS + z;
 }
 
-// ring slot holding the frame at window position z (without RINGED, the
-// stream's own slot, keyed by stream not frame index so out-of-order frames
-// never clash)
+// ring slot holding the frame at window position z (without RINGED, the slot the
+// host names)
 int slot_base(int z) {
     if (RINGED == 0) {
         return pc.src_base;
@@ -239,7 +238,7 @@ int src_input(int z, int plane) {
 }
 
 // Accumulator slot of a target frame: a ring keyed by frame index under the
-// temporal cursor, the frame's private slot without it.
+// temporal cursor, the shared slot without it.
 int acc_slot(int frame) {
     const int rel = frame - pc.res_off;
     return RINGED == 0 ? pc.src_slot : ((rel % RES_CAP) + RES_CAP) % RES_CAP;

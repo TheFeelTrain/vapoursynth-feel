@@ -52,7 +52,7 @@ layout(std430, binding = 2) writeonly buffer DstBuf { vec4 dst[]; };
 layout(push_constant) uniform PushConstants {
     int n;         // output frame index
     int acc_base;  // first frame of the accumulator ring this frame lives in
-    int slot0;     // radius 0: this frame's private accumulator slot
+    int slot0;     // radius 0: the accumulator slot, 0
     int plane_off; // this plane's (numerator, denominator) pair in the slot
     int src_base;  // this frame's source plane in the src ring
     float out_gain; // Float2Int scale for this frame's _Range

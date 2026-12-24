@@ -296,18 +296,18 @@ def test_bm3d_cas_bound_rejects_oversized_search_range(clip_grays):
 
 
 @pytest.mark.parametrize(
-    "split,width,height,final,ring",
+    "split,width,height,final,in_place",
     [
         ("1", 250, 66, False, 1),
         ("1", 250, 66, True, 1),
-        ("1", 8, 8, False, 4),
+        ("1", 8, 8, False, 0),
         ("0", 250, 66, False, 1),
         ("0", 250, 66, True, 1),
         ("0", 8, 8, False, 1),
     ],
 )
 def test_bm3d_in_place_source_matches_the_copy(
-    clip_grays, capfd, monkeypatch, split, width, height, final, ring
+    clip_grays, capfd, monkeypatch, split, width, height, final, in_place
 ):
     """Radius 0 reads a float plane where it is instead of copying it first.
 
@@ -321,11 +321,11 @@ def test_bm3d_in_place_source_matches_the_copy(
     monkeypatch.setenv("VSFEEL_BM3D_VRAM", "1")
     copied = _run(yuv, radius=[0, 1, 1], **(dict(ref=yuv.std.BoxBlur()) if final else {}))
     capfd.readouterr()
-    in_place = _run(clip, radius=0, **(dict(ref=clip.std.BoxBlur()) if final else {}))
-    assert f"src_ring={ring} " in capfd.readouterr().err
+    alone = _run(clip, radius=0, **(dict(ref=clip.std.BoxBlur()) if final else {}))
+    assert f"in_place={in_place} " in capfd.readouterr().err
     for n in (0, 23):
         a = plane_to_ndarray(copied.get_frame(n), 0, np.float32)
-        b = frame_to_ndarray(in_place.get_frame(n))
+        b = frame_to_ndarray(alone.get_frame(n))
         assert np.abs(a - b).max() < 1e-5, f"in-place source at frame {n}"
 
 
