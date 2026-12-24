@@ -91,6 +91,13 @@ def build(name, params):
         return core.vsfeel.Retinex(clip)
     if name == "deblock_qed":
         return core.vsfeel.DeblockQED(clip)
+    if name == "awarp":
+        return core.vsfeel.AWarp(clip, clip)
+    if name == "awarp_sharp":
+        return core.vsfeel.AWarpSharp(clip)
+    if name == "awarp_chroma":
+        yuv = core.resize.Bicubic(src, format=vs.YUV420PS)
+        return core.vsfeel.AWarp(yuv, yuv, planes=[1, 2])
     if name == "edging":
         return core.vsfeel.EdgeCleaner(clip)
     if name == "dering":
@@ -583,6 +590,16 @@ def test_dfttest_scratch_range_is_a_creation_error():
     assert str(1 << 18) in err, res["dfttest"]
 
 
+def test_awarp_mask_range_is_a_creation_error():
+    """The chroma alone reads the mask's luma too, which is larger than all else."""
+    res = _run_limits(
+        [{"label": "awarp", "filter": "awarp_chroma"}],
+        {"VSFEEL_LIMIT_STORAGE_RANGE": str(512 << 10)},
+    )
+    err = res["awarp"].get("error", "")
+    assert "the mask" in err and "maxStorageBufferRange" in err, res["awarp"]
+
+
 def test_nnedi3_scratch_range_is_a_creation_error():
     """The list/indirect scratch is checked before the first frame.
 
@@ -835,10 +852,10 @@ def test_bilateral_clamps_an_oversized_explicit_block():
 def test_two_dimensional_grid_overflow_is_reported():
     """A 2D tiling kernel cannot fold an over-wide plane into Y.
 
-    Bilateral, GaussBlur, Box, DFTTest, Retinex, DeblockQED, EdgeCleaner, HQDering
-    and Hysteresis address their output as (ID.x, ID.y), so a width past the device's
-    X group limit has nowhere to go: it must fail with the grid and the limits rather
-    than dispatch a clamped grid that leaves the tail unwritten.
+    AWarp, AWarpSharp, Bilateral, GaussBlur, Box, DFTTest, Retinex, DeblockQED,
+    EdgeCleaner, HQDering and Hysteresis address their output as (ID.x, ID.y), so a
+    width past the device's X group limit has nowhere to go: it must fail with the grid
+    and the limits rather than dispatch a clamped grid that leaves the tail unwritten.
     """
     cases = [
         {"label": "bilateral", "filter": "bilateral"},
@@ -847,6 +864,8 @@ def test_two_dimensional_grid_overflow_is_reported():
         {"label": "dfttest", "filter": "dfttest"},
         {"label": "retinex", "filter": "retinex"},
         {"label": "deblock_qed", "filter": "deblock_qed"},
+        {"label": "awarp", "filter": "awarp"},
+        {"label": "awarp_sharp", "filter": "awarp_sharp"},
         {"label": "edging", "filter": "edging"},
         {"label": "dering", "filter": "dering"},
         {"label": "hysteresis", "filter": "hysteresis"},

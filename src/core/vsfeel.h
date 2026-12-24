@@ -355,6 +355,19 @@ vsfeel_get_frame(const VSAPI * vsapi, int n, VSNode * node,
     return frame;
 }
 
+// How far down its rows of luma a row of subsampled chroma sits: 0 is the first one
+// and 1 the last. As in the core's resizer, `_Field` counts before `_FieldBased`.
+// Negative for an interlaced frame, which has rows of both fields.
+inline float vsfeel_chroma_phase(const VSFrame * frame, const VSAPI * vsapi) {
+    const VSMap * props = vsapi->getFramePropertiesRO(frame);
+    int error = 0;
+    const int64_t field = vsapi->mapGetInt(props, "_Field", 0, &error);
+    if (!error) {
+        return field == 1 ? 0.25f : 0.75f; // 1 is the top field
+    }
+    return vsapi->mapGetInt(props, "_FieldBased", 0, &error) > 0 ? -1.0f : 0.5f;
+}
+
 // Parse a "planes" argument into a bit mask; absent means every plane. The
 // core's two plane-selection errors are identical for every filter, so they
 // live here instead of being retyped (and reworded) per filter.
@@ -1858,6 +1871,7 @@ void vsfeel_register_dering(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_hysteresis(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_dfttest(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_nlmeans(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
+void vsfeel_register_awarp(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_edging(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_eedi3(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_nnedi3(const VSPLUGINAPI * vspapi, VSPlugin * plugin);

@@ -55,6 +55,47 @@ Unless its section says otherwise, a filter takes 16-bit integer, 16-bit float, 
 clip = core.resize.Point(clip, format=vs.YUV420P16)
 ```
 
+### AWarp
+
+Vulkan version of [AWarp](https://github.com/HolyWu/VapourSynth-AWarp) by HolyWu, based on [vapoursynth-awarpsharp2](https://github.com/dubhater/vapoursynth-awarpsharp2) by dubhater. Original Avisynth version by SEt.
+
+Moves the picture towards the bright parts of a mask. With a blurred edge mask, lines get thinner and sharper without halos, because no pixel gets a brightness that its neighbors don't have. This is the warp in [AWarpSharp](#awarpsharp) and [EdgeCleaner](#edgecleaner).
+
+```python
+core.vsfeel.AWarp(clip clip, clip mask[,
+    int[]   depth_h=3,              # per-plane, how far to move sideways, -128 to 127; negative values blur instead
+    int[]   depth_v=depth_h,        # the same up and down
+    int     mask_first_plane,       # 1 = use the brightness of the mask for all planes; default: 1 for YUV, else 0
+    int[]   planes])                # planes to process; default: all
+```
+
+It takes integer clips with 8 to 16 bits and float clips with 16 or 32. `mask` needs the format, size, and length of `clip`. `clip` may also be four times as wide and high as `mask`, which makes the result more precise: it then has the size of the mask. For subsampled chroma, depths that are left out are smaller by the subsampling. In 4:4:4 every plane uses its own plane of the mask, as in the original.
+
+For integers the result is the same as the original's, floats differ by rounding only.
+
+### AWarpSharp
+
+Vulkan version of `awarpsharp` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, with the warp of [AWarp](https://github.com/HolyWu/VapourSynth-AWarp) by HolyWu. Based on [vapoursynth-awarpsharp2](https://github.com/dubhater/vapoursynth-awarpsharp2) by dubhater, original Avisynth version by SEt.
+
+Makes lines thinner and sharper without halos, by moving the picture towards them. It finds the edges, blurs them, and gives them to the warp of [AWarp](#awarp) as the mask, all in one step.
+
+```python
+core.vsfeel.AWarpSharp(clip clip[,
+    clip    mask,                   # finished edge mask, instead of the one from the filter's own edge detector
+    float   thresh=127.5,           # limit for the filter's own mask, 0 to 255; lower sharpens strong edges less; 0 = no limit
+    int     blur=3,                 # how many times to blur the mask, 0 to 30
+    int[]   depth_h=3,              # per-plane, how far to move sideways, -128 to 127; negative values blur instead
+    int[]   depth_v=depth_h,        # the same up and down
+    int     mask_first_plane,       # 1 = use the edges of the brightness for all planes; default: 1 for YUV, else 0
+    int[]   planes])                # planes to process; default: all
+```
+
+Formats and sizes are those of AWarp, also for `mask`. It is blurred like the filter's own, but `thresh` does not limit it. For another blur than the filter's, give it a blurred `mask` and `blur=0`.
+
+In 4:4:4 the chroma stays as it is by default, which `awarpsharp` does as well: there AWarp takes each plane's own mask, and only the brightness has one. `mask_first_plane=0` gives every plane its own edges. Likewise, only the first plane of a given 4:4:4 `mask` is blurred by default.
+
+For integers the result is the same as the original's, floats differ by rounding only. The exception is `blur=1` with 32-bit float, where the original treats the outermost rows and columns differently.
+
 ### Bilateral
 
 Vulkan version of [VapourSynth-BilateralGPU](https://github.com/WolframRhodium/VapourSynth-BilateralGPU) by WolframRhodium.
@@ -500,6 +541,12 @@ cleaned = core.vsfeel.EdgeCleaner(clip, strength=8, hot=True)
 
 # cleaned = vsdehalo.edge_cleaner(clip, edgemask=Kirsch)  (the filter takes the finished mask)
 cleaned = core.vsfeel.EdgeCleaner(clip, edgemask=Kirsch().edgemask(clip, lthr=4 / 255))
+
+# warped = vsrgtools.awarpsharp(clip, thresh=100, depth_h=5)
+warped = core.vsfeel.AWarpSharp(clip, thresh=100, depth_h=5)
+
+# warped = vsrgtools.awarpsharp(clip, mask=ASobel)  (the filter takes the finished mask)
+warped = core.vsfeel.AWarpSharp(clip, ASobel().edgemask(clip, clamp=(0, 32768), planes=0))  # 16-bit YUV or gray
 
 # deringed = vsdehalo.hq_dering(clip, mthr=40)
 deringed = core.vsfeel.HQDering(clip, mthr=40)

@@ -41,6 +41,8 @@ from conftest import COMPARE_PRELUDE, CLIP_PATH
 # Filters and the arguments the cycle test runs them with.  The concurrency test
 # reuses them on a 64x64 crop.
 FILTERS = [
+    "AWarp",
+    "AWarpSharp",
     "Bilateral",
     "GaussBlur",
     "DFTTest",
@@ -87,7 +89,7 @@ CLIP_PATH = __NOISE_MKV__
 CORE = vs.core
 CORE.max_cache_size = 64
 
-NAMES = ["Bilateral", "GaussBlur", "DFTTest", "NLMeans", "BM3D",
+NAMES = ["AWarp", "AWarpSharp", "Bilateral", "GaussBlur", "DFTTest", "NLMeans", "BM3D",
          "EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Box", "Deband",
          "Retinex", "DebandDetailMask", "DeblockQED", "EdgeCleaner", "HQDering",
          "Hysteresis"]
@@ -97,6 +99,8 @@ _WIDE = ("EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Deband")
 _DTYPE = {n: (np.uint16 if n in _WIDE else np.float32) for n in NAMES}
 
 _KWARGS = {
+    "AWarp": {},
+    "AWarpSharp": {"blur": 4},
     "Bilateral": {"sigma_spatial": 3.0, "sigma_color": 0.05},
     "GaussBlur": {"sigma": 2.0},
     "DFTTest": {"tbsize": 3},
@@ -130,6 +134,8 @@ def make_clips():
 def build(name, gs, g16):
     clip = g16 if name in _WIDE else gs
     kwargs = dict(_KWARGS[name])
+    if name == "AWarp":
+        kwargs["mask"] = clip
     if name == "Hysteresis":
         kwargs["clipb"] = clip
     return getattr(CORE.vsfeel, name)(clip, **kwargs)

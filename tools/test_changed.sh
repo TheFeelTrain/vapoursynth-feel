@@ -107,7 +107,8 @@ for path in "${paths[@]}"; do
             add_test tests/test_deband_mask.py
             add_test tests/test_edging.py
             add_test tests/test_dering.py
-            add_test tests/test_hysteresis.py ;;
+            add_test tests/test_hysteresis.py
+            add_test tests/test_awarp.py ;;
         tests/composed_deband_mask.py)
             add_test tests/test_deband_mask.py ;;
         tests/bm3d_oracle.py)
@@ -120,6 +121,9 @@ for path in "${paths[@]}"; do
             filter=${path#src/filters/}
             filter=${filter%%/*}
             case $filter in
+                awarp)
+                    add_test tests/test_awarp.py
+                    add_test tests/test_edging.py ;;
                 bm3d)
                     add_test tests/test_bm3d.py
                     add_test tests/test_bm3d_matcher.py ;;
@@ -136,7 +140,11 @@ for path in "${paths[@]}"; do
                 repair)
                     add_test tests/test_repair.py
                     add_test tests/test_edging.py
+                    add_test tests/test_awarp.py
                     add_test tests/test_dering.py ;;
+                edging)
+                    add_test tests/test_edging.py
+                    add_test tests/test_awarp.py ;;
                 *)
                     add_test "tests/test_${filter}.py" ;;
             esac ;;

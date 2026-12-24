@@ -1,0 +1,215 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_GOOGLE_include_directive : require
+
+/*
+ * AWarp and AWarpSharp — take every sample from up to a few pixels beside it, by the
+ * slope of a mask:
+ *
+ *   shift = (left - right, above - below) of the mask * depth / 512, for 16 bits, in
+ *           1/128 pixel, rounded down
+ *   out   = the source at that place, bilinear, rounded after each direction
+ *
+ * AWarpSharp is vsrgtools.awarpsharp and makes that mask from the clip:
+ *
+ *   mask  = Sobel, limited, then box blurs over 5x5, all across before all down
+ *
+ * Ported from AWarp and EdgeMasks (https://github.com/HolyWu, Copyright (c) 2025
+ * HolyWu), BoxBlur (https://github.com/dnjulek/vapoursynth-zip, Copyright (c) 2024
+ * Julek) and vs-jetpack (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack,
+ * Copyright (c) 2020 - 2025 Jaded-Encoding-Thaumaturgy). All have the MIT licence, whose
+ * text is the same as in this repository's LICENSE-MIT. The filter is SEt's, from
+ * AWarpSharp2 for Avisynth, and came to VapourSynth with dubhater's
+ * vapoursynth-awarpsharp2.
+ *
+ * The entry points, one of them per module:
+ *
+ *   (none)  warps by a mask. A lane makes a sample and the one below it. The source may
+ *           have four samples a row and column for each one of the mask (ZOOM).
+ *   SHRINK  makes a mask as small as subsampled chroma.
+ *   SHARP   makes a mask and warps by it (WARPS), or keeps it for the chroma or for the
+ *           next blurs (KEEPS): one pass has up to three each way. A lane works on a
+ *           column, steps along it stay in registers, steps across go through shared
+ *           memory. The blurs mirror with the edge sample repeated, so the samples
+ *           outside the frame are computed like those inside, from mirrored input.
+ *           (BoxBlur mirrors otherwise for a single blur of floats.)
+ *
+ * `small` holds the masks between passes. A pass reads from there if SHARED.
+ */
+
+#define PAIR vec2 // a sample and the one below it
+#if defined(IO_U8)
+#define WHOLE // numbers
+#define IO_TYPE uint8_t
+#elif defined(IO_U16)
+#define WHOLE
+#define IO_TYPE uint16_t
+#elif defined(IO_F16)
+#define IO_TYPE float16_t
+#else
+#define IO_TYPE float
+#endif
+#if defined(WHOLE)
+#define ROUNDED(v) floor((v) + 0.5)
+#define NUMBER(v)  float(uint(v))
+#else
+#define ROUNDED(v) (v)
+#define NUMBER(v)  float(v)
+#endif
+
+layout(constant_id = 0) const int WIDTH = 1920; // of the output, the mask in SHRINK
+layout(constant_id = 1) const int HEIGHT = 1080;
+layout(constant_id = 2) const int STRIDE = 1920; // of the output and the mask
+layout(constant_id = 3) const int SRC_STRIDE = 1920;
+layout(constant_id = 4) const int ZOOM = 1; // or 4
+layout(constant_id = 5) const float DEPTH_H = 0.005859375; // 1/128 pixels per code
+layout(constant_id = 6) const float DEPTH_V = 0.005859375;
+layout(constant_id = 7) const bool SHARED = false; // the mask is in `small`
+layout(constant_id = 8) const int BITS = 16;
+layout(constant_id = 9) const int SHRINK_H = 1; // samples per one
+layout(constant_id = 10) const int SHRINK_V = 1;
+layout(constant_id = 11) const int FROM = 0; // where `small` has what to read
+layout(constant_id = 12) const int TO = 0;
+layout(constant_id = 13) const bool EDGES = true; // SHARP: the input is a picture
+layout(constant_id = 14) const float LIMIT = 32768.0; // of its edges
+layout(constant_id = 15) const int ACROSS = 3; // blurs, up to 3
+layout(constant_id = 16) const int DOWN = 3;
+layout(constant_id = 17) const bool WARPS = true;
+layout(constant_id = 18) const bool KEEPS = false;
+
+layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
+layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_TYPE dst[]; };
+layout(std430, binding = 2) restrict readonly buffer MaskBuf { IO_TYPE mask[]; };
+layout(std430, binding = 3) restrict buffer SmallBuf { float small[]; };
+
+float mask_at(int x, int y) {
+    return SHARED ? small[FROM + y * WIDTH + x] : NUMBER(mask[y * STRIDE + x]);
+}
+
+#if !defined(ENTRY_SHRINK)
+#include "warp.glsl"
+
+// Writes the sample at `at` and the one below it, by the falls of the mask to the right
+// and down. The mask mirrors without its edge sample, so nothing is pulled across an
+// edge of the frame.
+void warp_to_dst(ivec2 at, PAIR h, PAIR v) {
+    const bvec2 border = bvec2(at.y == 0 || at.y == HEIGHT - 1, at.y + 1 >= HEIGHT - 1);
+    h = at.x == 0 || at.x == WIDTH - 1 ? PAIR(0.0) : warp_shift(h, DEPTH_H);
+    v = mix(warp_shift(v, DEPTH_V), PAIR(0.0), border);
+    const PAIR result = warp_read(at, h, warp_limit(v, PAIR(at.y, at.y + 1)));
+#if defined(WHOLE)
+    const uvec2 stored = uvec2(result);
+#else
+    const PAIR stored = result;
+#endif
+    dst[at.y * STRIDE + at.x] = IO_TYPE(stored.x);
+    if (at.y + 1 < HEIGHT) dst[(at.y + 1) * STRIDE + at.x] = IO_TYPE(stored.y);
+}
+#endif
+
+#if defined(ENTRY_SHRINK)
+
+#include "../repair/mirror.glsl"
+#define LUMA(x, y) mask_at(x, y)
+#define SMALL(i)   small[TO + (i)]
+#include "shrink.glsl"
+
+#elif defined(ENTRY_SHARP)
+
+const int LANES = 128;
+const int HALO = 8; // Sobel, three blurs and the slope
+const int OUT = 14; // a taller tile needs more than 16 KiB
+const int ROWS = OUT + 2 * HALO;
+const int BLURS = 3; // blurs each way
+layout(local_size_x = LANES) in;
+
+// Mirrored as often as it takes: the tile reaches further than small frames are. Vulkan
+// leaves % of a negative number undefined.
+int mirror(int i, int n) {
+    const int period = 2 * n, j = (i + HALO * period) % period;
+    return min(j, period - 1 - j);
+}
+
+#include "../repair/tile.glsl"
+#include "../repair/blur.glsl"
+#include "../edging/gradient.glsl"
+
+// `inner`: the tile is inside the frame, so all about the edges drops out.
+void run(ivec2 corner, const bool inner) {
+    const int x = corner.x + lane, y = corner.y;
+    const int column = inner ? x : mirror(x, WIDTH);
+    float v[ROWS];
+    [[unroll]] for (int i = 0; i < ROWS; ++i) {
+        v[i] = mask_at(column, inner ? y + i : mirror(y + i, HEIGHT));
+    }
+    if (EDGES) {
+        const ivec2 sides = ivec2(!inner && turns(x, -1, WIDTH) ? 1 : -1,
+                                  !inner && turns(x, 1, WIDTH) ? -1 : 1);
+        Rows r;
+        r.own = v;
+        share(v, 0, ROWS);
+        v[0] = v[ROWS - 1] = 0.0;
+        load_rows(r, 0, sides);
+        [[unroll]] for (int i = 1; i < ROWS - 1; ++i) {
+            if (i % 2 == 1) {
+                load_rows(r, i + 1, sides);
+            }
+            const vec4 g = slopes(r, i, !inner && turns(y + i, -1, HEIGHT),
+                                  !inner && turns(y + i, 1, HEIGHT));
+            v[i] = min(gradient(g.z, g.w, false), LIMIT);
+        }
+    }
+    blur(v);
+    if (WARPS) {
+        share(v, HALO, ROWS - HALO);
+    }
+    if (lane < HALO || lane >= LANES - HALO || x >= WIDTH) {
+        return;
+    }
+    [[unroll]] for (int i = HALO; i < ROWS - HALO; i += 2) {
+        const int row = y + i;
+        if (!inner && row >= HEIGHT) {
+            break;
+        }
+        const bool second = inner || row + 1 < HEIGHT;
+        if (KEEPS) {
+            small[TO + row * WIDTH + x] = v[i];
+            if (second) small[TO + (row + 1) * WIDTH + x] = v[i + 1];
+        }
+        if (WARPS) {
+            warp_to_dst(ivec2(x, row), across(i, -1) - across(i, 1),
+                        PAIR(v[i - 1], v[i]) - PAIR(v[i + 1], v[i + 2]));
+        }
+    }
+}
+
+void main() {
+    const ivec2 corner = ivec2(gl_WorkGroupID.xy) * ivec2(LANES - 2 * HALO, OUT) - HALO;
+    if (corner.x >= 0 && corner.x + LANES <= WIDTH && corner.y >= 0 && corner.y + ROWS <= HEIGHT) {
+        run(corner, true);
+    } else {
+        run(corner, false);
+    }
+}
+
+#else
+
+layout(local_size_x = 16, local_size_y = 8) in;
+
+void main() {
+    const int x = int(gl_GlobalInvocationID.x), y = 2 * int(gl_GlobalInvocationID.y);
+    if (x >= WIDTH || y >= HEIGHT) {
+        return;
+    }
+    const int left = max(x - 1, 0), right = min(x + 1, WIDTH - 1);
+    const ivec4 rows = clamp(y + ivec4(-1, 0, 1, 2), 0, HEIGHT - 1);
+    const vec4 own = vec4(mask_at(x, rows.x), mask_at(x, rows.y), mask_at(x, rows.z),
+                          mask_at(x, rows.w));
+    warp_to_dst(ivec2(x, y), PAIR(mask_at(left, rows.y), mask_at(left, rows.z)) -
+                    PAIR(mask_at(right, rows.y), mask_at(right, rows.z)),
+                own.xy - own.zw);
+}
+
+#endif

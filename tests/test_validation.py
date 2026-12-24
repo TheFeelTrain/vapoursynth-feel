@@ -28,6 +28,14 @@ _LAYER = "VK_LAYER_KHRONOS_validation"
 # Three frames per filter (0/3/7), exercising the creation path and the frame
 # path (temporal / multi-pass filters see more than one window position).
 FILTERS = [
+    "AWarp",
+    "AWarp_u8",
+    "AWarp_f16",
+    "AWarp_f32",
+    "AWarpSharp",
+    "AWarpSharp_u8",
+    "AWarpSharp_f16",
+    "AWarpSharp_f32",
     "Bilateral",
     "Bilateral_u16",
     "Bilateral_f16",
@@ -291,6 +299,15 @@ _SCRIPT = textwrap.dedent(f"""\
         yuv = core.resize.Bicubic(src, 634, 354, format=vs.YUV420PS)
         yuv = core.resize.Point(yuv, format=fmt[name])
         node = core.vsfeel.DeblockQED(yuv, chroma_mode=1)
+    elif name.startswith("AWarp"):
+        # Luma only, for the reason that HQDering has.
+        filter, _, io = name.partition("_")
+        clip = dict(u8=core.resize.Point(gs, format=vs.GRAY8), f16=gh, f32=gs).get(io, g16)
+        if filter == "AWarp":
+            node = core.vsfeel.AWarp(clip, core.std.Sobel(clip), depth_h=60)
+        else:
+            # Two passes keep their mask for the next, the last one warps.
+            node = core.vsfeel.AWarpSharp(clip, blur=4)
     elif name.startswith("EdgeCleaner"):
         # Three planes and every step: the chroma reads what the luma's pass writes.
         fmt = dict(EdgeCleaner=vs.YUV420P16, EdgeCleaner_u8=vs.YUV420P8,

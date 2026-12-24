@@ -47,14 +47,18 @@ constants as vs-jetpack does.
   It costs 4% to 11% in f32 on NVIDIA. The warp's mask has no limit to fall on, so in f32
   its root stays as it comes.
 - **EdgeMasks' AVX2 code contracts `x * x + y * y` to `fma(y, y, x * x)`**, so the
-  kernel does. On a CPU without AVX2 the reference itself differs in 6e-5 of the
+  kernel does. Up to 13 bits EdgeMasks adds whole numbers instead: 7 in a million samples
+  of 13-bit noise show it. On a CPU without AVX2 the reference itself differs in 6e-5 of the
   samples of a gradient.
 - **`edgemask` is a finished clip.** Only what `edge_cleaner` does after its detector
   happens here: the upper limit and the blur. The lower limit is part of the detector's
   call there, and a clamp may follow it. The detail mask of `smode` stays Prewitt.
 - **`smode`'s levels depend on the range**, so each frame's `_Range` picks one of two
   tables. vs-jetpack takes the first frame's.
-- **Repair's modes are shared** with `core.vsfeel.Repair`, in `repair_modes.glsl`.
+- **The warp's arithmetic and the shrink of the mask are AWarp's**, in
+  `src/filters/awarp/warp.glsl` and `shrink.glsl`.
+- **Repair's modes are shared** with `core.vsfeel.Repair`, in `repair_modes.glsl`. The
+  tile, its blur and `gradient.glsl` are shared with AWarpSharp, see `AWARP.md`.
 
 What the reference does and the kernel copies:
 
