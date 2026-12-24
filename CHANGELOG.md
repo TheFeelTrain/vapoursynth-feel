@@ -24,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - All filters are faster on NVIDIA Turing GPUs. Up to 38% measured on an RTX 2080 Ti.
 - BM3D is over 2x faster on NVIDIA Ampere, Ada, and Blackwell GPUs, and on an RTX 5070 Ti Laptop another 1.3-1.5x on top. The output differs only by rounding.
 - BM3D is about 10% faster on the RX 7900 XTX and 18% faster on the RTX 5060
-- BM3D at `radius=0` is 3-5% faster with 32-bit float input, and 7-13% with `ref`
+- BM3D at `radius=0` is 3-5% faster with 32-bit float input, and 7-13% with `ref`. On a Radeon 8060S every input format also takes 5-11% less GPU time.
 - NVIDIA GPUs read and write frames in place instead of copying them first. Repair is 1.6-2.2x faster, NNEDI3 1.4-3.2x, GaussBlur 1.2-1.8x, and Deband about 1.1x on an RTX 3060 and 5060
 - Deband skips planes that cannot change and is up to 4% faster with grain off or at 8 or more rounds
 - DFTTest is about 2x faster, up to 2.5x at `tbsize=7`. The output differs only by rounding.

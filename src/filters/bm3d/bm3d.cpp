@@ -9,7 +9,6 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
-#include <condition_variable>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -37,14 +36,6 @@ constexpr int MAX_RADIUS = 16;
 // The shader does the search-window arithmetic ((2*range+1)^2, x±range) in
 // int32; beyond this, absurd-but-accepted values overflow it.
 constexpr int kMaxSearchRange = 8192;
-// In-flight frames the private caches are sized for. The core's exec pool keeps
-// min(threads, 8) recording contexts, and a frame uses two of them (estimation
-// and aggregation), so four frames are what the pool can actually overlap; the
-// rings are sized for that. Sizing them for two instead leaves the host path
-// exactly at the GPU's pace, where every handoff delay stalls the GPU (measured
-// 8% run-to-run swing, and 6% slower on average). VSFEEL_BM3D_INFLIGHT lowers
-// it to trade pipeline depth back for VRAM on a small card.
-constexpr int kInflightFrames = 4;
 // The item-row search walks read up to 3 rows past the last plane; the source
 // ring carries this tail so those discarded rows stay in bounds.
 constexpr int kSrcTailRows = 4;
@@ -175,41 +166,18 @@ struct Bm3dGroup {
     // no frame and must be zeroed before its next writer. The cursor keeps this
     // table coherent: a slot is reassigned only after its frame retired.
     std::vector<int> acc_frame {};
-
-    // Radius 0 has no cross-frame sharing, so each in-flight frame takes one of
-    // these private slots for its whole life. Size is the in-flight depth.
-    std::vector<int> r0_free {};
 };
 
-// Radius 0 bookkeeping, per entry. The exec pool owns the command buffers and
-// the in-flight gate, so nothing here outlives the getFrame call.
+// The source frames one recording may read, per entry.
 struct Bm3dGroupFrame {
-    // window position maps to a real frame (radius 0 and the clip's ends have
-    // fewer than tw valid positions)
-    std::array<bool, 2 * MAX_RADIUS + 1> win_valid {};
-    // this frame computes it
-    std::array<bool, 2 * MAX_RADIUS + 1> win_recompute {};
-    // res slot per window position
-    std::array<int, 2 * MAX_RADIUS + 1> win_slots {};
-    // frame that wrote it (trace)
-    std::array<int, 2 * MAX_RADIUS + 1> win_writer {};
-    // Window positions this frame must compute, in order. Each valid position
-    // is a distinct centre frame, so there is nothing to deduplicate.
-    std::array<int, 2 * MAX_RADIUS + 1> est_pos {};
-    int n_pos {};
-    int src_lo {};
     int n_src {};
     // src frames this frame copies
     std::array<bool, 4 * MAX_RADIUS + 1> upload_new {};
     // ring slot of each window frame
     std::array<int, 4 * MAX_RADIUS + 1> src_slot {};
-    // copier of it (trace)
-    std::array<int, 4 * MAX_RADIUS + 1> src_writer {};
 };
 
 struct Bm3dFrame {
-    std::array<int, 3>
-        slot0 {}; // radius 0: this frame's private slot, per entry
     // The entry's ring twice, or read in place the plane that is searched (the
     // reference in the final estimate) and the one that is denoised.
     std::array<VkBuffer, 3> search {};
@@ -431,14 +399,15 @@ struct BM3DData {
     uint64_t match_words {};
     int nframes {};
 
-    // Cross-frame ordering is a ready flag per slot, not a timeline value: the
-    // pool allocates signal values at submit time, so a writer cannot name the
-    // value it will signal when it reserves. A reader instead waits until the
-    // writer's estimation has been submitted; queue order on the one compute
-    // queue then puts the writer's command buffer first, and the reader's
-    // leading pipeline barrier carries both the execution and the memory
-    // dependency across the two submissions. (The per-slot tables live in each
-    // Bm3dGroup.)
+    // Cross-frame ordering at radius > 0 is a ready flag per slot, not a
+    // timeline value: the pool allocates signal values at submit time, so a
+    // writer cannot name the value it will signal when it reserves. A reader
+    // instead waits until the writer's estimation has been submitted; queue
+    // order on the one compute queue then puts the writer's command buffer
+    // first, and the reader's leading pipeline barrier carries both the
+    // execution and the memory dependency across the two submissions. (The
+    // per-slot tables live in each Bm3dGroup.) At radius 0 a frame is one
+    // submission and needs only that barrier.
     //
     // Temporal cursor (radius > 0). Frames are processed in order: one centre
     // is scattered into every accumulator it touches, then the frame whose
@@ -486,8 +455,6 @@ struct BM3DData {
     // Keeps the cursor state single-writer while the core may still enter the
     // filter concurrently for different frames (fmParallel).
     std::mutex temporal_lock {};
-    std::mutex cache_lock;
-    std::condition_variable cache_cv;
     Bm3dProbe probe {};
     Bm3dKernelProfile profile {};
     // RGB is filtered in the opponent space (see bm3d_opp.comp): one input
@@ -521,16 +488,11 @@ struct BM3DData {
     // Cached at creation: the timestamp query pool only exists when the env
     // var was set then, so recording must not be driven by a frame-time getenv.
     bool gpu_trace { false };
-    // Trace/dump flags are read once: the frame path used to call getenv
-    // sixteen times per frame on the default path.
+    // Read once: the frame path used to call getenv sixteen times per frame on
+    // the default path.
     bool trace { false };
-    bool dump { false };
-    // Submit one command buffer per recomputed window position instead of one
-    // holding them all (VSFEEL_BM3D_SPLIT=0 restores the single submission).
-    bool split_est { true };
-    // VSFEEL_BM3D_FAULT=<n> fails frame n's estimation on a fresh instance,
-    // before its chunk-0 submission, so tests can exercise the private-slot
-    // release path (-1 disables).
+    // VSFEEL_BM3D_FAULT=<n> fails frame n, so tests can exercise the error path
+    // (-1 disables).
     int fault_frame { -1 };
     std::atomic<uint64_t> ht_acquire_ns {}, ht_source_ns {}, ht_est_ns {},
         ht_agg_ns {}, ht_release_ns {}, ht_total_ns {}, ht_n {};
@@ -798,81 +760,6 @@ create_opp_pipeline(const GPUDevice & gpu, VkPipelineLayout layout,
 // Frame processing
 // ---------------------------------------------------------------------------
 
-// Radius 0 has no cross-frame sharing, so a frame takes one private slot per
-// entry for its whole life; it returns it as soon as aggregation is queued.
-static void give_r0_slot(BM3DData * d, Bm3dGroup & g, int slot) {
-    std::lock_guard lock(d->cache_lock);
-    g.r0_free.push_back(slot);
-    d->cache_cv.notify_all();
-}
-
-// Reserve one private slot per entry for this radius-0 frame. Taking every
-// entry's slot in one critical section keeps concurrent frames from waiting on
-// each other while holding one, and no recording context is held while blocked.
-static void acquire_r0_slots(BM3DData * d, Bm3dFrame & fr, int n) {
-    for (int gi = 0; gi < d->n_groups; ++gi) {
-        auto & gf = fr.g[gi];
-        gf.win_slots.fill(-1);
-        gf.win_writer.fill(-1);
-        gf.win_valid.fill(false);
-        gf.win_recompute.fill(false);
-        gf.upload_new.fill(false);
-        gf.src_slot.fill(-1);
-        gf.src_writer.fill(-1);
-        gf.n_src = 1;
-        gf.src_lo = n;
-    }
-
-    std::unique_lock lock(d->cache_lock);
-    // Every entry's free slot is taken in one step, so no frame waits for
-    // another while holding one.
-    d->cache_cv.wait(lock, [&] {
-        for (int gi = 0; gi < d->n_groups; ++gi) {
-            if (d->groups[gi].r0_free.empty()) {
-                return false;
-            }
-        }
-        return true;
-    });
-    for (int gi = 0; gi < d->n_groups; ++gi) {
-        auto & g = d->groups[gi];
-        auto & gf = fr.g[gi];
-        fr.slot0[gi] = g.r0_free.back();
-        g.r0_free.pop_back();
-        gf.win_slots[0] = fr.slot0[gi];
-        gf.win_writer[0] = n;
-        gf.win_valid[0] = true;
-        gf.win_recompute[0] = true;
-        gf.upload_new[0] = true;
-        gf.src_slot[0] = fr.slot0[gi];
-        gf.src_writer[0] = n;
-    }
-}
-
-// Return the private slots once the frame's aggregation has been queued; a
-// later frame's leading barrier completes the ordering.
-static void release_r0_slots(BM3DData * d, const Bm3dFrame & fr) {
-    for (int gi = 0; gi < d->n_groups; ++gi) {
-        give_r0_slot(d, d->groups[gi], fr.slot0[gi]);
-    }
-}
-
-// Window positions whose estimate this frame must compute. Every valid
-// position is a distinct centre frame with its own slot, so nothing is
-// deduplicated here; positions outside the clip compute nothing at all.
-static void collect_est_positions(BM3DData * d, Bm3dGroupFrame & gf) {
-    gf.n_pos = 0;
-    if (d->max_radius == 0) {
-        gf.est_pos[gf.n_pos++] = 0;
-        return;
-    }
-    for (int i = 0; i < d->max_tw; ++i) {
-        if (gf.win_valid[i] && gf.win_recompute[i]) {
-            gf.est_pos[gf.n_pos++] = i;
-        }
-    }
-}
-
 // The buffers both kernels address, in the order the shader declares them:
 // estimate stacks, source ring, destination/trace, and the split's handoff.
 static void bm3d_bind(const GPUDevice & gpu, VkCommandBuffer cmd,
@@ -989,20 +876,11 @@ static void record_estimate(BM3DData * d, const Bm3dGroup & g,
     d->profile.end(cmd, timer);
 }
 
-// Zero-fill one entry's result slot and dispatch its estimation kernel. Separate
-// so each recomputed position can be recorded into its own command buffer: a
-// frame's estimation is the search run over every window position it is missing,
-// and on a slow card the total can run past the driver's watchdog window.
-static void record_est_position(BM3DData * d, const Bm3dFrame & fr,
-                                VkCommandBuffer cmd, int n, int gi, int c,
-                                VkBuffer dst_plane) {
-    const int r = d->max_radius;
-    const int nf = d->nframes;
+// Zero the accumulator of one entry and dispatch its estimation, at radius 0.
+static void record_spatial_entry(BM3DData * d, const Bm3dFrame & fr,
+                                 VkCommandBuffer cmd, int n, int gi,
+                                 VkBuffer dst_plane) {
     const auto & g = d->groups[gi];
-    const auto & gf = fr.g[gi];
-    const int i = gf.est_pos[c];
-    const int slot = gf.win_slots[i];
-    const int m_i = n - r + i;
     // The split shares one handoff buffer across entries. The match half of
     // the next entry would otherwise overwrite it while this entry's filter
     // dispatch is still reading; the match->filter barrier below only orders
@@ -1010,37 +888,21 @@ static void record_est_position(BM3DData * d, const Bm3dFrame & fr,
     if (d->split_kernel && gi > 0) {
         bm3d_compute_barrier(*d->gpu, cmd);
     }
-    if (d->dump) {
-        fprintf(stderr, "[d] n=%d entry %d computes slot %d for frame %d\n", n,
-                gi, slot, m_i);
-    }
-
-    // The whole slot is zeroed in one fill: every plane of the entry packs
-    // into it, and one plane's estimation run owns all of them.
-    const VkDeviceSize slot_elems =
-        static_cast<VkDeviceSize>(g.n_planes) * 2 * g.pe;
-    const VkDeviceSize res_off = static_cast<VkDeviceSize>(slot) * slot_elems;
+    // Every plane of the entry packs into one accumulator.
     const auto zero_timer = d->profile.begin(cmd, "BM3D zero");
-    d->gpu->vk->vkCmdFillBuffer(cmd, g.res.buffer, res_off * 4, slot_elems * 4,
-                                0);
+    d->gpu->vk->vkCmdFillBuffer(
+        cmd, g.res.buffer, 0,
+        static_cast<VkDeviceSize>(g.n_planes) * 2 * g.pe * 4, 0);
     d->profile.end(cmd, zero_timer);
 
     // The zero-fill precedes the estimation dispatch.
     bm3d_full_barrier(*d->gpu, cmd);
 
     // The match trace rides on the destination binding, which the estimation
-    // kernel never writes: only the dispatch that estimates the traced centre
-    // frame itself records, and only the group holding the requested reference
-    // block matches inside the kernel.
-    //
-    // The traced centre is estimated once and then served from the cache, so
-    // whichever output frame computes it has to carry the trace: requiring the
-    // output frame to be the traced one too left the trace unrecorded whenever
-    // an earlier frame (n - radius) got there first, which is what a sequential
-    // request load does. The dump still waits for the traced frame's own
-    // aggregation, by which point the holder's estimation has been waited out.
+    // kernel never writes: only the traced frame's dispatch records, and only
+    // the group holding the requested reference block matches in the kernel.
     int32_t trace_xy = -1;
-    if (d->trace_frame >= 0 && m_i == d->trace_frame) {
+    if (d->trace_frame >= 0 && n == d->trace_frame) {
         trace_xy =
             static_cast<int32_t>((d->trace_x & 0xFFFF) | (d->trace_y << 16));
     }
@@ -1059,14 +921,11 @@ static void record_est_position(BM3DData * d, const Bm3dFrame & fr,
     bm3d_bind(*d->gpu, cmd, d->pipeline_layout, fr.search[gi], g.res.buffer,
               dst_bind, aux_bind);
     {
-        const int32_t slot0_push =
-            static_cast<int32_t>((r == 0) ? fr.slot0[gi] : 0);
         const int32_t pushes[7] {
             0, // acc_base: the accumulator slot is derived in the shader
-            m_i,
-            nf,
-            slot0_push,
-            d->in_place ? 0 : slot0_push, // src_base: the source's slot
+            n,        d->nframes,
+            0, // the one accumulator
+            0, // and the one source slot
             trace_xy,
             -1 // focus: radius 0 scatters every member
         };
@@ -1206,81 +1065,36 @@ static void record_src_copies(BM3DData * d, const Bm3dFrame & fr,
     }
 }
 
-// Record one estimation submission into the context's command buffer. The
-// first chunk carries the ring copies and a leading whole-queue barrier; the
-// last carries the trailing barrier that makes the atomic accumulation visible
-// to the aggregation. One position per submission (VSFEEL_BM3D_SPLIT, the
-// default) keeps a single submission from running past a slow card's watchdog.
-static void record_est_chunk(BM3DData * d, VSGPUExecContext * ctx,
-                             const Bm3dFrame & fr, int n, int c, int chunks,
-                             const std::vector<Bm3dWindowCopy> & window,
-                             VkBuffer dst_plane, bool gputrace) {
-    VkCommandBuffer cmd = d->gpu->api->gpuExecCommandBuffer(ctx);
-
-    // Every chunk starts behind everything already submitted on the queue, not
-    // just the first one: chunk 0 carries the ring copies and every later
-    // chunk's dispatch reads them, so without this they may execute against
-    // whatever the slot held before. A barrier's first scope is every earlier
-    // command in submission order on the queue -- the same handoff the
-    // cross-frame readers use -- and it also orders this frame's writes (the
-    // copies and every slot zero-fill) behind everything already queued, and
-    // the overwrite of a recycled slot behind the previous reader's
-    // aggregation. Dropping it after chunk 0 re-enables the fill/aggregation
-    // race, so it is not an optional barrier.
+// Record the whole radius-0 estimation. Every frame uses the same buffers, so it
+// starts behind everything already submitted on the queue: a barrier's first
+// scope is every earlier command in submission order, which covers the previous
+// frame's normalization. One accumulator stays in the last-level cache where a
+// ring of them did not.
+static void record_spatial(BM3DData * d, VkCommandBuffer cmd,
+                           const Bm3dFrame & fr, int n,
+                           const std::vector<Bm3dWindowCopy> & window,
+                           VkBuffer dst_plane, bool gputrace) {
     bm3d_full_barrier(*d->gpu, cmd);
-
-    if (c == 0) {
-        if (!d->in_place) {
-            record_src_copies(d, fr, cmd, false, window);
-        }
-        // the estimation dispatches read the freshly copied source/ref frames,
-        // so make the transfer writes visible to the compute stage before
-        // launching them (and order the res zero-fill ahead of the atomic
-        // accumulation)
+    if (!d->in_place) {
+        record_src_copies(d, fr, cmd, false, window);
+        // The estimation reads the copies.
         bm3d_full_barrier(*d->gpu, cmd);
-        if (gputrace) {
-            // a query must be reset before first use and before each reuse;
-            // doing it inside the command buffer keeps the reset ordered with
-            // the stamps (and with the aggregation command buffer submitted
-            // after this one)
-            d->gpu->vk->vkCmdResetQueryPool(cmd, d->probe.query, 0, 4);
-            d->gpu->vk->vkCmdWriteTimestamp2(
-                cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, d->probe.query, 0);
-        }
     }
-
-    // A chunk carries position c of every entry that still has one; with the
-    // default split that is one position of every entry per submission, so a
-    // three-plane frame submits the same number of command buffers as a
-    // single-plane one.
+    if (gputrace) {
+        d->gpu->vk->vkCmdResetQueryPool(cmd, d->probe.query, 0, 4);
+        d->gpu->vk->vkCmdWriteTimestamp2(
+            cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, d->probe.query, 0);
+    }
     for (int gi = 0; gi < d->n_groups; ++gi) {
-        const auto & gf = fr.g[gi];
-        if (c >= gf.n_pos) {
-            continue;
-        }
-        if (d->split_est) {
-            record_est_position(d, fr, cmd, n, gi, c, dst_plane);
-        } else {
-            for (int k = 0; k < gf.n_pos; ++k) {
-                record_est_position(d, fr, cmd, n, gi, k, dst_plane);
-            }
-        }
+        record_spatial_entry(d, fr, cmd, n, gi, dst_plane);
     }
-
-    if (c == chunks - 1) {
-        if (gputrace) {
-            d->gpu->vk->vkCmdWriteTimestamp2(
-                cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, d->probe.query, 1);
-        }
-        // The estimation kernels' atomic accumulation must be visible to the
-        // aggregation reads, which are dispatched from a separate submission:
-        // make the writes available to the queue-wide scope so the aggregation
-        // sees complete slot contents.
-        bm3d_full_barrier(*d->gpu, cmd);
+    if (gputrace) {
+        d->gpu->vk->vkCmdWriteTimestamp2(
+            cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, d->probe.query, 1);
     }
 }
 
-// Record the normalize submission into the context's command buffer. It reads
+// Record the normalization into the context's command buffer. It reads
 // the frame's accumulator and writes the output plane, so nothing is
 // downloaded afterwards. One dispatch per processed plane, each with its own
 // geometry and its entry's accumulator ring.
@@ -1314,11 +1128,10 @@ static void record_bm3d_agg(BM3DData * d, const Bm3dFrame * fr,
 
             d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                           p.agg_pipeline);
-            // Descriptor bindings do not carry across command buffers: the
-            // normalization is recorded separately from the estimation phase,
-            // so without this bind the dispatch runs on undefined descriptor
-            // state (black output, and device loss under concurrent
-            // submissions).
+            // Descriptor bindings do not carry across command buffers, and at
+            // radius > 0 the normalization has its own: without this bind the
+            // dispatch runs on undefined descriptor state (black output, and
+            // device loss under concurrent submissions).
             // An RGB plane is normalized into the OPP scratch; the output
             // conversion below turns the three of them into the RGB frame.
             const VkBuffer dst_buf = d->rgb ? opp.buffer : dst_planes[plane];
@@ -1338,11 +1151,10 @@ static void record_bm3d_agg(BM3DData * d, const Bm3dFrame * fr,
                 // frame's slot in the entry's ring, exactly where the ring
                 // copy put it.
                 const int src_slot =
-                    (r == 0)
-                        ? (d->in_place ? 0 : fr->slot0[gi])
-                        : (isolated ? (n % g.src_ring)
-                                    : (((n - base) % g.src_ring) + g.src_ring) %
-                                          g.src_ring);
+                    (r == 0) ? 0
+                    : isolated
+                        ? (n % g.src_ring)
+                        : (((n - base) % g.src_ring) + g.src_ring) % g.src_ring;
                 const VkDeviceSize src_base =
                     (static_cast<VkDeviceSize>(src_slot) * clips +
                      (clips - 1)) *
@@ -1350,7 +1162,6 @@ static void record_bm3d_agg(BM3DData * d, const Bm3dFrame * fr,
                     static_cast<VkDeviceSize>(pi) * g.pe;
                 // The kernel rebuilds the accumulator slot from these; the
                 // plane offset is in floats within the slot.
-                const int32_t slot0_push = (r == 0) ? fr->slot0[gi] : 0;
                 const int32_t plane_off = static_cast<int32_t>(
                     static_cast<VkDeviceSize>(pi) * 2 * g.pe);
                 // Named rather than cast inside the list: cppcheck reads a cast
@@ -1370,7 +1181,7 @@ static void record_bm3d_agg(BM3DData * d, const Bm3dFrame * fr,
                     int32_t dst_base;
                 } push { n,
                          isolated ? n : base,
-                         slot0_push,
+                         0, // slot0: radius 0 has one accumulator
                          plane_off,
                          src_base_push,
                          out_range[plane].gain != 0.0f
@@ -1511,7 +1322,6 @@ static void record_center_cmd(BM3DData * d, VkCommandBuffer cmd, int m,
     Bm3dFrame copyFrame {};
     for (int gi = 0; gi < d->n_groups; ++gi) {
         auto & gf = copyFrame.g[gi];
-        gf.src_lo = first;
         gf.n_src = count;
         for (int k = 0; k < count; ++k) {
             const int f = first + k;
@@ -1560,7 +1370,7 @@ static void record_center_cmd(BM3DData * d, VkCommandBuffer cmd, int m,
         d->split_kernel ? d->matches.buffer : d->groups[0].src.buffer;
 
     for (int gi = 0; gi < d->n_groups; ++gi) {
-        // Same write-after-read hazard as record_est_position: one split
+        // Same write-after-read hazard as record_spatial_entry: one split
         // handoff buffer is shared by every entry.
         if (d->split_kernel && gi > 0) {
             bm3d_compute_barrier(*d->gpu, cmd);
@@ -2176,22 +1986,21 @@ static const VSFrame * VS_CC BM3DGetFrame(int n, int activationReason,
             gputrace = true;
         }
 
-        // Reserve this frame's private radius-0 slots; blocks until another
-        // in-flight frame returns one, holding no recording context meanwhile.
         Bm3dFrame fr;
-        acquire_r0_slots(d, fr, n);
+        for (int gi = 0; gi < d->n_groups; ++gi) {
+            fr.g[gi].n_src = 1;
+            fr.g[gi].upload_new[0] = true;
+        }
         auto c_t1 = d->host_timing ? cpu_now() : 0ull;
         auto t1 = d->host_timing ? std::chrono::steady_clock::now()
                                  : std::chrono::steady_clock::time_point {};
 
-        const int n_src = fr.g[0].n_src;
-        std::vector<Bm3dWindowCopy> window(static_cast<size_t>(n_src));
+        std::vector<Bm3dWindowCopy> window(1);
         std::vector<const VSFrame *> sources;
 
         const auto set_error =
             [&](const std::string & error_message) -> const VSFrame * {
             vsfeel_trace_error(d->name, n, error_message, d->gpu.get());
-            release_r0_slots(d, fr);
             for (const VSFrame * f : sources) {
                 vsapi->freeFrame(f);
             }
@@ -2202,78 +2011,43 @@ static const VSFrame * VS_CC BM3DGetFrame(int n, int activationReason,
             return nullptr;
         };
 
-        // Fault injection for the error-path test: fail after the private
-        // slots exist but before anything was recorded, so the test exercises
-        // the release path.
+        // Fault injection for the error-path test, before anything is recorded.
         if (n == d->fault_frame) {
             return set_error("injected estimation fault");
         }
 
-        // Copy only the frames whose private slots the acquire reserved. The
-        // needed range is the union of every window that this record's
-        // dispatches may read: [clamp(n-2r), clamp(n+2r)], and every entry
-        // reserves the same range, so one upload flag per frame covers them all.
-        for (int k = 0; k < n_src; ++k) {
-            bool upload = false;
-            for (int gi = 0; gi < d->n_groups; ++gi) {
-                upload = upload || fr.g[gi].upload_new[k];
-            }
-            if (!upload) {
+        // The clip, then the basic estimate in the final one.
+        for (const bool ref : { false, true }) {
+            if (ref && !d->final) {
                 continue;
             }
-            const int f = fr.g[0].src_lo + k;
-            const VSFrame * src = vsapi->getFrameFilter(f, d->node, frameCtx);
+            const char * what = ref ? "ref clip" : "clip";
+            const VSFrame * src =
+                vsapi->getFrameFilter(n, ref ? d->ref_node : d->node, frameCtx);
             if (!src) {
-                return set_error("clip frame " + std::to_string(f) +
-                                 " could not be fetched");
+                return set_error(std::string(what) + " frame " +
+                                 std::to_string(n) + " could not be fetched");
             }
+            sources.push_back(src);
+            const bool full = bm3d_full_range(src, d->vi->format, vsapi);
             for (int plane = 0; plane < d->num_planes; ++plane) {
                 VSVulkanPlaneInfo plane_info {};
                 if (d->gpu->api->getGPUPlane(src, plane, &plane_info)) {
-                    vsapi->freeFrame(src);
-                    return set_error("clip " + std::to_string(f) + " plane " +
+                    return set_error(std::string(what) + " " +
+                                     std::to_string(n) + " plane " +
                                      std::to_string(plane) +
                                      " is not GPU resident");
                 }
-                if (auto e = vsfeel_plane_range_error(plane_info, *d->gpu,
-                                                      "the source plane");
+                if (auto e = vsfeel_plane_range_error(
+                        plane_info, *d->gpu,
+                        ref ? "the reference plane" : "the source plane");
                     !e.empty()) {
-                    vsapi->freeFrame(src);
                     return set_error(e);
                 }
-                window[k].source[plane] = plane_info.buffer;
-                window[k].src_range[plane] =
-                    bm3d_range(d->vi->format, plane,
-                               bm3d_full_range(src, d->vi->format, vsapi));
-            }
-            sources.push_back(src);
-            if (d->final) {
-                const VSFrame * rsrc =
-                    vsapi->getFrameFilter(f, d->ref_node, frameCtx);
-                if (!rsrc) {
-                    return set_error("ref clip frame " + std::to_string(f) +
-                                     " could not be fetched");
-                }
-                for (int plane = 0; plane < d->num_planes; ++plane) {
-                    VSVulkanPlaneInfo plane_info {};
-                    if (d->gpu->api->getGPUPlane(rsrc, plane, &plane_info)) {
-                        vsapi->freeFrame(rsrc);
-                        return set_error("ref clip " + std::to_string(f) +
-                                         " plane " + std::to_string(plane) +
-                                         " is not GPU resident");
-                    }
-                    if (auto e = vsfeel_plane_range_error(
-                            plane_info, *d->gpu, "the reference plane");
-                        !e.empty()) {
-                        vsapi->freeFrame(rsrc);
-                        return set_error(e);
-                    }
-                    window[k].ref[plane] = plane_info.buffer;
-                    window[k].ref_range[plane] =
-                        bm3d_range(d->vi->format, plane,
-                                   bm3d_full_range(rsrc, d->vi->format, vsapi));
-                }
-                sources.push_back(rsrc);
+                auto & w = window[0];
+                (ref ? w.ref : w.source)[plane] = plane_info.buffer;
+                (ref ? w.ref_range : w.src_range)[plane] =
+                    bm3d_range(d->vi->format, plane, full);
             }
         }
         auto c_t2 = d->host_timing ? cpu_now() : 0ull;
@@ -2313,74 +2087,27 @@ static const VSFrame * VS_CC BM3DGetFrame(int n, int activationReason,
             est_dst = dst_planes[plane];
         }
 
-        int max_pos = 0;
-        for (int gi = 0; gi < d->n_groups; ++gi) {
-            collect_est_positions(d, fr.g[gi]);
-            max_pos = std::max(max_pos, fr.g[gi].n_pos);
+        // One submission holds the whole frame. That is what lets every frame
+        // use the same accumulator: nothing of another frame runs in between.
+        vsfeel_trace_mark("record");
+        char errbuf[512] {};
+        VSGPUExecContext * ctx =
+            d->gpu->api->gpuExecAcquire(d->exec, errbuf, sizeof(errbuf));
+        if (!ctx) {
+            return set_error("could not acquire a recording context: "s +
+                             errbuf);
         }
-        const int chunks = (d->split_est && max_pos > 0) ? max_pos : 1;
-
-        if (d->trace) {
-            for (int gi = 0; gi < d->n_groups; ++gi) {
-                const auto & gf = fr.g[gi];
-                for (int k = 0; k < gf.n_src; ++k) {
-                    if (!gf.upload_new[k]) {
-                        fprintf(stderr,
-                                "[t] n=%d entry %d reads src slot %d (copier "
-                                "w=%d)\n",
-                                n, gi, gf.src_slot[k], gf.src_writer[k]);
-                    }
-                }
-                for (int i = 0; i < d->max_tw; ++i) {
-                    if (gf.win_valid[i] && !gf.win_recompute[i]) {
-                        fprintf(
-                            stderr,
-                            "[t] n=%d entry %d reads res slot %d for centre "
-                            "%d (writer w=%d)\n",
-                            n, gi, gf.win_slots[i], n - d->max_radius + i,
-                            gf.win_writer[i]);
-                    }
-                }
-            }
+        // The producer pairs of the source frames become device-side waits, and
+        // the pool keeps the frames alive until the submission completes.
+        for (const VSFrame * f : sources) {
+            d->gpu->api->gpuExecReadsFrame(ctx, f);
         }
-
-        // The estimation is submitted first, so the GPU stays busy with the
-        // heavy kernels.
-        vsfeel_trace_mark("sub est");
-        for (int c = 0; c < chunks; ++c) {
-            char errbuf[512] {};
-            VSGPUExecContext * ctx =
-                d->gpu->api->gpuExecAcquire(d->exec, errbuf, sizeof(errbuf));
-            if (!ctx) {
-                return set_error("could not acquire a recording context: "s +
-                                 errbuf);
-            }
-            if (c == 0) {
-                // The producer pairs of the frames this submission copies from
-                // become device-side waits, and the pool keeps the frames alive
-                // until the submission completes.
-                for (const VSFrame * f : sources) {
-                    d->gpu->api->gpuExecReadsFrame(ctx, f);
-                }
-            }
-            record_est_chunk(d, ctx, fr, n, c, chunks, window, est_dst,
-                             gputrace);
-            uint64_t signaled = 0;
-            if (d->gpu->api->gpuExecSubmit(ctx, &signaled, errbuf,
-                                           sizeof(errbuf))) {
-                return set_error("estimation submit failed: "s + errbuf);
-            }
-        }
+        VkCommandBuffer cmd = d->gpu->api->gpuExecCommandBuffer(ctx);
+        record_spatial(d, cmd, fr, n, window, est_dst, gputrace);
         auto c_t3 = d->host_timing ? cpu_now() : 0ull;
         auto t3 = d->host_timing ? std::chrono::steady_clock::now()
                                  : std::chrono::steady_clock::time_point {};
 
-        char aerr[512] {};
-        VSGPUExecContext * agg_ctx =
-            d->gpu->api->gpuExecAcquire(d->exec, aerr, sizeof(aerr));
-        if (!agg_ctx) {
-            return set_error("could not acquire a recording context: "s + aerr);
-        }
         // VSFEEL_BM3D_OSTAGE=1 (non-rgb): the agg kernel writes private buffers,
         // published with one bulk copy each after the last dispatch.
         const bool ostage = d->ostage && !d->rgb;
@@ -2390,19 +2117,14 @@ static const VSFrame * VS_CC BM3DGetFrame(int n, int activationReason,
                 if (!d->planes[plane].process) {
                     continue;
                 }
-                if (auto e =
-                        gpu_out_stage_begin(*d->gpu, core, agg_ctx,
-                                            dst_infos[plane], out_bufs[plane]);
+                if (auto e = gpu_out_stage_begin(
+                        *d->gpu, core, ctx, dst_infos[plane], out_bufs[plane]);
                     !e.empty()) {
-                    d->gpu->api->gpuExecAbandon(agg_ctx);
+                    d->gpu->api->gpuExecAbandon(ctx);
                     return set_error("the staged output: " + e);
                 }
                 dst_planes[plane] = out_bufs[plane].buffer;
             }
-        }
-        if (d->in_place) {
-            // The normalization falls back to the source where no block landed.
-            d->gpu->api->gpuExecReadsFrame(agg_ctx, sources.front());
         }
         for (const VSFrame * f : sources) {
             vsapi->freeFrame(f);
@@ -2411,60 +2133,56 @@ static const VSFrame * VS_CC BM3DGetFrame(int n, int activationReason,
         // The pool publishes the output planes' producer pairs at submit.
         for (int plane = 0; plane < d->num_planes; ++plane) {
             if (d->planes[plane].process) {
-                d->gpu->api->gpuExecWritesPlane(agg_ctx, dst, plane);
+                d->gpu->api->gpuExecWritesPlane(ctx, dst, plane);
             }
         }
-        vsfeel_trace_mark("sub agg");
         GpuBuffer opp;
         if (d->rgb) {
-            if (auto e = gpu_frame_buffer(*d->gpu, core, agg_ctx,
-                                          3 * d->opp_pe * 4, opp);
+            if (auto e = gpu_frame_buffer(*d->gpu, core, ctx, 3 * d->opp_pe * 4,
+                                          opp);
                 !e.empty()) {
-                d->gpu->api->gpuExecAbandon(agg_ctx);
+                d->gpu->api->gpuExecAbandon(ctx);
                 return set_error("the opponent output scratch could not be "
                                  "allocated: " +
                                  e);
             }
         }
-        VkCommandBuffer agg_cmd = d->gpu->api->gpuExecCommandBuffer(agg_ctx);
-        record_bm3d_agg(d, &fr, agg_cmd, n, 0, false, dst_planes, out_range,
+        record_bm3d_agg(d, &fr, cmd, n, 0, false, dst_planes, out_range,
                         gputrace, opp);
         if (ostage) {
             for (int plane = 0; plane < d->num_planes; ++plane) {
                 if (out_bufs[plane].buffer) {
-                    gpu_out_stage_commit(*d->gpu, agg_cmd, out_bufs[plane],
+                    gpu_out_stage_commit(*d->gpu, cmd, out_bufs[plane],
                                          dst_infos[plane]);
                 }
             }
         }
-        uint64_t agg_value = 0;
-        if (d->gpu->api->gpuExecSubmit(agg_ctx, &agg_value, aerr,
-                                       sizeof(aerr))) {
-            return set_error("aggregation submit failed: "s + aerr);
+        vsfeel_trace_mark("submit");
+        uint64_t signaled = 0;
+        if (d->gpu->api->gpuExecSubmit(ctx, &signaled, errbuf,
+                                       sizeof(errbuf))) {
+            return set_error("submit failed: "s + errbuf);
         }
         auto c_t4 = d->host_timing ? cpu_now() : 0ull;
         auto t4 = d->host_timing ? std::chrono::steady_clock::now()
                                  : std::chrono::steady_clock::time_point {};
         if (d->trace) {
-            fprintf(stderr, "[t] n=%d submitted (%d est chunks)\n", n, chunks);
+            fprintf(stderr, "[t] n=%d submitted\n", n);
         }
 
         if (d->trace_frame >= 0 && n == d->trace_frame) {
-            // The trace rode on this frame's estimation submission, so waiting
-            // the aggregation out leaves it final. Debug only: this is the one
-            // blocking readback, and only for the traced frame.
+            // Debug only: this is the one blocking readback, and only for the
+            // traced frame.
             char terr[256] {};
-            if (d->gpu->api->gpuExecWaitValue(d->exec, agg_value, terr,
+            if (d->gpu->api->gpuExecWaitValue(d->exec, signaled, terr,
                                               sizeof(terr)) == gdDrained) {
                 dump_match_trace(d, d->trace_x, d->trace_y);
             }
         }
 
         if (gputrace) {
-            // The stamps were written by this frame's submissions; waiting the
-            // aggregation out leaves the query results final.
             char perr[256] {};
-            if (d->gpu->api->gpuExecWaitValue(d->exec, agg_value, perr,
+            if (d->gpu->api->gpuExecWaitValue(d->exec, signaled, perr,
                                               sizeof(perr)) == gdDrained) {
                 uint64_t ts[4] {};
                 if (d->gpu->vk->vkGetQueryPoolResults(
@@ -2486,18 +2204,15 @@ static const VSFrame * VS_CC BM3DGetFrame(int n, int activationReason,
                         ts_a += ns(ts[2], ts[3]);
                     }
                     if (nq % 50 == 0) {
-                        fprintf(
-                            stderr,
-                            "[bm3dgpu] n=%u kernel=%.3f agg=%.3f (ms) disp=%d\n",
-                            nq, ts_k.load() / double(nq) / 1e6,
-                            ts_a.load() / double(nq) / 1e6, max_pos);
+                        fprintf(stderr,
+                                "[bm3dgpu] n=%u kernel=%.3f agg=%.3f (ms)\n",
+                                nq, ts_k.load() / double(nq) / 1e6,
+                                ts_a.load() / double(nq) / 1e6);
                     }
                 }
             }
         }
 
-        // Private slots go back as soon as the aggregation is queued.
-        release_r0_slots(d, fr);
         auto c_t5 = d->host_timing ? cpu_now() : 0ull;
         auto t5 = d->host_timing ? std::chrono::steady_clock::now()
                                  : std::chrono::steady_clock::time_point {};
@@ -2565,8 +2280,6 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     // recording/readback must use the cached flag, not a frame-time getenv.
     d->gpu_trace = vsfeel_debug_probe("VSFEEL_BM3D_GPUTRACE");
     d->trace = vsfeel_debug_trace("VSFEEL_BM3D_TRACE");
-    d->dump = env_flag("VSFEEL_BM3D_DUMP");
-    d->split_est = env_int("VSFEEL_BM3D_SPLIT", 1) != 0;
     d->fault_frame = env_int("VSFEEL_BM3D_FAULT", -1);
     // Debug oracle: VSFEEL_BM3D_MATCHTRACE=<frame>,<x>,<y> records the group
     // the matcher selects for one reference block of one centre frame.
@@ -2968,12 +2681,6 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
         return;
     }
 
-    // Radius 0 gives every in-flight frame its own src/res slot so concurrent
-    // frames never serialize on a one-deep ring. Radius > 0 uses the temporal
-    // cursor and its separate ring sizes.
-    int inflight =
-        std::clamp(env_int("VSFEEL_BM3D_INFLIGHT", kInflightFrames), 1, 8);
-
     d->nframes = d->vi->numFrames;
 
     {
@@ -3251,8 +2958,8 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
 
     // The temporal cursor copies each frame into the ring once as the centre
     // advances, so the source ring only has to hold one search window plus the
-    // frame the next centre is about to add. Radius 0 keeps a private slot per
-    // in-flight frame.
+    // frame the next centre is about to add. Radius 0 has one slot, which all
+    // frames share.
     // The split's matcher reads 20 samples at a time, so a row has to hold them.
     d->in_place = d->max_radius == 0 && d->bits == 32 && !d->rgb && !d->joint &&
                   d->trace_frame < 0 &&
@@ -3261,19 +2968,13 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
                       [split = d->split_kernel](const Bm3dPlane & p) {
                           return !p.process || !split || p.stride >= 20;
                       });
-    const auto src_ring_of = [r = d->max_radius, own = d->in_place](int n) {
-        return (r == 0) ? (own ? 1 : n) : 2 * r + 3;
-    };
     // Accumulators are keyed by output frame: the ring holds the 2r+1 frames
-    // whose contributions are in flight. Radius 0's slots are private to one
-    // frame. The ring is exactly one window wide: a slot is reassigned only
-    // after the frame it held has been normalized by the previous request.
-    const auto res_cap_of = [r = d->max_radius, tw = d->max_tw,
-                             nf = d->vi->numFrames](int n) {
-        return (r == 0) ? n : std::min(tw, nf);
-    };
-    int src_ring = src_ring_of(inflight);
-    int res_cap = res_cap_of(inflight);
+    // whose contributions are in flight. Radius 0 finishes a frame in one
+    // submission and needs one of each. The ring is exactly one window wide: a
+    // slot is reassigned only after the frame it held has been normalized by the
+    // previous request.
+    const int src_ring = d->max_radius == 0 ? 1 : 2 * d->max_radius + 3;
+    const int res_cap = std::min(d->max_tw, d->vi->numFrames);
 
     // The ring copy's 1D grid, folded into X and Y: a 4096x4096 plane alone
     // needs 65536 workgroups, one past the X limit Vulkan only guarantees.
@@ -3291,49 +2992,28 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
 
     VkDeviceSize src_total = 0;
     VkDeviceSize res_total = 0;
-    // One entry's buffers, sized from the current pipeline depth and checked
-    // against a device's maxStorageBufferRange, which can bind before VRAM does
-    // at the top of the radius range (1080p radius 7 on a 4 GiB-range card).
-    const auto size_groups = [&]() {
-        bool fits = true;
-        src_total = 0;
-        res_total = 0;
-        for (int gi = 0; gi < d->n_groups; ++gi) {
-            auto & g = d->groups[gi];
-            g.src_ring = src_ring;
-            g.res_cap = res_cap;
-            // In final mode each ring slot holds [ref][source], so the ring
-            // doubles.
-            const int clips = d->final ? 2 : 1;
-            g.src_size = static_cast<VkDeviceSize>(g.src_ring) * clips *
-                             g.n_planes * g.pe +
-                         static_cast<VkDeviceSize>(kSrcTailRows) *
-                             d->planes[g.planes[0]].stride;
-            g.res_size =
-                static_cast<VkDeviceSize>(g.res_cap) * 2 * g.n_planes * g.pe;
-            fits = fits &&
-                   g.res_size * 4 <= d->gpu->limits.maxStorageBufferRange &&
-                   g.src_size * 4 <= d->gpu->limits.maxStorageBufferRange;
-            src_total += g.src_size;
-            res_total += g.res_size;
-        }
-        return fits;
-    };
-    // Radius 0's rings scale with the in-flight depth, so the depth can give
-    // way: two frames are the floor the recording pipeline needs to overlap
-    // with execution at all, and the deeper default is worth having only while
-    // it fits. A temporal ring is fixed at one window (shrinking either ring
-    // would break the cursor), so it has nothing to give way; the budget check
-    // below rejects it instead.
-    bool buffers_fit = false;
-    if (d->max_radius == 0) {
-        while (!(buffers_fit = size_groups()) && inflight > 2) {
-            --inflight;
-            src_ring = src_ring_of(inflight);
-            res_cap = res_cap_of(inflight);
-        }
-    } else {
-        buffers_fit = size_groups();
+    // A device's maxStorageBufferRange can bind before VRAM does at the top of
+    // the radius range (1080p radius 7 on a 4 GiB-range card). Neither ring can
+    // give way, so the budget check below rejects what does not fit.
+    bool buffers_fit = true;
+    for (int gi = 0; gi < d->n_groups; ++gi) {
+        auto & g = d->groups[gi];
+        g.src_ring = src_ring;
+        g.res_cap = res_cap;
+        // In final mode each ring slot holds [ref][source], so the ring
+        // doubles.
+        const int clips = d->final ? 2 : 1;
+        g.src_size =
+            static_cast<VkDeviceSize>(g.src_ring) * clips * g.n_planes * g.pe +
+            static_cast<VkDeviceSize>(kSrcTailRows) *
+                d->planes[g.planes[0]].stride;
+        g.res_size =
+            static_cast<VkDeviceSize>(g.res_cap) * 2 * g.n_planes * g.pe;
+        buffers_fit = buffers_fit &&
+                      g.res_size * 4 <= d->gpu->limits.maxStorageBufferRange &&
+                      g.src_size * 4 <= d->gpu->limits.maxStorageBufferRange;
+        src_total += g.src_size;
+        res_total += g.res_size;
     }
     for (int gi = 0; gi < d->n_groups; ++gi) {
         auto & g = d->groups[gi];
@@ -3781,26 +3461,21 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
         } else {
             snprintf(budget_txt, sizeof(budget_txt), "unknown");
         }
-        fprintf(
-            stderr,
-            "[bm3d] vram: src=%.1f MiB acc=%.1f MiB iso_acc=%.1f MiB "
-            "handoff=%.1f MiB iso_src=lazy -> total=%.1f MiB "
-            "(budget=%s, emitted_cap=%zu) "
-            "(planes=%d entries=%d radius=%d inflight=%d res_cap=%d src_ring=%d "
-            "stride=%d bits=%d)\n",
-            src_bytes / mib, res_bytes / mib, iso_acc_bytes / mib,
-            handoff_bytes / mib, total / mib, budget_txt, d->emitted_cap,
-            d->num_planes, d->n_groups, d->max_radius, inflight, res_cap,
-            src_ring, d->planes[0].stride, d->bits);
+        fprintf(stderr,
+                "[bm3d] vram: src=%.1f MiB acc=%.1f MiB iso_acc=%.1f MiB "
+                "handoff=%.1f MiB iso_src=lazy -> total=%.1f MiB "
+                "(budget=%s, emitted_cap=%zu) "
+                "(planes=%d entries=%d radius=%d res_cap=%d src_ring=%d "
+                "in_place=%d stride=%d bits=%d)\n",
+                src_bytes / mib, res_bytes / mib, iso_acc_bytes / mib,
+                handoff_bytes / mib, total / mib, budget_txt, d->emitted_cap,
+                d->num_planes, d->n_groups, d->max_radius, res_cap, src_ring,
+                d->in_place, d->planes[0].stride, d->bits);
     }
 
     for (int gi = 0; gi < d->n_groups; ++gi) {
         auto & g = d->groups[gi];
         g.acc_frame.assign(g.res_cap, -1);
-        g.r0_free.reserve(inflight);
-        for (int i = 0; i < inflight; ++i) {
-            g.r0_free.push_back(i);
-        }
     }
 
     BM3DData * data = d.release();
