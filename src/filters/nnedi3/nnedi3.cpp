@@ -740,8 +740,24 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
                             d->tables.buffer, VK_WHOLE_SIZE, 1);
 
     // Plane dispatches touch disjoint buffers (and disjoint scratch regions),
-    // so no barrier separates them; only the two stages of one list-mode plane
-    // are ordered.
+    // so the planes run side by side: all prescreens, one barrier, all
+    // predictors.
+    struct Bound {
+        VkBuffer src {}, dst {};
+        std::array<int32_t, 6> push {};
+        VSVulkanPlaneInfo out {};
+        GpuBuffer out_stage {};
+    };
+    std::array<Bound, 3> bound {};
+    const auto bind = [&](const Bound & b) {
+        // The scratch slot has a stand-in where pscrn=0 reads nothing.
+        const VkBuffer buffers[4] { b.src, b.dst,
+                                    d->use_list ? scratch.buffer : b.src,
+                                    d->weights.buffer };
+        gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 4);
+        gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, b.push.data(),
+                           sizeof(b.push));
+    };
     for (int p = 0; p < numPlanes; ++p) {
         if (!d->process[p]) {
             continue;
@@ -836,25 +852,19 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
                 cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, d->probe.query, 1);
         }
 
-        // The scratch slot has a stand-in where pscrn=0 reads nothing.
-        const VkBuffer buffers[4] { src_buffer, dst_buffer,
-                                    d->use_list ? scratch.buffer : src_buffer,
-                                    d->weights.buffer };
-        gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 4);
-
         // max_grid_x rides along so the compaction can cap X and publish the Y
         // extent it folded into; clamped to INT32_MAX so the int32 push word
         // round-trips (devices may report an X limit of 2^32-1).
-        const int32_t push[6] { cfg.list_elem,
-                                src_stride,
-                                dst_stride,
-                                parity,
-                                p * 8,
-                                static_cast<int32_t>(std::min<uint32_t>(
-                                    d->gpu->limits.maxComputeWorkGroupCount[0],
-                                    INT32_MAX)) };
-        gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, push,
-                           sizeof(push));
+        bound[p] = {
+            src_buffer,
+            dst_buffer,
+            { cfg.list_elem, src_stride, dst_stride, parity, p * 8,
+              static_cast<int32_t>(std::min<uint32_t>(
+                  d->gpu->limits.maxComputeWorkGroupCount[0], INT32_MAX)) },
+            dp,
+            out_stage
+        };
+        bind(bound[p]);
         d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                       cfg.pre_pipeline);
         d->gpu->vk->vkCmdDispatch(cmd, cfg.pre_grid_x, cfg.pre_grid_y, 1);
@@ -862,14 +872,21 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
             d->gpu->vk->vkCmdWriteTimestamp2(
                 cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, d->probe.query, 2);
         }
-        if (d->use_list) {
-            // The predictors launch off the count prescreen accumulated, and at
-            // most one of them has work. (An
-            // over-launch probe measured 2026-09-05: a full-grid direct launch
-            // was SLOWER -- exiting subgroups still pay the window gather -- so
-            // the exact indirect grid stays.)
-            barrier_prescreen_to_predict(*d->gpu, cmd);
+        rt_lap(kLapDispatch); // push descriptors, dispatches
+    }
+    if (d->use_list) {
+        // The predictors launch off the counts prescreen accumulated, and at
+        // most one per plane has work. (An over-launch probe measured
+        // 2026-09-05: a full-grid direct launch was SLOWER -- exiting subgroups
+        // still pay the window gather -- so the exact indirect grid stays.)
+        barrier_prescreen_to_predict(*d->gpu, cmd);
+    }
+    for (int p = 0; p < numPlanes; ++p) {
+        if (!d->process[p]) {
+            continue;
         }
+        const auto & cfg = d->planes[p];
+        bind(bound[p]);
         for (size_t i = 0; i < cfg.pred_pipelines.size(); ++i) {
             if (!cfg.pred_pipelines[i]) {
                 continue;
@@ -892,13 +909,14 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
         // Every plane that reaches here is processed (the loop head skips the
         // rest), so the output stage always has a full plane to publish.
         if (d->ostage) {
-            gpu_out_stage_commit(*d->gpu, cmd, out_stage, dp);
+            gpu_out_stage_commit(*d->gpu, cmd, bound[p].out_stage,
+                                 bound[p].out);
         }
         if (gputrace && p == probe_plane) {
             d->gpu->vk->vkCmdWriteTimestamp2(
                 cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, d->probe.query, 4);
         }
-        rt_lap(kLapDispatch); // push descriptors, dispatches, publish copy
+        rt_lap(kLapDispatch); // the same, and the publish copy
     }
 
     if (gputrace) {

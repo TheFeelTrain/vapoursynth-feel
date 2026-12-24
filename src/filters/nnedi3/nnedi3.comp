@@ -721,10 +721,9 @@ void main() {
 #undef ADD
         const mat2x4 m = statsEnd(YDIM);
         stat = finishStats(m[0], m[1] / float(FS));
-        vec2 scale[4];
+        vec4 scale;
         [[unroll]] for (int p = 0; p < 4; ++p)
-            scale[p] = stat[1][p] > 0.0 ? vec2(LOG2_E, 1.0) / stat[1][p]
-                                        : vec2(0.0);
+            scale[p] = stat[1][p] > 0.0 ? 1.0 / stat[1][p] : 0.0;
 
         // The window's scale can wait for the finished sums.
         [[unroll]] for (int q = 0; q < QUAL; ++q) {
@@ -754,8 +753,11 @@ void main() {
                 [[unroll]] for (int t = 0; t < STEP; ++t) {
                     const vec4 bias = pdB[own + t];
                     [[unroll]] for (int p = 0; p < 4; ++p) {
+                        // One scale, not one each for softmax and elliott: with
+                        // four more registers RADV fits a quarter fewer waves.
                         const vec4 a =
-                            fma(acc[p * STEP + t], scale[p].xyxy, bias);
+                            fma(acc[p * STEP + t] * vec2(LOG2_E, 1.0).xyxy,
+                                vec4(scale[p]), bias);
                         SOFTMAX(vec2, a.xz);
                         ELLIOTT(vec2, a.yw);
                         precise const float v =
