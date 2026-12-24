@@ -329,6 +329,102 @@ parse_weights(int nsize, int nns_sel, int etype, int pscrn, double pixel_half,
 }
 
 // ---------------------------------------------------------------------------
+// Tensor cores (COOPVEC in the shader)
+// ---------------------------------------------------------------------------
+
+// The command that lays a matrix out for the tensor cores, or null where the
+// core's device cannot run that predictor. Vulkan returns null for a command
+// whose extension the device was created without, so this asks what the core
+// enabled, not what the GPU could do.
+static PFN_vkConvertCooperativeVectorMatrixNV
+coopvec_convert(const GPUDevice & gpu, VSCore * core) {
+    char err[256] {};
+    VSVulkanCoreHandles handles {};
+    if (gpu.api->getVulkanHandles(core, &handles, err, sizeof(err))) {
+        return nullptr;
+    }
+    const auto device_proc = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+        handles.getInstanceProcAddr(handles.instance, "vkGetDeviceProcAddr"));
+    const auto convert =
+        reinterpret_cast<PFN_vkConvertCooperativeVectorMatrixNV>(
+            device_proc(gpu.device, "vkConvertCooperativeVectorMatrixNV"));
+    if (convert == nullptr) {
+        return nullptr;
+    }
+    VkPhysicalDeviceCooperativeVectorFeaturesNV coopvec {};
+    coopvec.sType =
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_FEATURES_NV;
+    VkPhysicalDeviceVulkan12Features f12 {};
+    f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    f12.pNext = &coopvec;
+    VkPhysicalDeviceFeatures2 features {};
+    features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    features.pNext = &f12;
+    gpu.vk->vkGetPhysicalDeviceFeatures2(handles.physicalDevice, &features);
+    return coopvec.cooperativeVector && f12.shaderFloat16 ? convert : nullptr;
+}
+
+// The network as products of up to 64 sums: the softmax weights of half as many
+// neurons, then their elliott weights, in half and in the driver's own layout,
+// and at the end their biases in f32. Returns the bytes per product, 0 on
+// failure.
+static size_t coopvec_weights(PFN_vkConvertCooperativeVectorMatrixNV convert,
+                              VkDevice device, const ModelWeights & model,
+                              int qual, std::vector<float> & out) {
+    const size_t nns = model.nns;
+    const size_t fs = static_cast<size_t>(model.xdim) * model.ydim;
+    const size_t sums = std::min<size_t>(2 * nns, 64);
+    const size_t half = sums / 2;
+
+    std::vector<float> rows(sums * fs);
+    VkConvertCooperativeVectorMatrixInfoNV matrix {};
+    matrix.sType = VK_STRUCTURE_TYPE_CONVERT_COOPERATIVE_VECTOR_MATRIX_INFO_NV;
+    matrix.srcSize = rows.size() * sizeof(float);
+    matrix.srcComponentType = VK_COMPONENT_TYPE_FLOAT32_KHR;
+    matrix.dstComponentType = VK_COMPONENT_TYPE_FLOAT16_KHR;
+    matrix.numRows = static_cast<uint32_t>(sums);
+    matrix.numColumns = static_cast<uint32_t>(fs);
+    matrix.srcLayout = VK_COOPERATIVE_VECTOR_MATRIX_LAYOUT_ROW_MAJOR_NV;
+    matrix.srcStride = fs * sizeof(float);
+    matrix.dstLayout =
+        VK_COOPERATIVE_VECTOR_MATRIX_LAYOUT_INFERENCING_OPTIMAL_NV;
+    size_t matrix_bytes = 0;
+    matrix.pDstSize = &matrix_bytes;
+    if (convert(device, &matrix) != VK_SUCCESS) {
+        return 0;
+    }
+    // A product starts at a multiple of 64 bytes.
+    const size_t bias_bytes = sums * sizeof(float);
+    const size_t stride = (matrix_bytes + bias_bytes + 63) / 64 * 64;
+    out.assign(qual * nns / half * stride / sizeof(float), 0.0f);
+    auto * to = reinterpret_cast<std::byte *>(out.data());
+    matrix.srcData.hostAddress = rows.data();
+    for (int q = 0; q < qual; ++q) {
+        const auto & sm = q == 0 ? model.sm1 : model.sm2;
+        const auto & el = q == 0 ? model.el1 : model.el2;
+        const auto & sm_b = q == 0 ? model.sm_b1 : model.sm_b2;
+        const auto & el_b = q == 0 ? model.el_b1 : model.el_b2;
+        for (size_t p = 0; p < nns; p += half, to += stride) {
+            // The softmax side counts in powers of two.
+            const auto log2e = [](float v) {
+                return static_cast<float>(v * std::numbers::log2e);
+            };
+            std::transform(&sm[p * fs], &sm[p * fs] + half * fs, rows.data(),
+                           log2e);
+            std::copy_n(&el[p * fs], half * fs, &rows[half * fs]);
+            matrix.dstData.hostAddress = to;
+            if (convert(device, &matrix) != VK_SUCCESS) {
+                return 0;
+            }
+            auto * bias = reinterpret_cast<float *>(to + stride - bias_bytes);
+            std::transform(&sm_b[p], &sm_b[p] + half, bias, log2e);
+            std::copy_n(&el_b[p], half, bias + half);
+        }
+    }
+    return stride;
+}
+
+// ---------------------------------------------------------------------------
 // Filter state
 // ---------------------------------------------------------------------------
 
@@ -1179,6 +1275,13 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     const bool per_neuron =
         vsfeel_tuning(*d->gpu).nnedi3_per_neuron && pred_subgroup_size == 32 &&
         d->gpu->has_subgroup_ops(VK_SUBGROUP_FEATURE_SHUFFLE_BIT);
+    // On tensor cores a lane is a pixel. Half does not hold the larger networks: in
+    // u16 single pixels would be up to 4000 codes off, where these stay below 150.
+    // Vulkan guarantees vectors of 128.
+    const auto coopvec = vsfeel_tuning(*d->gpu).nnedi3_coopvec && fs <= 128 &&
+                                 fs * nns < 128 * 256
+                             ? coopvec_convert(*d->gpu, core)
+                             : nullptr;
     // Neurons a lane takes at once, or pairs of them.
     size_t step = 2;
     // How many subgroups share a group's neurons: enough that no invocation of a
@@ -1191,7 +1294,9 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     uint32_t short_list = 0;
     size_t short_slices = 1;
     uint32_t short_invocations = invocations;
-    if (per_neuron) {
+    if (coopvec) {
+        invocations = 128;
+    } else if (per_neuron) {
         lanes = 32;
         invocations = 128;
         step = nns >= 64 ? 2 : 1;
@@ -1225,14 +1330,16 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
                                       pred_subgroup_size);
     }
     const uint32_t workgroup_groups =
-        per_neuron ? invocations / 8
-                   : invocations / static_cast<uint32_t>(slices);
+        coopvec      ? invocations / 4
+        : per_neuron ? invocations / 8
+                     : invocations / static_cast<uint32_t>(slices);
     const uint32_t short_workgroup_groups =
         short_invocations / static_cast<uint32_t>(short_slices);
     const auto shared_bytes = [&](uint32_t size) {
         return static_cast<uint32_t>(
-            per_neuron ? workgroup_groups * (fs / 4 * 7 + 8 * d->ydim + 9) * 4
-                       : size * 32 * num_q);
+            coopvec      ? 0
+            : per_neuron ? workgroup_groups * (fs / 4 * 7 + 8 * d->ydim + 9) * 4
+                         : size * 32 * num_q);
     };
 
     // Per neuron the weights go in transformed: those of a run of four taps, a
@@ -1253,7 +1360,7 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     std::vector<float> pdw_blob(per_neuron
                                     ? num_q * std::max(nns, wide) * cells * 14
                                     : num_q * nns * fs * 2);
-    for (size_t q = 0; q < num_q; ++q) {
+    for (size_t q = 0; q < num_q && !coopvec; ++q) {
         const std::vector<float> * const tab[2] {
             q == 0 ? &model.sm1 : &model.sm2, q == 0 ? &model.el1 : &model.el2
         };
@@ -1302,6 +1409,14 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
                     (*bias[i])[p] * (i == 0 ? std::numbers::log2e : 1.0));
                 ps_blob[(326 + pair) * 4 + half] = static_cast<float>(sum);
             }
+        }
+    }
+
+    if (coopvec) {
+        step =
+            coopvec_weights(coopvec, d->gpu->device, model, d->qual, pdw_blob);
+        if (step == 0) {
+            return set_error("the driver could not convert the weights.");
         }
     }
 
@@ -1370,7 +1485,10 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     if (d->half) {
         pre_code = nnedi3_f16_prescreen_spv;
         pre_size = nnedi3_f16_prescreen_spv_size;
-        if (per_neuron) {
+        if (coopvec) {
+            pred_code = nnedi3_f16_predict_coopvec_spv;
+            pred_size = nnedi3_f16_predict_coopvec_spv_size;
+        } else if (per_neuron) {
             pred_code = nnedi3_f16_predict_per_neuron_spv;
             pred_size = nnedi3_f16_predict_per_neuron_spv_size;
         } else {
@@ -1380,7 +1498,10 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     } else if (d->elem_bytes == 2) {
         pre_code = nnedi3_u16_prescreen_spv;
         pre_size = nnedi3_u16_prescreen_spv_size;
-        if (per_neuron) {
+        if (coopvec) {
+            pred_code = nnedi3_u16_predict_coopvec_spv;
+            pred_size = nnedi3_u16_predict_coopvec_spv_size;
+        } else if (per_neuron) {
             pred_code = nnedi3_u16_predict_per_neuron_spv;
             pred_size = nnedi3_u16_predict_per_neuron_spv_size;
         } else {
@@ -1390,7 +1511,10 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     } else {
         pre_code = nnedi3_f32_prescreen_spv;
         pre_size = nnedi3_f32_prescreen_spv_size;
-        if (per_neuron) {
+        if (coopvec) {
+            pred_code = nnedi3_f32_predict_coopvec_spv;
+            pred_size = nnedi3_f32_predict_coopvec_spv_size;
+        } else if (per_neuron) {
             pred_code = nnedi3_f32_predict_per_neuron_spv;
             pred_size = nnedi3_f32_predict_per_neuron_spv_size;
         } else {

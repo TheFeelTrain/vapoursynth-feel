@@ -6,8 +6,8 @@ NNEDI3 predictor/prescreener math; the reference oracle is nnedi3vk (Vulkan),
 which agrees BIT-EXACTLY with vszipcu's NNEDI3 (measured max diff 0 on the
 noise clip, all planes, frames 0/11/23 — so matching nnedi3vk matches both).
 nnedi3vk is pinned to its plain f32 kernel (``coopvec=0``): its default on a
-``VK_NV_cooperative_vector`` device is a device-specific fp16 matrix path that
-vsfeel does not port, so it is not the algorithm being tested against.
+``VK_NV_cooperative_vector`` device is a device-specific fp16 matrix path, which
+rounds the network. vsfeel's own is off by default.
 
 Agreement measured on the noise clip (see notes/NNEDI3.md):
 
@@ -249,6 +249,27 @@ def test_nnedi3_matches_reference_u16(clip_gray16, per_neuron):
         assert above <= ties, f"gray16: {above} samples off, max {worst} ({kwargs})"
         assert abs(bias) <= 2e-3, f"gray16: shifted by {bias} codes ({kwargs})"
     assert clamped <= 2, f"gray16 max diff {clamped} ({CLAMPED_NETWORK})"
+
+
+def test_nnedi3_coopvec_rounds_the_same_network(clip_gray16, monkeypatch):
+    """The predictor for tensor cores is the same network in half: at most 68
+    codes off on an RTX 5060, 0.6 on average. Without a core that enables the
+    extension its switch has to change nothing, which passes here too. A case per
+    prescreener mode, weight layout and window shape, then the smallest networks
+    that half does not hold, which keep the f32 predictor."""
+    for kwargs, worst in (
+        ({}, 200),
+        ({"nsize": 0, "nns": 4, "qual": 2, "pscrn": 4}, 200),
+        ({"nsize": 1, "nns": 0, "qual": 2, "etype": 1, "pscrn": 0}, 200),
+        ({"nsize": 6, "nns": 4}, 0),
+        ({"nsize": 2, "nns": 0}, 0),
+    ):
+        monkeypatch.setenv("VSFEEL_NNEDI3_COOPVEC", "0")
+        exact = _plane(_run(clip_gray16, **kwargs).get_frame(11), 0).astype(int)
+        monkeypatch.setenv("VSFEEL_NNEDI3_COOPVEC", "1")
+        half = _plane(_run(clip_gray16, **kwargs).get_frame(11), 0).astype(int)
+        diff = np.abs(half - exact)
+        assert diff.max() <= worst and diff.mean() <= 1, kwargs
 
 
 def test_nnedi3_pscrn0_within_1lsb(clip_gray16):
