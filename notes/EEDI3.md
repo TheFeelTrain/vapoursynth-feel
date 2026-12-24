@@ -616,6 +616,11 @@ non-obvious traps are repeated here.)
 - **A `return` in `ENTRY_ROW` before the search**, for groups without work: driver 580.126.09 (RTX
   3060) then gets the paths wrong in f32 and f16, even if it is never taken. u16 and drivers 595,
   615 and 620 are right. Only leaving it out or calling the rest as a function helped.
+- **`subgroupOr(condition ? x : 0)` after the walk in `ENTRY_ROW`**, for whether any row has a
+  direction in the tile: driver 580.126.09 (RTX 3060) gets 0 everywhere, so the picture is
+  interpolated vertically. Only where a row has the subgroup to itself (`hp=1`, `mdis` from 24),
+  at `nrad` 3 in u16 and 2 in float. `subgroupMax` and `subgroupAdd` are wrong as well. Unrelated
+  edits hide it, so read the rows' words back instead. Drivers 595, 615 and 620 are right.
 - **`uniform_flag || lane == constant` as a condition in `ENTRY_ROW`**: Mesa 26.2 (ACO)
   sets the wrong register and drops a shared-memory load. Found by output comparison.
 - **Not writing `dst`/`dmap` where nothing is searched**: no gain with a real mask.
@@ -627,20 +632,15 @@ non-obvious traps are repeated here.)
   field=3, mdis=20, nrad=2, ABBA, 18/18 below base): the shift movs are
   effectively free there; extra control/encoding dominates. PROBE=15 priced
   issue slots, not throughput; re-test on a toolchain that folds the modulo chain.
-- **`BT_TILE` 32 -> 64.** +1.51% on plain EEDI3, flat on EEDI3AA (RTX 5060,
-  1080p); confirmation void when the control moved ~95%. Issue-bound, so ~120
-  fewer barrier pairs are worth at most 0.1-0.3% of issue slots. Any revisit must
-  flip the host `BT_TILE` too, not just the shader.
-- **Vectorized `row_word` mask loads.** At most ~1% of `prep`, below the floor on
-  the session-bimodal RTX 5060 box (the 2x "regression" was the machine); correct
-  only with `MASK_HALF` gated out.
-- **Vertical output staging** measured +0.02% on an RTX 5060: the BLIT's
-  stores are already coalesced, so only the compose tails stage.
+- **`BT_TILE` 32 -> 64.** +1.51% on plain EEDI3, flat on EEDI3AA (RTX 5060, 1080p):
+  issue-bound. A revisit must flip the host's `BT_TILE` too.
+- **Vectorized `row_word` mask loads.** At most ~1% of `prep`; right only with
+  `MASK_HALF` gated out.
+- **Vertical output staging**: +0.02% on an RTX 5060, the BLIT's stores are already coalesced.
 - **`VSFEEL_EEDI3_VPARA=1`** is +11% on an RTX 5060 but gives up the exact
   Jacobi chain; the spec default 6 is the accuracy-and-speed choice.
-- **SGSIZE 64 / K=1.** +2% on EEDI3AA only, neutral on EEDI3; not shipped (a
-  second row module plus device-limit handling for ~2% on one workload), and
-  the kernel is issue-bound anyway (round 29).
+- **SGSIZE 64 / K=1.** +2% on EEDI3AA only, neutral on EEDI3: not worth a second
+  row module and its device limits.
 - **Ablating the row kernel with `PROBE=2`/`5`/`4`/`6`**: 2 and 5 leave `dmap`
   stale (the vcheck takes its `dirc == 0` branch, overstating the row kernel by
   ~9 points on EEDI3AA — use `PROBE=12`); round-15's 4/5/6 numbers are void (a
