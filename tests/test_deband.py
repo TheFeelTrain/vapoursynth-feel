@@ -9,18 +9,15 @@ are measured rather than assumed:
   iterations a tap lands on a neighbouring texel. That divergence is the
   reference's, it scales with ``iterations``, and it is what the published
   per-parameter bounds below are set from.
-* The reference's UNORM16 render target converts an f32 result to codes with one
-  more bit of precision than the shader has (see ``unorm_tie_up`` in
-  src/filters/deband/deband.comp). The store reproduces that exactly, including the round-to-
-  even rule an exact midpoint follows: with exact loads the two-round grain-off
-  row produced ties whose reference value was always the even one, and it now
-  differs only where a tap flips. The grain-off pipeline therefore pays for an
-  exact load (a branchless ulp fix-up on the reciprocal's 512 bad codes) as do
-  the 8+-round pipelines, where the one-code error compounds through the rounds.
-  The low-round grain-on pipelines keep the reciprocal: the grain hides its error
-  and the fix-up measured over 30% slower. The grain-only row (grain on, no
-  rounds) is that reciprocal cost where the grain masks it: 0.0059% of samples,
-  every difference one code.
+* The reference's UNORM16 render target rounds the exact product with 65535 to a
+  code, a true midpoint to the even one. The store in
+  src/filters/deband/deband.comp does the same: with exact loads the two-round
+  grain-off row produced ties whose reference value was always the even one, and
+  it now differs only where a tap flips. The grain-off pipelines therefore use an
+  exact load, as do the 8+-round pipelines, where the reciprocal's one-ulp error
+  compounds through the rounds. The low-round grain-on pipelines keep the plain
+  reciprocal, whose error the grain hides. The grain-only row (grain on, no
+  rounds) shows it: 0.0059% of samples, every difference one code.
 
 The half store is pinned device-independently as well: the f16 path widens
 exactly and runs the same f32 arithmetic as the f32 path, so its output must

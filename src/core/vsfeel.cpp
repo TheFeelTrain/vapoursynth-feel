@@ -800,6 +800,7 @@ vsfeel_devices::Tuning vsfeel_tuning(const GPUDevice & gpu) {
     t.nnedi3_stage_field =
         env_flag_or("VSFEEL_NNEDI3_STAGE_FIELD", t.nnedi3_stage_field);
     t.wnnm_lane_window = env_int("VSFEEL_WNNM_LANE_WINDOW", t.wnnm_lane_window);
+    t.deband_blocks = env_int("VSFEEL_DEBAND_BLOCKS", t.deband_blocks);
 
     // These read an empty value as unset, so a stray
     // `export VSFEEL_BM3D_SPLIT_KERNEL=` does not force the other arm.
