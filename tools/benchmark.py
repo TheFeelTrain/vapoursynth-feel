@@ -768,6 +768,8 @@ PLUGINS = {
         "resize2",
         loader="def _box_kernel(x):\n    return 1.0 if -0.5 <= x < 0.5 else 0.0",
     ),
+    # Hysteresis' oracle, on the CPU.
+    "hysteresis": Plugin("hysteresis"),
     # Repair's oracle: zsmooth's CPU Repair.
     "zsmooth": Plugin("zsmooth"),
 }
@@ -858,6 +860,10 @@ class FilterSpec:
     args: list[Arg]
     build: Callable[[argparse.Namespace, str, "FilterSpec"], dict[str, str]]
     input: str = "depth(get_y(clip), 16)"  # clip expression the filter is applied to
+    # Makes what the filter gets out of the converted clip, given its expression and the
+    # --format. It runs once, while the frames are preloaded. `input` runs again in the
+    # timed chain, where converting a converted clip does nothing.
+    prepare: Callable[[str, str], str] | None = None
     synth_format: str | None = "vs.GRAY16"  # BlankClip format for --synthetic (None disables)
     # When set, the real-clip benchmark uses the custom mask vpy (see
     # make_aa_vpy). aa_scale=2 mirrors based_aa's 2x supersampling; 1 runs the
@@ -1315,6 +1321,18 @@ def _repair_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
     }
 
 
+def _hysteresis_masks(luma: str, io_format: str) -> str:
+    # hq_dering's edges, at its default of 60 of 255
+    limit = 60 * 257 if io_format == "u16" else 60 / 255
+    return f'core.std.Prewitt({luma}).std.Expr("x {limit} < 0 x ?")'
+
+
+def _hysteresis_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
+    # The next frame's edges as the strict mask: two buffers, as in _repair_build.
+    seeds = f"(core.std.Trim({clip}, 1) + core.std.Trim({clip}, 0, 0))"
+    return {name: f"core.{name}.Hysteresis({seeds}, {clip})" for name in ("vsfeel", "hysteresis")}
+
+
 FILTERS: dict[str, FilterSpec] = {
     "bm3d": FilterSpec(
         title="BM3D",
@@ -1628,6 +1646,14 @@ FILTERS: dict[str, FilterSpec] = {
         # input -> Vulkan). nnedi3vk and vszipcu take the downloaded frames.
         gpu_plugins=frozenset({"vsfeel", "vszip"}),
     ),
+    "hysteresis": FilterSpec(
+        title="Hysteresis",
+        args=[],
+        build=_hysteresis_build,
+        prepare=_hysteresis_masks,
+        # The reference is a CPU filter and takes the downloaded frames.
+        gpu_plugins=frozenset({"vsfeel"}),
+    ),
     "repair": FilterSpec(
         title="Repair",
         args=[
@@ -1642,7 +1668,7 @@ FILTERS: dict[str, FilterSpec] = {
 
 # The README's filter table: its rows and the reference each is graded against,
 # the fastest plugin that does the same work on GPU frames. No plugin does that
-# for Repair, so zsmooth's stands in, which runs on the CPU.
+# for Repair and Hysteresis, so zsmooth and hysteresis stand in, which run on the CPU.
 README_ROWS = {
     "bilateral": "vszip",
     "bm3d": "vszip",
@@ -1650,6 +1676,7 @@ README_ROWS = {
     "dfttest": "vszip",
     "eedi3": "vszip",
     "gaussblur": "vszip",
+    "hysteresis": "hysteresis",
     "nlmeans": "vszip",
     "nnedi3": "vszip",
     "repair": "zsmooth",
@@ -2370,6 +2397,13 @@ def _prepare_filter(
     # device frames have to be uploaded in the filter's input format, not the
     # raw source's.
     cache_conv = input_expr if (cache_frames or ns.gpu_cache) else None
+    # A BlankClip stays as it is: its masks would be as empty.
+    if spec.prepare and synth is None:
+        prepared = spec.prepare(input_expr, ns.format or "u16")
+        if cache_frames:
+            cache_conv = prepared
+        else:  # nothing is preloaded, so it is part of the chain
+            input_expr = prepared
     scale_desc = f" -> {ns.scale:g}x Point" if ns.scale > 1 else ""
     if synth:
         clip_desc = (
@@ -2698,7 +2732,8 @@ def bench_readme(ns: argparse.Namespace, schedule: RunSchedule) -> None:
             fps = bench_filter(fname, ns, schedule)
             spec, defaults = FILTERS[fname], README_DEFAULTS.get(fname, "")
             calls = spec.build(ns, "clip", spec)
-            shown = "zsmooth*" if reference == "zsmooth" else reference  # * = runs on the CPU
+            # * = runs on the CPU
+            shown = f"{reference}*" if reference in ("zsmooth", "hysteresis") else reference
             names[fname] = [
                 readme_name(name, calls[plugin], defaults)
                 for name, plugin in ((spec.title, "vsfeel"), (shown, reference))

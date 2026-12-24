@@ -403,6 +403,27 @@ def test_benchmark_scale_is_applied_once(monkeypatch):
         assert vpy.count("resize.Point") == 1, vpy
 
 
+@pytest.mark.parametrize("fmt,limit", [("u16", "15420"), ("f16", "0.235"), ("f32", "0.235")])
+def test_benchmark_makes_the_masks_before_the_timing(monkeypatch, fmt, limit):
+    """Hysteresis' edges are made while the frames are preloaded, not in the timed chain."""
+    bench = _load_module("benchmark", BENCHMARK)
+    monkeypatch.setattr(bench, "_available_plugins", lambda: frozenset({"vsfeel", "hysteresis"}))
+
+    def edges(*flags):
+        args = ["benchmark.py", "--filter", "hysteresis", "--format", fmt, *flags]
+        monkeypatch.setattr(sys, "argv", args)
+        plan = bench._prepare_filter("hysteresis", bench.parse_args())
+        return ["Prewitt" in (e or "") for e in (plan.cache_conv, *plan.calls.values())], plan
+
+    made, plan = edges()
+    assert made == [True, False, False]
+    assert f"x {limit}" in plan.cache_conv
+    assert edges("--adaptive-cache")[0] == edges("--cpu-cache")[0] == made
+    assert edges("--no-cache")[0] == [False, True, True]  # there is no preload
+    made, plan = edges("--synthetic")
+    assert plan.synth and not any(made)
+
+
 def test_benchmark_eedi3aa_rejects_a_non_double_rate_field(monkeypatch):
     """field 2/3 are the double-rate forms; 4 has no fused chain to grade."""
     bench = _load_module("benchmark", BENCHMARK)
