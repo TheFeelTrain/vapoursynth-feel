@@ -1153,5 +1153,6 @@ VapourSynthPluginInit2(VSPlugin * plugin, const VSPLUGINAPI * vspapi) {
     vsfeel_register_eedi3(vspapi, plugin);
     vsfeel_register_nnedi3(vspapi, plugin);
     vsfeel_register_repair(vspapi, plugin);
+    vsfeel_register_retinex(vspapi, plugin);
     vsfeel_register_wnnm(vspapi, plugin);
 }

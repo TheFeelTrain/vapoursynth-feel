@@ -91,6 +91,8 @@ def build(name, params):
         # A real two-pass downscale (the shared clip is 640x360): the shape test
         # needs both kernels.
         return core.vsfeel.Box(clip, width=320, height=180)
+    if name == "retinex":
+        return core.vsfeel.Retinex(clip)
     raise SystemExit("unknown filter %r" % name)
 
 
@@ -904,8 +906,8 @@ def test_bilateral_clamps_an_oversized_explicit_block():
 def test_two_dimensional_grid_overflow_is_reported():
     """A 2D tiling kernel cannot fold an over-wide plane into Y.
 
-    Bilateral, GaussBlur, Box and DFTTest address their output as (ID.x,
-    ID.y), so a width past the device's X group limit has nowhere to go: it
+    Bilateral, GaussBlur, Box, DFTTest and Retinex address their output as
+    (ID.x, ID.y), so a width past the device's X group limit has nowhere to go: it
     must fail with the grid and the limits rather than dispatch a clamped grid
     that leaves the tail unwritten.
     """
@@ -914,6 +916,7 @@ def test_two_dimensional_grid_overflow_is_reported():
         {"label": "gaussblur", "filter": "gaussblur"},
         {"label": "box", "filter": "box"},
         {"label": "dfttest", "filter": "dfttest"},
+        {"label": "retinex", "filter": "retinex"},
     ]
     res = _run_limits(cases, {"VSFEEL_LIMIT_GRID_X": "2"})
     for case in cases:

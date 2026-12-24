@@ -40,6 +40,10 @@ So do ``vsrgtools.contrasharpening`` and ``vsrgtools.fine_sharp``:
     contra = vsfeel.feel_contrasharp(denoised, src, sharp=fine_sharp)
 
 If ``sharp`` is ``fine_sharp``, it runs on the GPU too, so nothing moves back to the CPU.
+
+And ``vsdeband.deband_detail_mask``, for merging a GPU deband without a download:
+
+    mask = vsfeel.feel_deband_mask(clip)
 """
 
 from .backend import Backend, FeelBackend
@@ -51,6 +55,7 @@ __all__ = [
     "NNEDI3",
     "feel_aa",
     "feel_contrasharp",
+    "feel_deband_mask",
     "feel_deblock",
     "feel_dehalo",
     "feel_sharp",
@@ -66,6 +71,10 @@ def __getattr__(name: str):  # pragma: no cover - thin lazy re-export
         from .dehalo import feel_dehalo
 
         return feel_dehalo
+    if name == "feel_deband_mask":
+        from .deband_mask import feel_deband_mask
+
+        return feel_deband_mask
     if name == "feel_deblock":
         from .deblock import feel_deblock
 

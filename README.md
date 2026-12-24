@@ -295,6 +295,19 @@ core.vsfeel.Repair(clip clip,
 | 19-21 | the center plus or minus its distance to the closest neighbor (19), the second closest (20), or the closest pair (21) |
 | 22-24 | nothing: the output is the center of `repair`, limited to the pixel plus or minus the pixel's distance to the same neighbors as in 19-21 |
 
+### Retinex
+
+Vulkan version of [VapourSynth-Retinex](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-Retinex) by mawen, in the faster form of vs-jetpack's `retinex`: it works on the luma only, uses the frame's average in place of the largest blur, and gives a full-range Gray clip.
+
+[Retinex](https://en.wikipedia.org/wiki/Color_constancy#Retinex_theory) models how we see the same object alike in bright and in dim light. The filter compares each pixel with the average brightness around it, at several distances, which evens out the lighting and brings out detail in dark areas. It is mostly used to prepare a clip for an edge or detail mask. Interlaced frames are not supported.
+
+```python
+core.vsfeel.Retinex(clip clip[,
+    float[] sigma=[25, 80, 250],    # two or more blur sizes to compare with, each at least 1; the largest is the frame's average
+    float   lower_thr=0.001,        # share of the darkest pixels to clip to black, 0 to 1
+    float   upper_thr=0.001])       # share of the brightest pixels to clip to white, 0 to 1
+```
+
 ### WNNM
 
 Vulkan port of [VapourSynth-WNNM](https://github.com/WolframRhodium/VapourSynth-WNNM) by WolframRhodium.
@@ -372,6 +385,11 @@ dehaloed = vsfeel.feel_dehalo(clip, pre_ss=2)
 
 # deblock_qed with Deblock, DCTFilter, and its expressions on the GPU
 deblocked = vsfeel.feel_deblock(clip)
+
+# deband_detail_mask, so a GPU deband can be merged without leaving the GPU
+# (rg_mode 13-16, and most modes other than the default on float clips, still use the CPU)
+mask = vsfeel.feel_deband_mask(src)
+debanded = core.std.MaskedMerge(core.vsfeel.Deband(src), src, mask, first_plane=True)
 
 # contrasharpening and fine_sharp; passing vsrgtools.fine_sharp keeps the call on the GPU
 contra = vsfeel.feel_contrasharp(denoised, src, sharp=fine_sharp)

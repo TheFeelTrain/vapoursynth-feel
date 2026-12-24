@@ -180,6 +180,7 @@ def test_eedi3aa_subclass_is_a_vsaa_eedi3():
         "NNEDI3",
         "feel_aa",
         "feel_contrasharp",
+        "feel_deband_mask",
         "feel_deblock",
         "feel_dehalo",
         "feel_sharp",

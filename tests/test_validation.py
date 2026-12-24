@@ -71,6 +71,9 @@ FILTERS = [
     "Repair",
     "Repair_f16",
     "Repair_f32",
+    "Retinex",
+    "Retinex_f16",
+    "Retinex_f32",
     "WNNM",
     "WNNM_u16",
     "WNNM_f16",
@@ -252,6 +255,9 @@ _SCRIPT = textwrap.dedent(f"""\
         fmt = dict(Repair=vs.YUV420P16, Repair_f16=vs.YUV420PH, Repair_f32=vs.YUV420PS)
         yuv = core.resize.Point(core.resize.Bicubic(src, format=vs.YUV420PS), format=fmt[name])
         node = core.vsfeel.Repair(yuv, core.std.FlipHorizontal(yuv), mode=[3, 8, 20])
+    elif name.startswith("Retinex"):
+        # Every pass once, with counters that the next one reads.
+        node = core.vsfeel.Retinex(dict(Retinex=g16, Retinex_f16=gh, Retinex_f32=gs)[name])
     elif name == "WNNM":
         node = core.vsfeel.WNNM(gs, sigma=3.0, radius=0)
     elif name == "WNNM_u16":
@@ -320,6 +326,7 @@ def test_validation_layer_smoke(filter_name):
         ("Box", {"width": 32, "height": 16}),
         ("Deband", {}),
         ("Repair", {}),
+        ("Retinex", {}),
     ],
 )
 def test_variable_format_clips_are_rejected(filter_name, kwargs):

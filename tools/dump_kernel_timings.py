@@ -15,7 +15,7 @@ Usage:
 
 The output starts with a digest (one line per probe summary) and then the
 full stderr of every filter's run. A filter with no ``[*-gpu]`` lines either
-has no timestamp probe (bilateral, deband, box, repair) or ran on a queue
+has no timestamp probe (bilateral, deband, box, repair, retinex) or ran on a queue
 family without timestamp support.
 """
 
@@ -49,6 +49,7 @@ PROBES: dict[str, dict[str, str]] = {
     "deband": {},
     "box": {},
     "repair": {},
+    "retinex": {},
 }
 
 AA_FILTERS = {"eedi3", "eedi3h", "eedi3aa"}

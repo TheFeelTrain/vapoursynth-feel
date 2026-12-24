@@ -94,6 +94,13 @@ CHAINS: dict[str, ChainSpec] = {
         ref_extra="import vsdenoise",
         ref_chain="vsdenoise.deblock_qed(clip)",
     ),
+    "deband_detail_mask": ChainSpec(
+        title="deband_detail_mask",
+        feel_extra="import vsfeel",
+        feel_chain="vsfeel.feel_deband_mask(clip)",
+        ref_extra="import vsdeband",
+        ref_chain="vsdeband.deband_detail_mask(clip)",
+    ),
     "based_aa": ChainSpec(
         title="based_aa (supersampler=Point)",
         feel_extra="import vsfeel\nfrom vskernels import Point",
