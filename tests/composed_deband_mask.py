@@ -1,6 +1,6 @@
 """``deband_detail_mask`` step by step: core filters around ``core.vsfeel.Retinex``.
 
-``core.vsfeel.DebandMask`` does the same in one filter. This is what its
+``core.vsfeel.DebandDetailMask`` does the same in one filter. This is what its
 tests compare it with, as both have the same retinex: so nothing may differ. For
 sigmas up to 4, a wider blur does not fit in ``std.Convolution``.
 """

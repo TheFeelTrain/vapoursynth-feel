@@ -9,7 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - DeblockQED, a GPU version of `vsdenoise.deblock_qed`
-- Retinex and DebandMask, GPU versions of `vsmasktools.retinex` and `vsdeband.deband_detail_mask`
+- DebandDetailMask, a GPU version of `vsdeband.deband_detail_mask`
+- Retinex, a GPU version of `vsmasktools.retinex`
 - EdgeCleaner, a GPU version of `vsdehalo.edge_cleaner`
 - HQDering, a GPU version of `vsdehalo.hq_dering`
 - Bilateral: `fast=1` is about twice as fast and slightly less exact, like vszip's Bilateral

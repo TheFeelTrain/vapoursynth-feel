@@ -27,7 +27,7 @@
  * ROWS (the small image upscaled in height) | COARSE | SELECT | FINE | SELECT |
  * APPLY, a barrier at each "|".
  *
- * DebandMask, vsdeband.deband_detail_mask, has EDGES before them and
+ * DebandDetailMask, vsdeband.deband_detail_mask, has EDGES before them and
  * DETAIL | CLEAN after them. An 8 bit clip has 16 bit planes in between.
  */
 
@@ -44,7 +44,7 @@
 #endif
 #define SRC_BINDING 0
 #define DST_BINDING 1
-// DebandMask's frames. In between, EDGES writes what Retinex reads, and DETAIL
+// DebandDetailMask's frames. In between, EDGES writes what Retinex reads, and DETAIL
 // reads what it writes.
 #if defined(ENTRY_EDGES)
 #undef SRC_BINDING
@@ -84,7 +84,7 @@ layout(constant_id = 11) const uint RANK_HI = 0;
 layout(constant_id = 12) const int SLOTS = 2; // output rows a tile adds to, / 4
 layout(constant_id = 13) const int DOWN_TABLE = 0; // and their weights, / 4
 layout(constant_id = 14) const float PEAK = 1.0; // the largest whole number
-// DebandMask only.
+// DebandDetailMask only.
 layout(constant_id = 15) const int WORDS = 0; // of one mask
 layout(constant_id = 16) const int RADIUS = 3; // of the pass' blur, 0 = none
 layout(constant_id = 17) const int WEIGHTS = 0; // of that blur, in `table`
@@ -120,7 +120,7 @@ layout(std430, binding = 4) restrict buffer StatBuf {
     uvec4 pick[2];
     uint keys[KEYS];
     uint fine[2 * FINE];
-    // DebandMask: detail, then edges. One bit per sample, 32 rows of a column
+    // DebandDetailMask: detail, then edges. One bit per sample, 32 rows of a column
     // in a word.
     uint marks[];
 } st;
@@ -518,7 +518,7 @@ void main() {
 #else
 
 /*
- * The passes of DebandMask.
+ * The passes of DebandDetailMask.
  *
  * EDGES:  blurs the source for Retinex, and marks where its Prewitt gradient,
  *         deflated and inflated, reaches a threshold.

@@ -3,10 +3,10 @@
 **Shipped.** `core.vsfeel.Retinex(clip, sigma, lower_thr, upper_thr)` is
 `vsmasktools.retinex(fast=True)` on the GPU: the luma of a Gray or YUV clip in,
 Gray out, u16, f16 or f32. On real 1080p footage it is within 1 code of the
-reference at u16 and 6e-7 at f32. `core.vsfeel.DebandMask` is
+reference at u16 and 6e-7 at f32. `core.vsfeel.DebandDetailMask` is
 `vsdeband.deband_detail_mask` around the same passes.
 
-| 1080p, sigma 50/200/350, GPU µs per frame, one at a time | Retinex u16 | flat frame | f32 | DebandMask u16: EDGES, retinex, DETAIL, CLEAN |
+| 1080p, sigma 50/200/350, GPU µs per frame, one at a time | Retinex u16 | flat frame | f32 | DebandDetailMask u16: EDGES, retinex, DETAIL, CLEAN |
 |---|---:|---:|---:|---:|
 | Radeon 8060S (RADV) | 110 | 102 | 146 | 188: 58, 87, 32, 12 |
 | RTX 2080 Ti (595) | 116 | — | — | 228: 56, 112, 46, 13 |
@@ -46,7 +46,7 @@ What cannot match:
 - A frame whose percentiles are one bin apart (white with one black dot) is
   rounding noise stretched to the full range, in both.
 
-### DebandMask
+### DebandDetailMask
 
 EDGES before Retinex's passes, DETAIL and CLEAN after them, in the same submission.
 
@@ -98,7 +98,7 @@ filters around `core.vsfeel.Retinex`, where 9 to 16 bits have to match exactly.
   half of the time; rows first and then the single read of the plane took it to
   the cost of reading alone. Weights loaded once per 16 rows and FINE's skipping
   halved the rest.
-- **2026-12-24 — DebandMask replaces 21 core filter nodes**, at 1080p u16 6.1x as fast
+- **2026-12-24 — DebandDetailMask replaces 21 core filter nodes**, at 1080p u16 6.1x as fast
   on a Radeon 8060S, 5.0x on an RTX 5070 Ti, 4.0x on an RTX 3060 and 3.9x on an RTX
   2080 Ti. With 16 requests at 2160p the peak VRAM fell from 4.5 to 1.1 GiB (RTX 5070
   Ti). The closings were saturating convolutions and RemoveGrain a `std.Lut2`. The

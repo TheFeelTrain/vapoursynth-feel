@@ -48,7 +48,7 @@ class Row:
 
 
 REPLACEMENTS = (
-    Row("core.vsfeel.DebandMask(clip)", "vsdeband.deband_detail_mask(clip)", 24),
+    Row("core.vsfeel.DebandDetailMask(clip)", "vsdeband.deband_detail_mask(clip)", 24),
     Row("core.vsfeel.DeblockQED(clip)", "vsdenoise.deblock_qed(clip)"),
     Row("core.vsfeel.EdgeCleaner(clip)", "vsdehalo.edge_cleaner(clip)"),
     Row("core.vsfeel.HQDering(clip)", "vsdehalo.hq_dering(clip)"),

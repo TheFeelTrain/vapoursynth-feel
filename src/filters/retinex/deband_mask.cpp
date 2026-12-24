@@ -1,4 +1,4 @@
-// The tables of DebandMask: vsdeband.deband_detail_mask's blurs and its
+// The tables of DebandDetailMask: vsdeband.deband_detail_mask's blurs and its
 // remove_grain. Modes 1 to 24 are ported from zsmooth's src/remove_grain.zig
 // (https://github.com/adworacz/zsmooth), Copyright (c) 2024 Austin Dworaczyk
 // Wiltshire, modes 25 to 28 from vs-jetpack

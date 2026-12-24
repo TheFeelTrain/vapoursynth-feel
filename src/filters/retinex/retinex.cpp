@@ -25,14 +25,14 @@ using namespace std::string_literals;
 //
 // vsmasktools.retinex(fast=True) on the luma plane, in one submission.
 // retinex.comp describes the passes; the host only builds zimg's filter tables
-// and lays out the scratch. DebandMask is the same with three passes more.
+// and lays out the scratch. DebandDetailMask is the same with three passes more.
 
 // The tile of the passes that visit every sample, see TILE_LOCAL.
 constexpr int kTile = 64;
 // StatBuf in retinex.comp: 12 words, then the coarse and the fine counters.
 constexpr VkDeviceSize kStatBytes = 4 * (12 + 2048 + 2 * 640);
 constexpr uint32_t kBindings = 8;
-// Lanes per group of DebandMask's passes.
+// Lanes per group of DebandDetailMask's passes.
 constexpr int kMaskLanes = 128;
 
 struct RetinexSpec {
@@ -70,7 +70,7 @@ enum RetinexKernel {
     kRows,
     kReduce,
     kSelect,
-    kEdges, // from here DebandMask's own
+    kEdges, // from here DebandDetailMask's own
     kDetail,
     kClean,
     kKernels
@@ -78,7 +78,7 @@ enum RetinexKernel {
 
 struct RetinexData {
     const char * name { "Retinex" };
-    bool mask {}; // DebandMask
+    bool mask {}; // DebandDetailMask
     VSNode * node {};
     const VSVideoInfo * vi {};
     VSVideoInfo out_vi {}; // the luma plane as Gray
@@ -92,7 +92,7 @@ struct RetinexData {
     std::array<std::vector<RetinexStep>, 3> steps;
     VkDeviceSize work_bytes {}; // per-frame scratch
     VkDeviceSize stat_bytes { kStatBytes };
-    // DebandMask: Retinex's input, and its output if the frame cannot take it.
+    // DebandDetailMask: Retinex's input, and its output if the frame cannot take it.
     VkDeviceSize blurred_bytes {}, evened_bytes {};
     std::array<uint32_t, 3> mask_x {}; // groups of each of its passes
     uint32_t mask_y {};
@@ -383,13 +383,13 @@ static void VS_CC RetinexFree(void * instanceData,
     delete d;
 }
 
-// With `userData`: DebandMask.
+// With `userData`: DebandDetailMask.
 static void VS_CC RetinexCreate(const VSMap * in, VSMap * out, void * userData,
                                 VSCore * core, const VSAPI * vsapi) {
 
     auto d { std::make_unique<RetinexData>() };
     d->mask = userData != nullptr;
-    d->name = d->mask ? "DebandMask" : "Retinex";
+    d->name = d->mask ? "DebandDetailMask" : "Retinex";
 
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node);
@@ -461,7 +461,7 @@ static void VS_CC RetinexCreate(const VSMap * in, VSMap * out, void * userData,
                                         static_cast<double>(thr));
     }
 
-    // DebandMask: the blurs, the thresholds and RemoveGrain's results.
+    // DebandDetailMask: the blurs, the thresholds and RemoveGrain's results.
     struct Pass {
         int32_t radius {}, weights {};
         float scale {}, threshold {};
@@ -942,7 +942,7 @@ void vsfeel_register_retinex(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "upper_thr:float:opt;",
                              "clip:vnode:gpu;", RetinexCreate, nullptr, plugin);
     static bool mask = true;
-    vspapi->registerFunction("DebandMask",
+    vspapi->registerFunction("DebandDetailMask",
                              "clip:vnode:gpu;"
                              "sigma:float:opt;"
                              "rxsigma:float[]:opt;"

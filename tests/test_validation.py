@@ -75,10 +75,10 @@ FILTERS = [
     "Retinex",
     "Retinex_f16",
     "Retinex_f32",
-    "DebandMask",
-    "DebandMask_u8",
-    "DebandMask_f16",
-    "DebandMask_f32",
+    "DebandDetailMask",
+    "DebandDetailMask_u8",
+    "DebandDetailMask_f16",
+    "DebandDetailMask_f32",
     "DeblockQED",
     "DeblockQED_f16",
     "DeblockQED_f32",
@@ -276,12 +276,12 @@ _SCRIPT = textwrap.dedent(f"""\
     elif name.startswith("Retinex"):
         # Every pass once, with counters that the next one reads.
         node = core.vsfeel.Retinex(dict(Retinex=g16, Retinex_f16=gh, Retinex_f32=gs)[name])
-    elif name.startswith("DebandMask"):
+    elif name.startswith("DebandDetailMask"):
         # The frame, the planes around the retinex and the marks of the next tile.
         # An 8 bit clip has wider planes in between than at both ends.
         g8 = core.resize.Point(gs, format=vs.GRAY8)
-        clips = dict(DebandMask=g16, DebandMask_u8=g8, DebandMask_f16=gh, DebandMask_f32=gs)
-        node = core.vsfeel.DebandMask(clips[name])
+        clips = dict(DebandDetailMask=g16, DebandDetailMask_u8=g8, DebandDetailMask_f16=gh, DebandDetailMask_f32=gs)
+        node = core.vsfeel.DebandDetailMask(clips[name])
     elif name.startswith("DeblockQED"):
         # Mixed and plain planes, of a picture that ends inside a block.
         fmt = dict(DeblockQED=vs.YUV420P16, DeblockQED_f16=vs.YUV420PH, DeblockQED_f32=vs.YUV420PS)

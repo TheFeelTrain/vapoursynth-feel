@@ -1,4 +1,4 @@
-"""Tests for ``core.vsfeel.DebandMask``, the GPU ``vsdeband.deband_detail_mask``.
+"""Tests for ``core.vsfeel.DebandDetailMask``, the GPU ``vsdeband.deband_detail_mask``.
 
 A mask sample is black or white, so there is no small error: the tests count the
 samples that differ. Against the reference a few in a million flip where a blur
@@ -54,7 +54,7 @@ CASES = [
 
 def deband_mask(clip, **kwargs):
     """No blur is a sigma of 0: a plugin cannot tell None from the default."""
-    return vs.core.vsfeel.DebandMask(clip, **{k: v or 0 for k, v in kwargs.items()})
+    return vs.core.vsfeel.DebandDetailMask(clip, **{k: v or 0 for k, v in kwargs.items()})
 
 
 def share_of_flips(clip, reference=deband_detail_mask, frames=(0, 23), **kwargs):
@@ -141,4 +141,4 @@ def test_takes_the_luma_and_stays_on_the_gpu(fmt, kwargs):
 def test_rejects(fmt, kwargs, message):
     clip = vs.core.std.BlankClip(format=getattr(vs, fmt), width=64, height=47, length=1)
     with pytest.raises(vs.Error, match=message):
-        vs.core.vsfeel.DebandMask(clip, **kwargs)
+        vs.core.vsfeel.DebandDetailMask(clip, **kwargs)
