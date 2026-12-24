@@ -30,23 +30,12 @@ struct Tuning {
 
     bool bm3d_split_kernel = true;
 
-    bool wnnm_match_coh = false;
     // Largest spatial search window, in samples, that WNNM stages once per
     // 32-lane subgroup; 128 threads share a larger one.
     int wnnm_lane_window = 1024;
 };
 
-// GA10x, AD10x and GB20x: RTX 30, 40 and 50. Hopper (0x2321-0x2340) sits in
-// the first gap and is unmeasured.
-constexpr bool is_ampere_ada_blackwell(uint32_t device) {
-    return (device >= 0x2200 && device <= 0x223f) ||
-           (device >= 0x2480 && device <= 0x24bf) ||
-           (device >= 0x2500 && device <= 0x25bf) ||
-           (device >= 0x2600 && device <= 0x28ff) ||
-           (device >= 0x2b00 && device <= 0x2fff);
-}
-
-constexpr Tuning tuning_for(uint32_t vendor, uint32_t device, uint32_t driver) {
+constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver) {
     Tuning t;
     if (vendor == 0x1002 && driver == kDriverRadv) {
         // Measured on a 7900 XTX. Another AMD driver compiles the kernels
@@ -54,39 +43,15 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t device, uint32_t driver) {
         t.name = "AMD RADV 7900 XTX baseline";
         t.bm3d_split_kernel = false;
     } else if (vendor == 0x10de) {
-        // The match cohorts are +10.7% (RTX 3060, notes/WNNM.md).
-        t.name = "unlisted NVIDIA";
+        t.name = "NVIDIA";
         // Two passes overtake one near a radius of 40 (RTX 5070 Ti Laptop).
         t.gauss_large_threshold = 40;
         t.nlmeans_weight_preload = true;
         t.nnedi3_stage_field = true;
-        t.wnnm_match_coh = true;
-        if (is_ampere_ada_blackwell(device)) {
-            // WNNM's window is from Blackwell only.
-            t.name = "Ampere/Ada/Blackwell";
-            t.wnnm_lane_window = 4096;
-        }
+        // From Turing to Blackwell (notes/WNNM.md).
+        t.wnnm_lane_window = 4096;
     }
     return t;
 }
-
-// A few real parts, so a wrong id range fails the build.
-static_assert(tuning_for(0x10de, 0x2b85, 0).wnnm_lane_window == 4096,
-              "RTX 5090");
-static_assert(tuning_for(0x10de, 0x2d05, 0).wnnm_lane_window == 4096,
-              "RTX 5060");
-static_assert(tuning_for(0x10de, 0x2684, 0).wnnm_lane_window == 4096,
-              "RTX 4090");
-static_assert(tuning_for(0x10de, 0x2204, 0).wnnm_lane_window == 4096,
-              "RTX 3090");
-static_assert(tuning_for(0x10de, 0x1e07, 0).wnnm_lane_window == 1024,
-              "RTX 2080 Ti");
-static_assert(tuning_for(0x10de, 0x2184, 0).wnnm_lane_window == 1024,
-              "GTX 1660");
-static_assert(tuning_for(0x10de, 0x2330, 0).wnnm_lane_window == 1024,
-              "H100 takes the unlisted NVIDIA values");
-static_assert(!tuning_for(0x1002, 0x744c, kDriverRadv).bm3d_split_kernel &&
-                  tuning_for(0x1002, 0x744c, 0).bm3d_split_kernel,
-              "RX 7900 XTX values are for RADV only");
 
 } // namespace vsfeel_devices

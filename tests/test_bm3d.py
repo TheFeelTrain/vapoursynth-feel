@@ -922,12 +922,9 @@ def test_bm3d_codegen_policy_comes_from_the_device_table():
     amd_prop = _row(4098, 29772, 1)
     assert _estimation(amd_prop) == ("match + filter split", "unmeasured")
 
-    # Every NVIDIA part takes the split. Turing and Hopper (0x2330, between the
-    # GA10x ranges) have no row of their own.
-    for device in (0x2208, 0x2786, 0x2C55, 0x2D05, 0x2D19):
-        assert _estimation(_row(4318, device)) == ("match + filter split", "Ampere/Ada/Blackwell")
-    for device in (0x1E04, 0x2330):
-        assert _estimation(_row(4318, device)) == ("match + filter split", "unlisted NVIDIA")
+    # Every NVIDIA part takes the split.
+    nvidia = _row(4318, 0x2B85)
+    assert _estimation(nvidia) == ("match + filter split", "NVIDIA")
 
     # The unforced default is whatever this box identifies as; the banner must
     # name a real group either way.
@@ -936,8 +933,7 @@ def test_bm3d_codegen_policy_comes_from_the_device_table():
     assert source in (
         "unmeasured",
         "AMD RADV 7900 XTX baseline",
-        "Ampere/Ada/Blackwell",
-        "unlisted NVIDIA",
+        "NVIDIA",
     )
 
     # The choice can still be forced, and the banner names the knob as the

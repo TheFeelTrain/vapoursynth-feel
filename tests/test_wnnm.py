@@ -148,7 +148,7 @@ SPATIAL_CASES = [
     dict(sigma=5, residual=True),
     dict(sigma=3, adaptive_aggregation=False),
     dict(sigma=3, block_size=16, block_step=16, group_size=16),
-    # The largest finish block class (BSMAX=64); a 64-step lattice keeps the
+    # The largest block; a 64-step lattice keeps the
     # group count small enough for the CPU reference.
     dict(sigma=3, block_size=64, block_step=64, group_size=8),
     # wide patch matrix (n > m): reconWide's geometry
@@ -317,12 +317,13 @@ def test_temporal_matches_vszip(clip_grays, radius, frames):
     [
         (dict(), {}),
         (dict(bm_range=15), {}),
-        (dict(bm_range=15), {"VSFEEL_LIMIT_SHARED_MEMORY": "6144"}),
-        (dict(radius=2), {"VSFEEL_WNNM_MATCH_COH": "0"}),
-        (dict(radius=2), {"VSFEEL_WNNM_MATCH_COH": "1"}),
-        (dict(radius=1), {"VSFEEL_WNNM_MATCH_COH": "1", "VSFEEL_WNNM_NOSPLIT": "1"}),
-        (dict(radius=1, group_size=4, ps_num=8), {"VSFEEL_WNNM_MATCH_COH": "0"}),
-        (dict(radius=1, group_size=4, ps_num=8), {"VSFEEL_WNNM_MATCH_COH": "1"}),
+        (dict(block_size=12, bm_range=15), {}),
+        (dict(block_size=12, bm_range=16), {"VSFEEL_LIMIT_SHARED_MEMORY": "8192"}),
+        (dict(radius=1, group_size=16), {}),
+        (dict(radius=2), {}),
+        (dict(radius=2), {"VSFEEL_WNNM_NOSPATIAL": "1"}),
+        (dict(radius=1), {"VSFEEL_WNNM_NOSPLIT": "1"}),
+        (dict(radius=1, group_size=4, ps_num=8), {}),
     ],
     ids=str,
 )
@@ -338,6 +339,14 @@ def test_equal_distances_match_vszip(params, env):
         env=env,
     )
     assert payload["maxdiff"] <= SELF_TOL, f"max abs diff {payload['maxdiff']:.3e} ({params})"
+
+
+@pytest.mark.parametrize("group_size", [5, 8, 16])
+def test_equal_eigenvalues_match_vszip(group_size):
+    """Patches with one stray sample each have equal eigenvalues. Only the largest is
+    kept, and of equal ones that of the patches the reference keeps."""
+    worst = _ref_compare("grays_strays", (0, 2), dict(sigma=3, group_size=group_size), nframes=3)
+    assert worst <= SELF_TOL, f"max abs diff {worst:.3e}"
 
 
 def test_temporal_residual_matches_vszip(clip_grays):
@@ -489,41 +498,6 @@ def _code_diff(a_frame, b_frame, planes):
         int(np.abs(plane(a_frame, p).astype(np.int64) - plane(b_frame, p).astype(np.int64)).max())
         for p in planes
     )
-
-
-def test_staged_input_matches_the_in_place_path(clip_yuv420p16, monkeypatch):
-    """The staged read is a byte copy, so it must not move more than the atomics do.
-
-    Both storage classes are covered: the 2-byte path stages its widening source
-    by descriptor, the f32 path stages device addresses, and each has its own
-    usage flags. The f32 path also gets its third arm, a filter whose slot ring
-    did not fit: that fallback must land in the same place, since the ring only
-    saves the re-copies. The aggregation's atomicAdd order already moves the last
-    code between two identically configured instances (measured 0-1 codes on
-    frames 0/7/23), so the bound is that same one code.
-    """
-    from vstools import depth
-
-    clip = clip_yuv420p16
-    for fmt, node in (("u16", clip), ("f32", depth(clip, 32))):
-        # Both arms are forced: the default follows the vendor, so neither may
-        # rely on it on the machine the test happens to run on.
-        monkeypatch.setenv("VSFEEL_WNNM_STAGE", "0")
-        in_place = cpu_node(WNNM(node))
-        monkeypatch.setenv("VSFEEL_WNNM_STAGE", "1")
-        monkeypatch.delenv("VSFEEL_WNNM_NOSRCRING", raising=False)
-        staged = cpu_node(WNNM(node))
-        monkeypatch.delenv("VSFEEL_WNNM_STAGE", raising=False)
-        arms = [("in place", in_place)]
-        if fmt == "f32":
-            monkeypatch.setenv("VSFEEL_WNNM_NOSRCRING", "1")
-            arms.append(("no slot ring", cpu_node(WNNM(node))))
-            monkeypatch.delenv("VSFEEL_WNNM_NOSRCRING", raising=False)
-        for n in (0, 7, 23):
-            base = staged.get_frame(n)
-            for arm, other in arms:
-                worst = _code_diff(other.get_frame(n), base, (0, 1, 2))
-                assert worst <= 1, f"{fmt} {arm} frame {n}: {worst} codes apart"
 
 
 @pytest.mark.parametrize("full", [False, True], ids=["limited", "full"])
@@ -690,36 +664,57 @@ def test_native_depth_nocache_parallel_load(monkeypatch, clip_yuv420p16):
         dict(group_size=16),
         dict(group_size=31, residual=True),
         dict(group_size=32, block_size=4),
+        dict(radius=2, group_size=16, block_size=6, block_step=3),
     ],
     ids=str,
 )
 def test_estimate_cache_matches_nocache(clip_grays, monkeypatch, params):
-    """The cached solution M must equal the recomputed one on the same frame."""
-    cached = WNNM(clip_grays, sigma=3, radius=1, **params)
-    monkeypatch.setenv("VSFEEL_WNNM_NOCACHE", "1")
-    plain = WNNM(clip_grays, sigma=3, radius=1, **params)
-    worst = max_diff(cached, plain, frames=(0, 1, 2))
-    assert worst < SELF_TOL, f"cached vs recomputed {worst:.3e}"
-
-
-def test_wide_group_temporal_reads_its_cached_record(clip_grays, monkeypatch):
-    """The record carries each match's layer in the centre's own window, which the
-    consumer rebases onto its own table, so a record published by a neighbouring
-    frame must reproduce this frame's own search for that centre."""
-    params = dict(sigma=3, radius=2, group_size=16, block_size=6, block_step=3)
+    """Sums that several frames' centres added to must equal the ones a frame
+    collects on its own."""
+    params = dict(sigma=3, radius=1) | params
     cached = WNNM(clip_grays, **params)
     monkeypatch.setenv("VSFEEL_WNNM_NOCACHE", "1")
     plain = WNNM(clip_grays, **params)
     worst = max_diff(cached, plain, frames=(0, 1, 2))
-    assert worst < SELF_TOL, f"cached record vs a fresh search {worst:.3e}"
+    assert worst < SELF_TOL, f"cached vs recomputed {worst:.3e}"
+
+
+@pytest.mark.parametrize(("radius", "slots"), [(1, 3), (2, 5), (3, 11)])
+def test_seeks_keep_the_frames_apart(monkeypatch, radius, slots):
+    """A seek gives ring slots away before their frames are finished. No patch meant
+    for such a frame may reach the sums of the one that gets its slot. They only meet
+    in a ring this short, or with a radius of 3."""
+    # All different, so that no two frames that share a slot look the same.
+    clip = vs.core.std.Splice(
+        [
+            vs.core.std.BlankClip(
+                width=64, height=48, format=vs.GRAYS, length=1, color=0.2 + 0.015 * (n * 17 % 40)
+            )
+            for n in range(40)
+        ]
+    )
+    # One block per frame, so that every group mixes the frames of its window.
+    params = dict(sigma=3, radius=radius, bm_range=0, ps_range=0)
+    monkeypatch.setenv("VSFEEL_WNNM_NOCACHE", "1")
+    node = WNNM(clip, **params)
+    expected = [plane(node.get_frame(n), 0).copy() for n in range(40)]
+    monkeypatch.delenv("VSFEEL_WNNM_NOCACHE")
+    monkeypatch.setenv("VSFEEL_CACHE_BUDGET", str(slots * 2 * 64 * 48 * 4))
+    for stride in range(1, 14):
+        for order in (range(0, 40, stride), range(39, -1, -stride)):
+            del node  # it would share the budget
+            node = WNNM(clip, **params)
+            for n in order:
+                off = np.abs(plane(node.get_frame(n), 0) - expected[n]).max()
+                assert off < SELF_TOL, f"frame {n} of {order}: {off:.3e}"
 
 
 def test_ring_allocation_failure_matches_nocache(clip_grays, monkeypatch):
-    """A failed match-ring allocation must land on the uncached layout.
+    """A failed ring allocation must land on the one-frame ring.
 
     The ring is allocated before the pipelines are specialized, so the fallback
-    rebuilds the layout they compile against; a later fallback would leave them
-    indexing ring slots while the host binds per-frame storage.
+    rebuilds the layout they compile against; a later one would leave them adding
+    to slots that were never allocated.
     """
     monkeypatch.setenv("VSFEEL_WNNM_NOCACHE", "1")
     plain = WNNM(clip_grays, sigma=3, radius=1)
@@ -876,10 +871,10 @@ def test_dump_split_spatial_matches_wide_path():
         (dict(), {"VSFEEL_WNNM_NOSPATIAL": "1"}),
         (dict(block_step=4), {}),
         (dict(radius=1), {}),
-        (dict(radius=1), {"VSFEEL_WNNM_MATCH_COH": "1"}),
+        (dict(radius=1), {"VSFEEL_WNNM_NOSPATIAL": "1"}),
         # Fewer blocks than slots in a corner's window: other frames fill them.
         (dict(radius=1, bm_range=1), {}),
-        (dict(radius=2, bm_range=1), {"VSFEEL_WNNM_MATCH_COH": "1"}),
+        (dict(radius=2, bm_range=1), {"VSFEEL_WNNM_NOSPATIAL": "1"}),
         (dict(radius=1, group_size=4, ps_num=8), {}),
         (dict(group_size=16), {}),
         (dict(group_size=16), {"VSFEEL_LIMIT_SUBGROUP_OPS": "0"}),
@@ -891,8 +886,8 @@ def test_dump_split_spatial_matches_wide_path():
 def test_non_finite_samples_keep_matches_in_the_search_window(params, env):
     """Blocks full of NaN leave fewer candidates than group slots. The estimate
     reads and scatters at every slot's position, so each must still be a block
-    the search could reach; the split estimate is skipped, in case one is not."""
-    skip = {f"VSFEEL_WNNM_{x}": "1" for x in ("NOGRAM", "NOSOLVE", "NOAPPLY")}
+    the search could reach; the estimate is skipped, in case one is not."""
+    skip = {"VSFEEL_WNNM_SKIPGROUP": "1"}
     records = _dump_records(dict(sigma=3, **params), 0, {**env, **skip}, expr="0 0 /")
     assert records
     step = params.get("block_step", 8)
@@ -967,21 +962,19 @@ core.vsfeel.WNNM(clip, sigma=3, radius=1, group_size=int(sys.argv[2]))
 
 
 @pytest.mark.parametrize(
-    ("threads", "group_size", "env", "caches"),
+    ("threads", "group_size", "env", "ring"),
     [
-        (2, 8, {}, (8, 1)),
-        (300, 8, {}, (8, 1)),
-        # 101 MiB of solved matrices at eight slots, half that at four.
-        (8, 8, {"VSFEEL_WNNM_ESTBUDGET": "60"}, (4, 1)),
-        (8, 8, {"VSFEEL_WNNM_ESTBUDGET": "30"}, (8, 0)),
-        # 204 MiB at eight.
-        (8, 16, {"VSFEEL_WNNM_ESTBUDGET": "110"}, (4, 1)),
+        (2, 8, {}, 7),
+        (300, 16, {}, 7),
+        # 23.7 MiB a frame.
+        (8, 8, {"VSFEEL_CACHE_BUDGET": str(100 << 20)}, 4),
+        (8, 8, {"VSFEEL_CACHE_BUDGET": str(10 << 20)}, 1),
     ],
     ids=str,
 )
-def test_caches_fit_their_budget_at_any_thread_count(threads, group_size, env, caches):
+def test_ring_fits_its_budget_at_any_thread_count(threads, group_size, env, ring):
     """The ring holds the frames around the one that records, not one slot per
-    thread, and gives up slots only where that keeps the solved matrices."""
+    thread, and gives up slots down to the one a frame cannot do without."""
     proc = subprocess.run(
         [sys.executable, "-c", _CACHE_SCRIPT, str(threads), str(group_size)],
         capture_output=True,
@@ -990,9 +983,9 @@ def test_caches_fit_their_budget_at_any_thread_count(threads, group_size, env, c
         timeout=300,
     )
     assert proc.returncode == 0, proc.stderr[-2000:]
-    match = re.search(r"cache=1 ring=(\d+) .* est=(\d) ", proc.stderr)
+    match = re.search(r"; ring=(\d+) ", proc.stderr)
     assert match, proc.stderr[-2000:]
-    assert tuple(int(v) for v in match.groups()) == caches, match.group(0)
+    assert int(match.group(1)) == ring, match.group(0)
 
 
 _REUSE_SCRIPT = r"""
@@ -1023,41 +1016,6 @@ def test_parallel_frames_reuse_their_neighbours_search():
     assert sum(cached) >= 1.5 * 200, sum(cached) / 200
 
 
-_SRC_RING_SCRIPT = r"""
-import sys
-import vapoursynth as vs
-
-core = vs.core
-core.num_threads = int(sys.argv[1])
-clip = core.std.BlankClip(width=1920, height=1080, format=vs.YUV420PS, length=2)
-core.vsfeel.WNNM(clip, sigma=[3, 3, 3], radius=1)
-"""
-
-
-def test_source_ring_spans_the_in_flight_frames():
-    """The f32 staged-source ring grows with the request depth.
-
-    One slot per window frame covers only two frames in flight, which re-copies
-    a slice every frame at the core's real depth; the banner is the only place
-    the ring's size is visible. Staging is forced on: most GPUs do without it.
-    """
-    sizes = {}
-    env = {**os.environ, "MANGOHUD": "0", "VSFEEL_WNNM_DEBUG": "1", "VSFEEL_WNNM_STAGE": "1"}
-    for threads in (2, 16):
-        proc = subprocess.run(
-            [sys.executable, "-c", _SRC_RING_SCRIPT, str(threads)],
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=300,
-        )
-        assert proc.returncode == 0, proc.stderr[-2000:]
-        match = re.search(r"src ring=([\d.]+) MiB", proc.stderr)
-        assert match, proc.stderr[-2000:]
-        sizes[threads] = float(match.group(1))
-    assert sizes[16] > sizes[2] > 0.0, sizes
-
-
 _PER_BUFFER_LIMIT_SCRIPT = r"""
 import vapoursynth as vs
 
@@ -1067,19 +1025,14 @@ core.vsfeel.WNNM(clip, sigma=3, radius=1)
 """
 
 
-def test_storage_range_is_per_scratch_buffer():
-    """maxStorageBufferRange caps one buffer, not the per-frame scratch sum.
-
-    1080p luma, radius=1 at the defaults: the scratch sum is ~126 MiB but the
-    largest single buffer (locs) is ~60 MiB, so a 70 MiB range must be
-    accepted.
-    """
-    cap = 70 << 20
+def test_storage_range_shortens_the_ring():
+    """maxStorageBufferRange caps the ring of temporal sums, which gives up slots
+    instead of failing: 1080p luma takes 15.8 MiB a frame."""
     env = {
         **os.environ,
         "MANGOHUD": "0",
         "VSFEEL_WNNM_DEBUG": "1",
-        "VSFEEL_LIMIT_STORAGE_RANGE": str(cap),
+        "VSFEEL_LIMIT_STORAGE_RANGE": str(70 << 20),
     }
     proc = subprocess.run(
         [sys.executable, "-c", _PER_BUFFER_LIMIT_SCRIPT],
@@ -1089,11 +1042,7 @@ def test_storage_range_is_per_scratch_buffer():
         timeout=300,
     )
     assert proc.returncode == 0, proc.stderr[-2000:]
-    banner = re.search(r"acc=([\d.]+) MiB pmat=([\d.]+) MiB locs=([\d.]+) MiB", proc.stderr)
-    assert banner, proc.stderr[-2000:]
-    acc, pmat, locs = (float(v) for v in banner.groups())
-    assert max(acc, pmat, locs) < cap / (1 << 20) < acc + pmat + locs, banner.group(0)
-    assert re.search(r"cache=1 ring=\d+", proc.stderr), proc.stderr[-2000:]
+    assert "; ring=4 ring=63.3 MiB" in proc.stderr, proc.stderr[-2000:]
 
 
 @pytest.mark.parametrize(
@@ -1148,43 +1097,21 @@ def test_matcher_width_follows_a_wave64_device(clip_grays):
     assert "matcher: 64 threads" in _creation_stderr(
         "dict(sigma=3, group_size=32)", {"VSFEEL_WNNM_GROUP_WG": "64"}
     )
-    forced = {"VSFEEL_WNNM_GROUP_WG": "64"}
+    # Blocks up to 8x8 have a matcher of their own unless it is switched off.
+    forced = {"VSFEEL_WNNM_GROUP_WG": "64", "VSFEEL_WNNM_NOSPATIAL": "1"}
     # It serves temporal planes, and any plane with a group_size above 8.
     for params in (dict(sigma=3, radius=2, group_size=8), dict(sigma=3, group_size=32)):
         worst = _ref_compare("grays", (0, 11), params, env=forced)
         assert worst <= REF_TOL, f"{params} at 64 threads: max diff {worst:.3e}"
 
 
-def test_cohort_matcher_follows_the_device_row():
-    """Four-cohort match workgroups are an NVIDIA-row gate, not a platform test.
-
-    The RTX 3060 measured +10.7% at the benchmark default and the 7900 XTX
-    measured -1.6%, so the device row carries the choice. The VSFEEL_LIMIT_*
-    identity seam pins a row on this machine; the two env knobs override it.
-    """
-    params = "dict(sigma=3, radius=1)"
-    nvidia = {"VSFEEL_LIMIT_VENDOR_ID": str(0x10DE)}
-    amd_radv = {"VSFEEL_LIMIT_VENDOR_ID": str(0x1002), "VSFEEL_LIMIT_DRIVER_ID": "3"}
-    # An AMD part on a non-RADV compiler matches no row and gets the
-    # conservative default (cohorts off).
-    amd_other = {"VSFEEL_LIMIT_VENDOR_ID": str(0x1002), "VSFEEL_LIMIT_DRIVER_ID": "1"}
-
-    assert "cohorts=1" in _creation_stderr(params, nvidia)
-    assert "cohorts=0" in _creation_stderr(params, amd_radv)
-    assert "cohorts=0" in _creation_stderr(params, amd_other)
-    # The positive knob forces the cohort arm on an AMD-row part; the negative
-    # knob forces it off on an NVIDIA-row part.
-    assert "cohorts=1" in _creation_stderr(params, {**amd_radv, "VSFEEL_WNNM_MATCH_COH": "1"})
-    assert "cohorts=0" in _creation_stderr(params, {**nvidia, "VSFEEL_WNNM_NOCOH": "1"})
-
-
 def test_overlapping_step_selects_tile_matcher():
     """Overlapping steps with at least 2x reuse use the shared-tile matcher;
-    low-reuse overlapping steps keep the untiled spatial matcher."""
+    low-reuse overlapping steps keep the untiled matchers."""
     assert "pipeline wnnm tile p0" in _creation_stderr("dict(sigma=3, block_step=4)")
     assert "pipeline wnnm tile p0" in _creation_stderr("dict(sigma=3, block_size=16, block_step=8)")
-    assert "pipeline wnnm spatial p0" in _creation_stderr("dict(sigma=3, block_step=3)")
-    assert "pipeline wnnm spatial p0" in _creation_stderr(
+    assert "pipeline wnnm group p0 matcher" in _creation_stderr("dict(sigma=3, block_step=3)")
+    assert "pipeline wnnm group p0 matcher" in _creation_stderr(
         "dict(sigma=3, block_size=8, block_step=6)"
     )
     assert "pipeline wnnm spatial p0" in _creation_stderr(
@@ -1193,25 +1120,24 @@ def test_overlapping_step_selects_tile_matcher():
 
 
 def test_spatial_matcher_shape_follows_the_window():
-    """One subgroup per block for a small window, 128 threads sharing a wider
-    one, and 128 reading the plane when it does not fit in shared memory."""
+    """Blocks above 8x8: one subgroup per block for a small window, 128 threads
+    sharing a wider one, and 128 reading the plane when it does not fit in shared
+    memory. Smaller blocks come here without a 32-lane subgroup."""
     radeon = {"VSFEEL_LIMIT_VENDOR_ID": str(0x1002)}
-    rtx_5090 = {"VSFEEL_LIMIT_VENDOR_ID": str(0x10DE), "VSFEEL_LIMIT_DEVICE_ID": str(0x2B85)}
-    rtx_2080_ti = {"VSFEEL_LIMIT_VENDOR_ID": str(0x10DE), "VSFEEL_LIMIT_DEVICE_ID": str(0x1E07)}
+    nvidia = {"VSFEEL_LIMIT_VENDOR_ID": str(0x10DE)}
     small = {**radeon, "VSFEEL_LIMIT_SHARED_MEMORY": "8192"}
     # Neither a requested nor a native 32-lane subgroup.
     no_wave32 = {"VSFEEL_LIMIT_SUBGROUP_STAGES": "0", "VSFEEL_LIMIT_SUBGROUP_SIZE": "16"}
-    for bm_range, env, shape in (
-        (12, radeon, "local=32x1x1 lds=4096"),
-        (13, radeon, "local=128x1x1 lds=5712"),
-        (13, rtx_2080_ti, "local=128x1x1 lds=5712"),
-        (28, rtx_5090, "local=32x1x1 lds=16384"),
-        (29, rtx_5090, "local=128x1x1 lds=18512"),
-        (60, radeon, "local=128x1x1 lds=1088"),
-        (20, small, "local=128x1x1 lds=1088"),
-        (7, no_wave32, "local=128x1x1 lds=3024"),
+    for block_size, bm_range, env, shape in (
+        (16, 8, radeon, "local=32x1x1 lds=4096"),
+        (16, 9, radeon, "local=128x1x1 lds=5712"),
+        (16, 24, nvidia, "local=32x1x1 lds=16384"),
+        (16, 25, nvidia, "local=128x1x1 lds=18512"),
+        (16, 60, radeon, "local=128x1x1 lds=1088"),
+        (16, 20, small, "local=128x1x1 lds=1088"),
+        (8, 7, no_wave32, "local=128x1x1 lds=3024"),
     ):
-        err = _creation_stderr(f"dict(sigma=3, bm_range={bm_range})", env)
+        err = _creation_stderr(f"dict(sigma=3, block_size={block_size}, bm_range={bm_range})", env)
         line = next(x for x in err.splitlines() if "pipeline wnnm spatial p0 subgroup" in x)
         assert shape in line, (bm_range, env, line)
 
@@ -1243,7 +1169,7 @@ import vapoursynth as vs
 core = vs.core
 clip = core.std.BlankClip(width=64, height=48, format=vs.GRAYS, length=2)
 try:
-    core.vsfeel.WNNM(clip, sigma=3)
+    core.vsfeel.WNNM(clip, sigma=3, block_size=16, bm_range=8)
 except vs.Error as e:
     print("ERROR:", e, flush=True)
 """
@@ -1252,16 +1178,16 @@ except vs.Error as e:
 def test_pipeline_failure_stops_creation_at_the_first_error():
     """A failed pipeline must release the input nodes once and return.
 
-    A 2100 B workgroup-memory cap passes Gram, the eigen step, the scatter and
-    the spatial matcher's window (1936 B) and makes the finish's 2340 B tile
-    fail. The spatial pipeline comes after it, so a missing early return would
-    create it, call set_error again and free the already-freed input nodes.
+    A 5000 B workgroup-memory cap passes the estimate and the spatial matcher's
+    window (4096 B) and makes the finish's 8192 B tile fail. The spatial pipeline
+    comes after it, so a missing early return would create it, call set_error
+    again and free the already-freed input nodes.
     """
     env = {
         **os.environ,
         "MANGOHUD": "0",
         "VSFEEL_DEBUG": "1",
-        "VSFEEL_LIMIT_SHARED_MEMORY": "2100",
+        "VSFEEL_LIMIT_SHARED_MEMORY": "5000",
     }
     proc = subprocess.run(
         [sys.executable, "-c", _FIRST_PIPELINE_FAILURE_SCRIPT],

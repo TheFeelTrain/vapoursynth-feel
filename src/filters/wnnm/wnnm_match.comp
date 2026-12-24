@@ -1,0 +1,657 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#extension GL_KHR_shader_subgroup_clustered : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+
+/*
+ * WNNM's block matcher for blocks up to 8x8 and groups up to KEEP (8 or 16), any
+ * radius: one 32-lane subgroup per reference block.
+ *
+ * A lane walks down one column of candidates. Each row of samples it loads
+ * extends the sums of the (up to) BS candidates that contain it, so a sample is
+ * loaded once per column instead of once per candidate, and every sum still adds
+ * its terms in the reference's row-major order: the distances are bit-identical
+ * to a plain loop over the block. The rows where the first candidates start and
+ * the last ones end are written out, because a test per candidate and row costs
+ * as much as the arithmetic it saves.
+ *
+ * The subgroup works as two halves of 16 lanes: the upper and the lower part of
+ * the centre frame's window, then the frames before and after the centre.
+ * A lane keeps its best KEEP over all of them, sorted, and the subgroup takes the
+ * group from the lanes' heads. The rank is (distance, layer order, y, x), the
+ * order the reference's stable selections and merges produce.
+ */
+#ifndef KEEP
+#define KEEP 8
+#endif
+#ifdef TILE_G
+layout(local_size_x = 256) in;
+#else
+layout(local_size_x = 128) in;
+#endif
+
+layout(constant_id = 0) const int W = 1920;
+layout(constant_id = 1) const int H = 1080;
+layout(constant_id = 2) const int STRIDE = 1920;
+layout(constant_id = 3) const int BS = 8;
+layout(constant_id = 4) const int STEP = 8;
+layout(constant_id = 5) const int GS = 8;
+layout(constant_id = 6) const int BM_RANGE = 7;
+layout(constant_id = 7) const int RADIUS = 0;
+layout(constant_id = 8) const int PS_NUM = 2;
+layout(constant_id = 9) const int PS_RANGE = 4;
+layout(constant_id = 10) const int GX = 1;
+layout(constant_id = 11) const int NG = 1;
+layout(constant_id = 15) const int ADDR_BASE = 0;
+layout(constant_id = 19) const int TRACE = 0;
+layout(constant_id = 20) const int TRBASE = 0;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer
+    PlaneRef {
+    float v[];
+};
+// A block's row, so that its samples share one address computation and one load.
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer
+    RowRef {
+    float v[8];
+};
+// The address `offset` samples on.
+uvec2 ahead(uvec2 base, int offset) {
+    uint carry;
+    const uint low = uaddCarry(base.x, uint(offset) << 2, carry);
+    return uvec2(low, base.y + (uint(offset) >> 30) + carry);
+}
+
+layout(std430, binding = 0) readonly buffer AddrBuf { PlaneRef img[]; } addr;
+layout(std430, binding = 4) writeonly buffer TraceBuf { uint trace[]; };
+layout(std430, binding = 5) writeonly buffer MatchBuf { uint matches[]; };
+
+#ifndef TILE_G
+layout(push_constant) uniform Push {
+    int pn;
+    int frames;
+    int fold;
+    float out_scale;
+    float out_bias;
+    uint dests;
+    int record;
+} pc;
+#endif
+
+#define TEMP_C (W - BS)
+#define TEMP_R (H - BS)
+#define HALF 16
+
+// A candidate's key: its layer in the order the reference merges them (the
+// centre, then outwards into the past, then into the future), y and x. The host
+// checks that they fit.
+#define XBITS (findMSB(W) + 1)
+#define YBITS (findMSB(H) + 1)
+int key_x(uint k) { return int(bitfieldExtract(k, 0, XBITS)); }
+int key_y(uint k) { return int(bitfieldExtract(k, XBITS, YBITS)); }
+int key_order(uint k) { return int(k >> uint(XBITS + YBITS)); }
+uint make_key(int order, int x, int y) {
+    return (((uint(order) << YBITS) | uint(y)) << XBITS) | uint(x);
+}
+
+// Distances rank as the bits of a non-negative float; a non-finite one counts
+// as the largest finite value and keeps the block's own position, so that it
+// never brings another block into the group.
+#define WORST 0x7f7fffffu
+
+// The reference block, this lane's sorted best and the best of the current
+// layer, whose first PS_NUM seed the next one.
+float r[64];
+uint be[KEEP];
+uint bk[KEEP];
+uint se[8];
+uint sk[8];
+
+#define BEFORE(E, K, F, L) ((E) < (F) || ((E) == (F) && (K) < (L)))
+#define ORDER(E, K, I, J)                                                      \
+    {                                                                          \
+        const bool swap = BEFORE(E[J], K[J], E[I], K[I]);                      \
+        const uint e_ = E[I];                                                  \
+        const uint k_ = K[I];                                                  \
+        E[I] = swap ? E[J] : e_;                                               \
+        K[I] = swap ? K[J] : k_;                                               \
+        E[J] = swap ? e_ : E[J];                                               \
+        K[J] = swap ? k_ : K[J];                                               \
+    }
+// Insert into the first N of a sorted list of SPAN.
+#define INSERT(LE, LK, SPAN, N, E, K)                                          \
+    {                                                                          \
+        [[unroll]] for (int s = SPAN - 1; s > 0; --s) {                        \
+            if (s < N) {                                                       \
+                const bool down = BEFORE(E, K, LE[s - 1], LK[s - 1]);          \
+                const bool here = BEFORE(E, K, LE[s], LK[s]);                  \
+                LK[s] = down ? LK[s - 1] : (here ? (K) : LK[s]);               \
+                LE[s] = down ? LE[s - 1] : (here ? (E) : LE[s]);               \
+            }                                                                  \
+        }                                                                      \
+        const bool here = BEFORE(E, K, LE[0], LK[0]);                          \
+        LK[0] = here ? (K) : LK[0];                                            \
+        LE[0] = here ? (E) : LE[0];                                            \
+    }
+#define CLEAR(LE, LK, SPAN, K)                                                 \
+    [[unroll]] for (int s = 0; s < SPAN; ++s) {                                   \
+        LE[s] = WORST;                                                         \
+        LK[s] = (K);                                                           \
+    }
+// Drop the head of the lane that owns key K. Only the first LEFT entries of a list
+// can still be wanted.
+#define POP(LE, LK, SPAN, LEFT, K)                                             \
+    {                                                                          \
+        const bool own = LK[0] == (K);                                         \
+        [[unroll]] for (int q = 0; q < SPAN - 1; ++q) {                        \
+            if (q < (LEFT)) {                                                    \
+                LE[q] = own ? LE[q + 1] : LE[q];                               \
+                LK[q] = own ? LK[q + 1] : LK[q];                               \
+            }                                                                  \
+        }                                                                      \
+    }
+
+// One row of samples, and what it adds to the candidate whose K-th row it is.
+// Only a plane lower than a column's least height has rows to clamp.
+#define LOAD(X) const float w##X = X < BS ? row.v[X] : 0.0;
+#define ROW(I)                                                                 \
+    RowRef row =                                                               \
+        RowRef(ahead(from, (H < 2 * BS ? min(I, H - 1 - y) : I) * STRIDE));    \
+    LOAD(0) LOAD(1) LOAD(2) LOAD(3) LOAD(4) LOAD(5) LOAD(6) LOAD(7)
+#define TERM(K, X)                                                             \
+    if (X < BS) {                                                              \
+        precise float d = r[K * 8 + X] - w##X;                                 \
+        precise float dd = d * d;                                              \
+        sum = sum + dd;                                                        \
+    }
+#define PHASE(K, PREV, WHEN)                                                   \
+    if (K < BS && (WHEN)) {                                                    \
+        float sum = PREV;                                                      \
+        TERM(K, 0) TERM(K, 1) TERM(K, 2) TERM(K, 3)                            \
+        TERM(K, 4) TERM(K, 5) TERM(K, 6) TERM(K, 7)                            \
+        a##K = sum;                                                            \
+    }
+#define LAST                                                                   \
+    (BS == 8   ? a7                                                            \
+     : BS == 7 ? a6                                                            \
+     : BS == 6 ? a5                                                            \
+     : BS == 5 ? a4                                                            \
+     : BS == 4 ? a3                                                            \
+     : BS == 3 ? a2                                                            \
+     : BS == 2 ? a1                                                            \
+               : a0)
+
+// The centre frame's window gives a lane at most one column of one block's height.
+#define ONE_COLUMN (2 * BM_RANGE + 1 <= HALF && BM_RANGE + 1 <= BS)
+
+// Sort the 8 new candidates ne, nk.
+#define SORT_NEW                                                               \
+    ORDER(ne, nk, 0, 1) ORDER(ne, nk, 2, 3) ORDER(ne, nk, 4, 5)                \
+    ORDER(ne, nk, 6, 7) ORDER(ne, nk, 0, 2) ORDER(ne, nk, 1, 3)                \
+    ORDER(ne, nk, 4, 6) ORDER(ne, nk, 5, 7) ORDER(ne, nk, 1, 2)                \
+    ORDER(ne, nk, 5, 6) ORDER(ne, nk, 0, 4) ORDER(ne, nk, 3, 7)                \
+    ORDER(ne, nk, 1, 5) ORDER(ne, nk, 2, 6) ORDER(ne, nk, 1, 4)                \
+    ORDER(ne, nk, 3, 6) ORDER(ne, nk, 2, 4) ORDER(ne, nk, 3, 5)                \
+    ORDER(ne, nk, 3, 4)
+// The best KEEP of be and the sorted ne, then sorted again.
+#define TAKE_BETTER(I)                                                         \
+    {                                                                          \
+        const bool less =                                                      \
+            BEFORE(ne[I], nk[I], be[KEEP - 1 - I], bk[KEEP - 1 - I]);          \
+        be[KEEP - 1 - I] = less ? ne[I] : be[KEEP - 1 - I];                    \
+        bk[KEEP - 1 - I] = less ? nk[I] : bk[KEEP - 1 - I];                    \
+    }
+#define MERGE(APART)                                                           \
+    [[unroll]] for (int i = 0; i < KEEP / 2; ++i) {                            \
+        ORDER(be, bk, i / APART * (2 * APART) + i % APART,                     \
+              i / APART * (2 * APART) + i % APART + APART)                     \
+    }
+#if KEEP == 16
+#define MERGE_ALL MERGE(8) MERGE(4) MERGE(2) MERGE(1)
+#else
+#define MERGE_ALL MERGE(4) MERGE(2) MERGE(1)
+#endif
+#define MERGE_NEW                                                              \
+    TAKE_BETTER(0) TAKE_BETTER(1) TAKE_BETTER(2) TAKE_BETTER(3)                \
+    TAKE_BETTER(4) TAKE_BETTER(5) TAKE_BETTER(6) TAKE_BETTER(7)                \
+    MERGE_ALL
+
+#ifndef TILE_G
+// Written out: glslc leaves a loop rolled when an `if` in it holds another one, and
+// a rolled one moves its arrays out of the registers.
+#define NEW_SEED(I)                                                            \
+    if (I < PS_NUM) {                                                          \
+        INSERT(se, sk, 8, PS_NUM, ne[I], nk[I])                                \
+    }
+
+// The candidates (x, top) to (x, last) into the lists. A column has at least BS;
+// where that would reach below the plane it starts higher up.
+void column(PlaneRef plane, int order, int x, int top, int last, bool seeds,
+            bool first, uint self) {
+    float a0, a1, a2, a3, a4, a5, a6, a7;
+    uint ne[8];
+    uint nk[8];
+    const int count = max(last - top + 1, BS);
+    const int y = max(min(top, H - (count + BS - 1)), 0);
+    const uvec2 from = ahead(uvec2(plane), y * STRIDE + x);
+    const uint key = make_key(order, x, y);
+    [[unroll]] for (int i = 0; i < 7; ++i) {
+        if (i < BS - 1) {
+            ROW(i)
+            PHASE(6, a5, i >= 6) PHASE(5, a4, i >= 5) PHASE(4, a3, i >= 4)
+            PHASE(3, a2, i >= 3) PHASE(2, a1, i >= 2) PHASE(1, a0, i >= 1)
+            PHASE(0, 0.0, true)
+        }
+    }
+    for (int i = BS - 1; i < count; ++i) {
+        if (i >= BS) {
+            const uint e = min(floatBitsToUint(LAST), WORST);
+            const uint k = e < WORST ? key + (uint(i - BS) << XBITS) : self;
+            INSERT(be, bk, KEEP, KEEP, e, k)
+            if (seeds) {
+                INSERT(se, sk, 8, PS_NUM, e, k)
+            }
+        }
+        ROW(i)
+        PHASE(7, a6, true) PHASE(6, a5, true) PHASE(5, a4, true)
+        PHASE(4, a3, true) PHASE(3, a2, true) PHASE(2, a1, true)
+        PHASE(1, a0, true) PHASE(0, 0.0, true)
+    }
+    // The last BS candidates end one per row.
+    ne[0] = floatBitsToUint(LAST);
+    [[unroll]] for (int i = 1; i < 8; ++i) {
+        ne[i] = WORST;
+        if (i < BS) {
+            ROW(count - 1 + i)
+            PHASE(7, a6, i <= 7) PHASE(6, a5, i <= 6) PHASE(5, a4, i <= 5)
+            PHASE(4, a3, i <= 4) PHASE(3, a2, i <= 3) PHASE(2, a1, i <= 2)
+            PHASE(1, a0, i <= 1)
+            ne[i] = floatBitsToUint(LAST);
+        }
+    }
+    [[unroll]] for (int i = 0; i < 8; ++i) {
+        const int at = count - BS + i;
+        const bool real = i < BS && y + at >= top && y + at <= last;
+        ne[i] = real ? min(ne[i], WORST) : WORST;
+        nk[i] = ne[i] < WORST ? key + (uint(at) << XBITS) : self;
+    }
+    SORT_NEW
+    if (seeds) {
+        NEW_SEED(0) NEW_SEED(1) NEW_SEED(2) NEW_SEED(3)
+        NEW_SEED(4) NEW_SEED(5) NEW_SEED(6) NEW_SEED(7)
+    }
+    if (first) {
+        [[unroll]] for (int i = 0; i < 8; ++i) {
+            be[i] = ne[i];
+            bk[i] = nk[i];
+        }
+        return;
+    }
+    MERGE_NEW
+}
+
+// The smallest head among the lanes of a half, or of both.
+void head(uint e0, uint k0, bool both, out uint e, out uint k) {
+    e = e0;
+    e = min(e, subgroupShuffleXor(e, 1));
+    e = min(e, subgroupShuffleXor(e, 2));
+    e = min(e, subgroupShuffleXor(e, 4));
+    e = min(e, subgroupShuffleXor(e, 8));
+    if (both) {
+        e = min(e, subgroupShuffleXor(e, HALF));
+    }
+    k = e0 == e ? k0 : 0xffffffffu;
+    k = min(k, subgroupShuffleXor(k, 1));
+    k = min(k, subgroupShuffleXor(k, 2));
+    k = min(k, subgroupShuffleXor(k, 4));
+    k = min(k, subgroupShuffleXor(k, 8));
+    if (both) {
+        k = min(k, subgroupShuffleXor(k, HALF));
+    }
+}
+
+// A record's words for a key. A position in the plane whatever the samples were.
+uint place_of(uint k) {
+    return uint(min(key_x(k), TEMP_C)) | (uint(min(key_y(k), TEMP_R)) << 16);
+}
+uint frame_of(uint k) {
+    const int order = min(key_order(k), 2 * RADIUS);
+    return uint(order <= RADIUS ? RADIUS - order : order);
+}
+
+int centre_of(int fold) { return clamp(pc.pn - RADIUS + fold, 0, pc.frames - 1); }
+
+// The S-th best of the last layer: a position whatever the samples were.
+#define SEED(S)                                                                \
+    sx[S] = 0;                                                                 \
+    sy[S] = 0;                                                                 \
+    if (S < PS_NUM) {                                                          \
+        uint e, k;                                                             \
+        head(se[0], sk[0], i == 1, e, k);                                      \
+        POP(se, sk, 8, PS_NUM - 1 - S, k)                                      \
+        sx[S] = min(key_x(k), TEMP_C);                                         \
+        sy[S] = min(key_y(k), TEMP_R);                                         \
+        if (S < seeds) {                                                       \
+            x0 = min(x0, max(sx[S] - PS_RANGE, 0));                            \
+            x1 = max(x1, min(sx[S] + PS_RANGE, TEMP_C));                       \
+        }                                                                      \
+    }
+
+void main() {
+    const uint g =
+        (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 4u +
+        gl_SubgroupID;
+    if (g >= uint(NG)) {
+        return;
+    }
+    const int lane = int(gl_SubgroupInvocationID);
+    const int col = lane % HALF;
+    const bool upper = lane < HALF;
+    const int bx = min((int(g) % GX) * STEP, TEMP_C);
+    const int by = min((int(g) / GX) * STEP, TEMP_R);
+    const int fold = pc.fold;
+    const int table = ADDR_BASE + centre_of(fold) - pc.pn + RADIUS;
+    PlaneRef centre = addr.img[table + RADIUS];
+    const uvec2 from = ahead(uvec2(centre), by * STRIDE + bx);
+#define OWN_SAMPLE(I, X) r[I * 8 + X] = X < BS ? row.v[X] : 0.0;
+#define OWN_ROW(I)                                                             \
+    if (I < BS) {                                                              \
+        RowRef row = RowRef(ahead(from, I * STRIDE));                          \
+        OWN_SAMPLE(I, 0) OWN_SAMPLE(I, 1) OWN_SAMPLE(I, 2) OWN_SAMPLE(I, 3)    \
+        OWN_SAMPLE(I, 4) OWN_SAMPLE(I, 5) OWN_SAMPLE(I, 6) OWN_SAMPLE(I, 7)    \
+    }
+    OWN_ROW(0) OWN_ROW(1) OWN_ROW(2) OWN_ROW(3)
+    OWN_ROW(4) OWN_ROW(5) OWN_ROW(6) OWN_ROW(7)
+    // Every slot is read as a position, so an empty one holds the block itself.
+    const uint self = make_key(0, bx, by);
+    CLEAR(be, bk, KEEP, self)
+    CLEAR(se, sk, 8, self)
+
+    const int left = max(bx - BM_RANGE, 0);
+    const int right = min(bx + BM_RANGE, TEMP_C);
+    const int top = max(by - BM_RANGE, 0);
+    const int bottom = min(by + BM_RANGE, TEMP_R);
+    const int area = (right - left + 1) * (bottom - top + 1);
+    const int cut = top + (bottom - top) / 2;
+    // The windows of the current layer: around the block itself in its own frame,
+    // then around the best PS_NUM of the layer before.
+    int sx[8];
+    int sy[8];
+    int seeds = min(PS_NUM, area);
+    int seen = 0;
+    for (int i = 0; i <= RADIUS; ++i) {
+        int x0 = left;
+        int x1 = right;
+        if (i > 0) {
+            x0 = W;
+            x1 = -1;
+            SEED(0) SEED(1) SEED(2) SEED(3) SEED(4) SEED(5) SEED(6) SEED(7)
+            CLEAR(se, sk, 8, self)
+        }
+        const int before = seen;
+        const int order = i == 0 || upper ? i : RADIUS + i;
+        PlaneRef plane = addr.img[table + (upper ? RADIUS - i : RADIUS + i)];
+        for (int c = x0 + col; c <= x1; c += HALF) {
+            // The windows of a layer overlap: a column takes the union of their
+            // rows, one run at a time.
+            int y1 = i == 0 && !upper ? cut : -1;
+            for (int run = 0; run < PS_NUM; ++run) {
+                int y0 = y1 + 1;
+                if (i == 0) {
+                    y0 = max(y0, top);
+                    y1 = upper ? cut : bottom;
+                } else {
+                    const int from = y0;
+                    y0 = H;
+                    [[unroll]] for (int s = 0; s < 8; ++s) {
+                        if (s < PS_NUM) {
+                            const bool in_run = s < seeds &&
+                                                abs(c - sx[s]) <= PS_RANGE &&
+                                                sy[s] + PS_RANGE >= from;
+                            y0 = in_run ? min(y0, max(sy[s] - PS_RANGE, from))
+                                        : y0;
+                        }
+                    }
+                    y1 = y0;
+                    for (int pass = 0; pass < PS_NUM; ++pass) {
+                        [[unroll]] for (int s = 0; s < 8; ++s) {
+                            if (s < PS_NUM) {
+                                const bool in_run = s < seeds &&
+                                                    abs(c - sx[s]) <= PS_RANGE &&
+                                                    sy[s] - PS_RANGE <= y1 + 1;
+                                y1 = in_run ? max(y1, min(sy[s] + PS_RANGE, TEMP_R))
+                                            : y1;
+                            }
+                        }
+                    }
+                }
+                if (y0 > y1 || y0 > TEMP_R) {
+                    break;
+                }
+                column(plane, order, c, y0, y1, i < RADIUS, i == 0 && ONE_COLUMN, self);
+                seen += y1 - y0 + 1;
+                if (i == 0) {
+                    break;
+                }
+            }
+        }
+        if (i > 0 && i < RADIUS) {
+            seeds = min(min(PS_NUM, area),
+                        int(subgroupClusteredAdd(seen - before, HALF)));
+        }
+    }
+
+    // The record: the count, then each member's position and frame in the
+    // centre's window. Lane l holds word l, and all of them the last.
+    const int searched = subgroupAdd(seen);
+    const int n = min(GS, searched);
+    // Lanes 1 and 2 keep the first member's key, 3 and 4 the second's, and so on.
+    uint key = self;
+    bool has_self = false;
+    [[unroll]] for (int j = 0; j < KEEP; ++j) {
+        if (j < GS && j < n) {
+            uint e, k;
+            head(be[0], bk[0], true, e, k);
+            POP(be, bk, KEEP, KEEP - 1 - j, k)
+            has_self = has_self || k == self;
+            key = (lane + 1) / 2 == j + 1 || (j == 15 && lane == 0) ? k : key;
+            if (TRACE != 0 && lane == 0 && j < 8) {
+                const int tb = TRBASE + (int(g) * (2 * RADIUS + 1) + fold) * 28;
+                trace[tb + 4 + j * 3] = e;
+                trace[tb + 5 + j * 3] = place_of(k);
+                trace[tb + 6 + j * 3] = frame_of(k);
+            }
+        }
+    }
+    // The reference always keeps the block itself in its group.
+    key = !has_self && (lane + 1) / 2 == 1 ? self : key;
+    const uint t = frame_of(key);
+    const uint word = lane == 0 ? uint(n) : ((lane & 1) != 0 ? place_of(key) : t);
+    if (lane <= 2 * GS) {
+        matches[uint(pc.record) + g * uint(1 + 2 * GS) + uint(lane)] = word;
+    }
+    if (2 * GS == 32 && lane == 0) {
+        matches[uint(pc.record) + g * uint(1 + 2 * GS) + 32u] = t;
+    }
+    if (TRACE != 0 && lane == 0) {
+        const int tb = TRBASE + (int(g) * (2 * RADIUS + 1) + fold) * 28;
+        trace[tb] = uint(n);
+        trace[tb + 3] = RADIUS > 0 ? uint(searched) : 0u;
+        if (!has_self) {
+            trace[tb + 4] = 0u;
+            trace[tb + 5] = uint(bx) | (uint(by) << 16);
+            trace[tb + 6] = uint(RADIUS);
+        }
+    }
+}
+#else
+// Overlapping blocks at radius 0: a workgroup is a grid of 16x16 tiles of
+// TILE_G pixels a side, a thread each, and a block is TILE_R tiles a side,
+// TILE_S tiles from the next. A tile's distance at one displacement serves
+// every block that contains it. The tiles sum by column and the blocks by tile,
+// so near-equal candidates can rank differently than in the plain matcher.
+layout(push_constant) uniform Pass {
+    layout(offset = 24) int record;
+    layout(offset = 32) int ox;
+    int oy;
+    int cols;
+    int rows;
+    int gx_base;
+    int gy_base;
+} tile;
+
+// A tile's distances at 16 displacements down a column: threads wait for each
+// other twice per column of the search window instead of at every step.
+shared float part[16][16][16];
+
+#define TILE_ROW(I)                                                            \
+    RowRef row = RowRef(                                                       \
+        ahead(uvec2(plane), clamp(y + (I), 0, H - 1) * STRIDE + x));           \
+    const vec4 w = vec4(row.v[0], row.v[1], TILE_G > 2 ? row.v[2] : 0.0,       \
+                        TILE_G > 3 ? row.v[3] : 0.0);
+#define TILE_PHASE(K, PREV)                                                    \
+    if (K < TILE_G && i >= K && i - K < 16) {                                   \
+        const vec4 d = q##K - w;                                               \
+        a##K = K == 0 ? d * d : fma(d, d, PREV);                               \
+    }
+// The displacements AT to AT + 7: the rows they need, on top of those before.
+#define TILE_SUMS(AT)                                                          \
+    [[unroll]] for (int i = AT == 0 ? 0 : AT + TILE_G - 1; i < AT + 7 + TILE_G; \
+                    ++i) {                                                     \
+        TILE_ROW(i)                                                            \
+        TILE_PHASE(3, a2) TILE_PHASE(2, a1) TILE_PHASE(1, a0) TILE_PHASE(0, a0) \
+        if (i >= TILE_G - 1) {                                                 \
+            sum[i - TILE_G + 1] = TILE_G == 4   ? (a3.x + a3.y) + (a3.z + a3.w) \
+                                  : TILE_G == 3 ? (a2.x + a2.y) + a2.z         \
+                                                : a1.x + a1.y;                 \
+        }                                                                      \
+    }
+// A block's distance as a tree over its tiles.
+#define BLOCK_TILE(J, I) part[n][ty + J][tx + I]
+#define TILE_PAIR(J, I) (BLOCK_TILE(J, I) + BLOCK_TILE(J, I + 1))
+#if TILE_R == 2
+#define BLOCK_SUM (TILE_PAIR(0, 0) + TILE_PAIR(1, 0))
+#elif TILE_R == 3
+#define BLOCK_SUM                                                              \
+    (((TILE_PAIR(0, 0) + BLOCK_TILE(0, 2)) + TILE_PAIR(1, 0)) +                \
+     ((BLOCK_TILE(1, 2) + BLOCK_TILE(2, 0)) + TILE_PAIR(2, 1)))
+#else
+#define BLOCK_SUM                                                              \
+    (((TILE_PAIR(0, 0) + TILE_PAIR(0, 2)) + (TILE_PAIR(1, 0) + TILE_PAIR(1, 2))) + \
+     ((TILE_PAIR(2, 0) + TILE_PAIR(2, 2)) + (TILE_PAIR(3, 0) + TILE_PAIR(3, 2))))
+#endif
+#define TILE_SELECT(AT)                                                        \
+    {                                                                          \
+        uint ne[8];                                                            \
+        uint nk[8];                                                            \
+        [[unroll]] for (int k = 0; k < 8; ++k) {                               \
+            const int n = AT + k;                                              \
+            const int cx = x0 + dx;                                            \
+            const int cy = y + n;                                              \
+            const bool real = dy + n <= BM_RANGE && cx >= 0 && cx <= TEMP_C && \
+                              cy >= 0 && cy <= TEMP_R;                         \
+            ne[k] = real ? min(floatBitsToUint(BLOCK_SUM), WORST) : WORST;     \
+            nk[k] = ne[k] < WORST ? make_key(0, cx, cy) : self;                \
+        }                                                                      \
+        SORT_NEW                                                               \
+        MERGE_NEW                                                              \
+    }
+
+void main() {
+    const int tx = int(gl_LocalInvocationIndex) % 16;
+    const int ty = int(gl_LocalInvocationIndex) / 16;
+    const int refs = (16 - TILE_R) / TILE_S + 1;
+    const ivec2 at = refs * ivec2(gl_WorkGroupID.xy) + ivec2(tx, ty) / TILE_S;
+    const int gx = tile.gx_base + at.x;
+    const int gy = tile.gy_base + at.y;
+    const bool live = tx % TILE_S == 0 && ty % TILE_S == 0 &&
+                      tx / TILE_S < refs && ty / TILE_S < refs &&
+                      at.x < tile.cols && at.y < tile.rows && gx < GX &&
+                      gy < NG / GX;
+    const int x0 =
+        tile.ox + TILE_G * (TILE_S * refs * int(gl_WorkGroupID.x) + tx);
+    const int y0 =
+        tile.oy + TILE_G * (TILE_S * refs * int(gl_WorkGroupID.y) + ty);
+    PlaneRef plane = addr.img[ADDR_BASE];
+    // Rows of this thread's own tile. A tile that leaves the plane belongs to no
+    // block that counts, so its samples only have to exist.
+    vec4 q0, q1, q2 = vec4(0.0), q3 = vec4(0.0);
+    {
+        const int x = clamp(x0, 0, W - TILE_G);
+        const int y = y0;
+        { TILE_ROW(0) q0 = w; }
+        { TILE_ROW(1) q1 = w; }
+        if (TILE_G > 2) { TILE_ROW(2) q2 = w; }
+        if (TILE_G > 3) { TILE_ROW(3) q3 = w; }
+    }
+    // Every slot is read as a position, so an empty one holds the block itself.
+    const uint self =
+        make_key(0, clamp(x0, 0, TEMP_C), clamp(y0, 0, TEMP_R));
+    CLEAR(be, bk, KEEP, self)
+    for (int dx = -BM_RANGE; dx <= BM_RANGE; ++dx) {
+        for (int dy = -BM_RANGE; dy <= BM_RANGE; dy += 16) {
+            const int x = clamp(x0 + dx, 0, W - TILE_G);
+            const int y = y0 + dy;
+            // The first half folds the test away for ranges that always need both.
+            const bool more =
+                2 * BM_RANGE % 16 >= 8 || dy + 8 <= BM_RANGE;
+            vec4 a0, a1, a2, a3;
+            float sum[16];
+            TILE_SUMS(0)
+            if (more) {
+                TILE_SUMS(8)
+            }
+            barrier();
+            [[unroll]] for (int n = 0; n < 16; ++n) {
+                if (n < 8 || more) {
+                    part[n][ty][tx] = sum[n];
+                }
+            }
+            barrier();
+            if (live) {
+                TILE_SELECT(0)
+                if (more) {
+                    TILE_SELECT(8)
+                }
+            }
+        }
+    }
+    if (!live) {
+        return;
+    }
+    const int area = (min(x0 + BM_RANGE, TEMP_C) - max(x0 - BM_RANGE, 0) + 1) *
+                     (min(y0 + BM_RANGE, TEMP_R) - max(y0 - BM_RANGE, 0) + 1);
+    const int n = min(GS, area);
+    const int g = gy * GX + gx;
+    const uint base = uint(tile.record) + uint(g) * uint(1 + 2 * GS);
+    const int tb = TRBASE + g * 28;
+    // The reference always keeps the block itself in its group.
+    bool has_self = false;
+    [[unroll]] for (int j = 0; j < 8; ++j) {
+        has_self = has_self || (j < n && bk[j] == self);
+    }
+    be[0] = has_self ? be[0] : 0u;
+    bk[0] = has_self ? bk[0] : self;
+    matches[base] = uint(n);
+    if (TRACE != 0) {
+        trace[tb] = uint(n);
+        trace[tb + 3] = 0u;
+    }
+    [[unroll]] for (int j = 0; j < 8; ++j) {
+        const uint xy = uint(key_x(bk[j])) | (uint(key_y(bk[j])) << 16);
+        if (j < n) {
+            matches[base + uint(1 + 2 * j)] = xy;
+            matches[base + uint(2 + 2 * j)] = 0u;
+        }
+        if (TRACE != 0) {
+            trace[tb + 4 + j * 3] = j < n ? be[j] : 0u;
+            trace[tb + 5 + j * 3] = j < n ? xy : 0u;
+            trace[tb + 6 + j * 3] = 0u;
+        }
+    }
+}
+#endif

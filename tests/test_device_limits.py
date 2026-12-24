@@ -1015,17 +1015,17 @@ def test_nlmeans_plane_range_error_names_the_uv_plane():
 
 
 def test_wnnm_estimate_grid_overflow_is_reported():
-    """The 1D WNNM phases cannot fold into Y, so creation must reject them.
+    """WNNM's 1D estimate cannot fold into Y, so creation must reject it.
 
-    With X forced to 4 the group grid still folds, but the Gram/solve/apply
-    grids do not; leaving them to dispatch would silently leave work unwritten.
+    With X forced to 4 the matcher's grid still folds, but the estimate's does
+    not; leaving it to dispatch would silently leave work unwritten.
     """
     res = _run_limits(
         [{"label": "wnnm", "filter": "wnnm"}],
         {"VSFEEL_LIMIT_GRID_X": "4"},
     )
     err = res["wnnm"].get("error", "")
-    assert "WNNM Gram" in err and "workgroups" in err, res["wnnm"]
+    assert "WNNM estimate" in err and "workgroups" in err, res["wnnm"]
 
 
 def test_push_descriptor_limit_is_reported():

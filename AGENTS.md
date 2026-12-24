@@ -106,8 +106,8 @@ All filters share an inline (zero-overhead, C++20) plumbing layer in
   `src/filters/bm3d/bm3d.cpp`'s cross-frame ordering comment is the worked
   mechanism.
 - **Persistent caches claim capacity, and give it back under pressure**: an
-  optional cache (BM3D's finished-frame cache, WNNM's centre/estimate rings and
-  f32 source ring, DFTTest's padded-source ring) takes `vsfeel_cache_claim` and
+  optional cache (BM3D's finished-frame cache, WNNM's ring of temporal
+  sums, DFTTest's padded-source ring) takes `vsfeel_cache_claim` and
   plans against the grant. The claim shares three quarters of the currently
   available allowance (the tighter of the core's limit and the driver's live
   budget, less what the core has already allocated) across the filters of the

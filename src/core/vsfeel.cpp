@@ -788,7 +788,6 @@ GPUDevice::~GPUDevice() {
 vsfeel_devices::Tuning vsfeel_tuning(const GPUDevice & gpu) {
     vsfeel_devices::Tuning t = vsfeel_devices::tuning_for(
         vsfeel_limit_u32("VSFEEL_LIMIT_VENDOR_ID", gpu.vendor_id),
-        vsfeel_limit_u32("VSFEEL_LIMIT_DEVICE_ID", gpu.device_id),
         vsfeel_limit_u32("VSFEEL_LIMIT_DRIVER_ID", gpu.driver_id));
 
     t.stage = env_flag_or("VSFEEL_STAGE", t.stage);
@@ -810,7 +809,6 @@ vsfeel_devices::Tuning vsfeel_tuning(const GPUDevice & gpu) {
         return vsfeel_gate_override(env) ? env_flag(env) : fallback;
     };
     t.bm3d_split_kernel = knob("VSFEEL_BM3D_SPLIT_KERNEL", t.bm3d_split_kernel);
-    t.wnnm_match_coh = knob("VSFEEL_WNNM_MATCH_COH", t.wnnm_match_coh);
     return t;
 }
 

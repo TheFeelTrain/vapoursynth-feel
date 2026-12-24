@@ -1,0 +1,681 @@
+#version 450
+#ifndef NO_FLOAT_ATOMICS
+#extension GL_EXT_shader_atomic_float : require
+#endif
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+
+/*
+ * WNNM's estimate for groups of up to SIZE patches (8 or 16), in one kernel: the
+ * Gram matrix, its eigenvectors, the shrinkage and the weighted scatter.
+ *
+ * SHARE neighbouring lanes own a group and solve it in registers, each with COLS
+ * columns of the matrices. The pixel work before and after is shared further: a
+ * cluster of 8 lanes takes the groups its lanes own in turn, a lane per block
+ * column, so that loads and atomics stay consecutive.
+ *
+ * The patches are mixed by a Hadamard transform before the Gram matrix. That is
+ * a rotation, so the eigenvalues stay the same, but it moves what the patches
+ * share into one row: the rest is formed from differences of samples and keeps
+ * the digits that a large mean would round away.
+ */
+#ifndef SIZE
+#define SIZE 8
+#endif
+#ifndef SHARE
+#define SHARE 8
+#endif
+#define COLS (SIZE / SHARE)
+layout(local_size_x = 128) in;
+
+layout(constant_id = 0) const int W = 1920;
+layout(constant_id = 1) const int H = 1080;
+layout(constant_id = 2) const int STRIDE = 1920;
+layout(constant_id = 3) const int BS = 8;
+layout(constant_id = 5) const int GS = 8;
+layout(constant_id = 7) const int RADIUS = 0;
+layout(constant_id = 11) const int NG = 1;
+layout(constant_id = 12) const int RESIDUAL = 0;
+layout(constant_id = 13) const int ADAPTIVE = 1;
+layout(constant_id = 15) const int ADDR_BASE = 0;
+layout(constant_id = 16) const float SIGMA = 0.0;
+layout(constant_id = 17) const int ACC_BASE = 0;
+layout(constant_id = 19) const int TRACE = 0;
+layout(constant_id = 20) const int TRBASE = 0;
+layout(constant_id = 24) const int RING = 1;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer
+    PlaneRef {
+    float v[];
+};
+layout(std430, binding = 0) readonly buffer AddrBuf { PlaneRef img[]; } addr;
+#ifndef NO_FLOAT_ATOMICS
+layout(std430, binding = 1) buffer AccBuf { float acc[]; };
+#else
+layout(std430, binding = 1) buffer AccBuf { uint acc[]; };
+#endif
+layout(std430, binding = 4) writeonly buffer TraceBuf { uint trace[]; };
+layout(std430, binding = 5) readonly buffer MatchBuf { uint matches[]; };
+
+layout(push_constant) uniform Push {
+    int pn;
+    int frames;
+    int fold;
+    float out_scale;
+    float out_bias;
+    // Bit t is set when the frame at t in the centre's window takes its patches.
+    uint dests;
+    int record;
+} pc;
+
+// The QR steps end once every group of the subgroup has converged, after 9 to 14
+// for 8 patches and 17 to 25 for 16 on real footage.
+#define STEPS 60
+
+void add_acc(int at, float x) {
+#ifndef NO_FLOAT_ATOMICS
+    atomicAdd(acc[at], x);
+#else
+    // A pixel takes one add per group that matched it, so this bound is safe.
+    uint seen = atomicCompSwap(acc[at], 0u, 0u);
+    for (int i = 0; i < 4096; ++i) {
+        const uint old = atomicCompSwap(
+            acc[at], seen, floatBitsToUint(uintBitsToFloat(seen) + x));
+        if (old == seen) {
+            return;
+        }
+        seen = old;
+    }
+#endif
+}
+
+// The same address `offset` samples on.
+PlaneRef ahead(uvec2 base, int offset) {
+    uint carry;
+    const uint low = uaddCarry(base.x, uint(offset) << 2, carry);
+    return PlaneRef(uvec2(low, base.y + (uint(offset) >> 30) + carry));
+}
+
+// A frame's sums and weights, as the host spaces them.
+#define SUMS ((2 * W * H + 7) & ~7)
+
+// The fixed loops are lists of statements, one per index: glslc would unroll a
+// loop too, but takes four times as long over this many, and one left rolled would
+// move its arrays out of the registers. X stands for whatever else a statement needs.
+#if SIZE == 8
+#define OVER_J(F, X) F(X, 0) F(X, 1) F(X, 2) F(X, 3) F(X, 4) F(X, 5) F(X, 6) F(X, 7)
+#define OVER_I(F, X) F(X, 0) F(X, 1) F(X, 2) F(X, 3) F(X, 4) F(X, 5) F(X, 6) F(X, 7)
+#else
+#define OVER_J(F, X)                                                           \
+    F(X, 0) F(X, 1) F(X, 2) F(X, 3) F(X, 4) F(X, 5) F(X, 6) F(X, 7)            \
+    F(X, 8) F(X, 9) F(X, 10) F(X, 11) F(X, 12) F(X, 13) F(X, 14) F(X, 15)
+#define OVER_I(F, X)                                                           \
+    F(X, 0) F(X, 1) F(X, 2) F(X, 3) F(X, 4) F(X, 5) F(X, 6) F(X, 7)            \
+    F(X, 8) F(X, 9) F(X, 10) F(X, 11) F(X, 12) F(X, 13) F(X, 14) F(X, 15)
+#endif
+#if SIZE / SHARE == 4
+#define OVER_C(F, X) F(X, 0) F(X, 1) F(X, 2) F(X, 3)
+#elif SIZE / SHARE == 2
+#define OVER_C(F, X) F(X, 0) F(X, 1)
+#else
+#define OVER_C(F, X) F(X, 0)
+#endif
+
+// Sylvester's Hadamard matrix times s, unscaled: stage B pairs I with I + B.
+#define PLUS(B, I)                                                             \
+    if (I + B < SIZE && (I & B) == 0) {                                        \
+        const float a_ = s[I];                                                 \
+        const float b_ = s[(I + B) % SIZE];                                    \
+        s[I] = a_ + b_;                                                        \
+        s[(I + B) % SIZE] = a_ - b_;                                           \
+    }
+#define HADAMARD OVER_I(PLUS, 1) OVER_I(PLUS, 2) OVER_I(PLUS, 4) OVER_I(PLUS, 8)
+
+// The lane that holds column J of the group on this cluster's turn, and its
+// register for it.
+#define TAKE(V, J)                                                             \
+    subgroupShuffle(V, gl_SubgroupInvocationID - lane + turn * SHARE +         \
+                           uint((J) / COLS))
+#define OWN(J) ((J) % COLS)
+// The same among the lanes that solve one group.
+#define SPREAD(V, J)                                                           \
+    subgroupShuffle(V, (gl_SubgroupInvocationID & ~uint(SHARE - 1)) +          \
+                           uint((J) / COLS))
+
+// This lane's columns of the group's Gram matrix, then of the matrix that maps
+// the group to its estimate, by row; and the group's weight.
+float g[SIZE * COLS];
+float weight;
+
+// One Householder reflection: clears row K right of its first off-diagonal
+// entry. h is that part of the row, p its product with the matrix.
+#define ROW_PART(K, I)                                                         \
+    if (I > K) {                                                               \
+        h[I] = SPREAD(g[(K) * COLS + OWN(I)], I);                              \
+        tail = I > K + 1 ? fma(h[I], h[I], tail) : tail;                       \
+    }
+#define DOTS(C, I)                                                             \
+    if (I > ROW) {                                                             \
+        dot_g = fma(g[(I) * COLS + C], h[I], dot_g);                           \
+        dot_v = fma(v[(I) * COLS + C], h[I], dot_v);                           \
+    }
+#define TURN_V(C, I)                                                           \
+    if (I > ROW) {                                                             \
+        v[(I) * COLS + C] = fma(-dot_v, h[I], v[(I) * COLS + C]);              \
+    }
+#define OWN_PART(K, C)                                                         \
+    {                                                                          \
+        const int j = first + C;                                               \
+        const float at_j = j == K + 1 ? h[K + 1] : g[(K) * COLS + C];          \
+        float dot_g = 0.0;                                                     \
+        float dot_v = 0.0;                                                     \
+        OVER_I(DOTS, C)                                                        \
+        h_own[C] = j > K ? at_j : 0.0;                                         \
+        p_own[C] = j > K ? dot_g * beta : 0.0;                                 \
+        dot_v *= beta;                                                         \
+        OVER_I(TURN_V, C)                                                      \
+    }
+#define ALONG(K, I)                                                            \
+    if (I > K) {                                                               \
+        p[I] = SPREAD(p_own[OWN(I)], I);                                       \
+        along = fma(p[I], h[I], along);                                        \
+    }
+#define LESS_ALONG(K, I)                                                       \
+    if (I > K) {                                                               \
+        p[I] = fma(-along, h[I], p[I]);                                        \
+    }
+#define TURN_G(C, I)                                                           \
+    if (I > ROW) {                                                             \
+        g[(I) * COLS + C] = fma(-h[I], p_own[C],                               \
+                                fma(-p[I], h_own[C], g[(I) * COLS + C]));      \
+    }
+#define TURN_COLUMN(K, C)                                                      \
+    p_own[C] = fma(-along, h_own[C], p_own[C]);                                \
+    OVER_I(TURN_G, C)
+#define REFLECT                                                                \
+    {                                                                          \
+        float h[SIZE];                                                         \
+        float p[SIZE];                                                         \
+        float h_own[COLS];                                                     \
+        float p_own[COLS];                                                     \
+        float tail = 0.0;                                                      \
+        OVER_I(ROW_PART, ROW)                                                  \
+        const float head = h[ROW + 1];                                         \
+        const float norm = sqrt(fma(head, head, tail));                        \
+        const bool done = !(tail > 0.0);                                       \
+        const float beta = done ? 0.0 : 1.0 / (norm * (norm + abs(head)));     \
+        e[ROW] = done ? head : (head >= 0.0 ? -norm : norm);                   \
+        h[ROW + 1] = head + (head >= 0.0 ? norm : -norm);                      \
+        OVER_C(OWN_PART, ROW)                                                  \
+        float along = 0.0;                                                     \
+        OVER_I(ALONG, ROW)                                                     \
+        along *= 0.5 * beta;                                                   \
+        OVER_I(LESS_ALONG, ROW)                                                \
+        OVER_C(TURN_COLUMN, ROW)                                               \
+    }
+
+// One rotation of the QR step, in the plane of rows K and K + 1.
+#define SPIN(K, C)                                                             \
+    {                                                                          \
+        const float v0 = v[(K) * COLS + C];                                    \
+        const float v1 = v[(K + 1) % SIZE * COLS + C];                         \
+        v[(K) * COLS + C] = c * v0 + s * v1;                                   \
+        v[(K + 1) % SIZE * COLS + C] = c * v1 - s * v0;                        \
+    }
+#define CHASE(X, K)                                                            \
+    if (K < SIZE - 1) {                                                        \
+        if (K >= top && K < last) {                                            \
+            x = K == top ? d[K] - shift : x;                                   \
+            z = K == top ? e[K] : z;                                           \
+            const float sq = x * x + z * z;                                    \
+            const bool some = sq > 1e-36;                                      \
+            const float inv = inversesqrt(max(sq, 1e-36));                     \
+            const float c = some ? x * inv : 1.0;                              \
+            const float s = some ? z * inv : 0.0;                              \
+            if (K > 0) {                                                       \
+                e[(K + SIZE - 1) % SIZE] =                                     \
+                    K > top ? sq * inv : e[(K + SIZE - 1) % SIZE];             \
+            }                                                                  \
+            const float a0 = c * d[K] + s * e[K];                              \
+            const float a1 = c * e[K] + s * d[(K + 1) % SIZE];                 \
+            const float b0 = c * e[K] - s * d[K];                              \
+            const float b1 = c * d[(K + 1) % SIZE] - s * e[K];                 \
+            d[K] = c * a0 + s * a1;                                            \
+            d[(K + 1) % SIZE] = c * b1 - s * b0;                               \
+            e[K] = c * b0 + s * b1;                                            \
+            x = e[K];                                                          \
+            z = s * e[(K + 1) % SIZE];                                         \
+            e[(K + 1) % SIZE] = c * e[(K + 1) % SIZE];                         \
+            OVER_C(SPIN, K)                                                    \
+        }                                                                      \
+    }
+// From the last row up: drop the off-diagonal entries that no longer matter and
+// find the last block that is not diagonal yet, rows top to last.
+#define SETTLE(X, N)                                                           \
+    if (N < SIZE - 1) {                                                        \
+        const float entry = e[(2 * SIZE - 2 - N) % SIZE];                      \
+        const float upper = d[(2 * SIZE - 2 - N) % SIZE];                      \
+        const float lower = d[SIZE - 1 - N];                                   \
+        const bool small =                                                     \
+            abs(entry) <= max(1.2e-7 * (abs(upper) + abs(lower)), least);      \
+        const bool found = last == 0 && !small;                                \
+        e[(2 * SIZE - 2 - N) % SIZE] = small ? 0.0 : entry;                    \
+        d0 = found ? upper : d0;                                               \
+        d1 = found ? lower : d1;                                               \
+        off = found ? entry : off;                                             \
+        last = found ? SIZE - 1 - N : last;                                    \
+        top = last > 0 && small ? max(top, SIZE - 1 - N) : top;                \
+    }
+
+// The matrix M = V^T diag(shrinkage) V, one eigenvector at a time.
+#define ADD_ENTRY(I, C)                                                        \
+    g[(I) * COLS + C] = fma(z, v[ROW * COLS + C], g[(I) * COLS + C]);
+#define ADD_ROW(X, I)                                                          \
+    {                                                                          \
+        const float z = scale * SPREAD(v[ROW * COLS + OWN(I)], I);             \
+        OVER_C(ADD_ENTRY, I)                                                   \
+    }
+#define SHRINK                                                                 \
+    {                                                                          \
+        const float keep = d[ROW] >= equal && (pass == 0 || ties == 1)         \
+                               ? 1.0                                           \
+                               : (pass == 0 ? 0.0 : factor(d[ROW], cut));      \
+        kept += keep > 0.0 ? 1.0 : 0.0;                                        \
+        const float scale = keep / float(SIZE);                                \
+        if (keep > 0.0) {                                                      \
+            OVER_I(ADD_ROW, 0)                                                 \
+        }                                                                      \
+    }
+float factor(float value, float cut) {
+    return value > cut ? 0.5 + 0.5 * sqrt((value - cut) / value) : 0.0;
+}
+
+// The largest eigenvalue is kept whole. When several are equal, as in flat chroma
+// with a stray sample here and there, any mixture of their vectors is one too. The
+// reference takes patches in order and merges two that repeat each other into the
+// later one, or into the earlier one if their signs differ; the first place filled
+// wins. Here g holds the projection onto the space of the equal ones: PLACE finds
+// that patch, and its column is the vector.
+#define COUNT(X, I) ties += d[I] >= equal ? 1 : 0;
+#define MEET(C, I)                                                             \
+    {                                                                          \
+        const float both = g[(I) * COLS + C];                                  \
+        const int j = first + C;                                               \
+        filled = filled || (I < j    ? abs(both) > 0.03                        \
+                            : I == j ? both > 0.5                              \
+                                     : !met && both < -0.03);                  \
+        met = met || (I != j && abs(both) > 0.03);                             \
+    }
+#define PLACE(X, C)                                                            \
+    {                                                                          \
+        bool filled = false;                                                   \
+        bool met = false;                                                      \
+        OVER_I(MEET, C)                                                        \
+        lead = filled ? min(lead, first + C) : lead;                           \
+    }
+#define ALONG_ENTRY(I, C) along[C] = I == lead ? g[(I) * COLS + C] : along[C];
+#define ALONG_ROW(X, I) OVER_C(ALONG_ENTRY, I)
+#define AT_LEAD(X, C) most = first + C == lead ? along[C] : most;
+#define ADD_WHOLE_ENTRY(I, C)                                                  \
+    g[(I) * COLS + C] = fma(z, along[C], g[(I) * COLS + C]);
+#define ADD_WHOLE(X, I)                                                        \
+    {                                                                          \
+        const float z = scale * SPREAD(along[OWN(I)], I);                      \
+        OVER_C(ADD_WHOLE_ENTRY, I)                                             \
+    }
+
+#define SIGN(I, C)                                                             \
+    v[(I) * COLS + C] =                                                        \
+        (bitCount(uint((I) & (first + C))) & 1) == 0 ? 1.0 : -1.0;
+#define SIGNS(X, I) OVER_C(SIGN, I)
+#define DIAGONAL(X, I)                                                         \
+    d[I] = SPREAD(g[(I) * COLS + OWN(I)], I);                                  \
+    energy += d[I];
+#define POSITIVE(X, I)                                                         \
+    d[I] = max(d[I], 0.0);                                                     \
+    largest = max(largest, d[I]);
+#define ZERO_ENTRY(I, C) g[(I) * COLS + C] = 0.0;
+#define ZERO_ROW(X, I) OVER_C(ZERO_ENTRY, I)
+// Members the group does not have take no part, whatever their lanes load.
+#define DROP_ENTRY(I, C)                                                       \
+    g[(I) * COLS + C] = I < n && first + C < n ? g[(I) * COLS + C] : 0.0;
+#define DROP_ROW(X, I) OVER_C(DROP_ENTRY, I)
+
+// Diagonalize g and shrink its eigenvalues: Householder reflections to a
+// tridiagonal matrix (diagonal d, off-diagonal e), then implicit QR steps with
+// Wilkinson's shift. The eigenvectors are the rows of v, with the transform
+// already undone. The lanes of a group compute the same d, e and rotations.
+void solve(int n, uint group) {
+    // The transform left the eigenvalues SIZE times too large.
+    const float cut =
+        float(SIZE) * ((8.0 * sqrt(2.0 * float(n)) * SIGMA) * SIGMA);
+    const int first = int(gl_SubgroupInvocationID) % SHARE * COLS;
+    float v[SIZE * COLS];
+    float d[SIZE];
+    float e[SIZE];
+    OVER_I(SIGNS, 0)
+#define ROW 0
+    REFLECT
+#undef ROW
+#define ROW 1
+    REFLECT
+#undef ROW
+#define ROW 2
+    REFLECT
+#undef ROW
+#define ROW 3
+    REFLECT
+#undef ROW
+#define ROW 4
+    REFLECT
+#undef ROW
+#define ROW 5
+    REFLECT
+#undef ROW
+#if SIZE == 16
+#define ROW 6
+    REFLECT
+#undef ROW
+#define ROW 7
+    REFLECT
+#undef ROW
+#define ROW 8
+    REFLECT
+#undef ROW
+#define ROW 9
+    REFLECT
+#undef ROW
+#define ROW 10
+    REFLECT
+#undef ROW
+#define ROW 11
+    REFLECT
+#undef ROW
+#define ROW 12
+    REFLECT
+#undef ROW
+#define ROW 13
+    REFLECT
+#undef ROW
+#endif
+    float energy = 0.0;
+    OVER_I(DIAGONAL, 0)
+    e[SIZE - 2] = SPREAD(g[(SIZE - 2) * COLS + OWN(SIZE - 1)], SIZE - 1);
+    e[SIZE - 1] = 0.0;
+    // Below this an off-diagonal entry moves no eigenvalue that matters.
+    const float least = 1e-6 * min(cut, energy);
+    for (int step = 0; step < STEPS; ++step) {
+        int last = 0;
+        int top = 0;
+        float d0 = 0.0, d1 = 0.0, off = 0.0;
+        OVER_I(SETTLE, 0)
+        if (last == 0) {
+            break;
+        }
+        const float gap = 0.5 * (d0 - d1);
+        const float root = sqrt(gap * gap + off * off);
+        const float shift = d1 - off * off / (gap + (gap >= 0.0 ? root : -root));
+        float x = 0.0;
+        float z = 0.0;
+        OVER_I(CHASE, 0)
+    }
+    float largest = 0.0;
+    OVER_I(POSITIVE, 0)
+    // The largest is kept whole unless residual took the mean off already.
+    const float equal = largest * (1.0 - 1e-5);
+    int ties = 0;
+    if (RESIDUAL == 0) {
+        OVER_I(COUNT, 0)
+    }
+    float along[COLS];
+    float most = 1.0;
+    float kept = 0.0;
+    // The first pass is only for equal ones.
+    [[dont_unroll]] for (int pass = ties > 1 ? 0 : 1; pass < 2; ++pass) {
+        kept = 0.0;
+        OVER_I(ZERO_ROW, 0)
+#define ROW 0
+    SHRINK
+#undef ROW
+#define ROW 1
+    SHRINK
+#undef ROW
+#define ROW 2
+    SHRINK
+#undef ROW
+#define ROW 3
+    SHRINK
+#undef ROW
+#define ROW 4
+    SHRINK
+#undef ROW
+#define ROW 5
+    SHRINK
+#undef ROW
+#define ROW 6
+    SHRINK
+#undef ROW
+#define ROW 7
+    SHRINK
+#undef ROW
+#if SIZE == 16
+#define ROW 8
+    SHRINK
+#undef ROW
+#define ROW 9
+    SHRINK
+#undef ROW
+#define ROW 10
+    SHRINK
+#undef ROW
+#define ROW 11
+    SHRINK
+#undef ROW
+#define ROW 12
+    SHRINK
+#undef ROW
+#define ROW 13
+    SHRINK
+#undef ROW
+#define ROW 14
+    SHRINK
+#undef ROW
+#define ROW 15
+    SHRINK
+#undef ROW
+#endif
+        if (pass == 0) {
+            int lead = SIZE - 1;
+            OVER_C(PLACE, 0)
+            lead = min(lead, subgroupShuffleXor(lead, 1));
+            lead = min(lead, subgroupShuffleXor(lead, 2));
+#if SHARE == 8
+            lead = min(lead, subgroupShuffleXor(lead, 4));
+#endif
+            OVER_I(ALONG_ROW, 0)
+            OVER_C(AT_LEAD, 0)
+            most = SPREAD(most, lead);
+        }
+    }
+    if (ties > 1) {
+        const float keep = factor(largest, cut);
+        const float scale = (1.0 - keep) / most;
+        OVER_I(ADD_WHOLE, 0)
+        kept += keep > 0.0 ? 0.0 : 1.0;
+    }
+    OVER_I(DROP_ROW, 0)
+    weight = ADAPTIVE != 0 && kept > 0.0 ? 1.0 / kept : 1.0;
+    if (TRACE != 0 && group < uint(NG) && first == 0) {
+        const int tb = TRBASE + (int(group) * (2 * RADIUS + 1) + pc.fold) * 28;
+        trace[tb + 1] = uint(kept);
+        trace[tb + 2] = floatBitsToUint(weight);
+    }
+}
+
+// The members of the group that this lane holds, as many as it has columns: the
+// address of each patch, its place in the sums and how often it counts there, 0
+// for one that lands in no frame of this dispatch.
+int members;
+uvec2 patch_at[COLS];
+int origin[COLS];
+float times[COLS];
+
+#define MEMBER(X, C)                                                           \
+    {                                                                          \
+        const int j = first + C;                                               \
+        const uint word = rec + uint(1 + 2 * (j < members ? j : 0));           \
+        const uint xy = matches[word];                                         \
+        const int t = RADIUS > 0 ? int(matches[word + 1u]) : 0;                \
+        const int x = int(xy & 0xffffu);                                       \
+        const int y = int(xy >> 16);                                           \
+        const int f = c - RADIUS + t;                                          \
+        times[C] = j < members && (pc.dests & (1u << t)) != 0u                 \
+                       ? float(1 + (c == 0 ? max(RADIUS - f, 0) : 0) +         \
+                               (c == pc.frames - 1                             \
+                                    ? max(f + RADIUS - pc.frames + 1, 0)       \
+                                    : 0))                                      \
+                       : 0.0;                                                  \
+        origin[C] = ACC_BASE + (RADIUS > 0 ? max(f, 0) % RING : 0) * SUMS +    \
+                    y * W + x;                                                 \
+        patch_at[C] = uvec2(ahead(uvec2(addr.img[table + t]), y * STRIDE + x));\
+    }
+// A missing member reads the first one's samples and drops them. At the clip's ends
+// several of a frame's folds share a centre.
+void read_group(uint group) {
+    const uint rec =
+        uint(pc.record) + min(group, uint(NG) - 1u) * uint(1 + 2 * GS);
+    members = group < uint(NG) ? int(min(matches[rec], uint(GS))) : 0;
+    const int first = int(gl_SubgroupInvocationID) % SHARE * COLS;
+    const int c = clamp(pc.pn - RADIUS + pc.fold, 0, pc.frames - 1);
+    const int table = ADDR_BASE + 4 * RADIUS + 1 + c - pc.pn + RADIUS;
+    OVER_C(MEMBER, 0)
+}
+
+// Pixel (px, qy + PY) of the patches, the mean taken off with residual.
+#define SAMPLE(PY, J) s[J] = J < GS ? at[J].v[(PY) * STRIDE] : 0.0;
+#define DROP_SAMPLE(PY, J) s[J] = J < n ? s[J] : 0.0;
+#define ADD_MEAN(PY, J) mean += s[J];
+#define LESS_MEAN(PY, J) s[J] = J < n ? s[J] - mean : 0.0;
+#define SAMPLES(PY)                                                            \
+    float s[SIZE];                                                             \
+    float mean = 0.0;                                                          \
+    OVER_J(SAMPLE, PY)                                                         \
+    if (RESIDUAL != 0) {                                                       \
+        OVER_J(DROP_SAMPLE, PY)                                                \
+        OVER_J(ADD_MEAN, PY)                                                   \
+        mean /= float(max(n, 1));                                              \
+        OVER_J(LESS_MEAN, PY)                                                  \
+    }
+#define ADVANCE(X, J) at[J] = ahead(from[J], qy * STRIDE + px);
+// Eight rows of a block: written out, or a loop where that would be a lot of
+// code.
+#if SIZE == 8
+#define EACH_ROW(F) F(0) F(1) F(2) F(3) F(4) F(5) F(6) F(7)
+#else
+#define EACH_ROW(F)                                                            \
+    for (int row = 0; row < 8; ++row) {                                        \
+        F(row)                                                                 \
+    }
+#endif
+// This lane's share of the block's pixels, eight rows at a time.
+#define EACH_PIXEL(F)                                                          \
+    for (int px = int(lane); px < BS; px += 8) {                               \
+        for (int qy = 0; qy < BS; qy += 8) {                                   \
+            PlaneRef at[SIZE];                                                 \
+            OVER_J(ADVANCE, 0)                                                 \
+            EACH_ROW(F)                                                        \
+        }                                                                      \
+    }
+
+// The upper triangle of the Gram matrix of the transformed patches.
+#define ZERO_SUM(I, J) if (J >= I) sum[(I) * SIZE + J] = 0.0;
+#define ZERO_SUMS(X, I) OVER_J(ZERO_SUM, I)
+#define ADD_SUM(I, J)                                                          \
+    if (J >= I) sum[(I) * SIZE + J] = fma(s[I], s[J], sum[(I) * SIZE + J]);
+#define ADD_SUMS(X, I) OVER_J(ADD_SUM, I)
+#define GATHER(PY)                                                             \
+    if (qy + PY < BS) {                                                        \
+        SAMPLES(PY)                                                            \
+        OVER_J(DROP_SAMPLE, PY)                                                \
+        HADAMARD                                                               \
+        OVER_I(ADD_SUMS, 0)                                                    \
+    }
+// Each lane of the cluster has every eighth column of samples.
+#define COLLECT(I, J)                                                          \
+    if (J >= I) {                                                              \
+        float all = sum[(I) * SIZE + J];                                       \
+        all += subgroupShuffleXor(all, 1);                                     \
+        all += subgroupShuffleXor(all, 2);                                     \
+        all += subgroupShuffleXor(all, 4);                                     \
+        const bool upper = own && (J) / COLS * COLS == first;                  \
+        const bool lower = own && (I) / COLS * COLS == first;                  \
+        g[(I) * COLS + OWN(J)] = upper ? all : g[(I) * COLS + OWN(J)];         \
+        g[(J) * COLS + OWN(I)] = lower ? all : g[(J) * COLS + OWN(I)];         \
+    }
+#define COLLECTS(X, I) OVER_J(COLLECT, I)
+
+#define TAKE_ADDRESS(X, J)                                                     \
+    from[J] = uvec2(TAKE(patch_at[OWN(J)].x, J), TAKE(patch_at[OWN(J)].y, J));
+#define TAKE_PLACE(X, J)                                                       \
+    to[J] = TAKE(origin[OWN(J)], J);                                           \
+    w[J] = RADIUS > 0 ? TAKE(times[OWN(J)], J) * all_weight                    \
+                      : (J < n ? all_weight : 0.0);
+#define TAKE_ENTRY(I, J)                                                       \
+    if (J >= I) m[(I) * SIZE + J] = TAKE(g[(I) * COLS + OWN(J)], J);
+#define TAKE_ROW(X, I) OVER_J(TAKE_ENTRY, I)
+#define ADD_PATCH(J, I)                                                        \
+    x = fma(s[I], m[I < J ? (I) * SIZE + J : (J) * SIZE + I], x);
+// A patch that lands nowhere adds zero, which costs less than a test around every
+// add.
+#define ESTIMATE(PY, J)                                                        \
+    if (J < GS) {                                                              \
+        float x = mean;                                                        \
+        OVER_I(ADD_PATCH, J)                                                   \
+        add_acc(to[J] + (qy + PY) * W + px, w[J] > 0.0 ? w[J] * x : 0.0);      \
+    }
+#define SCATTER(PY)                                                            \
+    if (qy + PY < BS) {                                                        \
+        SAMPLES(PY)                                                            \
+        OVER_J(ESTIMATE, PY)                                                   \
+    }
+#define ADD_WEIGHT(X, C) add_acc(origin[C] + W * H, times[C] * weight);
+
+void main() {
+    const uint lane = gl_SubgroupInvocationID & 7u;
+    const uint turns = 8u / uint(SHARE);
+    const uint group = (gl_WorkGroupID.x * gl_WorkGroupSize.x +
+                        gl_SubgroupID * gl_SubgroupSize +
+                        gl_SubgroupInvocationID) /
+                       uint(SHARE);
+    read_group(group);
+    [[dont_unroll]] for (uint turn = 0u; turn < turns; ++turn) {
+        const bool own = lane / uint(SHARE) == turn;
+        const int first = int(lane) % SHARE * COLS;
+        const int n = TAKE(members, 0);
+        uvec2 from[SIZE];
+        OVER_J(TAKE_ADDRESS, 0)
+        float sum[SIZE * SIZE];
+        OVER_I(ZERO_SUMS, 0)
+        EACH_PIXEL(GATHER)
+        OVER_I(COLLECTS, 0)
+    }
+    solve(max(members, 1), group);
+    read_group(group);
+    // One weight per patch, at its origin; the finish kernel sums them.
+    OVER_C(ADD_WEIGHT, 0)
+    [[dont_unroll]] for (uint turn = 0u; turn < turns; ++turn) {
+        const int n = TAKE(members, 0);
+        const float all_weight = TAKE(weight, 0);
+        uvec2 from[SIZE];
+        int to[SIZE];
+        float w[SIZE];
+        OVER_J(TAKE_ADDRESS, 0)
+        OVER_J(TAKE_PLACE, 0)
+        float m[SIZE * SIZE];
+        OVER_I(TAKE_ROW, 0)
+        EACH_PIXEL(SCATTER)
+    }
+}

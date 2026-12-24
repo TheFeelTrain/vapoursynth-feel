@@ -19,9 +19,11 @@
  * reference/vapoursynth-zip's CPU filter: block match, WNNM shrinkage of each
  * group's patch matrix, weighted scatter, normalization.
  *
- * Matching: -DENTRY_SPATIAL or -DENTRY_TILE at radius 0, -DENTRY_MATCH else.
- * Estimate: -DENTRY_GRAM/_SOLVE/_APPLY up to group_size 8, -DENTRY_ROWS above.
- * -DENTRY_FINISH divides the weighted sums.
+ * Blocks up to 8x8 with groups up to 16 match in wnnm_match.comp, and groups up to
+ * 16 are estimated in wnnm_group.comp. Here is what serves the rest, and devices
+ * without the subgroups those two need: -DENTRY_SPATIAL and -DENTRY_MATCH for
+ * matching, -DENTRY_ROWS for the estimate. -DENTRY_FINISH divides the weighted sums
+ * for all of them.
  * The Gram matrix, the Jacobi rotations and the shrink factors are float: f64
  * tracks the reference's arithmetic to ulp level but costs 13.5x the whole
  * frame here, and only moves the shrink decisions where an eigenvalue already
@@ -38,57 +40,16 @@
 #define ETEPS 1.1920928955078125e-7
 #define ETBIG 4.611686e18
 
-// The tiled spatial matcher's tile side in pixels, block side in tiles, and
-// step in tiles; compile-time so its loops and arrays stay in registers.
-#ifndef TILE_G
-#define TILE_G 4
-#endif
-#ifndef TILE_R
-#define TILE_R 2
-#endif
-#ifndef TILE_S
-#define TILE_S 1
-#endif
-
-// The temporal matcher owns one reference block per workgroup: -DWG sizes it to
-// the threads that block actually uses; the match kernels keep 128.
+// -DWG is the threads a matcher gives one reference block. The finish runs 128.
 #ifndef WG
 #define WG 128
 #endif
-// References per workgroup for the match kernels: each cohort is one LANES-wide
-// subgroup that owns a reference block, so -DCOH=4 packs four references into
-// one 128-thread workgroup without crossing subgroup synchronisation. One
-// cohort is the single-subgroup kernel.
-#ifndef COH
-#define COH 1
-#endif
-#define LANES (WG / COH)
-#if COH > 1
-// Cohort and lane come from the subgroup builtins: Vulkan does not promise
-// subgroup members are contiguous in the local invocation index.
-#define CID int(gl_SubgroupID)
-#define SYNC()                                                                 \
-    {                                                                          \
-        subgroupMemoryBarrierShared();                                         \
-        subgroupBarrier();                                                     \
-    }
-#define SYNC_BUF() SYNC() // subgroupBarrier covers buffers too
-#else
-#define CID 0
-#define SYNC() barrier()
 // barrier() orders shared memory only. Where one lane reads what another wrote
 // to a buffer, the buffer has to be coherent and the barrier this one.
 #define SYNC_BUF()                                                             \
     controlBarrier(gl_ScopeWorkgroup, gl_ScopeWorkgroup,                       \
                    gl_StorageSemanticsBuffer | gl_StorageSemanticsShared,      \
                    gl_SemanticsAcquireRelease)
-#endif
-#define LANE (COH > 1 ? int(gl_SubgroupInvocationID)                              \
-                      : int(gl_LocalInvocationIndex) % LANES)
-// Cyclic Jacobi sweeps for the split estimate's eigen step: f32 does not
-// converge in 16 (2.4e-3 output error), 20 does, and 24/30 give the identical
-// answer.
-#define SWEEPS 20
 // Candidates per selection tile, and the threads the matcher runs at. The tile
 // has to cover the matcher's whole workgroup to use every lane: at 128
 // threads a 32-candidate tile leaves three quarters of the CU idle while the
@@ -119,53 +80,25 @@ layout(constant_id = 14) const int LOCS_CAP = 1;
 layout(constant_id = 15) const int ADDR_BASE = 0;
 layout(constant_id = 16) const float SIGMA = 0.0;
 layout(constant_id = 17) const int ACC_BASE = 0;
-layout(constant_id = 18) const int PMAT_BASE = 0;
 // Diagnostic: TRACE != 0 writes one 28-word record per (group, centre) --
 // n, kept, weight, location count and the selected group's errors/positions/
 // temporal slots -- for the host to diff against the reference
 // (VSFEEL_WNNM_DUMP=<frame>).
 layout(constant_id = 19) const int TRACE = 0;
 layout(constant_id = 20) const int TRBASE = 0;
-// Floats of patch scratch per group: M*GS, plus M for the mean vector when
-// -DRESIDUAL strips it (added back in the scatter).
-layout(constant_id = 21) const int PMAT_STRIDE = 0;
-// Element offset of this plane's per-group search-location region.
-layout(constant_id = 22) const int LOCS_BASE = 0;
-// Element offset of this plane's region in the match buffer.
-layout(constant_id = 23) const int MATCH_BASE = 0;
-// Slots per group in the match buffer, and whether they are a per-centre cache
-// shared by the frames that consume that centre (temporal) or one set per
-// output frame. RING is the fold count either way, so the two layouts differ
-// only in which slot a fold reads.
+// Output frames whose sums a temporal plane keeps at once.
 layout(constant_id = 24) const int RING = 1;
-layout(constant_id = 25) const int CACHE = 0;
-layout(constant_id = 26) const int EST_BASE = -1;
 
+// A frame's sums and weights, as the host spaces them.
+#define SUMS ((2 * W * H + 7) & ~7)
 #define M (BS * BS)
 #define TEMP_C (W - BS)
 #define TEMP_R (H - BS)
 
-// Finish aggregation tile (see ENTRY_FINISH): 16x8 pixels per workgroup. The
-// weight plane holds one aggregation weight per block origin (added by the
-// scatter at the member's origin), so a pixel's denominator is the sum of the
-// BS x BS block window covering it. The shared window is sized by -DBSMAX, the
-// largest block this pipeline was compiled for, which the host picks from
-// block_size; sizing it for BS itself is not possible because BS is a spec
-// constant and the common small block must not pay the large block's LDS.
-#ifndef BSMAX
-#define BSMAX 8
-#endif
-#define FIN_TILE_W 16
-#define FIN_TILE_H 8
-#define FIN_THREADS 128
-#define FIN_SPAN_W (FIN_TILE_W + BSMAX - 1)
-#define FIN_SPAN_H (FIN_TILE_H + BSMAX - 1)
-#if defined(ENTRY_FINISH) && WG != FIN_THREADS
-#error "the finish tile's threads must match WG"
-#endif
 #if defined(ENTRY_FINISH)
-shared float fin_w[FIN_SPAN_W * FIN_SPAN_H];
-shared float fin_row[FIN_TILE_W * FIN_SPAN_H];
+// Per thread and row of its tile, the weights of one column of block origins.
+#define FIN_ROWS 16
+shared float fin_col[FIN_ROWS][WG];
 #endif
 
 #define WL (4 * RADIUS + 1)
@@ -187,129 +120,38 @@ layout(std430, binding = 1) coherent buffer AccBuf { float acc[]; };
 layout(std430, binding = 1) coherent buffer AccBuf { uint acc_u[]; };
 #endif
 layout(std430, binding = 2) coherent buffer LocsBuf { uint locs[]; };
-layout(std430, binding = 3) buffer PatchBuf { float pmat[]; };
 #if defined(IO_U16)
-layout(std430, binding = 4) writeonly buffer DstBuf { uint16_t dst[]; };
+layout(std430, binding = 3) writeonly buffer DstBuf { uint16_t dst[]; };
 #elif defined(IO_F16)
-layout(std430, binding = 4) writeonly buffer DstBuf { float16_t dst[]; };
+layout(std430, binding = 3) writeonly buffer DstBuf { float16_t dst[]; };
 #else
-layout(std430, binding = 4) writeonly buffer DstBuf { float dst[]; };
+layout(std430, binding = 3) writeonly buffer DstBuf { float dst[]; };
 #endif
-layout(std430, binding = 5) buffer TraceBuf { uint trace[]; };
-#if defined(ENTRY_SPATIAL) || defined(ENTRY_TILE) || defined(ENTRY_MATCH)
-layout(std430, binding = 6) buffer MatchBuf { uint matches[]; };
+layout(std430, binding = 4) buffer TraceBuf { uint trace[]; };
+#if defined(ENTRY_SPATIAL) || defined(ENTRY_MATCH)
+layout(std430, binding = 5) buffer MatchBuf { uint matches[]; };
 #else
-layout(std430, binding = 6) readonly buffer MatchBuf { uint matches[]; };
+layout(std430, binding = 5) readonly buffer MatchBuf { uint matches[]; };
 #endif
-// The solved-M ring, one record per centre and group; EST_BASE is -1 without it.
-#if defined(ENTRY_ROWS)
-// The weight, then the lower triangle of the symmetric M.
-layout(std430, binding = 7) buffer EstBuf { float est[]; };
-#else
-// The 8x8 M, its weight and padding: exactly 17 vec4s, the view the solve and
-// apply kernels use.
-layout(std430, binding = 7) buffer EstBuf { vec4 est4[]; };
-#endif
-
-// Temporal mode only: the output frame and the clip length, for the reference's
-// VAggregate fold (its slab index is clamped at the clip boundaries, so the
-// fold reads some (frame, slab) pairs more than once). `fold` names the one
-// fold the match kernel is dispatched for, so a cached centre is searched once
-// instead of once per frame that consumes it.
 layout(push_constant) uniform Push {
     int pn;
     int frames;
+    // The centre frame this dispatch works on: pn - RADIUS + fold.
     int fold;
     // Finish kernel only: a native output code is clamp(v * out_scale +
     // out_bias + 0.5, 0, PEAK), the inverse of the copy kernel's widening.
     float out_scale;
     float out_bias;
-    // Bit i is set when fold i's M/weight are already in the estimate ring.
-    uint cached;
-    // Tiled spatial matcher pass: reference-grid origin, local reference
-    // count, and the global lattice index of its first reference.
-    int tile_ox;
-    int tile_oy;
-    int tile_cols;
-    int tile_rows;
-    int tile_gx_base;
-    int tile_gy_base;
+    // The estimate: bit t is set when the frame at t in the centre's window takes
+    // its patches. The finish: the element offset of the frame's sums.
+    uint dests;
+    // Element offsets of the centre's match records and search locations.
+    int record;
+    int locs;
 } pc;
 
 // Final group, sorted by error. `top_t` is the temporal index in the centre
 // frame's window; spatial groups are all t = 0.
-#if COH > 1
-// One private copy per cohort: a cohort is an independent reference block, so
-// every list it touches lives in its own slice and is synchronised inside the
-// subgroup. The total is COH times the single-cohort footprint.
-shared float top_e_c[COH][GS];
-shared uint top_xy_c[COH][GS];
-shared int top_t_c[COH][GS];
-shared int top_n_c[COH];
-#define top_e top_e_c[CID]
-#define top_xy top_xy_c[CID]
-#define top_t top_t_c[CID]
-#define top_n top_n_c[CID]
-
-shared float cand_c[COH][TFULL];
-// One tile of candidates (span <= TFULL) and its selected list.
-shared float tile_e_c[COH][TFULL];
-shared uint tile_xy_c[COH][TFULL];
-shared int tile_n_c[COH];
-// Merge scratch for the normal (cap <= SELCAP) path.
-shared float merg_e_c[COH][SELCAP];
-shared uint merg_xy_c[COH][SELCAP];
-// The frame currently being selected (vszip's b.temporal / b.selidx list).
-shared float fr_e_c[COH][KMAXL];
-shared uint fr_xy_c[COH][KMAXL];
-shared int fr_n_c[COH];
-shared int loc_n_c[COH];  // generated search-location count
-// The centre frame's spatial selection: each temporal direction restarts its
-// predictive search from this list (the reference's b.center).
-shared uint ctr_xy_c[COH][KMAXL];
-shared int ctr_n_c[COH];
-#define cand cand_c[CID]
-#define tile_e tile_e_c[CID]
-#define tile_xy tile_xy_c[CID]
-#define tile_n tile_n_c[CID]
-#define merg_e merg_e_c[CID]
-#define merg_xy merg_xy_c[CID]
-#define fr_e fr_e_c[CID]
-#define fr_xy fr_xy_c[CID]
-#define fr_n fr_n_c[CID]
-#define loc_n loc_n_c[CID]
-#define ctr_xy ctr_xy_c[CID]
-#define ctr_n ctr_n_c[CID]
-shared int seed_order_c[COH][KMAXL];
-#define seed_order seed_order_c[CID]
-
-// The spatial matcher's search window, staged once per group. The row
-// stride is clamped by the plane width but the staged height by its height, so
-// a narrow plane can need more rows than WIN_W (32x200, bm 13 stages 32x34).
-// Both expressions are spec constants, so this folds.
-// Ternary rather than min(): the spatial matcher sizes its shared window from
-// these, and an array length has to fold to a constant expression.
-#define WIN_W ((((2 * BM_RANGE + BS) < (TEMP_C + BS)) ? (2 * BM_RANGE + BS)    \
-                                                      : (TEMP_C + BS)))
-#define WIN_H (((((2 * BM_RANGE + 1) < (TEMP_R + 1)) ? (2 * BM_RANGE + 1)      \
-                                                     : (TEMP_R + 1)) + BS - 1))
-#if defined(ENTRY_SPATIAL)
-shared float win_c[COH][WIN_W * WIN_H];
-#define win win_c[CID]
-#endif
-#if defined(ENTRY_TILE)
-// One tile distance per thread of the 16x16 tile grid; double buffered so the
-// read of one displacement does not wait for the next write.
-shared float tpart[2][16][17];
-#endif
-
-// The group's reference block, packed once: every SSD compares against it, so
-// staging it turns one of the two global loads per term into a shared-memory
-// read (the temporal matcher's candidates are scattered positions, so there is
-// no window to stage around them).
-shared float refblk_c[COH][BS * BS];
-#define refblk refblk_c[CID]
-#else
 shared float top_e[GS];
 shared uint top_xy[GS];
 shared int top_t[GS];
@@ -357,18 +199,12 @@ shared float sel_e[8];
 shared uint sel_i[8];
 #endif
 #endif
-#if defined(ENTRY_TILE)
-// One tile distance per thread of the 16x16 tile grid; double buffered so the
-// read of one displacement does not wait for the next write.
-shared float tpart[2][16][17];
-#endif
 
 // The group's reference block, packed once: every SSD compares against it, so
 // staging it turns one of the two global loads per term into a shared-memory
 // read (the temporal matcher's candidates are scattered positions, so there is
 // no window to stage around them).
 shared float refblk[BS * BS];
-#endif
 
 // SSD of the packed centre block against the block at (bx, by) of `rt`, in the
 // reference's row-major order. `precise` keeps the multiply and the add
@@ -387,30 +223,6 @@ float block_dist_ref(PlaneRef rt, int bx, int by) {
     // A NaN has no rank, so a non-finite distance counts as the largest one.
     // Compared as bits: a driver may assume that a float is never NaN.
     return uintBitsToFloat(min(floatBitsToUint(acc), 0x7f7fffffu));
-}
-
-// Two candidates of `rt` at once, against the packed centre block: the same
-// per-candidate sum as block_dist_ref, with a second independent accumulator
-// filling the 64-long dependency chain's gaps.
-void block_dist_ref2(PlaneRef rt, int bx0, int by0, int bx1, int by1,
-                     out float out0, out float out1) {
-    float acc0 = 0.0;
-    float acc1 = 0.0;
-    for (int py = 0; py < BS; ++py) {
-        const int rr = py * BS;
-        const int r0 = (by0 + py) * STRIDE + bx0;
-        const int r1 = (by1 + py) * STRIDE + bx1;
-        for (int px = 0; px < BS; ++px) {
-            precise float d0 = refblk[rr + px] - rt.v[r0 + px];
-            precise float dd0 = d0 * d0;
-            acc0 = acc0 + dd0;
-            precise float d1 = refblk[rr + px] - rt.v[r1 + px];
-            precise float dd1 = d1 * d1;
-            acc1 = acc1 + dd1;
-        }
-    }
-    out0 = acc0;
-    out1 = acc1;
 }
 
 #if defined(NO_WINDOW)
@@ -485,7 +297,7 @@ void block_dist_win2(int aw, int ax, int ay, int bx0, int by0, int bx1,
 #define TOP_HEAD()                                                             \
     float me = le[0];                                                          \
     uint mi = lidx[0];                                                         \
-    for (int off = LANES / 2; off > 0; off >>= 1) {                           \
+    for (int off = WG / 2; off > 0; off >>= 1) {                              \
         const float oe = subgroupShuffleXor(me, uint(off));                    \
         const uint oi = subgroupShuffleXor(mi, uint(off));                     \
         if (oe < me || (oe == me && oi < mi)) {                                \
@@ -503,166 +315,6 @@ void block_dist_win2(int aw, int ax, int ay, int bx0, int by0, int bx1,
         le[7] = 3.402823466e38f;                                               \
         lidx[7] = (EMPTY);                                                     \
     }
-
-#if defined(ENTRY_TILE)
-// One G-wide row of the plane at column offset dx, padded to vec4; every
-// coordinate is clamped so edge workgroups stay in bounds.
-vec4 tile_row(PlaneRef src, int y, int x0, int dx) {
-    const int row = min(max(y, 0), H - 1);
-    const int c0 = min(max(x0 + dx, 0), W - 1);
-    const int c1 = min(max(x0 + dx + 1, 0), W - 1);
-    const float v0 = src.v[row * STRIDE + c0];
-    const float v1 = src.v[row * STRIDE + c1];
-#if TILE_G == 2
-    return vec4(v0, v1, 0.0, 0.0);
-#elif TILE_G == 3
-    const int c2 = min(max(x0 + dx + 2, 0), W - 1);
-    return vec4(v0, v1, src.v[row * STRIDE + c2], 0.0);
-#elif TILE_G == 4
-    const int c2 = min(max(x0 + dx + 2, 0), W - 1);
-    const int c3 = min(max(x0 + dx + 3, 0), W - 1);
-    return vec4(v0, v1, src.v[row * STRIDE + c2],
-                src.v[row * STRIDE + c3]);
-#else
-#error "unsupported tile side"
-#endif
-}
-
-// Sum the R x R tile distances that cover a reference block, in the same
-// pairwise tree order as the reference square matcher.
-float tile_ref_sum(int buf, int tx, int ty) {
-#if TILE_R == 2
-    const float t00 = tpart[buf][ty][tx];
-    const float t01 = tpart[buf][ty][tx + 1];
-    const float t10 = tpart[buf][ty + 1][tx];
-    const float t11 = tpart[buf][ty + 1][tx + 1];
-    return (t00 + t01) + (t10 + t11);
-#elif TILE_R == 3
-    const float t00 = tpart[buf][ty][tx];
-    const float t01 = tpart[buf][ty][tx + 1];
-    const float t02 = tpart[buf][ty][tx + 2];
-    const float t10 = tpart[buf][ty + 1][tx];
-    const float t11 = tpart[buf][ty + 1][tx + 1];
-    const float t12 = tpart[buf][ty + 1][tx + 2];
-    const float t20 = tpart[buf][ty + 2][tx];
-    const float t21 = tpart[buf][ty + 2][tx + 1];
-    const float t22 = tpart[buf][ty + 2][tx + 2];
-    return (((t00 + t01) + t02) + (t10 + t11)) +
-           ((t12 + t20) + (t21 + t22));
-#elif TILE_R == 4
-    const float t00 = tpart[buf][ty][tx];
-    const float t01 = tpart[buf][ty][tx + 1];
-    const float t02 = tpart[buf][ty][tx + 2];
-    const float t03 = tpart[buf][ty][tx + 3];
-    const float t10 = tpart[buf][ty + 1][tx];
-    const float t11 = tpart[buf][ty + 1][tx + 1];
-    const float t12 = tpart[buf][ty + 1][tx + 2];
-    const float t13 = tpart[buf][ty + 1][tx + 3];
-    const float t20 = tpart[buf][ty + 2][tx];
-    const float t21 = tpart[buf][ty + 2][tx + 1];
-    const float t22 = tpart[buf][ty + 2][tx + 2];
-    const float t23 = tpart[buf][ty + 2][tx + 3];
-    const float t30 = tpart[buf][ty + 3][tx];
-    const float t31 = tpart[buf][ty + 3][tx + 1];
-    const float t32 = tpart[buf][ty + 3][tx + 2];
-    const float t33 = tpart[buf][ty + 3][tx + 3];
-    return (((t00 + t01) + (t02 + t03)) +
-            ((t10 + t11) + (t12 + t13))) +
-           (((t20 + t21) + (t22 + t23)) +
-            ((t30 + t31) + (t32 + t33)));
-#else
-#error "unsupported tile block side"
-#endif
-}
-
-// Stable insertion into a reference thread's sorted top-8. The key is
-// (error, xy), where packed xy compares in y-then-x order, matching the
-// reference's (error, scan index) selection.
-#define TILE_INSERT(E, XY)                                                     \
-    {                                                                          \
-        const float _e = (E);                                                  \
-        const uint _xy = (XY);                                                 \
-        if (_e < te[7] || (_e == te[7] && _xy < txy[7])) {                     \
-            float ce = _e;                                                     \
-            uint cxy = _xy;                                                    \
-            for (int s = 0; s < 8; ++s) {                                      \
-                const bool up =                                                \
-                    ce < te[s] || (ce == te[s] && cxy < txy[s]);               \
-                const float teo = te[s];                                       \
-                const uint txo = txy[s];                                       \
-                te[s] = up ? ce : te[s];                                       \
-                txy[s] = up ? cxy : txy[s];                                    \
-                ce = up ? teo : ce;                                            \
-                cxy = up ? txo : cxy;                                          \
-            }                                                                  \
-        }                                                                      \
-    }
-
-// One displacement: load the new candidate row into ring slot D, sum the
-// columns down the rows, publish the tile distance, and let every live
-// reference sum the R x R tiles that cover its block.
-#if TILE_G == 4
-#define TILE_STEP(A, B, C, D, DY)                                              \
-    {                                                                          \
-        D = tile_row(src, y0 + (DY) + 3, x0, dx);                              \
-        const vec4 d0 = rq0 - (A);                                             \
-        const vec4 d1 = rq1 - (B);                                             \
-        const vec4 d2 = rq2 - (C);                                             \
-        const vec4 d3 = rq3 - (D);                                             \
-        vec4 cs = d0 * d0;                                                     \
-        cs = fma(d1, d1, cs);                                                  \
-        cs = fma(d2, d2, cs);                                                  \
-        cs = fma(d3, d3, cs);                                                  \
-        const float ts = (cs.x + cs.y) + (cs.z + cs.w);                        \
-        tpart[buf][ty][tx] = ts;                                               \
-        SYNC();                                                             \
-        const int xc = x0 + dx;                                                \
-        const int yc = y0 + (DY);                                              \
-        if (live && xc >= 0 && xc <= max_x && yc >= 0 && yc <= max_y) {        \
-            TILE_INSERT(tile_ref_sum(buf, tx, ty), pack_xy(xc, yc));           \
-        }                                                                      \
-        buf ^= 1;                                                              \
-    }
-#elif TILE_G == 3
-#define TILE_STEP(A, B, D, DY)                                                 \
-    {                                                                          \
-        D = tile_row(src, y0 + (DY) + 2, x0, dx);                              \
-        const vec4 d0 = rq0 - (A);                                             \
-        const vec4 d1 = rq1 - (B);                                             \
-        const vec4 d2 = rq2 - (D);                                             \
-        vec4 cs = d0 * d0;                                                     \
-        cs = fma(d1, d1, cs);                                                  \
-        cs = fma(d2, d2, cs);                                                  \
-        const float ts = (cs.x + cs.y) + cs.z;                                 \
-        tpart[buf][ty][tx] = ts;                                               \
-        SYNC();                                                             \
-        const int xc = x0 + dx;                                                \
-        const int yc = y0 + (DY);                                              \
-        if (live && xc >= 0 && xc <= max_x && yc >= 0 && yc <= max_y) {        \
-            TILE_INSERT(tile_ref_sum(buf, tx, ty), pack_xy(xc, yc));           \
-        }                                                                      \
-        buf ^= 1;                                                              \
-    }
-#elif TILE_G == 2
-#define TILE_STEP(A, D, DY)                                                    \
-    {                                                                          \
-        D = tile_row(src, y0 + (DY) + 1, x0, dx);                              \
-        const vec4 d0 = rq0 - (A);                                             \
-        const vec4 d1 = rq1 - (D);                                             \
-        vec4 cs = d0 * d0;                                                     \
-        cs = fma(d1, d1, cs);                                                  \
-        const float ts = cs.x + cs.y;                                          \
-        tpart[buf][ty][tx] = ts;                                               \
-        SYNC();                                                             \
-        const int xc = x0 + dx;                                                \
-        const int yc = y0 + (DY);                                              \
-        if (live && xc >= 0 && xc <= max_x && yc >= 0 && yc <= max_y) {        \
-            TILE_INSERT(tile_ref_sum(buf, tx, ty), pack_xy(xc, yc));           \
-        }                                                                      \
-        buf ^= 1;                                                              \
-    }
-#endif
-#endif
 
 uint pack_xy(int x, int y) {
     return uint(x) | (uint(y) << 16);
@@ -683,13 +335,13 @@ int unpack_y(uint v) {
 // one. The serial insert this replaces was measured at 96% of a temporal frame.
 void fr_tile(int span, int kk, bool spatial, int cx, int wleft, int wtop,
              int loc_base, int base) {
-    const int tid = LANE;
+    const int tid = int(gl_LocalInvocationIndex);
     const int cap = min(kk, SELCAP);
     if (tid == 0) {
         tile_n = min(span, cap);
     }
-    SYNC();
-    for (int i = tid; i < span; i += LANES) {
+    barrier();
+    for (int i = tid; i < span; i += WG) {
         const float e = cand[i];
         int rank = 0;
         for (int j = 0; j < span; ++j) {
@@ -704,7 +356,7 @@ void fr_tile(int span, int kk, bool spatial, int cx, int wleft, int wtop,
                                 : locs[loc_base + idx];
         }
     }
-    SYNC();
+    barrier();
     if (tid == 0) {
         const int tn = tile_n;
         int a = 0;
@@ -732,7 +384,7 @@ void fr_tile(int span, int kk, bool spatial, int cx, int wleft, int wtop,
             fr_xy[i] = merg_xy[i];
         }
     }
-    SYNC();
+    barrier();
 }
 
 // The same merge when max(GS, PS_NUM) exceeds SELCAP: the running list is
@@ -740,13 +392,13 @@ void fr_tile(int span, int kk, bool spatial, int cx, int wleft, int wtop,
 // into fr_* itself. No 64-entry merge scratch is needed.
 void fr_tile_wide(int span, int kk, bool spatial, int cx, int wleft, int wtop,
                   int loc_base, int base) {
-    const int tid = LANE;
+    const int tid = int(gl_LocalInvocationIndex);
     const int cap = min(kk, KMAXL);
     if (tid == 0) {
         tile_n = min(span, cap);
     }
-    SYNC();
-    for (int i = tid; i < span; i += LANES) {
+    barrier();
+    for (int i = tid; i < span; i += WG) {
         const float e = cand[i];
         int rank = 0;
         for (int j = 0; j < span; ++j) {
@@ -761,7 +413,7 @@ void fr_tile_wide(int span, int kk, bool spatial, int cx, int wleft, int wtop,
                                 : locs[loc_base + idx];
         }
     }
-    SYNC();
+    barrier();
     if (tid == 0) {
         int a = fr_n;
         int b = tile_n;
@@ -793,7 +445,7 @@ void fr_tile_wide(int span, int kk, bool spatial, int cx, int wleft, int wtop,
         }
         fr_n = nout;
     }
-    SYNC();
+    barrier();
 }
 
 // Merge the frame list into the final list, stable on ties, capped at GS.
@@ -943,24 +595,8 @@ void add_acc(int idx, float v) {
 #endif
 }
 
-// Slots are fold-major: slot = fold * NG + group, so one fold is a contiguous
-// range and the match kernel can be dispatched for a single centre.
-int fold_of(uint slot) {
-    return int(slot) / NG;
-}
-
 int centre_of(int fold) {
     return clamp(pc.pn - RADIUS + fold, 0, pc.frames - 1);
-}
-
-// Whether no earlier fold has the same centre: at the clip's ends several do, and
-// only one of them may write its record.
-bool first_of_centre(int fold) {
-    bool first = true;
-    for (int k = 0; k < fold; ++k) {
-        first = first && centre_of(k) != centre_of(fold);
-    }
-    return first;
 }
 
 // Layer of the centre frame's first temporal position in this frame's address
@@ -974,14 +610,12 @@ int layer_base_of(int fold) {
 // this centre's position in the fold. layer_base selects the first frame of the
 // centre frame's window in the address table.
 void match_group(uint wg, int x, int y, int layer_base, int fold) {
-    const int tid = LANE;
-    // One location region per fold, so the host can record every per-centre
-    // dispatch back-to-back and put a single barrier before the estimate.
-    const int loc_base = LOCS_BASE + (fold * NG + int(wg)) * LOCS_CAP;
+    const int tid = int(gl_LocalInvocationIndex);
+    const int loc_base = pc.locs + int(wg) * LOCS_CAP;
     PlaneRef refc = addr.img[ADDR_BASE + layer_base + RADIUS];
     // The matcher runs at WG threads per reference block, which is fewer
     // than the block's pixels, so the centre block takes a loop.
-    for (int i = tid; i < M; i += LANES) {
+    for (int i = tid; i < M; i += WG) {
         const int rp = i / BS;
         refblk[i] = refc.v[(y + rp) * STRIDE + x + (i - rp * BS)];
     }
@@ -999,16 +633,16 @@ void match_group(uint wg, int x, int y, int layer_base, int fold) {
     // keeps eight, so a wider group needs lists that give no lane more.
     int most = (2 * BM_RANGE + 1) * (2 * BM_RANGE + 1);
     most = max(most, LOCS_CAP);
-    const bool lane_sel = (GS <= 8 || (GS <= TFULL && most <= 8 * LANES)) &&
-                          PS_NUM <= GS && gl_SubgroupSize == uint(LANES);
-    SYNC();
+    const bool lane_sel = (GS <= 8 || (GS <= TFULL && most <= 8 * WG)) &&
+                          PS_NUM <= GS && gl_SubgroupSize == uint(WG);
+    barrier();
     if (lane_sel) {
         const uint center_idx = uint((y - wtop) * cx + (x - wleft));
         float le[8];
         uint lidx[8];
         TOP_CLEAR(center_idx)
         // One candidate per lane, consecutive scan indices.
-        for (int base = 0; base < area; base += LANES) {
+        for (int base = 0; base < area; base += WG) {
             const int i0 = base + tid;
             if (i0 >= area) {
                 continue;
@@ -1033,21 +667,21 @@ void match_group(uint wg, int x, int y, int layer_base, int fold) {
             }
             TOP_TAKE(mi, center_idx);
         }
-        SYNC();
+        barrier();
     } else {
         if (tid == 0) {
             fr_n = 0;
         }
-        SYNC();
+        barrier();
         for (int base = 0; base < area; base += TFULL) {
             const int span = min(TFULL, area - base);
-            for (int i = tid; i < span; i += LANES) {
+            for (int i = tid; i < span; i += WG) {
                 const int idx = base + i;
                 const int bx = wleft + idx % cx;
                 const int by = wtop + idx / cx;
                 cand[i] = block_dist_ref(refc, bx, by);
             }
-            SYNC();
+            barrier();
             if (max(GS, PS_NUM) <= SELCAP) {
                 fr_tile(span, kk, true, cx, wleft, wtop, loc_base, base);
             } else {
@@ -1061,7 +695,7 @@ void match_group(uint wg, int x, int y, int layer_base, int fold) {
             }
             top_from_fr(RADIUS);
         }
-        SYNC();
+        barrier();
     }
     {
         if (RADIUS > 0) {
@@ -1073,7 +707,7 @@ void match_group(uint wg, int x, int y, int layer_base, int fold) {
                         fr_xy[i] = ctr_xy[i];
                     }
                 }
-                SYNC();
+                barrier();
                 for (int i = 1; i <= RADIUS; ++i) {
                     const int t_idx = RADIUS + dir * i;
                     PlaneRef reft = addr.img[ADDR_BASE + layer_base + t_idx];
@@ -1092,7 +726,7 @@ void match_group(uint wg, int x, int y, int layer_base, int fold) {
                         // 64-pixel block loads coalesce into one sector run
                         // instead of every other float. The per-candidate sum
                         // and scan-index tie order are unchanged.
-                        for (int base = 0; base < nl; base += LANES) {
+                        for (int base = 0; base < nl; base += WG) {
                             const int i0 = base + tid;
                             if (i0 >= nl) {
                                 continue;
@@ -1111,7 +745,7 @@ void match_group(uint wg, int x, int y, int layer_base, int fold) {
                             }
                             TOP_TAKE(mi, 0u);
                         }
-                        SYNC();
+                        barrier();
                         if (tid == 0) {
                             for (int r = 0; r < ln; ++r) {
                                 fr_e[r] = tile_e[r];
@@ -1124,12 +758,12 @@ void match_group(uint wg, int x, int y, int layer_base, int fold) {
                     } else {
                         for (int base = 0; base < nl; base += TFULL) {
                             const int span = min(TFULL, nl - base);
-                            for (int c = tid; c < span; c += LANES) {
+                            for (int c = tid; c < span; c += WG) {
                                 const uint l = locs[loc_base + base + c];
                                 cand[c] = block_dist_ref(reft, unpack_x(l),
                                                           unpack_y(l));
                             }
-                            SYNC();
+                            barrier();
                             if (max(GS, PS_NUM) <= SELCAP) {
                                 fr_tile(span, kk, false, cx, wleft, wtop,
                                         loc_base, base);
@@ -1150,15 +784,12 @@ void match_group(uint wg, int x, int y, int layer_base, int fold) {
     if (tid == 0) {
         top_ensure_center(x, y, RADIUS);
     }
-    SYNC();
+    barrier();
     // Publish this fold's selection into the centre's record, storing the
     // position in the centre's own window so the consumers can rebase it onto
     // their own address tables.
     if (tid == 0) {
-        const uint ring = CACHE != 0 ? uint(centre_of(fold)) & uint(RING - 1)
-                                 : uint(fold);
-        const uint base = uint(MATCH_BASE) +
-                          (ring * uint(NG) + wg) * uint(1 + 2 * GS);
+        const uint base = uint(pc.record) + wg * uint(1 + 2 * GS);
         matches[base] = uint(top_n);
         for (int i = 0; i < top_n; ++i) {
             matches[base + uint(1 + 2 * i)] = top_xy[i];
@@ -1180,92 +811,40 @@ void match_group(uint wg, int x, int y, int layer_base, int fold) {
 #endif
 
 // ---------------------------------------------------------------------------
-// Split estimate (group_size <= 8)
-// ---------------------------------------------------------------------------
-// Three kernels instead of one, so every phase runs at the width its work
-// needs: the Gram and the scatter are eight-lane per group and read the image
-// as consecutive words, and the eigen step is one thread per group with the
-// Gram matrix, the eigenvectors and every rotation index in registers.
-#if defined(ENTRY_GRAM) || defined(ENTRY_SOLVE) || defined(ENTRY_APPLY) ||        \
-    defined(ENTRY_ROWS)
-// Per-group scratch: the Gram matrix at [0,64), the per-pixel mean at
-// [64,64+M) when residual strips it, then the aggregation weight (at 64+M, or
-// 128 with the reserved 64-float slot when it does not). The host sizes
-// PMAT_STRIDE from the same expression (split_stride in wnnm.cpp).
-#define MAT_MEAN 64
-#define MAT_WEIGHT (RESIDUAL != 0 ? (64 + M) : 128)
-
-// The per-group match record of a slot. The cache keys records by centre frame,
-// so the frames that consume the same centre read the same record; without it
-// each fold owns a record for this output frame alone.
-uint match_rec(uint slot) {
-    const int fold = fold_of(slot);
-    const uint ring = CACHE != 0 ? uint(centre_of(fold)) & uint(RING - 1)
-                                 : uint(fold);
-    return uint(MATCH_BASE) +
-           (ring * uint(NG) + uint(int(slot) - fold * NG)) *
-               uint(1 + 2 * GS);
-}
-
-// Patch count of a slot's record.
-uint match_count(uint slot) {
-    return matches[match_rec(slot)];
-}
-
-// Offset of the group's match `j` from its plane base. j >= n means the group
-// has fewer columns and this one contributes zero.
-int match_off(uint slot, int j, int n) {
-    if (j >= n) {
-        return 0;
-    }
-    const uint xy = matches[match_rec(slot) + uint(1 + 2 * j)];
-    return unpack_y(xy) * STRIDE + unpack_x(xy);
-}
-
-// The same match's offset in the packed accumulator, whose row stride is W.
-int match_out(uint slot, int j, int n) {
-    if (j >= n) {
-        return 0;
-    }
-    const uint xy = matches[match_rec(slot) + uint(1 + 2 * j)];
-    return unpack_y(xy) * W + unpack_x(xy);
-}
-
-// Source layer of match `j` in this frame's address table. The record stores
-// the position in the centre's own window, which is what lets a cached centre
-// serve a frame whose table starts elsewhere; the spatial select stores 0.
-int match_layer(uint slot, int j, int n) {
-    if (j >= n || RADIUS == 0) {
-        return 0;
-    }
-    return layer_base_of(fold_of(slot)) +
-           int(matches[match_rec(slot) + uint(2 + 2 * j)]);
-}
-
-// Estimate slots: one per (lattice point, temporal fold). RADIUS is a spec
-// constant, so this folds to NG for the spatial case.
-uint est_count() {
-    return uint(NG) * uint(2 * RADIUS + 1);
-}
-
-// The temporal fold a slot belongs to hands the output frame only the patches
-// of one slab (the reference's VAggregate fold); negated, = no filter, which is
-// the whole spatial case.
-int fold_dest(uint slot) {
-    if (RADIUS == 0) {
-        return -1;
-    }
-    const int i = fold_of(slot);
-    const int slab = clamp(2 * RADIUS - i, pc.pn - pc.frames + 1 + RADIUS,
-                           pc.pn + RADIUS);
-    return layer_base_of(i) + slab;
-}
-#endif
-
-// ---------------------------------------------------------------------------
 // Estimate of a wider group, one thread per matrix row
 // ---------------------------------------------------------------------------
 #if defined(ENTRY_ROWS)
+// A group's match records, and what they say about its match `j`; j >= n means
+// that the group has fewer patches.
+uint match_rec(uint group) { return uint(pc.record) + group * uint(1 + 2 * GS); }
+int match_x(uint group, int j) {
+    return int(matches[match_rec(group) + uint(1 + 2 * j)] & 0xffffu);
+}
+int match_y(uint group, int j) {
+    return int(matches[match_rec(group) + uint(1 + 2 * j)] >> 16);
+}
+// The frame of match j in the centre's window; the spatial matchers store 0.
+int match_layer(uint group, int j) {
+    return RADIUS == 0 ? 0 : int(matches[match_rec(group) + uint(2 + 2 * j)]);
+}
+bool match_lands(uint group, int j) {
+    return (pc.dests & (1u << match_layer(group, j))) != 0u;
+}
+// Its place in the sums of that frame.
+int match_out(uint group, int j) {
+    const int f = max(centre_of(pc.fold) - RADIUS + match_layer(group, j), 0);
+    return (RADIUS > 0 ? f % RING : 0) * SUMS + match_y(group, j) * W +
+           match_x(group, j);
+}
+// How often it counts there: at the clip's ends several folds of a frame share a
+// centre.
+float match_times(uint group, int j) {
+    const int c = centre_of(pc.fold);
+    const int f = c - RADIUS + match_layer(group, j);
+    return float(1 + (c == 0 ? max(RADIUS - f, 0) : 0) +
+                 (c == pc.frames - 1 ? max(f + RADIUS - pc.frames + 1, 0) : 0));
+}
+
 // A row is a patch over the block's pixels, or a pixel over the patches when a
 // group has more patches than a block has pixels: at most 32 either way.
 #define BY_PATCH (GS <= M)
@@ -1322,8 +901,9 @@ float patch_pixel(uint slot, int n, int j, int p) {
     if (j >= n) {
         return 0.0;
     }
-    PlaneRef src = addr.img[ADDR_BASE + SRC_BASE + match_layer(slot, j, n)];
-    return src.v[match_off(slot, j, n) + (p / BS) * STRIDE + p % BS];
+    PlaneRef src = addr.img[ADDR_BASE + SRC_BASE + layer_base_of(pc.fold) +
+                            match_layer(slot, j)];
+    return src.v[(match_y(slot, j) + p / BS) * STRIDE + match_x(slot, j) + p % BS];
 }
 
 // Parallel cyclic Jacobi, diagonalizing g and leaving the eigenvectors in the
@@ -1501,21 +1081,17 @@ float solve_rows(uint slot, int tid, int n, bool row, float row_mean) {
     }
     const float wgt = (ADAPTIVE != 0 && kept > 0) ? 1.0 / float(kept) : 1.0;
     if (TRACE != 0 && tid == 0) {
-        const int fold = fold_of(slot);
-        const int tb =
-            TRBASE + ((int(slot) - fold * NG) * (2 * RADIUS + 1) + fold) * 28;
+        const int tb = TRBASE + (int(slot) * (2 * RADIUS + 1) + pc.fold) * 28;
         trace[tb + 1] = uint(kept);
         trace[tb + 2] = floatBitsToUint(wgt);
     }
     return wgt;
 }
 
-// The estimate of a slot, solved here or by the frame that needed its centre
-// first, and the weighted scatter.
+// The estimate of a group and the weighted scatter.
 void estimate_rows(uint slot) {
     const int tid = TID;
-    const int n = int(min(match_count(slot), uint(GS)));
-    const int dest = fold_dest(slot);
+    const int n = int(min(matches[match_rec(slot)], uint(GS)));
     const bool row = tid < (BY_PATCH ? n : ROWS);
     // The mean over the patches at this thread's pixel, where a row is a pixel.
     float row_mean = 0.0;
@@ -1525,42 +1101,18 @@ void estimate_rows(uint slot) {
         }
         row_mean /= float(n);
     }
-    const int fold = fold_of(slot);
-    const uint at = uint(EST_BASE) +
-                    (uint(centre_of(fold) & (RING - 1)) * uint(NG) +
-                     uint(int(slot) - fold * NG)) *
-                        uint(1 + ROWS * (ROWS + 1) / 2);
-    float wgt;
-    if (EST_BASE >= 0 && (pc.cached & (1u << fold)) != 0) {
-        wgt = est[at];
-        [[unroll]] for (int j = 0; j < ROWS; ++j) {
-            const int hi = max(tid, j);
-            rec[j] = row ? est[at + uint(1 + hi * (hi + 1) / 2 + min(tid, j))] : 0.0;
-        }
-    } else {
-        wgt = solve_rows(slot, tid, n, row, row_mean);
-        if (EST_BASE >= 0 && first_of_centre(fold) && tid < ROWS) {
-            [[unroll]] for (int j = 0; j < ROWS; ++j) {
-                if (j <= tid) {
-                    est[at + uint(1 + tid * (tid + 1) / 2 + j)] = rec[j];
-                }
-            }
-            if (tid == 0) {
-                est[at] = wgt;
-            }
-        }
-    }
+    const float wgt = solve_rows(slot, tid, n, row, row_mean);
     if (tid == 0) {
         // One weight per patch, at its origin; the finish kernel sums them.
         for (int j = 0; j < n; ++j) {
-            if (dest < 0 || match_layer(slot, j, n) == dest) {
-                add_acc(W * H + match_out(slot, j, n), wgt);
+            if (match_lands(slot, j)) {
+                add_acc(W * H + match_out(slot, j), match_times(slot, j) * wgt);
             }
         }
     }
     if (!BY_PATCH) {
         for (int k = 0; k < n; ++k) {
-            if (dest >= 0 && match_layer(slot, k, n) != dest) {
+            if (!match_lands(slot, k)) {
                 continue;
             }
             const float a = row ? patch_pixel(slot, n, k, tid) - row_mean : 0.0;
@@ -1570,8 +1122,8 @@ void estimate_rows(uint slot) {
                 y += rec[i] * READ(box_b, a, i);
             }
             if (row) {
-                add_acc(match_out(slot, k, n) + (tid / BS) * W + tid % BS,
-                        (y + row_mean) * wgt);
+                add_acc(match_out(slot, k) + (tid / BS) * W + tid % BS,
+                        (y + row_mean) * (match_times(slot, k) * wgt));
             }
         }
         return;
@@ -1592,7 +1144,7 @@ void estimate_rows(uint slot) {
         }
         mean = RESIDUAL != 0 ? mean / float(n) : 0.0;
         for (int k = 0; k < n; ++k) {
-            if (dest >= 0 && match_layer(slot, k, n) != dest) {
+            if (!match_lands(slot, k)) {
                 continue;
             }
             const float r = tid < RK ? parked[k * RK + tid] : 0.0;
@@ -1602,182 +1154,12 @@ void estimate_rows(uint slot) {
                 y += (x[i] - mean) * READ(box_b, r, i);
             }
             if (p < M) {
-                add_acc(match_out(slot, k, n) + (p / BS) * W + p % BS,
-                        (y + mean) * wgt);
+                add_acc(match_out(slot, k) + (p / BS) * W + p % BS,
+                        (y + mean) * (match_times(slot, k) * wgt));
             }
         }
     }
 }
-#endif
-
-#if defined(ENTRY_GRAM)
-// One row of the lane's outer-product sum: element (I, J) is the product of
-// patch I and patch J at that pixel. I and J are literals so ga stays in
-// registers.
-#define GROW(I)                                                               \
-    ga[(I) * 8 + 0] = fma(v[(I)], v[0], ga[(I) * 8 + 0]);                     \
-    ga[(I) * 8 + 1] = fma(v[(I)], v[1], ga[(I) * 8 + 1]);                     \
-    ga[(I) * 8 + 2] = fma(v[(I)], v[2], ga[(I) * 8 + 2]);                     \
-    ga[(I) * 8 + 3] = fma(v[(I)], v[3], ga[(I) * 8 + 3]);                     \
-    ga[(I) * 8 + 4] = fma(v[(I)], v[4], ga[(I) * 8 + 4]);                     \
-    ga[(I) * 8 + 5] = fma(v[(I)], v[5], ga[(I) * 8 + 5]);                     \
-    ga[(I) * 8 + 6] = fma(v[(I)], v[6], ga[(I) * 8 + 6]);                     \
-    ga[(I) * 8 + 7] = fma(v[(I)], v[7], ga[(I) * 8 + 7]);
-#define GZ4(I)                                                                \
-    ga[(I) + 0] = 0.0;                                                        \
-    ga[(I) + 1] = 0.0;                                                        \
-    ga[(I) + 2] = 0.0;                                                        \
-    ga[(I) + 3] = 0.0;
-// Sum the eight lanes' partial matrices.
-#define GRED(E)                                                               \
-    ga[(E)] += subgroupShuffleXor(ga[(E)], 1);                                \
-    ga[(E)] += subgroupShuffleXor(ga[(E)], 2);                                \
-    ga[(E)] += subgroupShuffleXor(ga[(E)], 4);
-#define GST(E) pmat[gbase + uint(E)] = ga[(E)];
-#endif
-
-#if defined(ENTRY_APPLY)
-// Output column J of one pixel: the 8-term dot product with that column of M
-// and the mean back. The aggregation weight is not part of this scatter: one
-// weight per block goes to the block origin, and the finish kernel sums the
-// BS x BS block window for the denominator.
-#define ADOT(J, O, U)                                                         \
-    if ((J) < an && (U)) {                                                    \
-        const float ad =                                                      \
-            fma(a7, am[56 + (J)], fma(a6, am[48 + (J)], fma(a5, am[40 + (J)],  \
-                fma(a4, am[32 + (J)], fma(a3, am[24 + (J)],                   \
-                    fma(a2, am[16 + (J)], fma(a1, am[8 + (J)],                 \
-                        fma(a0, am[0 + (J)], mu))))))));                      \
-        add_acc((O) + row, wgt * ad);                                         \
-    }
-#endif
-
-#if defined(ENTRY_SOLVE) || defined(ENTRY_APPLY)
-// Load/stash four elements of a private array at a constant offset. Every
-// index into g and v has to fold: one dynamic index puts the whole array in
-// local memory and the eigen step then waits on every element.
-#define LD4(D, B, I)                                                          \
-    D[(I) + 0] = pmat[(B) + uint(I) + 0u];                                    \
-    D[(I) + 1] = pmat[(B) + uint(I) + 1u];                                    \
-    D[(I) + 2] = pmat[(B) + uint(I) + 2u];                                    \
-    D[(I) + 3] = pmat[(B) + uint(I) + 3u];
-#define Z4(D, I)                                                              \
-    D[(I) + 0] = 0.0;                                                         \
-    D[(I) + 1] = 0.0;                                                         \
-    D[(I) + 2] = 0.0;                                                         \
-    D[(I) + 3] = 0.0;
-#endif
-
-#if defined(ENTRY_SOLVE)
-// Columns (P, J) of the symmetric matrix together with the eigenvector rows,
-// then the rows of the matrix. The column pass has to land first: the row pass
-// reads the values it wrote, which is what makes J^T A J come out symmetric.
-#define JCOL(C, P, J)                                                         \
-    {                                                                         \
-        const float ga = g[(P) * 8 + (C)];                                    \
-        const float gb = g[(J) * 8 + (C)];                                    \
-        g[(P) * 8 + (C)] = jc * ga - js * gb;                                 \
-        g[(J) * 8 + (C)] = js * ga + jc * gb;                                 \
-        const float va = v[(P) * 8 + (C)];                                    \
-        const float vb = v[(J) * 8 + (C)];                                    \
-        v[(P) * 8 + (C)] = jc * va - js * vb;                                 \
-        v[(J) * 8 + (C)] = js * va + jc * vb;                                 \
-    }
-#define JROW(C, P, J)                                                         \
-    {                                                                         \
-        const float ga = g[(C) * 8 + (P)];                                    \
-        const float gb = g[(C) * 8 + (J)];                                    \
-        g[(C) * 8 + (P)] = jc * ga - js * gb;                                 \
-        g[(C) * 8 + (J)] = js * ga + jc * gb;                                 \
-    }
-#define JCOLS(P, J)                                                           \
-    JCOL(0, P, J) JCOL(1, P, J) JCOL(2, P, J) JCOL(3, P, J) JCOL(4, P, J)      \
-        JCOL(5, P, J) JCOL(6, P, J) JCOL(7, P, J)
-#define JROWS(P, J)                                                           \
-    JROW(0, P, J) JROW(1, P, J) JROW(2, P, J) JROW(3, P, J) JROW(4, P, J)      \
-        JROW(5, P, J) JROW(6, P, J) JROW(7, P, J)
-// One rotation of the (P, J) plane. Branch-free: a zero off-diagonal still
-// yields a small rotation, which is an orthogonal similarity transformation
-// too, so the spectrum is untouched and the sweeps converge regardless.
-#define JROT(P, J)                                                            \
-    {                                                                         \
-        const float apq = g[(P) * 8 + (J)];                                   \
-        const float app = g[(P) * 8 + (P)];                                   \
-        const float ajj = g[(J) * 8 + (J)];                                   \
-        const bool turn = apq != 0.0;                                         \
-        const float theta = (ajj - app) / (2.0 * (turn ? apq : 1.0));          \
-        const float mag = abs(theta);                                         \
-        const float jt = (theta >= 0.0 ? 1.0 : -1.0) / (mag + sqrt(mag * mag + 1.0)); \
-        const float jc = turn ? inversesqrt(jt * jt + 1.0) : 1.0;              \
-        const float js = turn ? jt * jc : 0.0;                                 \
-        const float jh = jt * apq;                                             \
-        JCOLS(P, J) JROWS(P, J)                                               \
-        /* The four corner elements are overwritten rather than rotated: the   \
-           column pass already moved them once, and the reference sets them    \
-           from the closed form (gp[p] = app - h, and so on). */               \
-        g[(P) * 8 + (P)] = app - jh;                                          \
-        g[(J) * 8 + (J)] = ajj + jh;                                          \
-        g[(P) * 8 + (J)] = 0.0;                                               \
-        g[(J) * 8 + (P)] = 0.0;                                               \
-    }
-// One sweep: all 28 pairs, written out so that P and J are literals in every
-// index above.
-#define JSWEEP                                                                \
-    JROT(0, 1) JROT(0, 2) JROT(0, 3) JROT(0, 4) JROT(0, 5) JROT(0, 6)         \
-        JROT(0, 7) JROT(1, 2) JROT(1, 3) JROT(1, 4) JROT(1, 5) JROT(1, 6)     \
-            JROT(1, 7) JROT(2, 3) JROT(2, 4) JROT(2, 5) JROT(2, 6)            \
-                JROT(2, 7) JROT(3, 4) JROT(3, 5) JROT(3, 6) JROT(3, 7)        \
-                    JROT(4, 5) JROT(4, 6) JROT(4, 7) JROT(5, 6) JROT(5, 7)    \
-                        JROT(6, 7)
-
-// The shrink factor of singular value K. Only the largest one is protected
-// (start = 0 when residual strips the DC term) and the spectrum walks down
-// while s^2 - c > 0, so a value's place only matters for that first slot.
-#define GAIN(F, L, TOP)                                                       \
-    {                                                                         \
-        const float sv = sqrt(max(L, 0.0));                                   \
-        const float tmp = (L) - cc;                                           \
-        F = (TOP && RESIDUAL == 0)                                            \
-                ? 1.0                                                         \
-                : (tmp > 0.0 ? ((sv + sqrt(tmp)) * 0.5) / sv : 0.0);           \
-        kept += F > 0.0 ? 1.0 : 0.0;                                          \
-    }
-// Row I of M = V diag(gain) V^T: b_k = gain_k V[k][I], then M[I][j] = b . V[:, j].
-#define MROW(I, F0, F1, F2, F3, F4, F5, F6, F7)                               \
-    {                                                                         \
-        const float b0 = F0 * v[I];                                           \
-        const float b1 = F1 * v[8 + (I)];                                     \
-        const float b2 = F2 * v[16 + (I)];                                    \
-        const float b3 = F3 * v[24 + (I)];                                    \
-        const float b4 = F4 * v[32 + (I)];                                    \
-        const float b5 = F5 * v[40 + (I)];                                    \
-        const float b6 = F6 * v[48 + (I)];                                    \
-        const float b7 = F7 * v[56 + (I)];                                    \
-        pmat[gbase + uint((I) * 8 + 0)] =                                     \
-            fma(b0, v[0], fma(b1, v[8], fma(b2, v[16], fma(b3, v[24],         \
-                fma(b4, v[32], fma(b5, v[40], fma(b6, v[48], b7 * v[56]))))))); \
-        pmat[gbase + uint((I) * 8 + 1)] =                                     \
-            fma(b0, v[1], fma(b1, v[9], fma(b2, v[17], fma(b3, v[25],         \
-                fma(b4, v[33], fma(b5, v[41], fma(b6, v[49], b7 * v[57]))))))); \
-        pmat[gbase + uint((I) * 8 + 2)] =                                     \
-            fma(b0, v[2], fma(b1, v[10], fma(b2, v[18], fma(b3, v[26],        \
-                fma(b4, v[34], fma(b5, v[42], fma(b6, v[50], b7 * v[58]))))))); \
-        pmat[gbase + uint((I) * 8 + 3)] =                                     \
-            fma(b0, v[3], fma(b1, v[11], fma(b2, v[19], fma(b3, v[27],        \
-                fma(b4, v[35], fma(b5, v[43], fma(b6, v[51], b7 * v[59]))))))); \
-        pmat[gbase + uint((I) * 8 + 4)] =                                     \
-            fma(b0, v[4], fma(b1, v[12], fma(b2, v[20], fma(b3, v[28],        \
-                fma(b4, v[36], fma(b5, v[44], fma(b6, v[52], b7 * v[60]))))))); \
-        pmat[gbase + uint((I) * 8 + 5)] =                                     \
-            fma(b0, v[5], fma(b1, v[13], fma(b2, v[21], fma(b3, v[29],        \
-                fma(b4, v[37], fma(b5, v[45], fma(b6, v[53], b7 * v[61]))))))); \
-        pmat[gbase + uint((I) * 8 + 6)] =                                     \
-            fma(b0, v[6], fma(b1, v[14], fma(b2, v[22], fma(b3, v[30],        \
-                fma(b4, v[38], fma(b5, v[46], fma(b6, v[54], b7 * v[62]))))))); \
-        pmat[gbase + uint((I) * 8 + 7)] =                                     \
-            fma(b0, v[7], fma(b1, v[15], fma(b2, v[23], fma(b3, v[31],        \
-                fma(b4, v[39], fma(b5, v[47], fma(b6, v[55], b7 * v[63]))))))); \
-    }
 #endif
 
 void main() {
@@ -1786,18 +1168,11 @@ void main() {
     // sorted top-8 and the subgroup reducing the lanes' heads. WG=32 is one
     // subgroup per reference block; WG=128 shares one staged window among
     // subgroups of any width, or with NO_WINDOW reads the plane instead.
-    const uint wg =
-        (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * uint(COH) +
-        uint(CID);
-#if COH > 1
-    if (gl_SubgroupSize != uint(LANES)) {
-        return;
-    }
-#endif
+    const uint wg = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     if (wg >= uint(NG)) {
         return;
     }
-    const int tid = LANE;
+    const int tid = int(gl_LocalInvocationIndex);
     const int gx = int(wg) % GX;
     const int gy = int(wg) / GX;
     const int x = min(gx * STEP, TEMP_C);
@@ -1814,12 +1189,12 @@ void main() {
     const int wh = wbottom - wtop + BS;
     PlaneRef refc = addr.img[ADDR_BASE];
 #ifndef NO_WINDOW
-    for (int i = tid; i < ww * wh; i += LANES) {
+    for (int i = tid; i < ww * wh; i += WG) {
         const int ry = i / ww;
         const int rx = i - ry * ww;
         win[ry * WIN_W + rx] = refc.v[(wtop + ry) * STRIDE + wleft + rx];
     }
-    SYNC();
+    barrier();
 #endif
     const int center_idx = (y - wtop) * cx + (x - wleft);
     float le[8];
@@ -1827,20 +1202,20 @@ void main() {
     TOP_CLEAR(uint(center_idx))
 #ifdef NO_WINDOW
     // One candidate per lane at consecutive scan indices, so the loads coalesce.
-    for (int i = tid; i < area; i += LANES) {
+    for (int i = tid; i < area; i += WG) {
         TOP_INSERT(block_dist(refc, x, y, wleft + i % cx, wtop + i / cx),
                    uint(i));
     }
 #else
-    // Two candidates per lane, `LANES` apart: the loads are LDS reads, so
+    // Two candidates per lane, WG apart: the loads are LDS reads, so
     // bank-conflict-free lanes beat coalescing; two independent accumulators
     // fill the 64-long sum chain, and the per-candidate order is unchanged.
-    for (int base = 0; base < area; base += 2 * LANES) {
+    for (int base = 0; base < area; base += 2 * WG) {
         const int idx0 = base + tid;
         if (idx0 >= area) {
             continue;
         }
-        const int idx1 = min(idx0 + LANES, area - 1);
+        const int idx1 = min(idx0 + WG, area - 1);
         const int bx0 = wleft + idx0 % cx;
         const int by0 = wtop + idx0 / cx;
         const int bx1 = wleft + idx1 % cx;
@@ -1850,14 +1225,14 @@ void main() {
         block_dist_win2(WIN_W, ax, ay, bx0 - wleft, by0 - wtop,
                         bx1 - wleft, by1 - wtop, e0, e1);
         TOP_INSERT(e0, uint(idx0));
-        if (idx0 + LANES < area) {
+        if (idx0 + WG < area) {
             TOP_INSERT(e1, uint(idx1));
         }
     }
 #endif
     const int kept_n = min(GS, area);
     const int slot = 1 + 2 * GS;
-    const uint mbase = uint(MATCH_BASE) + wg * uint(slot);
+    const uint mbase = uint(pc.record) + wg * uint(slot);
 #if WG > 32
     // Each subgroup publishes its own best, then every published entry ranks
     // itself among all of them; (error, scan index) is a total order, so the
@@ -1885,7 +1260,7 @@ void main() {
         sel_e[tid] = 3.402823466e38f;
         sel_i[tid] = uint(center_idx);
     }
-    SYNC();
+    barrier();
     const int entries = int(gl_NumSubgroups) * kept_n;
     if (tid < entries) {
         const float e = part_e[tid];
@@ -1899,7 +1274,7 @@ void main() {
             sel_i[rank] = i;
         }
     }
-    SYNC();
+    barrier();
     if (tid == 0) {
         bool has_center = false;
         for (int r = 0; r < kept_n; ++r) {
@@ -1980,527 +1355,8 @@ void main() {
         }
     }
 #endif
-#elif defined(ENTRY_TILE)
-#if TILE_G < 2 || TILE_G > 4 || TILE_R < 2 || TILE_R > 4 || TILE_S < 1 || \
-    TILE_S >= TILE_R
-#error "unsupported tile geometry"
-#endif
-#if ((16 - TILE_R) / TILE_S) * TILE_S + TILE_R - 1 > 15
-#error "tile workgroup does not cover its references"
-#endif
-    // A 16x16 grid of thread-owned GxG tiles shares each tile distance among
-    // the references that contain it. References sit every S tiles, blocks are
-    // R tiles per side, and REFS references fit in a workgroup row.
-    const int tid = int(gl_LocalInvocationIndex);
-    const int tx = tid & 15;
-    const int ty = tid >> 4;
-    const int refs = (16 - TILE_R) / TILE_S + 1;
-    const int bx = int(gl_WorkGroupID.x);
-    const int by = int(gl_WorkGroupID.y);
-    const bool is_ref = (tx % TILE_S == 0) && (ty % TILE_S == 0);
-    const int rx = tx / TILE_S;
-    const int ry = ty / TILE_S;
-    const int lx = refs * bx + rx;
-    const int ly = refs * by + ry;
-    const int gx = pc.tile_gx_base + lx;
-    const int gy = pc.tile_gy_base + ly;
-    const int gy_count = NG / GX;
-    const bool live =
-        is_ref && rx < refs && ry < refs && lx < pc.tile_cols &&
-        ly < pc.tile_rows && gx < GX && gy < gy_count;
-    const int x0 =
-        pc.tile_ox + TILE_G * (TILE_S * refs * bx + tx);
-    const int y0 =
-        pc.tile_oy + TILE_G * (TILE_S * refs * by + ty);
-    const int max_x = W - BS;
-    const int max_y = H - BS;
-    PlaneRef src = addr.img[ADDR_BASE];
-    const vec4 rq0 = tile_row(src, y0, x0, 0);
-    const vec4 rq1 = tile_row(src, y0 + 1, x0, 0);
-#if TILE_G >= 3
-    const vec4 rq2 = tile_row(src, y0 + 2, x0, 0);
-#endif
-#if TILE_G >= 4
-    const vec4 rq3 = tile_row(src, y0 + 3, x0, 0);
-#endif
-    float te[8];
-    uint txy[8];
-    for (int s = 0; s < 8; ++s) {
-        te[s] = 3.402823466e38f;
-        // Kept only when non-finite samples leave fewer candidates than slots.
-        txy[s] = pack_xy(x0, y0);
-    }
-    int buf = 0;
-    for (int dx = -BM_RANGE; dx <= BM_RANGE; ++dx) {
-#if TILE_G == 4
-        vec4 v0 = vec4(0.0);
-        vec4 v1 = tile_row(src, y0 - BM_RANGE + 0, x0, dx);
-        vec4 v2 = tile_row(src, y0 - BM_RANGE + 1, x0, dx);
-        vec4 v3 = tile_row(src, y0 - BM_RANGE + 2, x0, dx);
-        int dy = -BM_RANGE;
-        while (dy <= BM_RANGE) {
-            if (dy <= BM_RANGE) {
-                TILE_STEP(v1, v2, v3, v0, dy);
-                ++dy;
-            }
-            if (dy <= BM_RANGE) {
-                TILE_STEP(v2, v3, v0, v1, dy);
-                ++dy;
-            }
-            if (dy <= BM_RANGE) {
-                TILE_STEP(v3, v0, v1, v2, dy);
-                ++dy;
-            }
-            if (dy <= BM_RANGE) {
-                TILE_STEP(v0, v1, v2, v3, dy);
-                ++dy;
-            }
-        }
-#elif TILE_G == 3
-        vec4 v0 = vec4(0.0);
-        vec4 v1 = tile_row(src, y0 - BM_RANGE + 0, x0, dx);
-        vec4 v2 = tile_row(src, y0 - BM_RANGE + 1, x0, dx);
-        int dy = -BM_RANGE;
-        while (dy <= BM_RANGE) {
-            if (dy <= BM_RANGE) {
-                TILE_STEP(v1, v2, v0, dy);
-                ++dy;
-            }
-            if (dy <= BM_RANGE) {
-                TILE_STEP(v2, v0, v1, dy);
-                ++dy;
-            }
-            if (dy <= BM_RANGE) {
-                TILE_STEP(v0, v1, v2, dy);
-                ++dy;
-            }
-        }
-#elif TILE_G == 2
-        vec4 v0 = vec4(0.0);
-        vec4 v1 = tile_row(src, y0 - BM_RANGE + 0, x0, dx);
-        int dy = -BM_RANGE;
-        while (dy <= BM_RANGE) {
-            if (dy <= BM_RANGE) {
-                TILE_STEP(v1, v0, dy);
-                ++dy;
-            }
-            if (dy <= BM_RANGE) {
-                TILE_STEP(v0, v1, dy);
-                ++dy;
-            }
-        }
-#endif
-    }
-    if (live) {
-        const int xl = max(x0 - BM_RANGE, 0);
-        const int xr = min(x0 + BM_RANGE, max_x);
-        const int yt = max(y0 - BM_RANGE, 0);
-        const int yb = min(y0 + BM_RANGE, max_y);
-        const int area = (xr - xl + 1) * (yb - yt + 1);
-        const int kept_n = min(GS, area);
-        const uint cxy = pack_xy(x0, y0);
-        bool has_center = false;
-        for (int i = 0; i < kept_n; ++i) {
-            has_center = has_center || (txy[i] == cxy);
-        }
-        if (!has_center) {
-            te[0] = 0.0f;
-            txy[0] = cxy;
-        }
-        const int slot = 1 + 2 * GS;
-        const uint mbase = uint(MATCH_BASE) + uint(gy * GX + gx) * uint(slot);
-        matches[mbase] = uint(kept_n);
-        for (int i = 0; i < kept_n; ++i) {
-            matches[mbase + uint(1 + 2 * i)] = txy[i];
-            matches[mbase + uint(2 + 2 * i)] = 0u;
-        }
-        if (TRACE != 0) {
-            const int tb = TRBASE + (gy * GX + gx) * 28;
-            trace[tb + 0] = uint(kept_n);
-            trace[tb + 3] = 0u;
-            for (int i = 0; i < 8; ++i) {
-                trace[tb + 4 + i * 3 + 0] =
-                    i < kept_n ? floatBitsToUint(te[i]) : 0u;
-                trace[tb + 4 + i * 3 + 1] = i < kept_n ? txy[i] : 0u;
-                trace[tb + 4 + i * 3 + 2] = 0u;
-            }
-        }
-    }
-#elif defined(ENTRY_GRAM)
-    // Eight lanes per group, lane l taking column l of every patch row. Each
-    // lane accumulates the whole 8x8 outer-product sum over the pixels it owns
-    // and a shuffle tree then adds the eight partial matrices, so the group's
-    // lanes all end with the same matrix. Lane 0 stores it row-major: equal
-    // values from several lanes would still be a write race.
-    //
-    // Groups are formed from subgroup IDs, not local invocation indices, which
-    // Vulkan does not promise agree: each 8-lane chunk of each subgroup is one
-    // group. Creation requires a subgroup of at least eight lanes, so a chunk is
-    // wholly inside one subgroup and the XOR tree never crosses it.
-    const uint sglane = gl_SubgroupInvocationID;
-    const int lane = int(sglane & 7u);
-    const uint graw = gl_WorkGroupID.x * (WG / 8) +
-                      gl_SubgroupID * (gl_SubgroupSize / 8u) + (sglane >> 3);
-    const bool glive = graw < est_count();
-    const uint gslot = min(graw, est_count() - 1u);
-    if ((pc.cached & (1u << fold_of(gslot))) != 0) {
-        return;
-    }
-    const int gn = int(min(match_count(gslot), uint(GS)));
-    const uint gbase = uint(PMAT_BASE) + gslot * uint(PMAT_STRIDE);
-    PlaneRef gs0 =
-        addr.img[ADDR_BASE + SRC_BASE + match_layer(gslot, 0, gn)];
-    PlaneRef gs1 =
-        addr.img[ADDR_BASE + SRC_BASE + match_layer(gslot, 1, gn)];
-    PlaneRef gs2 =
-        addr.img[ADDR_BASE + SRC_BASE + match_layer(gslot, 2, gn)];
-    PlaneRef gs3 =
-        addr.img[ADDR_BASE + SRC_BASE + match_layer(gslot, 3, gn)];
-    PlaneRef gs4 =
-        addr.img[ADDR_BASE + SRC_BASE + match_layer(gslot, 4, gn)];
-    PlaneRef gs5 =
-        addr.img[ADDR_BASE + SRC_BASE + match_layer(gslot, 5, gn)];
-    PlaneRef gs6 =
-        addr.img[ADDR_BASE + SRC_BASE + match_layer(gslot, 6, gn)];
-    PlaneRef gs7 =
-        addr.img[ADDR_BASE + SRC_BASE + match_layer(gslot, 7, gn)];
-    const int gi0 = match_off(gslot, 0, gn);
-    const int gi1 = match_off(gslot, 1, gn);
-    const int gi2 = match_off(gslot, 2, gn);
-    const int gi3 = match_off(gslot, 3, gn);
-    const int gi4 = match_off(gslot, 4, gn);
-    const int gi5 = match_off(gslot, 5, gn);
-    const int gi6 = match_off(gslot, 6, gn);
-    const int gi7 = match_off(gslot, 7, gn);
-    float ga[64];
-    GZ4(0)
-    GZ4(4)
-    GZ4(8)
-    GZ4(12)
-    GZ4(16)
-    GZ4(20)
-    GZ4(24)
-    GZ4(28)
-    GZ4(32)
-    GZ4(36)
-    GZ4(40)
-    GZ4(44)
-    GZ4(48)
-    GZ4(52)
-    GZ4(56)
-    GZ4(60)
-    for (int py = 0; py < BS; ++py) {
-        const int rp = py * STRIDE;
-        for (int px = lane; px < BS; px += 8) {
-            float v[8];
-            v[0] = (0 < gn) ? gs0.v[gi0 + rp + px] : 0.0;
-            v[1] = (1 < gn) ? gs1.v[gi1 + rp + px] : 0.0;
-            v[2] = (2 < gn) ? gs2.v[gi2 + rp + px] : 0.0;
-            v[3] = (3 < gn) ? gs3.v[gi3 + rp + px] : 0.0;
-            v[4] = (4 < gn) ? gs4.v[gi4 + rp + px] : 0.0;
-            v[5] = (5 < gn) ? gs5.v[gi5 + rp + px] : 0.0;
-            v[6] = (6 < gn) ? gs6.v[gi6 + rp + px] : 0.0;
-            v[7] = (7 < gn) ? gs7.v[gi7 + rp + px] : 0.0;
-            if (RESIDUAL != 0) {
-                // The reference's subtractMean: a sequential f32 sum, then the
-                // mean is removed from every column and added back after the
-                // reconstruction.
-                const float mu =
-                    (((((((v[0] + v[1]) + v[2]) + v[3]) + v[4]) + v[5]) + v[6]) +
-                     v[7]) /
-                    float(gn);
-                pmat[gbase + uint(MAT_MEAN) + uint(py * BS + px)] = mu;
-                v[0] = (0 < gn) ? v[0] - mu : 0.0;
-                v[1] = (1 < gn) ? v[1] - mu : 0.0;
-                v[2] = (2 < gn) ? v[2] - mu : 0.0;
-                v[3] = (3 < gn) ? v[3] - mu : 0.0;
-                v[4] = (4 < gn) ? v[4] - mu : 0.0;
-                v[5] = (5 < gn) ? v[5] - mu : 0.0;
-                v[6] = (6 < gn) ? v[6] - mu : 0.0;
-                v[7] = (7 < gn) ? v[7] - mu : 0.0;
-            }
-            GROW(0) GROW(1) GROW(2) GROW(3) GROW(4) GROW(5) GROW(6) GROW(7)
-        }
-    }
-    GRED(0) GRED(1) GRED(2) GRED(3) GRED(4) GRED(5) GRED(6) GRED(7)
-    GRED(8) GRED(9) GRED(10) GRED(11) GRED(12) GRED(13) GRED(14) GRED(15)
-    GRED(16) GRED(17) GRED(18) GRED(19) GRED(20) GRED(21) GRED(22) GRED(23)
-    GRED(24) GRED(25) GRED(26) GRED(27) GRED(28) GRED(29) GRED(30) GRED(31)
-    GRED(32) GRED(33) GRED(34) GRED(35) GRED(36) GRED(37) GRED(38) GRED(39)
-    GRED(40) GRED(41) GRED(42) GRED(43) GRED(44) GRED(45) GRED(46) GRED(47)
-    GRED(48) GRED(49) GRED(50) GRED(51) GRED(52) GRED(53) GRED(54) GRED(55)
-    GRED(56) GRED(57) GRED(58) GRED(59) GRED(60) GRED(61) GRED(62) GRED(63)
-    if (glive && lane == 0) {
-        GST(0) GST(1) GST(2) GST(3) GST(4) GST(5) GST(6) GST(7)
-        GST(8) GST(9) GST(10) GST(11) GST(12) GST(13) GST(14) GST(15)
-        GST(16) GST(17) GST(18) GST(19) GST(20) GST(21) GST(22) GST(23)
-        GST(24) GST(25) GST(26) GST(27) GST(28) GST(29) GST(30) GST(31)
-        GST(32) GST(33) GST(34) GST(35) GST(36) GST(37) GST(38) GST(39)
-        GST(40) GST(41) GST(42) GST(43) GST(44) GST(45) GST(46) GST(47)
-        GST(48) GST(49) GST(50) GST(51) GST(52) GST(53) GST(54) GST(55)
-        GST(56) GST(57) GST(58) GST(59) GST(60) GST(61) GST(62) GST(63)
-    }
-#elif defined(ENTRY_SOLVE)
-    // One thread per group. The 8x8 Gram matrix, the eigenvectors and every
-    // rotation index live in registers, which is why the sweep is written out
-    // over its 28 pairs.
-    const uint sr = gl_WorkGroupID.x * WG + gl_LocalInvocationIndex;
-    if (sr >= est_count()) {
-        return;
-    }
-    const int sfold = fold_of(sr);
-    if ((pc.cached & (1u << sfold)) != 0) {
-        return;
-    }
-    const int sgroup = int(sr) - sfold * NG;
-    const uint gbase = uint(PMAT_BASE) + sr * uint(PMAT_STRIDE);
-    const int sn = int(min(match_count(sr), uint(GS)));
-    float g[64];
-    float v[64];
-    LD4(g, gbase, 0) LD4(g, gbase, 4) LD4(g, gbase, 8) LD4(g, gbase, 12)
-    LD4(g, gbase, 16) LD4(g, gbase, 20) LD4(g, gbase, 24) LD4(g, gbase, 28)
-    LD4(g, gbase, 32) LD4(g, gbase, 36) LD4(g, gbase, 40) LD4(g, gbase, 44)
-    LD4(g, gbase, 48) LD4(g, gbase, 52) LD4(g, gbase, 56) LD4(g, gbase, 60)
-    Z4(v, 0) Z4(v, 4) Z4(v, 8) Z4(v, 12)
-    Z4(v, 16) Z4(v, 20) Z4(v, 24) Z4(v, 28)
-    Z4(v, 32) Z4(v, 36) Z4(v, 40) Z4(v, 44)
-    Z4(v, 48) Z4(v, 52) Z4(v, 56) Z4(v, 60)
-    v[0] = 1.0;
-    v[9] = 1.0;
-    v[18] = 1.0;
-    v[27] = 1.0;
-    v[36] = 1.0;
-    v[45] = 1.0;
-    v[54] = 1.0;
-    v[63] = 1.0;
-    for (int sweep = 0; sweep < SWEEPS; ++sweep) {
-        JSWEEP
-        // Stop once the off-diagonal part is negligible (nss_vk's criterion):
-        // converged spectra take fewer than the fixed 20 sweeps, and once the
-        // off-diagonal is below this floor the remaining sweeps change no bit
-        // of the result.
-        float jd = 0.0;
-        float jo = 0.0;
-        [[unroll]] for (int i = 8; i > 0; --i) {
-            jd = fma(g[(i - 1) * 9], g[(i - 1) * 9], jd);
-        }
-        [[unroll]] for (int i = 7; i >= 0; --i) {
-            [[unroll]] for (int j = 7; j > i; --j) {
-                const float off = g[i * 8 + j];
-                jo = fma(off, off, jo);
-            }
-        }
-        if (jo <= 1e-13f * jd || jo <= 1e-30f) {
-            break;
-        }
-    }
-    const float l0 = max(g[0], 0.0);
-    const float l1 = max(g[9], 0.0);
-    const float l2 = max(g[18], 0.0);
-    const float l3 = max(g[27], 0.0);
-    const float l4 = max(g[36], 0.0);
-    const float l5 = max(g[45], 0.0);
-    const float l6 = max(g[54], 0.0);
-    const float l7 = max(g[63], 0.0);
-    // Which value holds rank 0 of the descending order (equal values keep the
-    // earlier index ahead, as the reference's selection sort does). Only the
-    // first place matters: it is the one the shrink protects.
-    const bool top0 = (l0 >= l1) && (l0 >= l2) && (l0 >= l3) && (l0 >= l4) &&
-                      (l0 >= l5) && (l0 >= l6) && (l0 >= l7);
-    const bool top1 = (l1 > l0) && (l1 >= l2) && (l1 >= l3) && (l1 >= l4) &&
-                      (l1 >= l5) && (l1 >= l6) && (l1 >= l7);
-    const bool top2 = (l2 > l0) && (l2 > l1) && (l2 >= l3) && (l2 >= l4) &&
-                      (l2 >= l5) && (l2 >= l6) && (l2 >= l7);
-    const bool top3 = (l3 > l0) && (l3 > l1) && (l3 > l2) && (l3 >= l4) &&
-                      (l3 >= l5) && (l3 >= l6) && (l3 >= l7);
-    const bool top4 = (l4 > l0) && (l4 > l1) && (l4 > l2) && (l4 > l3) &&
-                      (l4 >= l5) && (l4 >= l6) && (l4 >= l7);
-    const bool top5 = (l5 > l0) && (l5 > l1) && (l5 > l2) && (l5 > l3) &&
-                      (l5 > l4) && (l5 >= l6) && (l5 >= l7);
-    const bool top6 = (l6 > l0) && (l6 > l1) && (l6 > l2) && (l6 > l3) &&
-                      (l6 > l4) && (l6 > l5) && (l6 >= l7);
-    const bool top7 = (l7 > l0) && (l7 > l1) && (l7 > l2) && (l7 > l3) &&
-                      (l7 > l4) && (l7 > l5) && (l7 > l6);
-    const float cc = (8.0 * sqrt(2.0 * float(sn)) * SIGMA) * SIGMA;
-    float kept = 0.0;
-    float f0, f1, f2, f3, f4, f5, f6, f7;
-    GAIN(f0, l0, top0) GAIN(f1, l1, top1) GAIN(f2, l2, top2) GAIN(f3, l3, top3)
-    GAIN(f4, l4, top4) GAIN(f5, l5, top5) GAIN(f6, l6, top6) GAIN(f7, l7, top7)
-    MROW(0, f0, f1, f2, f3, f4, f5, f6, f7)
-    MROW(1, f0, f1, f2, f3, f4, f5, f6, f7)
-    MROW(2, f0, f1, f2, f3, f4, f5, f6, f7)
-    MROW(3, f0, f1, f2, f3, f4, f5, f6, f7)
-    MROW(4, f0, f1, f2, f3, f4, f5, f6, f7)
-    MROW(5, f0, f1, f2, f3, f4, f5, f6, f7)
-    MROW(6, f0, f1, f2, f3, f4, f5, f6, f7)
-    MROW(7, f0, f1, f2, f3, f4, f5, f6, f7)
-    const float weight = (ADAPTIVE != 0 && kept > 0.0) ? 1.0 / kept : 1.0;
-    pmat[gbase + uint(MAT_WEIGHT)] = weight;
-    if (EST_BASE >= 0) {
-        const int sc = centre_of(sfold);
-        if (first_of_centre(sfold)) {
-            // EST_BASE accumulates ring*ng*68 per plane (always a multiple of
-            // 4), so the vec4 view is exact.
-            const uint eb4 =
-                uint(EST_BASE >> 2) +
-                (uint(sc & (RING - 1)) * uint(NG) + uint(sgroup)) * 17u;
-            for (int i = 0; i < 16; ++i) {
-                const uint o = uint(i * 4);
-                est4[eb4 + uint(i)] = vec4(pmat[gbase + o + 0u],
-                                           pmat[gbase + o + 1u],
-                                           pmat[gbase + o + 2u],
-                                           pmat[gbase + o + 3u]);
-            }
-            est4[eb4 + 16u] = vec4(weight, 0.0, 0.0, 0.0);
-        }
-    }
-    if (TRACE != 0) {
-        const int tb = TRBASE + (sgroup * (2 * RADIUS + 1) + sfold) * 28;
-        trace[tb + 1] = uint(kept);
-        trace[tb + 2] = floatBitsToUint(weight);
-    }
-#elif defined(ENTRY_APPLY)
-    // Eight lanes per group, lane l taking column l of every patch row: each
-    // pixel needs all eight patch values and produces all eight output
-    // columns, so both the loads and the atomics land on consecutive words.
-    const int lane = int(gl_LocalInvocationIndex) & 7;
-    const uint araw =
-        gl_WorkGroupID.x * (WG / 8) + (gl_LocalInvocationIndex >> 3);
-    if (araw >= est_count()) {
-        return;
-    }
-    const uint aslot = araw;
-    const int an = int(min(match_count(aslot), uint(GS)));
-    const uint gbase = uint(PMAT_BASE) + aslot * uint(PMAT_STRIDE);
-    const int afold = fold_of(aslot);
-    const bool acached =
-        EST_BASE >= 0 && (pc.cached & (1u << afold)) != 0;
-    float wgt;
-    float am[64];
-    if (acached) {
-        const uint eb4 =
-            uint(EST_BASE >> 2) +
-            (uint(centre_of(afold) & (RING - 1)) * uint(NG) +
-             uint(int(aslot) - afold * NG)) *
-                17u;
-        for (int i = 0; i < 16; ++i) {
-            const vec4 t = est4[eb4 + uint(i)];
-            am[i * 4 + 0] = t.x;
-            am[i * 4 + 1] = t.y;
-            am[i * 4 + 2] = t.z;
-            am[i * 4 + 3] = t.w;
-        }
-        wgt = est4[eb4 + 16u].x;
-    } else {
-        wgt = pmat[gbase + uint(MAT_WEIGHT)];
-        LD4(am, gbase, 0) LD4(am, gbase, 4) LD4(am, gbase, 8)
-        LD4(am, gbase, 12) LD4(am, gbase, 16) LD4(am, gbase, 20)
-        LD4(am, gbase, 24) LD4(am, gbase, 28) LD4(am, gbase, 32)
-        LD4(am, gbase, 36) LD4(am, gbase, 40) LD4(am, gbase, 44)
-        LD4(am, gbase, 48) LD4(am, gbase, 52) LD4(am, gbase, 56)
-        LD4(am, gbase, 60)
-    }
-    const int al0 = match_layer(aslot, 0, an);
-    PlaneRef as0 = addr.img[ADDR_BASE + SRC_BASE + al0];
-    const int al1 = match_layer(aslot, 1, an);
-    PlaneRef as1 = addr.img[ADDR_BASE + SRC_BASE + al1];
-    const int al2 = match_layer(aslot, 2, an);
-    PlaneRef as2 = addr.img[ADDR_BASE + SRC_BASE + al2];
-    const int al3 = match_layer(aslot, 3, an);
-    PlaneRef as3 = addr.img[ADDR_BASE + SRC_BASE + al3];
-    const int al4 = match_layer(aslot, 4, an);
-    PlaneRef as4 = addr.img[ADDR_BASE + SRC_BASE + al4];
-    const int al5 = match_layer(aslot, 5, an);
-    PlaneRef as5 = addr.img[ADDR_BASE + SRC_BASE + al5];
-    const int al6 = match_layer(aslot, 6, an);
-    PlaneRef as6 = addr.img[ADDR_BASE + SRC_BASE + al6];
-    const int al7 = match_layer(aslot, 7, an);
-    PlaneRef as7 = addr.img[ADDR_BASE + SRC_BASE + al7];
-    const int ai0 = match_off(aslot, 0, an);
-    const int ai1 = match_off(aslot, 1, an);
-    const int ai2 = match_off(aslot, 2, an);
-    const int ai3 = match_off(aslot, 3, an);
-    const int ai4 = match_off(aslot, 4, an);
-    const int ai5 = match_off(aslot, 5, an);
-    const int ai6 = match_off(aslot, 6, an);
-    const int ai7 = match_off(aslot, 7, an);
-    const int adest = fold_dest(aslot);
-    const bool use0 = adest < 0 || al0 == adest;
-    const bool use1 = adest < 0 || al1 == adest;
-    const bool use2 = adest < 0 || al2 == adest;
-    const bool use3 = adest < 0 || al3 == adest;
-    const bool use4 = adest < 0 || al4 == adest;
-    const bool use5 = adest < 0 || al5 == adest;
-    const bool use6 = adest < 0 || al6 == adest;
-    const bool use7 = adest < 0 || al7 == adest;
-    const int ao0 = match_out(aslot, 0, an);
-    const int ao1 = match_out(aslot, 1, an);
-    const int ao2 = match_out(aslot, 2, an);
-    const int ao3 = match_out(aslot, 3, an);
-    const int ao4 = match_out(aslot, 4, an);
-    const int ao5 = match_out(aslot, 5, an);
-    const int ao6 = match_out(aslot, 6, an);
-    const int ao7 = match_out(aslot, 7, an);
-    // One aggregation weight per matched block, at its origin. Only lane 0
-    // writes, so a group contributes up to eight atomics instead of BS*BS per
-    // member; the finish kernel sums the block window for the denominator.
-    if (lane == 0) {
-        if (0 < an && use0) {
-            add_acc(W * H + ao0, wgt);
-        }
-        if (1 < an && use1) {
-            add_acc(W * H + ao1, wgt);
-        }
-        if (2 < an && use2) {
-            add_acc(W * H + ao2, wgt);
-        }
-        if (3 < an && use3) {
-            add_acc(W * H + ao3, wgt);
-        }
-        if (4 < an && use4) {
-            add_acc(W * H + ao4, wgt);
-        }
-        if (5 < an && use5) {
-            add_acc(W * H + ao5, wgt);
-        }
-        if (6 < an && use6) {
-            add_acc(W * H + ao6, wgt);
-        }
-        if (7 < an && use7) {
-            add_acc(W * H + ao7, wgt);
-        }
-    }
-    for (int py = 0; py < BS; ++py) {
-        const int rp = py * STRIDE;
-        const int orow = py * W;
-        for (int px = lane; px < BS; px += 8) {
-            const float mu = (RESIDUAL != 0)
-                                 ? pmat[gbase + uint(MAT_MEAN) +
-                                        uint(py * BS + px)]
-                                 : 0.0;
-            float a0 = (0 < an) ? as0.v[ai0 + rp + px] - mu : 0.0;
-            float a1 = (1 < an) ? as1.v[ai1 + rp + px] - mu : 0.0;
-            float a2 = (2 < an) ? as2.v[ai2 + rp + px] - mu : 0.0;
-            float a3 = (3 < an) ? as3.v[ai3 + rp + px] - mu : 0.0;
-            float a4 = (4 < an) ? as4.v[ai4 + rp + px] - mu : 0.0;
-            float a5 = (5 < an) ? as5.v[ai5 + rp + px] - mu : 0.0;
-            float a6 = (6 < an) ? as6.v[ai6 + rp + px] - mu : 0.0;
-            float a7 = (7 < an) ? as7.v[ai7 + rp + px] - mu : 0.0;
-            const int row = orow + px;
-            ADOT(0, ao0, use0) ADOT(1, ao1, use1) ADOT(2, ao2, use2)
-            ADOT(3, ao3, use3) ADOT(4, ao4, use4) ADOT(5, ao5, use5)
-            ADOT(6, ao6, use6) ADOT(7, ao7, use7)
-        }
-    }
 #elif defined(ENTRY_MATCH)
-    const uint wg =
-        (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * uint(COH) +
-        uint(CID);
-#if COH > 1
-    if (gl_SubgroupSize != uint(LANES)) {
-        return;
-    }
-#endif
+    const uint wg = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     if (wg >= uint(NG)) {
         return;
     }
@@ -2508,85 +1364,63 @@ void main() {
     const int gy = int(wg) / GX;
     const int x = min(gx * STEP, TEMP_C);
     const int y = min(gy * STEP, TEMP_R);
-    if (RADIUS == 0) {
-        match_group(wg, x, y, 0, 0);
-    } else if (CACHE != 0) {
-        // The cache computes one centre per dispatch, named by the push
-        // constant; every other fold of this frame reads a record an earlier
-        // frame already published.
-        match_group(wg, x, y, layer_base_of(pc.fold), pc.fold);
-    } else {
-        for (int i = 0; i <= 2 * RADIUS; ++i) {
-            match_group(wg, x, y, layer_base_of(i), i);
-        }
-    }
+    match_group(wg, x, y, layer_base_of(pc.fold), pc.fold);
 #elif defined(ENTRY_ROWS)
     const uint wg = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     if (wg < uint(NG)) {
-        for (int i = 0; i <= 2 * RADIUS; ++i) {
-            estimate_rows(uint(i * NG) + wg);
-        }
+        estimate_rows(wg);
     }
 #elif defined(ENTRY_FINISH)
     // The weight plane holds one aggregation weight per block origin, so a
-    // pixel's denominator is the BS x BS block window covering it. Stage the
-    // window for a 16x8 tile in shared memory and reduce it separably: a row
-    // sum of BS taps per output column, then BS row sums per pixel. The tile's
-    // halo overlaps its neighbours by BS-1, so the weight plane is read <2x.
-    const int lx = int(gl_LocalInvocationIndex) % FIN_TILE_W;
-    const int ly = int(gl_LocalInvocationIndex) / FIN_TILE_W;
-    const int tx = int(gl_WorkGroupID.x) * FIN_TILE_W;
-    const int ty = int(gl_WorkGroupID.y) * FIN_TILE_H;
-    const int span_w = FIN_TILE_W + BS - 1;
-    const int span_h = FIN_TILE_H + BS - 1;
-    const int hx = tx - (BS - 1);
-    const int hy = ty - (BS - 1);
-    for (int i = int(gl_LocalInvocationIndex); i < span_w * span_h;
-         i += FIN_THREADS) {
-        const int c = i % span_w;
-        const int r = i / span_w;
-        const int sx = hx + c;
-        const int sy = hy + r;
-        float w = 0.0;
-        if (sx >= 0 && sx < W && sy >= 0 && sy < H) {
-            w = acc[ACC_BASE + W * H + sy * W + sx];
-        }
-        fin_w[r * FIN_SPAN_W + c] = w;
+    // pixel's denominator is the sum over the BS x BS origins whose block covers
+    // it. A thread adds up one column of origins for each row of the tile, then
+    // BS neighbouring columns for the pixel under the last of them.
+    const int c = int(gl_LocalInvocationIndex);
+    const int across = WG - BS + 1;
+    const int sx = int(gl_WorkGroupID.x) * across - (BS - 1) + c;
+    const int ty = int(gl_WorkGroupID.y) * FIN_ROWS;
+    float sum[FIN_ROWS];
+    [[unroll]] for (int k = 0; k < FIN_ROWS; ++k) {
+        sum[k] = 0.0;
     }
-    SYNC();
-    for (int i = int(gl_LocalInvocationIndex); i < span_h * FIN_TILE_W;
-         i += FIN_THREADS) {
-        const int c = i % FIN_TILE_W;
-        const int r = i / FIN_TILE_W;
-        float s = 0.0;
-        for (int k = 0; k < BS; ++k) {
-            s += fin_w[r * FIN_SPAN_W + c + k];
+    if (sx >= 0 && sx < W) {
+        for (int r = 0; r < FIN_ROWS + BS - 1; ++r) {
+            const int sy = ty - (BS - 1) + r;
+            const float w = sy >= 0 && sy < H
+                                ? acc[int(pc.dests) + W * H + sy * W + sx]
+                                : 0.0;
+            [[unroll]] for (int k = 0; k < FIN_ROWS; ++k) {
+                sum[k] += k <= r && r < k + BS ? w : 0.0;
+            }
         }
-        fin_row[r * FIN_TILE_W + c] = s;
     }
-    SYNC();
-
-    const int gx = tx + lx;
-    const int gy = ty + ly;
-    if (gx >= W || gy >= H) {
+    [[unroll]] for (int k = 0; k < FIN_ROWS; ++k) {
+        fin_col[k][c] = sum[k];
+    }
+    barrier();
+    const int gx = sx + BS - 1;
+    if (c >= across || gx >= W) {
         return;
     }
-    float den = 0.0;
-    for (int k = 0; k < BS; ++k) {
-        den += fin_row[(ly + k) * FIN_TILE_W + lx];
-    }
-    const int o = gy * W + gx;
-    const float v = acc[ACC_BASE + o] / den;
+    for (int k = 0; k < FIN_ROWS && ty + k < H; ++k) {
+        float den = 0.0;
+        for (int i = 0; i < BS; ++i) {
+            den += fin_col[k][c + i];
+        }
+        const int gy = ty + k;
+        const float v = acc[int(pc.dests) + gy * W + gx] / den;
 #if defined(IO_U16)
-    // The inverse of the copy kernel's widening: a limited-range plane scales
-    // by 219/224 of 65535 and carries a 4096/32768 code offset, and the weight
-    // sums can land an ulp outside [0, 1], so clamp before truncating.
-    const float code = clamp(v * pc.out_scale + pc.out_bias + 0.5, 0.0, 65535.0);
-    dst[gy * STRIDE + gx] = uint16_t(uint(code));
+        // The inverse of the copy kernel's widening: a limited-range plane scales
+        // by 219/224 of 65535 and carries a 4096/32768 code offset, and the weight
+        // sums can land an ulp outside [0, 1], so clamp before truncating.
+        const float code =
+            clamp(v * pc.out_scale + pc.out_bias + 0.5, 0.0, 65535.0);
+        dst[gy * STRIDE + gx] = uint16_t(uint(code));
 #elif defined(IO_F16)
-    dst[gy * STRIDE + gx] = float16_t(v);
+        dst[gy * STRIDE + gx] = float16_t(v);
 #else
-    dst[gy * STRIDE + gx] = v;
+        dst[gy * STRIDE + gx] = v;
 #endif
+    }
 #endif
 }
