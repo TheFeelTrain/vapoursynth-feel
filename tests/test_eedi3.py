@@ -72,6 +72,7 @@ from conftest import (
     source_clip,
     widen_half as _widen_half,
 )
+from harness import make_clip, pixels
 
 pytestmark = pytest.mark.usefixtures("clip_grays")
 
@@ -692,6 +693,26 @@ def test_eedi3_matches_vk2_reference(bits, cases):
         assert maxdiff < tol or maxdiff == 0, (
             f"max diff {maxdiff} vs eedi3vk2 for {kwargs} (tol {tol})"
         )
+
+
+@pytest.mark.parametrize("nrad", [0, 1, 2, 3])
+@pytest.mark.parametrize("hp", [0, 1])
+@pytest.mark.parametrize("fmt", ["GRAY16", "GRAYS", "GRAYH"])
+def test_eedi3_search_width_does_not_matter(fmt, hp, nrad):
+    """No path of this clip goes further than 16, so every wider search finds the same.
+
+    How many rows share a subgroup depends on the width: from hp and mdis=24 on it
+    is one, which NVIDIA's driver 580 once compiled so that it found no direction.
+    """
+    clip = make_clip(fmt)[11]
+
+    def picture(mdis):
+        out = vs.core.vsfeel.EEDI3(clip, field=1, hp=hp, mdis=mdis, nrad=nrad, vcheck=0)
+        return pixels(out, 0)[0]
+
+    first = picture(16)
+    for mdis in (20, 24, 33, 40):
+        assert np.array_equal(picture(mdis), first), f"mdis={mdis} finds something else"
 
 
 # ---------------------------------------------------------------------------

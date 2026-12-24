@@ -1171,8 +1171,17 @@ void main() {
                 pool[path + 33] = turns;
                 pool[path + 34] = words.x;
             }
-            straight = subgroupOr(g_on ? uint(entry) | turns : 0u) == 0u;
             barrier();
+            // Does any row have a direction here? Read back what the rows wrote: with one
+            // row per subgroup, an RTX 3060 (driver 580) gets 0 for every tile from a
+            // subgroupOr(g_on ? entry | turns : 0), at nrad 3 in u16 and 2 in float.
+            uint any_dir = 0u;
+            [[unroll]] for (int q = 0; q < ROWS; ++q) {
+                if (first + q < pc.rows) {
+                    any_dir |= pool[PATH + q * PATH_WORDS] | pool[PATH + q * PATH_WORDS + 33];
+                }
+            }
+            straight = any_dir == 0u;
         }
 #if defined(FOUND_ONLY)
         if (straight && !ends) continue;
