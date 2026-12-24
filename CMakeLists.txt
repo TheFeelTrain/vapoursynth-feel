@@ -235,10 +235,11 @@ function(add_spv_variant out source defs)
     add_custom_command(
         OUTPUT "${spv}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${VK_SPV_DIR}"
-        COMMAND "${VK_GLSLC}" -O -Werror --target-env=${VK_SPV_ENV} -fshader-stage=compute ${flags} -o "${spv}" "${source}"
+        COMMAND "${VK_GLSLC}" -O -Werror --target-env=${VK_SPV_ENV} -fshader-stage=compute ${flags} -MD -MF "${spv}.d" -o "${spv}" "${source}"
         COMMAND "${Python3_EXECUTABLE}" "${VSFEEL_TOOLS_DIR}/spirv_rte_half.py" "${spv}"
         DEPENDS "${source}" "${stamp}" "${VK_GLSLC}"
                 "${VSFEEL_TOOLS_DIR}/spirv_rte_half.py"
+        DEPFILE "${spv}.d"
         VERBATIM)
     set(VK_SPV_OUTPUTS ${VK_SPV_OUTPUTS} "${spv}" PARENT_SCOPE)
 
