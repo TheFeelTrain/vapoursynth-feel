@@ -87,7 +87,7 @@ jobs:
     # A stale .spv left behind by a dropped CMake variant is marked, so it
     # cannot pose as live.
     - name: Build
-      run: cmake --build build --parallel
+      run: cmake --build build --parallel "$(nproc)"
 
     - name: Shader limits
       run: |

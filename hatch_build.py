@@ -181,8 +181,11 @@ class CustomHook(BuildHookInterface):
         if include_dir is not None:
             cmake_args += ["-D", f"VS_INCLUDE_DIR={include_dir}"]
         subprocess.run(cmake_args, check=True, cwd=root)
+        # With a number: make takes a bare --parallel as no limit at all and starts
+        # hundreds of shader compilers at once, more than a CI runner's memory holds.
+        jobs = str(os.cpu_count() or 1)
         subprocess.run(
-            [cmake, "--build", str(self.build_dir), "--config", "Release", "--parallel"],
+            [cmake, "--build", str(self.build_dir), "--config", "Release", "--parallel", jobs],
             check=True,
             cwd=root,
         )
