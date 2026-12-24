@@ -565,6 +565,24 @@ core.vsfeel.Retinex(clip clip[,
     float   upper_thr=0.001])       # share of the brightest pixels to clip to white, 0 to 1
 ```
 
+### Unsharpen
+
+Vulkan version of `unsharpen` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, with the blur of [GaussBlur](#gaussblur).
+
+Blurs the clip and adds back what the blur took away, so edges and detail stand out more. It sharpens noise and grain as well, and a high strength gives halos.
+
+```python
+core.vsfeel.Unsharpen(clip clip[,
+    float[] strength=1.0,           # per-plane, how much to add; 0 leaves the plane alone, negative values blur instead
+    float[] sigma=1.5,              # per-plane, size of the blur; higher values sharpen larger structures
+    clip    blur,                   # finished blurred clip, instead of the filter's own blur
+    int[]   planes])                # planes to process; default: all
+```
+
+It takes integer clips with 8 to 16 bits and float clips with 16 or 32. `blur` needs the format, size, and length of `clip`, and replaces `sigma`.
+
+The default blur is GaussBlur's, not the one `unsharpen` uses by default. With the default settings, a 16-bit pixel inside the frame differs by up to 55 of 65535 steps on a test clip and by about 140 at most, and more on the outermost rows and columns, because the two blurs treat the frame's edge differently. For the original's picture, pass its blur: `Unsharpen(clip, blur=gauss_blur(clip, 1.5))`. Integer clips are then exactly the same, floats differ by rounding only.
+
 ### WNNM
 
 Vulkan version of [VapourSynth-WNNM](https://github.com/WolframRhodium/VapourSynth-WNNM) by WolframRhodium.
@@ -657,6 +675,12 @@ warped = core.vsfeel.AWarpSharp(clip, thresh=100, depth_h=5)
 
 # warped = vsrgtools.awarpsharp(clip, mask=ASobel)  (the filter takes the finished mask)
 warped = core.vsfeel.AWarpSharp(clip, ASobel().edgemask(clip, clamp=(0, 32768), planes=0))  # 16-bit YUV or gray
+
+# sharpened = vsrgtools.unsharpen(clip, strength=0.5)  (nearly the same, with GaussBlur's blur)
+sharpened = core.vsfeel.Unsharpen(clip, strength=0.5)
+
+# sharpened = vsrgtools.unsharpen(clip, strength=0.5)  (exactly the same, with the original's blur)
+sharpened = core.vsfeel.Unsharpen(clip, strength=0.5, blur=gauss_blur(clip, 1.5))
 
 # deringed = vsdehalo.hq_dering(clip, mthr=40)
 deringed = core.vsfeel.HQDering(clip, mthr=40)

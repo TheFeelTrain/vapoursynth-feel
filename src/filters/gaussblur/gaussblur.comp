@@ -1,6 +1,9 @@
 #version 450
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_control_flow_attributes : require
+#if defined(IO_U8)
+#extension GL_EXT_shader_8bit_storage : require
+#endif
 
 /*
  * GaussBlur: separable per-plane Gaussian blur, vertical then horizontal.
@@ -18,10 +21,21 @@
  * The two-pass buffer stays float for half clips: half is a storage width here,
  * not a precision. tools/spirv_rte_half.py declares the narrowing as
  * round-to-nearest-even.
+ *
+ * SHARPEN makes these entries Unsharpen, vsrgtools.unsharpen: what is stored is
+ * clip + (clip - blurred) * STRENGTH. Whole numbers round the blurred sample first.
+ * ENTRY_GIVEN takes a finished blurred clip instead. vs-jetpack
+ * (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) has the MIT licence,
+ * Copyright (c) 2020 - 2025 Jaded-Encoding-Thaumaturgy.
  */
 
 // Output is written four samples at a time, so that is DstBuf's element.
-#if defined(IO_U16)
+#if defined(IO_U8)
+#define WHOLE // numbers
+#define IO_TYPE  uint8_t
+#define IO_TYPE4 uint
+#elif defined(IO_U16)
+#define WHOLE
 #define IO_TYPE  uint16_t
 #define IO_TYPE4 uvec2
 #elif defined(IO_F16)
@@ -44,12 +58,22 @@ layout(constant_id = 6) const int COLS = 12;
 layout(constant_id = 7) const int TILE_VEC4 = 97;
 layout(constant_id = 8) const int TABLE = 0; // which weights
 layout(constant_id = 9) const int WEIGHT_READ = 0; // see weights()
+#if defined(SHARPEN)
+layout(constant_id = 10) const float STRENGTH = 1.0f;
+layout(constant_id = 11) const float PEAK = 65535.0f;
+#else
+#define PEAK 65535.0f
+#endif
 
 const int RAD = KLEN / 2;
 
 layout(std430, binding = 0) readonly buffer SrcBuf { IO_TYPE src[]; };
 layout(std430, binding = 1) writeonly buffer DstBuf { IO_TYPE4 dst[]; };
+#if defined(ENTRY_GIVEN)
+layout(std430, binding = 2) readonly buffer GivenBuf { IO_TYPE given[]; };
+#else
 layout(std430, binding = 2) buffer TmpBuf { float tmp[]; };
+#endif
 // The same weights twice, see weights().
 const int TABLE_VEC4 = 4096;
 layout(std430, binding = 3) readonly buffer WtStorage { vec4 stored[]; };
@@ -111,23 +135,26 @@ int mirror(int i, int dim) {
         TAPS(s, N, p, q, KLEN % N)                                             \
     }
 
-#if defined(ENTRY_VERT)
+#if defined(ENTRY_VERT) || defined(ENTRY_GIVEN)
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 #else
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 shared vec4 tile[ROWS * TILE_VEC4];
 #endif
 
+#if defined(WHOLE)
+// direct uint16_t->float conversion chokes glslc; int() widens cleanly
+#define NUMBER(v) float(int(v))
+#else
+#define NUMBER(v) float(v)
+#endif
+#define FOUR(a, i) vec4(NUMBER(a[i]), NUMBER(a[(i) + 1]), NUMBER(a[(i) + 2]), NUMBER(a[(i) + 3]))
+
 #if !defined(ENTRY_HORIZ)
 #define VROWS 16 // rows of one column a lane blurs at once
 
 float load_value(int idx) {
-#if defined(IO_U16)
-    // direct uint16_t->float conversion chokes glslc; int() widens cleanly
-    return float(int(src[idx]));
-#else
-    return float(src[idx]);
-#endif
+    return NUMBER(src[idx]);
 }
 
 #define LOAD_COLUMN(r, from, N, count)                                         \
@@ -145,14 +172,27 @@ void blur_column(int x, int y0, out float v[VROWS]) {
 // The row pitch is a multiple of 32 bytes, so a group of four that starts
 // inside the picture ends inside the row.
 void store4(int idx, vec4 v) {
-#if defined(IO_U16)
-    const uvec4 u = uvec4(clamp(roundEven(v), 0.0f, 65535.0f));
+#if defined(SHARPEN)
+#if defined(WHOLE)
+    v = clamp(roundEven(v), 0.0f, PEAK);
+#endif
+    const vec4 x = FOUR(src, idx);
+    precise const vec4 change = x - v;
+    v = fma(change, vec4(STRENGTH), x);
+#endif
+#if defined(WHOLE)
+    const uvec4 u = uvec4(clamp(roundEven(v), 0.0f, PEAK));
+#endif
+#if defined(IO_U8)
+    dst[idx >> 2] = u.x | (u.y << 8) | (u.z << 16) | (u.w << 24);
+#elif defined(IO_U16)
     dst[idx >> 2] = u.xz | (u.yw << 16);
 #else
     dst[idx >> 2] = IO_TYPE4(v);
 #endif
 }
 
+#if !defined(ENTRY_GIVEN)
 #define LOAD_ROW(r, from, N, count)                                            \
     [[unroll]] for (int i = 0; i < N; i += 4)                                  \
         if (i < count) {                                                       \
@@ -183,6 +223,7 @@ void blur_tile_rows(int gx0, int gy0) {
     }
 }
 #endif
+#endif
 
 void main() {
 #if defined(ENTRY_VERT)
@@ -193,6 +234,9 @@ void main() {
     blur_column(x, y0, v);
     [[unroll]] for (int j = 0; j < VROWS; ++j)
         if (y0 + j < HEIGHT) tmp[pc.tmp_base + (y0 + j) * STRIDE + x] = v[j];
+#elif defined(ENTRY_GIVEN)
+    const int x = 4 * int(gl_GlobalInvocationID.x), y = int(gl_GlobalInvocationID.y);
+    if (x < WIDTH && y < HEIGHT) store4(y * STRIDE + x, FOUR(given, y * STRIDE + x));
 #else
     const int gx0 = int(gl_WorkGroupID.x) * LANES * COLS;
     const int gy0 = int(gl_WorkGroupID.y) * ROWS;

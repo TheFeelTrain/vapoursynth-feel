@@ -34,6 +34,9 @@ using namespace std::string_literals;
 // writes the core's frame planes directly. What it owns is its pipelines, the
 // constant kernel-weights buffer and one exec pool -- no per-stream resources, no
 // fences, no queue cap.
+//
+// Unsharpen is GaussBlur with another store at the end, or that alone for a finished
+// blurred clip. Everything here serves both.
 
 // Launch shapes, mirrored from gaussblur.comp: the vertical pass blurs 16 rows
 // of a 64-column strip, the other two kernels spread a tile over 256 lanes.
@@ -71,13 +74,12 @@ struct GaussPlaneConfig {
 };
 
 struct GaussData {
+    const char * name {};
     VSNode * node {};
+    VSNode * blurred {}; // Unsharpen's, if it does not blur
     const VSVideoInfo * vi {};
 
-    int bits {}, elem_bytes {};
-    // half input: the plane elements are 2 bytes (the two-pass scratch stays
-    // f32, as the references' internal buffer is)
-    bool half {};
+    int elem_bytes {};
     bool process[3] { true, true, true };
 
     std::shared_ptr<GPUDevice> gpu;
@@ -297,9 +299,11 @@ struct GaussSpecData {
     int32_t tile_vec4s;
     int32_t table;
     int32_t weight_read; // see weights() in the shader
+    float strength;      // Unsharpen only
+    float peak;
 };
 
-static constexpr std::array<VkSpecializationMapEntry, 10> spec_entries { {
+static constexpr std::array<VkSpecializationMapEntry, 12> spec_entries { {
     { 0, 0, sizeof(int32_t) },
     { 1, 4, sizeof(int32_t) },
     { 2, 8, sizeof(int32_t) },
@@ -310,6 +314,8 @@ static constexpr std::array<VkSpecializationMapEntry, 10> spec_entries { {
     { 7, 28, sizeof(int32_t) },
     { 8, 32, sizeof(int32_t) },
     { 9, 36, sizeof(int32_t) },
+    { 10, 40, sizeof(float) },
+    { 11, 44, sizeof(float) },
 } };
 
 static std::variant<VkPipeline, std::string>
@@ -339,10 +345,20 @@ static const VSFrame * gauss_gpu_frame(GaussData * d, int n,
 
     const int numPlanes = d->vi->format.numPlanes;
     const VSFrame * src =
-        vsfeel_get_frame(vsapi, n, d->node, frameCtx, "GaussBlur",
+        vsfeel_get_frame(vsapi, n, d->node, frameCtx, d->name,
                          "the source frame could not be fetched", d->gpu.get());
     if (!src) {
         return nullptr;
+    }
+    const VSFrame * blurred = nullptr;
+    if (d->blurred) {
+        blurred = vsfeel_get_frame(vsapi, n, d->blurred, frameCtx, d->name,
+                                   "the blurred frame could not be fetched",
+                                   d->gpu.get());
+        if (!blurred) {
+            vsapi->freeFrame(src);
+            return nullptr;
+        }
     }
 
     // Creation guarantees at least one processed plane; unprocessed ones ride
@@ -364,11 +380,11 @@ static const VSFrame * gauss_gpu_frame(GaussData * d, int n,
             : vsapi->newVideoFrame2(&d->vi->format, d->vi->width, d->vi->height,
                                     fr, pl, src, core);
     if (!dst) {
-        vsfeel_trace_error("GaussBlur", n,
-                           "failed to allocate the output frame", d->gpu.get());
-        vsapi->setFilterError("GaussBlur: failed to allocate the output frame",
-                              frameCtx);
+        const std::string message = "failed to allocate the output frame";
+        vsfeel_trace_error(d->name, n, message, d->gpu.get());
+        vsapi->setFilterError((d->name + ": "s + message).c_str(), frameCtx);
         vsapi->freeFrame(src);
+        vsapi->freeFrame(blurred);
         return nullptr;
     }
 
@@ -385,10 +401,11 @@ static const VSFrame * gauss_gpu_frame(GaussData * d, int n,
             d->gpu->api->gpuExecAbandon(ctx);
             ctx = nullptr;
         }
-        vsfeel_trace_error("GaussBlur", n, message, d->gpu.get());
-        vsapi->setFilterError(("GaussBlur: " + message).c_str(), frameCtx);
+        vsfeel_trace_error(d->name, n, message, d->gpu.get());
+        vsapi->setFilterError((d->name + ": "s + message).c_str(), frameCtx);
         vsapi->freeFrame(dst);
         vsapi->freeFrame(src);
+        vsapi->freeFrame(blurred);
         return nullptr;
     };
     if (!ctx) {
@@ -442,7 +459,8 @@ static const VSFrame * gauss_gpu_frame(GaussData * d, int n,
         ++ts_used;
     };
 
-    std::array<VSVulkanPlaneInfo, 3> planes_in {}, planes_out {};
+    std::array<VSVulkanPlaneInfo, 3> planes_in {}, planes_out {},
+        planes_blurred {};
     for (int p = 0; p < numPlanes; ++p) {
         if (!d->process[p]) {
             continue;
@@ -455,6 +473,11 @@ static const VSFrame * gauss_gpu_frame(GaussData * d, int n,
             return fail("output plane " + std::to_string(p) +
                         " is not GPU resident");
         }
+        if (blurred &&
+            d->gpu->api->getGPUPlane(blurred, p, &planes_blurred[p])) {
+            return fail("blurred plane " + std::to_string(p) +
+                        " is not GPU resident");
+        }
     }
 
     const auto dispatch = [&](int p, int pass, VkPipeline pipeline,
@@ -464,11 +487,16 @@ static const VSFrame * gauss_gpu_frame(GaussData * d, int n,
         // stands in where no shader reads it.
         const VkBuffer source = planes_in[p].buffer;
         const VkBuffer bound[4] { source, planes_out[p].buffer,
-                                  d->tmp_total > 0 ? tmp.buffer : source,
-                                  d->wt.buffer };
+                                  blurred            ? planes_blurred[p].buffer
+                                  : d->tmp_total > 0 ? tmp.buffer
+                                                     : source,
+                                  blurred ? source : d->wt.buffer };
         gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, bound, 4);
-        gpu_push_uniform_blocks(*d->gpu, cmd, d->pipeline_layout, 4,
-                                d->wt.buffer, TABLE_FLOATS * sizeof(float), 3);
+        if (!blurred) {
+            gpu_push_uniform_blocks(*d->gpu, cmd, d->pipeline_layout, 4,
+                                    d->wt.buffer, TABLE_FLOATS * sizeof(float),
+                                    3);
+        }
         const int32_t push = static_cast<int32_t>(cfg.tmp_elem);
         gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &push,
                            sizeof(push));
@@ -504,6 +532,9 @@ static const VSFrame * gauss_gpu_frame(GaussData * d, int n,
                              : std::chrono::steady_clock::time_point {};
 
     d->gpu->api->gpuExecReadsFrame(ctx, src);
+    if (blurred) {
+        d->gpu->api->gpuExecReadsFrame(ctx, blurred);
+    }
     for (int p = 0; p < numPlanes; ++p) {
         if (d->process[p]) {
             d->gpu->api->gpuExecWritesPlane(ctx, dst, p);
@@ -556,6 +587,7 @@ static const VSFrame * gauss_gpu_frame(GaussData * d, int n,
     }
 
     vsapi->freeFrame(src);
+    vsapi->freeFrame(blurred);
     return dst;
 }
 
@@ -569,6 +601,9 @@ static const VSFrame * VS_CC GaussGetFrame(int n, int activationReason,
 
     if (activationReason == arInitial) {
         vsapi->requestFrameFilter(n, d->node, frameCtx);
+        if (d->blurred) {
+            vsapi->requestFrameFilter(n, d->blurred, frameCtx);
+        }
         return nullptr;
     }
     if (activationReason != arAllFramesReady) {
@@ -588,15 +623,17 @@ static void VS_CC GaussFree(void * instanceData, [[maybe_unused]] VSCore * core,
     GaussData * d = static_cast<GaussData *>(instanceData);
 
     vsapi->freeNode(d->node);
+    vsapi->freeNode(d->blurred);
 
     delete d;
 }
 
-static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
-                              [[maybe_unused]] void * userData, VSCore * core,
-                              const VSAPI * vsapi) {
+static void VS_CC GaussCreate(const VSMap * in, VSMap * out, void * userData,
+                              VSCore * core, const VSAPI * vsapi) {
 
+    const bool sharpens = userData != nullptr; // Unsharpen
     auto d { std::make_unique<GaussData>() };
+    d->name = sharpens ? "Unsharpen" : "GaussBlur";
 
     d->host_timing = vsfeel_debug_probe("VSFEEL_GAUSS_TIMING");
 
@@ -604,32 +641,38 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
     d->vi = vsapi->getVideoInfo(d->node);
 
     int error;
+    if (sharpens) {
+        d->blurred = vsapi->mapGetNode(in, "blur", 0, &error);
+    }
 
     auto set_error = [&](const std::string & error_message) {
-        vsfeel_trace_error("GaussBlur", -1, error_message, d->gpu.get());
-        vsapi->mapSetError(out, ("GaussBlur: " + error_message).c_str());
+        vsfeel_trace_error(d->name, -1, error_message, d->gpu.get());
+        vsapi->mapSetError(out, (d->name + ": "s + error_message).c_str());
         vsapi->freeNode(d->node);
+        vsapi->freeNode(d->blurred);
     };
 
     const auto & fmt = d->vi->format;
     const int bits = fmt.bitsPerSample;
-    const bool depth_ok =
-        (fmt.sampleType == stFloat && (bits == 32 || bits == 16)) ||
-        (fmt.sampleType == stInteger && bits == 16);
+    const bool is_float = fmt.sampleType == stFloat;
+    const bool depth_ok = is_float ? bits == 32 || bits == 16
+                                   : bits == 16 || (sharpens && bits < 16);
     if (!vsh::isConstantVideoFormat(d->vi) || !depth_ok || d->vi->width <= 0 ||
         d->vi->height <= 0 ||
         (fmt.colorFamily != cfGray && fmt.colorFamily != cfYUV &&
          fmt.colorFamily != cfRGB)) {
         return set_error(
-            "input bitdepth must be u16 (16-bit integer), f16 or f32 (16/32-bit float), Gray/YUV/RGB.");
+            sharpens
+                ? "the clip must have a constant format and size, with 8 to "
+                  "16-bit integer or 16 or 32-bit float samples."
+                : "input bitdepth must be u16 (16-bit integer), f16 or f32 (16/32-bit float), Gray/YUV/RGB.");
     }
 
-    d->bits = bits;
-    d->half = fmt.sampleType == stFloat && bits == 16;
-    d->elem_bytes = bits / 8;
+    d->elem_bytes = fmt.bytesPerSample;
 
     // sigma defaults: plane 0 = 0.5; chroma = sigma[0]/sqrt((1<<subW)*(1<<subH))
     // (computed in double, then narrowed); plane 2 = plane 1
+    // Unsharpen: 1.5, for every plane.
     const int subW = fmt.subSamplingW;
     const int subH = fmt.subSamplingH;
     std::array<float, 3> sigma {};
@@ -638,8 +681,8 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
             static_cast<float>(vsapi->mapGetFloat(in, "sigma", i, &error));
         if (error) {
             if (i == 0) {
-                sigma[i] = 0.5f;
-            } else if (i == 1) {
+                sigma[i] = sharpens ? 1.5f : 0.5f;
+            } else if (i == 1 && !sharpens) {
                 const double sub_factor =
                     std::sqrt(static_cast<double>((1 << subH) * (1 << subW)));
                 sigma[i] = static_cast<float>(static_cast<double>(sigma[0]) /
@@ -652,10 +695,50 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
         }
     }
 
+    // Unsharpen leaves a plane as it is without strength, blur or selection.
+    std::array<float, 3> strength { 1.0f, 1.0f, 1.0f };
+    uint32_t chosen = 7;
+    if (sharpens) {
+        const auto parsed = vsfeel_parse_planes(in, vsapi, fmt.numPlanes);
+        if (std::holds_alternative<std::string>(parsed)) {
+            return set_error(std::get<std::string>(parsed));
+        }
+        chosen = std::get<uint32_t>(parsed);
+        for (int i = 0; i < std::ssize(strength); ++i) {
+            const double given = vsapi->mapGetFloat(in, "strength", i, &error);
+            if (!error) {
+                strength[i] = static_cast<float>(given);
+            } else if (i > 0) {
+                strength[i] = strength[i - 1];
+            }
+            if (!std::isfinite(strength[i])) {
+                return set_error("\"strength\" must be a finite number.");
+            }
+        }
+    }
+    if (d->blurred) {
+        const VSVideoInfo * vi = vsapi->getVideoInfo(d->blurred);
+        if (!vsh::isSameVideoInfo(vi, d->vi) ||
+            vi->numFrames != d->vi->numFrames) {
+            return set_error("\"blur\" must match \"clip\" in format, size and "
+                             "frame count.");
+        }
+        if (vsapi->mapNumElements(in, "sigma") > 0) {
+            return set_error("\"sigma\" is for the filter's own blur, so it "
+                             "does not go with \"blur\".");
+        }
+    }
+
     bool any_process = false;
     for (int i = 0; i < std::ssize(sigma); ++i) {
-        d->process[i] = i < fmt.numPlanes && sigma[i] >= FLT_EPSILON;
+        d->process[i] = i < fmt.numPlanes && sigma[i] >= FLT_EPSILON &&
+                        (chosen >> i & 1) != 0 && strength[i] != 0.0f;
         any_process |= d->process[i];
+    }
+    if (!any_process && sharpens) {
+        vsapi->freeNode(d->blurred);
+        vsapi->mapConsumeNode(out, "clip", d->node, maAppend);
+        return;
     }
     if (!any_process) {
         return set_error(
@@ -695,12 +778,9 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
     // Per-plane configuration, with deduplication for identical planes
     struct ConfigKey {
         int w, h, stride;
-        float sigma;
+        float sigma, strength;
 
-        bool operator==(const ConfigKey & other) const noexcept {
-            return w == other.w && h == other.h && stride == other.stride &&
-                   sigma == other.sigma;
-        }
+        bool operator==(const ConfigKey & other) const noexcept = default;
     };
 
     std::vector<ConfigKey> keys;
@@ -734,7 +814,8 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
                              " overflows the kernel's 32-bit addressing");
         }
 
-        const ConfigKey key { plane_width, plane_height, stride, sigma[plane] };
+        const ConfigKey key { plane_width, plane_height, stride, sigma[plane],
+                              strength[plane] };
 
         int ci = 0;
         for (; ci < std::ssize(keys); ++ci) {
@@ -742,7 +823,10 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
                 break;
             }
         }
-        if (ci == std::ssize(keys)) {
+        if (ci == std::ssize(keys) && d->blurred) {
+            keys.push_back(key);
+            cfg_radius.push_back(0);
+        } else if (ci == std::ssize(keys)) {
             if (key.sigma > static_cast<float>(std::min(key.w, key.h))) {
                 return set_error(
                     "\"sigma\" is too large for the plane (radius >= "
@@ -809,46 +893,78 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
             return set_error("createGPUExecPool failed: "s + err);
         }
     }
-    if (auto e = vsfeel_upload_table(*d->gpu, core, d->pool, weights.data(),
-                                     weights.size() * sizeof(float), d->wt,
-                                     VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-        !e.empty()) {
-        return set_error("weights buffer: " + e);
+    if (!d->blurred) {
+        if (auto e = vsfeel_upload_table(*d->gpu, core, d->pool, weights.data(),
+                                         weights.size() * sizeof(float), d->wt,
+                                         VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+            !e.empty()) {
+            return set_error("weights buffer: " + e);
+        }
     }
 
-    // Shader blobs, selected by bit depth (the entry point by code path).
+    // Shader blobs, selected by sample type (the entry point by code path).
+    // Unsharpen has its own for every pass that stores the output.
     const uint32_t * gauss_code = nullptr;
     size_t gauss_size = 0;
     const uint32_t * vert_code = nullptr;
     size_t vert_size = 0;
     const uint32_t * horiz_code = nullptr;
     size_t horiz_size = 0;
-    switch (d->bits) {
-    case 16:
-        if (d->half) {
-            gauss_code = gaussblur_f16_gauss_spv;
-            gauss_size = gaussblur_f16_gauss_spv_size;
-            vert_code = gaussblur_f16_vert_spv;
-            vert_size = gaussblur_f16_vert_spv_size;
-            horiz_code = gaussblur_f16_horiz_spv;
-            horiz_size = gaussblur_f16_horiz_spv_size;
-        } else {
-            gauss_code = gaussblur_u16_gauss_spv;
-            gauss_size = gaussblur_u16_gauss_spv_size;
-            vert_code = gaussblur_u16_vert_spv;
-            vert_size = gaussblur_u16_vert_spv_size;
-            horiz_code = gaussblur_u16_horiz_spv;
-            horiz_size = gaussblur_u16_horiz_spv_size;
-        }
-        break;
-    default:
+    const uint32_t * given_code = nullptr;
+    size_t given_size = 0;
+    if (is_float && bits == 32) {
         gauss_code = gaussblur_f32_gauss_spv;
         gauss_size = gaussblur_f32_gauss_spv_size;
         vert_code = gaussblur_f32_vert_spv;
         vert_size = gaussblur_f32_vert_spv_size;
         horiz_code = gaussblur_f32_horiz_spv;
         horiz_size = gaussblur_f32_horiz_spv_size;
-        break;
+    } else if (is_float) {
+        gauss_code = gaussblur_f16_gauss_spv;
+        gauss_size = gaussblur_f16_gauss_spv_size;
+        vert_code = gaussblur_f16_vert_spv;
+        vert_size = gaussblur_f16_vert_spv_size;
+        horiz_code = gaussblur_f16_horiz_spv;
+        horiz_size = gaussblur_f16_horiz_spv_size;
+    } else if (bits > 8) {
+        gauss_code = gaussblur_u16_gauss_spv;
+        gauss_size = gaussblur_u16_gauss_spv_size;
+        vert_code = gaussblur_u16_vert_spv;
+        vert_size = gaussblur_u16_vert_spv_size;
+        horiz_code = gaussblur_u16_horiz_spv;
+        horiz_size = gaussblur_u16_horiz_spv_size;
+    } else {
+        vert_code = unsharpen_u8_vert_spv;
+        vert_size = unsharpen_u8_vert_spv_size;
+    }
+    if (sharpens && is_float && bits == 32) {
+        gauss_code = unsharpen_f32_gauss_spv;
+        gauss_size = unsharpen_f32_gauss_spv_size;
+        horiz_code = unsharpen_f32_horiz_spv;
+        horiz_size = unsharpen_f32_horiz_spv_size;
+        given_code = unsharpen_f32_given_spv;
+        given_size = unsharpen_f32_given_spv_size;
+    } else if (sharpens && is_float) {
+        gauss_code = unsharpen_f16_gauss_spv;
+        gauss_size = unsharpen_f16_gauss_spv_size;
+        horiz_code = unsharpen_f16_horiz_spv;
+        horiz_size = unsharpen_f16_horiz_spv_size;
+        given_code = unsharpen_f16_given_spv;
+        given_size = unsharpen_f16_given_spv_size;
+    } else if (sharpens && bits > 8) {
+        gauss_code = unsharpen_u16_gauss_spv;
+        gauss_size = unsharpen_u16_gauss_spv_size;
+        horiz_code = unsharpen_u16_horiz_spv;
+        horiz_size = unsharpen_u16_horiz_spv_size;
+        given_code = unsharpen_u16_given_spv;
+        given_size = unsharpen_u16_given_spv_size;
+    } else if (sharpens) {
+        gauss_code = unsharpen_u8_gauss_spv;
+        gauss_size = unsharpen_u8_gauss_spv_size;
+        horiz_code = unsharpen_u8_horiz_spv;
+        horiz_size = unsharpen_u8_horiz_spv_size;
+        given_code = unsharpen_u8_given_spv;
+        given_size = unsharpen_u8_given_spv_size;
     }
 
     const uint32_t max_grid_x = d->gpu->limits.maxComputeWorkGroupCount[0];
@@ -951,7 +1067,26 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
                                    .tile_cols = tile.cols,
                                    .tile_vec4s = tile.vec4s,
                                    .table = ci,
-                                   .weight_read = weight_read };
+                                   .weight_read = weight_read,
+                                   .strength = strength[plane],
+                                   .peak = static_cast<float>(
+                                       is_float ? 1 : (1 << bits) - 1) };
+        if (d->blurred) { // each lane takes four samples of a row
+            const int64_t given_x = (w + 4 * V_LANES - 1) / (4 * V_LANES);
+            if (auto e = over(given_x, h, "pass")) {
+                return set_error(*e);
+            }
+            const auto result =
+                create_pipeline(*d->gpu, d->pipeline_layout, given_code,
+                                given_size, spec, V_LANES, 0);
+            if (std::holds_alternative<std::string>(result)) {
+                return set_error(std::get<std::string>(result));
+            }
+            cfg.pipeline = std::get<VkPipeline>(result);
+            cfg.grid_x = static_cast<uint32_t>(given_x);
+            cfg.grid_y = static_cast<uint32_t>(h);
+            continue;
+        }
         if (cfg.single) {
             if (auto e = over(tiles_x, tiles_y, "single pass")) {
                 return set_error(*e);
@@ -1039,21 +1174,23 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out,
 
     // A spatial filter, so the strict-spatial request pattern is the honest
     // declaration.
-    VSFilterDependency deps[1] = { { data->node, rpStrictSpatial } };
+    VSFilterDependency deps[2] = { { data->node, rpStrictSpatial },
+                                   { data->blurred, rpStrictSpatial } };
 
     // ffGPUOutput: the frames this filter returns live in VRAM and carry their
     // own producer pairs, so the core never downloads them for a consumer that
     // does not need host pixels.
     VSNode * result = vsapi->createVideoFilterEx2(
-        "GaussBlur", data->vi, GaussGetFrame, GaussFree, fmParallel,
-        ffGPUOutput, deps, 1, data, core);
+        data->name, data->vi, GaussGetFrame, GaussFree, fmParallel, ffGPUOutput,
+        deps, data->blurred ? 2 : 1, data, core);
     if (result == nullptr) {
         // The core returns nullptr without running the free callback when the
         // node constructor throws, so release the instance through it here.
-        vsfeel_trace_error("GaussBlur", -1, "filter creation failed",
+        const std::string message = data->name + ": filter creation failed"s;
+        vsfeel_trace_error(data->name, -1, "filter creation failed",
                            data->gpu.get());
         GaussFree(data, core, vsapi);
-        vsapi->mapSetError(out, "GaussBlur: filter creation failed");
+        vsapi->mapSetError(out, message.c_str());
         return;
     }
     vsapi->mapConsumeNode(out, "clip", result, maAppend);
@@ -1070,4 +1207,12 @@ void vsfeel_register_gaussblur(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "sigma:float[]:opt;"
                              "num_streams:int:opt;",
                              "clip:vnode:gpu;", GaussCreate, nullptr, plugin);
+    static bool sharpens = true; // its address says which filter to create
+    vspapi->registerFunction("Unsharpen",
+                             "clip:vnode:gpu;"
+                             "strength:float[]:opt;"
+                             "sigma:float[]:opt;"
+                             "blur:vnode:gpu:opt;"
+                             "planes:int[]:opt;",
+                             "clip:vnode:gpu;", GaussCreate, &sharpens, plugin);
 }

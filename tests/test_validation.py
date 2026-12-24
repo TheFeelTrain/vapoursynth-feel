@@ -114,6 +114,12 @@ FILTERS = [
     "ContraSharp_f16",
     "ContraSharp_f32",
     "ContraSharp_fine",
+    "Unsharpen",
+    "Unsharpen_u8",
+    "Unsharpen_f16",
+    "Unsharpen_f32",
+    "Unsharpen_wide",
+    "Unsharpen_given",
     "WNNM",
     "WNNM_u16",
     "WNNM_f16",
@@ -348,6 +354,12 @@ _SCRIPT = textwrap.dedent(f"""\
         g8 = core.resize.Point(gs, format=vs.GRAY8)
         edges = core.std.Prewitt(dict(Hysteresis=g16, Hysteresis_u8=g8, Hysteresis_f32=gs)[name])
         node = core.vsfeel.Hysteresis(core.std.Median(edges), edges)
+    elif name.startswith("Unsharpen"):
+        kind = name.partition("_")[2]
+        clip = dict(u8=core.resize.Point(gs, format=vs.GRAY8), f16=gh, f32=gs).get(kind, g16)
+        blur = core.std.Convolution(g16, [1] * 9)
+        args = dict(wide=dict(sigma=30.0), given=dict(blur=blur)).get(kind, dict())
+        node = core.vsfeel.Unsharpen(clip, **args)
     elif name.startswith(("FineSharp", "ContraSharp")):
         fmt = dict(u8=vs.GRAY8, f16=vs.GRAYH, f32=vs.GRAYS).get(name.split("_")[-1], vs.GRAY16)
         gray = core.resize.Point(gs, format=fmt)
