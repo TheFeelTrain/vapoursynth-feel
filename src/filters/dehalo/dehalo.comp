@@ -1,7 +1,7 @@
 /*
  * DehaloAlpha and FineDehalo: vs-jetpack's dehalo_alpha and fine_dehalo
- * (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack, MIT licence) with
- * zimg's resizers, in three passes:
+ * (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack, Copyright (c) 2020 -
+ * 2025 Jaded-Encoding-Thaumaturgy, MIT licence) with zimg's resizers, in three passes:
  *
  * MASK:  FineDehalo's mask, where halos are.
  * HALO:  blurs the picture, puts back what the blur took away beside no edge, and

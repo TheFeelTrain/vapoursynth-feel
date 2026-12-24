@@ -18,7 +18,7 @@
  *
  * Does what Hysteresis of vapoursynth-hysteresis
  * (https://github.com/sgt0/vapoursynth-hysteresis, Copyright (c) sgt) does, which has
- * the MIT licence. Its text is the same as in this repository's LICENSE-MIT.
+ * the MIT licence. Its text is in THIRD-PARTY-LICENSES.
  */
 
 #if IO_BITS == 8

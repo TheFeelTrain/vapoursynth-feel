@@ -3,7 +3,7 @@
 // (https://github.com/adworacz/zsmooth), Copyright (c) 2024 Austin Dworaczyk
 // Wiltshire, modes 25 to 28 from vs-jetpack
 // (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack), Copyright (c)
-// Jaded Encoding Thaumaturgy. Both MIT licence.
+// 2020 - 2025 Jaded-Encoding-Thaumaturgy. Both MIT licence.
 
 #include <algorithm>
 #include <array>

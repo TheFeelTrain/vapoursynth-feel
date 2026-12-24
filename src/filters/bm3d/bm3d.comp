@@ -24,7 +24,9 @@
  * provided by the lane id, so the 2D transform transposes between the 8 lanes of
  * a group.
  *
- * Block matching follows mawen's CPU matcher (reference/VapourSynth-BM3D):
+ * Block matching follows mawen's CPU matcher
+ * (https://github.com/HomeOfVapourSynthEvolution/VapourSynth-BM3D, Copyright (c)
+ * 2015-2016 mawen1250, MIT licence):
  * the reference block is reserved at group index 0, the current frame is
  * searched over its clipped bm_range rectangle, and every neighbouring frame is
  * searched over the *union* of the clipped predictive windows around the
@@ -251,6 +253,12 @@ int acc_base(int slot, int plane) {
     return slot * ACC_SLOT_STRIDE + plane * ACC_PLANE_STRIDE;
 }
 
+// The DCT is FFTW's (https://github.com/FFTW/fftw3, Copyright (c) 2003, 2007-14 Matteo
+// Frigo and Massachusetts Institute of Technology, GPL-2.0-or-later), as in
+// VapourSynth-BM3DCUDA (https://github.com/WolframRhodium/VapourSynth-BM3DCUDA,
+// Copyright (c) 2021 WolframRhodium, GPL-2.0-or-later) and vapoursynth-zipcl
+// (https://github.com/dnjulek/vapoursynth-zipcl, Copyright (c) 2025 Julek, MIT licence).
+//
 // The outputs are `precise`: fused into the next axis' first sums they would
 // differ in the last bit from build to build, and with them which coefficients
 // pass the threshold.

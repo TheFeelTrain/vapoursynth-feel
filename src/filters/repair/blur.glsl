@@ -4,8 +4,7 @@
 // than all the blurs reach. LANES is 128.
 //
 // Ported from BoxBlur (https://github.com/dnjulek/vapoursynth-zip, Copyright (c) 2024
-// Julek), which has the MIT licence, whose text is the same as in this repository's
-// LICENSE-MIT.
+// Julek), which has the MIT licence, whose text is in THIRD-PARTY-LICENSES.
 
 // Takes all rows but the first and the last.
 void blur(inout float v[ROWS]) {

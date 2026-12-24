@@ -6,7 +6,9 @@
 #endif
 
 /*
- * GaussBlur: separable per-plane Gaussian blur, vertical then horizontal.
+ * GaussBlur: separable per-plane Gaussian blur, vertical then horizontal. Follows
+ * vapoursynth-zipcl (https://github.com/dnjulek/vapoursynth-zipcl, Copyright (c) 2025
+ * Julek, MIT licence).
  *
  *   ENTRY_GAUSS  both directions in one pass: the vertical blur of a tile's
  *                columns goes to shared memory, the horizontal blur to the plane

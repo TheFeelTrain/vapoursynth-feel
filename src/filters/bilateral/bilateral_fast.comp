@@ -5,12 +5,13 @@
 /*
  * Bilateral filter compute shader, fast=1: about half of the window's samples.
  *
- * The samples and their weights are those of BilateralDirect in vszip (MIT,
- * https://github.com/dnjulek/vapoursynth-zip): a disk that thins out towards
- * its edge. Every sample counts up to 2 sigma from the centre, every second one
- * up to 2.75 sigma, every fourth one up to 3.25 sigma, and every eighth one
- * beyond. A sample stands for the ones left out around it, so its weight
- * doubles from ring to ring. Outside the plane the edge pixels repeat.
+ * The samples and their weights are those of BilateralDirect in vszip
+ * (https://github.com/dnjulek/vapoursynth-zip, Copyright (c) 2024 Julek, MIT
+ * licence): a disk that thins out towards its edge. Every sample counts up to
+ * 2 sigma from the centre, every second one up to 2.75 sigma, every fourth one
+ * up to 3.25 sigma, and every eighth one beyond. A sample stands for the ones
+ * left out around it, so its weight doubles from ring to ring. Outside the plane
+ * the edge pixels repeat.
  *
  * A quarter turn maps this pattern onto itself, so each point of one quarter
  * stands for four samples with the same spatial weight. Small windows are

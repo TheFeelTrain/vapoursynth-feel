@@ -206,9 +206,10 @@ struct Bm3dProbe {
 
 // Per-dispatch GPU timing (VSFEEL_BM3D_PROFILE): two timestamps around every
 // dispatch, fill and copy, reported at free in bm3dvk2's BM3DVK_PROFILE layout
-// so the two plugins' kernel tables can be read side by side. Pairs are
-// allocated atomically because frames record concurrently; the report runs
-// after the exec pool has drained.
+// (https://github.com/HolyWu/VapourSynth-bm3dvk2, Copyright (C) 2026 Holy Wu,
+// GPL-3.0-or-later) so the two plugins' kernel tables can be read side by side.
+// Pairs are allocated atomically because frames record concurrently; the report
+// runs after the exec pool has drained.
 struct Bm3dKernelProfile {
     static constexpr uint32_t kQueryCapacity = 1u << 18;
     static constexpr uint32_t kPairs = kQueryCapacity / 2;

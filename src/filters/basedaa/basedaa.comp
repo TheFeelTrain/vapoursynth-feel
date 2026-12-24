@@ -4,10 +4,14 @@
 #extension GL_GOOGLE_include_directive : require
 
 /*
- * BasedAA: vsaa's based_aa (vs-jetpack, MIT) with NNEDI3 as the supersampler and its
- * other defaults, on the luma. The passes, in the order in which they run:
+ * BasedAA: vsaa's based_aa with NNEDI3 as the supersampler and its other defaults, on
+ * the luma. From vs-jetpack (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack,
+ * Copyright (c) 2020 - 2025 Jaded-Encoding-Thaumaturgy, MIT licence). The passes, in the
+ * order in which they run:
  *
  * EDGE:   the edge mask: Prewitt from a threshold on, grown by a pixel and blurred.
+ *         Prewitt is that of EdgeMasks (https://github.com/HolyWu/VapourSynth-EdgeMasks,
+ *         Copyright (c) 2025 HolyWu, MIT licence).
  * SEARCH: the mask at the double size, and the 20 columns on either side in which
  *         EEDI3 searches as well, for both passes.
  * SHIFT:  NNEDI3 leaves the 2x picture half a pixel off in both directions. This is

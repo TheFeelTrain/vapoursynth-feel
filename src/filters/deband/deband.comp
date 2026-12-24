@@ -5,7 +5,10 @@
 
 /*
  * Deband — libplacebo's pl_shader_deband as vs-placebo applies it, one thread
- * per output sample.
+ * per output sample. libplacebo (https://github.com/haasn/libplacebo) is by haasn,
+ * LGPL-2.1-or-later, and vs-placebo (https://github.com/Lypheo/vs-placebo) by Lypheo,
+ * LGPL-2.1. The parts used here are under the GPL, version 3, as section 3 of the LGPL
+ * allows.
  *
  * Buffers 0/1 are the core's GPU frame planes (vnode:gpu in/out), one dispatch
  * per processed plane. Everything a plane needs that is not a specialization

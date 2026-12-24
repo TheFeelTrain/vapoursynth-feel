@@ -15,9 +15,12 @@
 #extension GL_EXT_control_flow_attributes : require
 
 /*
- * WNNM (weighted nuclear norm minimization) denoiser, ported from
- * reference/vapoursynth-zip's CPU filter: block match, WNNM shrinkage of each
- * group's patch matrix, weighted scatter, normalization.
+ * WNNM (weighted nuclear norm minimization) denoiser, ported from the CPU filter of
+ * vapoursynth-zip (https://github.com/dnjulek/vapoursynth-zip, Copyright (c) 2024 Julek,
+ * MIT licence), itself a port of VapourSynth-WNNM
+ * (https://github.com/WolframRhodium/VapourSynth-WNNM, Copyright (c) 2022
+ * WolframRhodium, MIT licence): block match, WNNM shrinkage of each group's patch
+ * matrix, weighted scatter, normalization.
  *
  * Blocks up to 8x8 with groups up to 16 match in wnnm_match.comp, and groups up to
  * 16 are estimated in wnnm_group.comp. Here is what serves the rest, and devices

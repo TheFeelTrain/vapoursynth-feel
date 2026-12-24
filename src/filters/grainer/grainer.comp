@@ -24,9 +24,17 @@
  * (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack, Copyright (c) 2020 -
  * 2025 Jaded-Encoding-Thaumaturgy, MIT licence), with the noise of vs-noise
  * (https://github.com/wwww-wwww/vs-noise by w, GPL-3.0-or-later; a fork of HolyWu's
- * AddNoise, after AddGrain by Tom Barry, Foxyshadis, Firesledge and LaTo INV.) and the
- * mask of vszip's AdaptiveGrainMask (https://github.com/dnjulek/vapoursynth-zip,
- * Copyright (c) 2024 Julek, MIT licence).
+ * AddNoise, after AddGrain, Copyright (c) 2002 Tom Barry, by Foxyshadis, Firesledge and
+ * LaTo INV.) and the mask of vszip's AdaptiveGrainMask
+ * (https://github.com/dnjulek/vapoursynth-zip, Copyright (c) 2024 Julek, MIT licence),
+ * which is kageru's adaptivegrain
+ * (https://github.com/Irrational-Encoding-Wizardry/adaptivegrain, Copyright (c) 2021
+ * kageru, MIT licence). In vs-noise, simplex noise is from SimplexNoise
+ * (https://github.com/SRombauts/SimplexNoise, Copyright (c) 2012-2018 Sebastien
+ * Rombauts, MIT licence) and the shuffle uses PCG (https://github.com/imneme/pcg-c,
+ * Copyright (c) 2014-2017 Melissa O'Neill and PCG Project contributors, MIT licence).
+ * PLACEBO is from libplacebo (https://github.com/haasn/libplacebo by haasn,
+ * LGPL-2.1-or-later), and here under the GPL, version 3, as section 3 of the LGPL allows.
  */
 
 #if defined(IO_U8)

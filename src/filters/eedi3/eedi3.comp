@@ -16,6 +16,12 @@
  *     2-tap average; masked columns -> vertical cubic, direction 0
  *   - vcheck against the previous, already checked row
  *
+ * From eedi3m by tritical and HolyWu
+ * (https://github.com/HomeOfVapourSynthEvolution/VapourSynth-EEDI3, Copyright (C) 2010
+ * Kevin Stone - some part by Laurent de Soras, 2013, GPL-2.0-or-later) and eedi3vk2
+ * (https://github.com/HolyWu/VapourSynth-eedi3vk2, Copyright (C) 2026 Holy Wu,
+ * GPL-3.0-or-later).
+ *
  * u16 values are exact integers < 2^24 and a half widens exactly, so float
  * arithmetic on them reproduces the integer cost/interp math bit-exactly; u16
  * is only (re)quantized at stores and for vcheck's pixel reads, where eedi3m

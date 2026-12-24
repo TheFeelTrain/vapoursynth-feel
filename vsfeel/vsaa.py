@@ -10,6 +10,10 @@ Usage:
 ``feel_aa`` is the same chain with every step on the GPU (see its docstring).
 """
 
+# Much of this is from vs-jetpack (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack),
+# Copyright (c) 2020 - 2025 Jaded-Encoding-Thaumaturgy, MIT License. The text is in
+# THIRD-PARTY-LICENSES.
+
 from __future__ import annotations
 
 import inspect

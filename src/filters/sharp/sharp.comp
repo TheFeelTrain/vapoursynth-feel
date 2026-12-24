@@ -24,7 +24,7 @@
  * Jaded-Encoding-Thaumaturgy), BoxBlur (https://github.com/dnjulek/vapoursynth-zip,
  * Copyright (c) 2024 Julek) and zsmooth (https://github.com/adworacz/zsmooth,
  * Copyright (c) 2024 Austin Dworaczyk Wiltshire). All have the MIT licence, whose text
- * is the same as in this repository's LICENSE-MIT.
+ * is in THIRD-PARTY-LICENSES.
  *
  * A lane works on a column: steps along it stay in its registers, steps across go
  * through shared memory. The blurs of whole numbers mirror with the edge sample

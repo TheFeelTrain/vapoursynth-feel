@@ -7,8 +7,8 @@
 /*
  * Repair — zsmooth's Repair, all 24 modes, ported from its src/repair.zig:
  * https://github.com/adworacz/zsmooth
- * Copyright (c) 2024 Austin Dworaczyk Wiltshire, MIT licence. The licence text is
- * the same as in this repository's LICENSE-MIT.
+ * Copyright (c) 2024 Austin Dworaczyk Wiltshire, MIT licence. Its text is in
+ * THIRD-PARTY-LICENSES.
  *
  * Each mode clamps a sample between two bounds taken from the 3x3 neighbourhood
  * of `repair`:

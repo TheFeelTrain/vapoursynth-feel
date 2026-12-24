@@ -39,7 +39,13 @@ using namespace std::string_literals;
 //
 // vsfeel's own implementation of the predictor/prescreener math both GPU
 // references compute (nnedi3vk and vszipcu agree bit-exactly, see
-// notes/NNEDI3.md). The filter moves no pixels itself: the kernels read the
+// notes/NNEDI3.md). nnedi3_weights.bin is the one of tritical's filter in
+// dubhater's port (https://github.com/dubhater/vapoursynth-nnedi3, Copyright (C)
+// 2010-2011 Kevin Stone, GPL-2.0-or-later). Parts of this file are from nnedi3vk
+// (https://github.com/HolyWu/VapourSynth-nnedi3vk, Copyright (C) 2026 Holy Wu,
+// GPL-3.0-or-later) and vapoursynth-zipcu
+// (https://github.com/dnjulek/vapoursynth-zipcu, Copyright (c) 2026 Julek, MIT
+// licence). The filter moves no pixels itself: the kernels read the
 // source frame plane (directly or from a per-frame copy) at its own row pitch
 // and write kept rows and interpolated rows into the output frame's planes
 // (directly or through a staged copy), so the whole frame is one recorded

@@ -40,7 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- The license is now the GPL, version 3 or later, because DeblockQED and `feel_degrain` are based on GPL filters. Versions up to 1.5.1 stay under the MIT license.
+- The license is now the GPL, version 3, because many filters are based on GPL filters. Versions up to 1.5.1 were released under the MIT license, which still applies to the plugin's own code in them, but not to the code and data they contain from other projects. `THIRD-PARTY-LICENSES` lists those.
 - Most filters are much faster at 1080p, depending on the GPU and the settings:
   - WNNM 2.5x to 7x, most with `group_size` above 8
   - NLMeans 2x to 3x on NVIDIA GPUs and 4x to 9x on AMD GPUs

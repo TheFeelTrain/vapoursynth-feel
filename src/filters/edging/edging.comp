@@ -19,8 +19,8 @@
  * Ported from AWarp and EdgeMasks (https://github.com/HolyWu, Copyright (c) 2025
  * HolyWu), BoxBlur (https://github.com/dnjulek/vapoursynth-zip, Copyright (c)
  * 2024 Julek) and RemoveGrain (https://github.com/adworacz/zsmooth, Copyright (c)
- * 2024 Austin Dworaczyk Wiltshire). All have the MIT licence, whose text is the
- * same as in this repository's LICENSE-MIT.
+ * 2024 Austin Dworaczyk Wiltshire). All have the MIT licence, whose text is in
+ * THIRD-PARTY-LICENSES.
  *
  * No step after the warp looks at the warped picture's neighbours, so a sample
  * depends on the source within 6 pixels and where the warp reaches. A lane works

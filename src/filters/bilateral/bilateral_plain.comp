@@ -4,6 +4,10 @@
 /*
  * Bilateral filter compute shader, plain (non-shared-memory) variant.
  *
+ * After VapourSynth-BilateralGPU
+ * (https://github.com/WolframRhodium/VapourSynth-BilateralGPU, Copyright (c) 2021
+ * WolframRhodium, MIT licence).
+ *
  * Compile-time variants: -DIO_U16 / -DIO_F16 / -DIO_F32 select the element
  * type. Each plane is bound whole into its own binding: src is the filtered
  * source, ref the guide (bound to src when HAS_REF is 0) and dst the output
