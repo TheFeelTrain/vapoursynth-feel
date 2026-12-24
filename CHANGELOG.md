@@ -9,60 +9,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - `vsfeel.feel_deblock`, a GPU version of `vsdenoise.deblock_qed`
-- Repair has all of zsmooth's modes, `0-24`, and accepts `repairclip`, zsmooth's name for its reference clip
+- Repair supports all of zsmooth's modes, `0-24`, and accepts `repairclip`, zsmooth's name for its reference clip
 
 ### Removed
 
-- `device_id` and `num_streams` are removed from every filter, where they did nothing. GaussBlur still accepts `num_streams` because vs-jetpack 3.0.0 passes it. In Bilateral, `use_shared_memory`, `ref`, `block_x`, and `block_y` move up two places for positional calls.
-- EEDI3, EEDI3H, and EEDI3AA no longer accept `opt`, `ucubic`, and `cost3`, which did nothing. `vcheck` and everything after it move up three places for positional calls.
+- Every filter: `device_id` and `num_streams`, which did nothing. GaussBlur still accepts `num_streams` because vs-jetpack 3.0.0 passes it. In Bilateral, the arguments after them move up two places for positional calls.
+- EEDI3, EEDI3H, and EEDI3AA: `opt`, `ucubic`, and `cost3`, which did nothing. `vcheck` and everything after it move up three places for positional calls.
 - `feel_dehalo` no longer accepts 8-bit clips
-- `vsfeel.feel_contrasharpening` is removed, use `vsfeel.feel_contrasharp`
-- macOS x86_64 wheels are no longer built due to VapourSynth R83 dropping GPU API support
+- GaussBlur no longer accepts a blur radius above 8191 (a `sigma` of about 2700)
+- `vsfeel.feel_contrasharpening`, use `vsfeel.feel_contrasharp`
+- macOS x86_64 wheels, because VapourSynth R83 drops GPU API support there
 
 ### Changed
 
-- All filters are faster on NVIDIA Turing GPUs. Up to 38% measured on an RTX 2080 Ti.
-- BM3D is over 2x faster on NVIDIA Ampere, Ada, and Blackwell GPUs, and on an RTX 5070 Ti Laptop another 1.3-1.5x on top. The output differs only by rounding.
-- BM3D is about 10% faster on the RX 7900 XTX and 18% faster on the RTX 5060
-- BM3D at `radius=0` is 3-5% faster with 32-bit float input, and 7-13% with `ref`. On a Radeon 8060S every input format also takes 5-11% less GPU time.
-- NVIDIA GPUs read and write frames in place instead of copying them first. Repair is 1.6-2.2x faster, NNEDI3 1.4-3.2x, GaussBlur 1.2-1.8x, and Deband about 1.1x on an RTX 3060 and 5060
-- Deband skips planes that cannot change. On a Radeon 8060S it is up to 1.6x faster with 16-bit clips and `grain=0`. The output is the same, except that a few samples can move by one code with grain.
-- DFTTest is about 2x faster, up to 2.5x at `tbsize=7`. The output differs only by rounding.
-- EEDI3, EEDI3H, and EEDI3AA are 2x to 4x faster on a Radeon 8060S and 2.2x to 3.6x on an RTX 5090, and use less VRAM, with the same output
-- EEDI3, EEDI3H, and EEDI3AA compute one frame instead of up to eight for a seek, so scrubbing is faster and uses less VRAM
-- GaussBlur is up to 1.7x faster on the RTX 5070 Ti Laptop and 5090, and 1.6x to 3.9x on a Radeon 8060S. It uses less VRAM up to a sigma of 27, or 13 on NVIDIA. The output is the same, except that a few 16-bit float samples round the other way.
-- NLMeans is about 3x to 8x faster on an RTX 5070 Ti Laptop and 4x to 14x on a Radeon 8060S, and 1.2x to 5x for 4:2:0 chroma. It uses much less VRAM. The output differs only by rounding.
-- NNEDI3 is 1.5-2x faster at 1080p on NVIDIA GPUs and 1.3-1.9x on AMD GPUs, and 1.8-2.7x with its default network. The output differs only by rounding.
-- NNEDI3 is more exact in 16-bit float: samples move by up to 0.0024 on real footage
-- NNEDI3 works on GPU drivers without 32-wide subgroups
-- Repair is 9-20% faster depending on the mode, and with 16-bit integer clips another 1.1-1.4x on an RTX 5090 and 1.3x on an RTX 5070 Ti Laptop. The output is the same.
-- WNNM is 2x faster at its defaults on an RTX 5070 Ti Laptop and 1.7x on a Radeon 860M, 2.8x to 3.4x on both with `radius` above 0, and 5.5x and 3x at `group_size=16`. It uses less VRAM with `radius` above 0. Blocks above 8x8 gain about 1.1-1.3x.
-- WNNM is much closer to vszip with a `group_size` up to 16: on real footage about 1 luma sample in a million differs by more than 0.0001, down from 200 to 800. Overlapping blocks at `radius=0` differ as before.
-- WNNM with a `group_size` above 8 uses less VRAM and is much faster: on a Radeon 8060S more than 2x at 16 and 8x at 32, and 3x and 15x with `radius=1`
-- WNNM is about 16% faster at `radius=0` and uses less VRAM for the same output
-- WNNM at `radius=0` with a `bm_range` of 13 or more uses much less VRAM for the same output, and is about 3x faster on a Radeon 8060S
-- WNNM with `radius` above 0 no longer slows down with many threads, and its caches use less VRAM at 1080p. With 32 threads on a Radeon 8060S it is about 1.3x faster at `radius=1` and 1.6x at `radius=3`.
-- WNNM is about 50% faster on NVIDIA GPUs and about 30% faster on AMD GPUs
-- WNNM is up to 46% faster with overlapping spatial blocks
+- Most filters are much faster at 1080p, depending on the GPU and the settings:
+  - WNNM 2.5x to 7x, most with `group_size` above 8
+  - NLMeans 2x to 3x on NVIDIA GPUs and 4x to 9x on AMD GPUs
+  - EEDI3, EEDI3H, and EEDI3AA 2x to 3.5x, and more on Turing
+  - NNEDI3 1.6x to 3x
+  - DFTTest 1.8x to 2.5x
+  - GaussBlur 1.6x to 2.3x
+  - BM3D 1.5x to 1.7x on NVIDIA GPUs and 1.2x to 1.7x on AMD GPUs
+  - Deband about 1.5x on NVIDIA GPUs, and up to 1.4x on AMD GPUs at 4 or more rounds
+  - Repair 1.2x on NVIDIA GPUs
+- EEDI3, EEDI3H, EEDI3AA, GaussBlur, NLMeans, and WNNM use less VRAM
+- EEDI3, EEDI3H, and EEDI3AA compute one frame instead of up to eight for a seek, so scrubbing is faster
+- WNNM is much closer to vszip with a `group_size` up to 16. The other filters above change only by rounding.
+- BM3D picks the same blocks on every NVIDIA GPU, which changes small patches of the output on Turing, Ampere, and Ada
+- NNEDI3 is more exact in 16-bit float, and works on GPU drivers without 32-wide subgroups
 
 ### Fixed
 
-- Deband no longer turns a finite half-float sample into infinity
-- Deband and Repair no longer reject per-plane values for planes the clip does not have
+- Half-float output rounds to nearest even on NVIDIA GPUs instead of truncating, and Deband no longer turns a finite half-float sample into infinity
 - Box no longer shifts subsampled chroma against luma on clips with left, top, or bottom chroma location
-- Half-float output now rounds to nearest even on NVIDIA GPUs, which previously truncated it a half step low
-- DFTTest no longer frees GPU memory that earlier frames still read when a frame fails right after running short of VRAM
-- EEDI3, EEDI3H, and EEDI3AA pass their direction data between GPU threads in a way Vulkan guarantees. Before, a driver could have used stale directions.
-- WNNM at `radius=0` picks the same blocks as vszip when several match equally well, which slightly changes the output on clean or 8-bit sources
-- WNNM is faster and closer to vszip with an odd `group_size` above 8, or when a small `bm_range` or `block_size` limits a group to an odd size above 8
-- WNNM no longer spreads NaN or infinite samples to distant parts of the picture
-- WNNM with `radius` above 0 passes search positions between GPU threads in a way Vulkan guarantees. Before, a driver could match wrong blocks or hang.
-- WNNM no longer frees GPU memory that earlier frames still read when a frame fails right after running short of VRAM
-- BM3D through vs-jetpack's `backend=vsfeel.Backend` works with vs-jetpack 3.0
 - EEDI3, EEDI3H, and EEDI3AA apply `mclip` to the right part of the chroma planes on 4:2:0 and 4:2:2 clips
+- WNNM at `radius=0` picks the same blocks as vszip when several match equally well, and no longer spreads NaN or infinite samples to distant parts of the picture
+- BM3D with `radius` above 0 no longer fails every later frame after one frame fails or after a seek, and returns to full speed after seeking backwards
+- BM3D works through vs-jetpack 3.0's `backend=vsfeel.Backend`
 - DFTTest rejects `slocation`, `ssx`, `ssy`, and `sst` curves that do not start at frequency 0, which corrupted the picture
-- BM3D with `radius` above 0 no longer fails every later frame after one frame fails or after a seek
-- BM3D with `radius` above 0 returns to full speed after seeking backwards
+- DFTTest and WNNM no longer free GPU memory that earlier frames still read when a frame fails right after running short of VRAM
+- EEDI3, EEDI3H, EEDI3AA, and WNNM no longer depend on driver behavior that Vulkan does not guarantee, which could have caused wrong output or a hang
+- NLMeans no longer turns single pixels black with `wref=0`
+- Deband and Repair no longer reject per-plane values for planes the clip does not have
 - `feel_dehalo` no longer shifts the picture when `pre_ss` is above 1 and a chroma plane is selected
 
 ## [v1.5.1] - 2026-12-03
