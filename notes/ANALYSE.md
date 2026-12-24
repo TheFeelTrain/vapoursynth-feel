@@ -11,13 +11,13 @@ overlap, `pel` 1 or 2, `search=2`, `trymany=0`; anything else is refused.
 
 | GPU ms per frame, vectors only, 1080p 4:2:0 u16 | Radeon 8060S | RTX 5090 | RTX 5070 Ti | RTX 5070 | RTX 3060 | RTX 2080 Ti |
 |---|---:|---:|---:|---:|---:|---:|
-| tr=1, blocks 16 refined to 8 | 3.9 | 1.7 | 2.2 | 2.4 | 5.4 | 4.7 |
-| the same, white noise of sigma 3 | 11.6 | 6.5 | 7.5 | 8.3 | 21.8 | 16.3 |
-| tr=2, blocks 64 refined to 8 | 4.7 | 2.0 | 2.6 | 3.0 | 8.6 | 6.3 |
-| the same, white noise of sigma 3 | 10.3 | 4.7 | 5.9 | 6.9 | 23.7 | 14.7 |
+| tr=1, blocks 16 refined to 8 | 3.6 | 1.4 | 1.8 | 2.0 | 5.7 | 4.3 |
+| the same, white noise of sigma 3 | 12.1 | 5.9 | 6.7 | 7.3 | 22.3 | 14.7 |
+| tr=2, blocks 64 refined to 8 | 4.3 | 1.7 | 2.4 | 2.8 | 8.9 | 5.8 |
+| the same, white noise of sigma 3 | 10.1 | 4.2 | 5.5 | 6.4 | 22.2 | 13.5 |
 
 Public clip of 32 frames, 18 of them behind a scene cut, `satd=True, mvlambda=100`, one
-request, from timestamps over 28 frames. `DEGRAIN.md` has the whole chain beside a CPU and
+request, from timestamps over 60 frames. `DEGRAIN.md` has the whole chain beside a CPU and
 mvutensilsvk.
 
 ## Implementation
@@ -162,10 +162,10 @@ The same runs by step, all levels together, on the RTX 5070:
 
 | ms | tables | settling | rows | serial step | refining to 8 | sum |
 |---|---:|---:|---:|---:|---:|---:|
-| tr=1, blocks 16 | 0.45 | 1.30 | 0.47 | 0.05 | 0.10 | 2.4 |
-| the same, sigma 3 | 0.46 | 2.43 | 4.87 | 0.06 | 0.37 | 8.3 |
-| tr=2, blocks 64 | 0.87 | 1.31 | 0.23 | 0.01 | 0.55 | 3.0 |
-| the same, sigma 3 | 0.88 | 2.15 | 2.08 | 0.01 | 1.77 | 6.9 |
+| tr=1, blocks 16 | 0.43 | 1.07 | 0.35 | 0.02 | 0.10 | 2.0 |
+| the same, sigma 3 | 0.44 | 1.94 | 4.43 | 0.03 | 0.37 | 7.3 |
+| tr=2, blocks 64 | 0.86 | 1.17 | 0.17 | 0.01 | 0.53 | 2.8 |
+| the same, sigma 3 | 0.86 | 1.95 | 1.76 | 0.01 | 1.77 | 6.4 |
 
 The longest submissions with white noise of sigma 10, which leaves the most to the late passes:
 
