@@ -437,6 +437,7 @@ want = [frame_to_ndarray(oracle.get_frame(n)) for n in range(len(clip))]
 
 
 def play(node, frames, depth):
+    print(f"== {depth}", file=sys.stderr, flush=True)
     failed, worst, queue = [], 0.0, []
     for n in [*frames, *[None] * depth]:
         if n is not None:
@@ -458,6 +459,12 @@ node = build(broken)
 report["broken_queued"] = first = play(node, range(32), 8)
 others = [n for n in first["failed"] if abs(n - BROKEN) > 2 * R]
 report["broken_again"] = play(node, others, 1)
+# Stops at the last frame before the window, with the cursor still there.
+node = build(broken)
+play(node, range(16), 16)
+report["broken_retry"] = play(node, [15], 1)
+# A far frame, computed on its own, between frames that follow each other.
+report["seek"] = play(build(clip), [*range(5), 31, *range(5, 12)], 16)
 
 os.environ["VSFEEL_BM3D_FAULT"] = str(FAULT)
 report["fault"] = play(build(clip), range(12), 1)
@@ -505,7 +512,8 @@ def test_bm3d_radius0_trace_prints_no_false_invariant():
     assert "submitted" in proc.stderr, proc.stderr[-2000:]
 
 
-def test_bm3d_failed_frame_fails_alone():
+@pytest.mark.parametrize("split", ["0", "1"], ids=["fused", "split"])
+def test_bm3d_failed_frame_fails_alone(split):
     """One failed frame must not take later frames with it, or corrupt them.
 
     `VSFEEL_BM3D_FAULT` abandons a recording after the cursor advanced over its
@@ -513,18 +521,30 @@ def test_bm3d_failed_frame_fails_alone():
     from the oracle. A broken source frame fails the frames whose window holds
     it. Requests already queued behind those may fail with it once, because they
     asked for the sources of the frames ahead of them, but not when asked again.
+    The split also matches the next centre early, from one source frame more:
+    only while requests queue, never for frames read one at a time.
     """
-    proc = _run_subprocess_script(_FAULT_SCRIPT)
+    env = {"VSFEEL_BM3D_SPLIT_KERNEL": split, "VSFEEL_BM3D_TRACE": "1"}
+    proc = _run_subprocess_script(_FAULT_SCRIPT, env=env)
     assert proc.returncode == 0, proc.stderr[-2000:]
     payload = _result_payload(proc.stdout)
     window = list(range(16, 25))
     assert payload["broken"]["failed"] == window, payload
     assert set(window) <= set(payload["broken_queued"]["failed"]), payload
-    assert payload["broken_again"]["failed"] == [], payload
+    for run in ("broken_again", "broken_retry", "seek"):
+        assert payload[run]["failed"] == [], payload
     assert payload["fault"]["failed"] == [5], payload
     # A later request may finish frame 5 before its own recording can fail.
     assert set(payload["fault_queued"]["failed"]) <= {5}, payload
     assert all(run["worst"] < 1e-5 for run in payload.values()), payload
+    # The last centre of a frame's window is n + 2: matched ahead of the one behind
+    # it, the request had asked for that one's last source, frame n + 5.
+    extra = {"1": 0, "8": 0, "16": 0}
+    for run in proc.stderr.split("== ")[1:]:
+        for n, centre in re.findall(r"n=(\d+) centre=(\d+) ahead=1", run):
+            extra[run.split()[0]] += int(centre) == int(n) + 2 and int(n) + 5 < 32
+    assert extra["1"] == 0, extra
+    assert (extra["8"] > 0) == (split == "1"), extra
 
 
 _OUT_OF_ORDER_SCRIPT = (
@@ -543,18 +563,20 @@ def hold(n, f):
     return f
 
 
-# Source frame 42 is held back. Frames 40 and 43 both need it, so both become
-# ready when it arrives and 43, which was requested first, runs first.
+# One source frame is held back: the last one frame 40 asks for, which is one
+# more with the split kernel. Frame 43 needs it too, so both become ready when it
+# arrives and 43, which was requested first, runs first.
+HELD = int(sys.argv[2])
 held = core.std.ModifyFrame(clip, clip, hold)
-raw = core.vsfeel.BM3D(clip[:42] + held[42] + clip[43:], sigma=0.7, radius=1)
+raw = core.vsfeel.BM3D(clip[:HELD] + held[HELD] + clip[HELD + 1:], sigma=0.7, radius=1)
 node = core.std.GPUDownload(clip=raw)
 node.get_frame(0)
 late = node.get_frame_async(43)
 assert asked.wait(60)
-waiting = node.get_frame_async(40)
 # Moves the cursor to frame 40 after 43 was given its source range.
 for n in (38, 39):
     node.get_frame(n)
+waiting = node.get_frame_async(40)
 # A second request for frame 43 gets a wider range, which the first one must
 # not mistake for its own. Frame 5 is only there to let it arrive.
 again = raw.get_frame_async(43)
@@ -571,14 +593,16 @@ print("RESULT " + json.dumps(max(
 )
 
 
-def test_bm3d_overtaking_request_does_not_fail_the_node():
+@pytest.mark.parametrize("split,held", [("0", 42), ("1", 43)], ids=["fused", "split"])
+def test_bm3d_overtaking_request_does_not_fail_the_node(split, held):
     """A request that runs before an older one must only fetch what it asked for.
 
     Frame 43 was requested while the cursor was far away, so it asked for its
     own window alone. Finishing the waiting frame 40 on the way needs source
     frame 40, which it never requested; that failed the node for good.
     """
-    proc = _run_subprocess_script(_OUT_OF_ORDER_SCRIPT)
+    env = {"VSFEEL_BM3D_SPLIT_KERNEL": split}
+    proc = _run_subprocess_script(_OUT_OF_ORDER_SCRIPT, held, env=env)
     assert proc.returncode == 0, proc.stderr[-2000:]
     worst = _result_payload(proc.stdout)
     assert worst < 1e-5, f"out-of-order mismatch: {worst}"
@@ -742,14 +766,12 @@ def test_bm3d_rejects_oversized_split_handoff(monkeypatch):
     ids=["spatial", "temporal", "widest"],
 )
 def test_bm3d_split_kernel_matches_fused(clip_yuv420p16, monkeypatch, radius, bm_range, ps_range):
-    """The split's shared handoff must not race across the three YUV groups.
+    """The split's handoff must not race across the three YUV groups.
 
-    YUV420 gives one entry per processed plane, so the match half of the next
-    entry writes the same buffer while the previous entry's filter half reads
-    it. Both radius paths had a missing write-after-read barrier (one chunk per
-    position at radius 0, the per-centre cursor above it); this compares every
-    plane against the fused path. The widest ranges are the last ones a place in
-    the fused kernel's lists has bits for.
+    YUV420 gives one entry per processed plane, and one entry's matcher runs
+    beside another's filter; this compares every plane against the fused path.
+    The widest ranges are the last ones a place in the fused kernel's lists has
+    bits for.
     """
     kwargs = dict(
         sigma=SIGMA, radius=radius, bm_range=bm_range, ps_range=ps_range, block_step=BLOCK_STEP
@@ -765,6 +787,30 @@ def test_bm3d_split_kernel_matches_fused(clip_yuv420p16, monkeypatch, radius, bm
             da = plane_to_ndarray(a, p, np.uint16).astype(np.float64)
             db = plane_to_ndarray(b, p, np.uint16).astype(np.float64)
             assert np.abs(da - db).max() <= 1.0, f"split/fused mismatch n={n} p={p} radius={radius}"
+
+
+def test_bm3d_split_shares_one_handoff_when_the_budget_is_tight(clip_yuv420p16, capfd, monkeypatch):
+    """Matching ahead takes two handoffs per plane; without room for them it is
+    left out, and a clip that fitted before still runs."""
+    monkeypatch.setenv("VSFEEL_BM3D_SPLIT_KERNEL", "1")
+    monkeypatch.setenv("VSFEEL_BM3D_VRAM", "1")
+
+    def build():
+        node = BM3D(clip_yuv420p16, sigma=SIGMA, radius=1, bm_range=9, ps_range=4, block_step=4)
+        sizes = re.search(r"handoff=([\d.]+) MiB .*total=([\d.]+) MiB", capfd.readouterr().err)
+        return node, *map(float, sizes.groups())
+
+    ahead, two_each, total = build()
+    # Three quarters of a luma handoff short of what the first one got.
+    monkeypatch.setenv("VSFEEL_LIMIT_VRAM_BUDGET", str(int((total - two_each / 4) * 4 * 2**20)))
+    tight, one, _ = build()
+    assert one < two_each / 2, (one, two_each)
+    for n in (0, 5, 23):
+        for p in range(3):
+            a, b = (
+                plane_to_ndarray(c.get_frame(n), p, np.uint16).astype(int) for c in (ahead, tight)
+            )
+            assert np.abs(a - b).max() <= 1, f"n={n} p={p}"
 
 
 def test_bm3d_accepts_radius4_within_addressing_limit():
