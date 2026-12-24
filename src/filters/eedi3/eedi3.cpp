@@ -3127,7 +3127,7 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
             std::clamp(env_int("VSFEEL_EEDI3_BATCH", auto_batch), 1, kMaxBatch);
         if (d->trace) {
             fprintf(stderr,
-                    "[eedi3] batch cap=%.1f MiB (%s) scratch=%.1f MiB "
+                    "[eedi3] batch cap=%.17g MiB (%s) scratch=%.17g MiB "
                     "batch=%d\n",
                     static_cast<double>(cap) / (1024.0 * 1024.0),
                     scratch_mib > 0 ? "knob" : "vram/12",
