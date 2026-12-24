@@ -18,6 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Hysteresis, a GPU version of the vapoursynth-hysteresis plugin
 - FineSharp, a GPU version of `vsrgtools.fine_sharp`
 - ContraSharp, a GPU version of `vsrgtools.contrasharpening`
+- `vsfeel.feel_degrain`, a GPU version of `vsdenoise.mc_degrain`
+- Super, Analyse, AnalyseMany, Recalculate, and Degrain, GPU versions of MVUtensils' filters
 - Bilateral: `fast=1` is about twice as fast and slightly less exact, like vszip's Bilateral
 - Repair supports all of zsmooth's modes, `0-24`, and accepts `repairclip`, zsmooth's name for its reference clip
 
@@ -33,7 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- The license is now the GPL, version 3 or later, because DeblockQED and the coming `feel_degrain` are based on GPL filters. Versions up to 1.5.1 stay under the MIT license.
+- The license is now the GPL, version 3 or later, because DeblockQED and `feel_degrain` are based on GPL filters. Versions up to 1.5.1 stay under the MIT license.
 - Most filters are much faster at 1080p, depending on the GPU and the settings:
   - WNNM 2.5x to 7x, most with `group_size` above 8
   - NLMeans 2x to 3x on NVIDIA GPUs and 4x to 9x on AMD GPUs

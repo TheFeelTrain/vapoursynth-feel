@@ -1,0 +1,209 @@
+# Analyse — notes
+
+**Shipped.** `core.vsfeel.Analyse` and `AnalyseMany` find where every block of a frame
+moves, `Recalculate` carries those vectors to smaller blocks, and `refine` does that
+inside `AnalyseMany`. In u16 every vector and SAD is MVUtensils 11's, bit for bit, wide
+search and scene cuts included. f32 SADs differ in their last bits, because
+MVUtensils' order of adding depends on the CPU. That can turn a vector between two nearly
+equal ones; it did in none of 146,000.
+f16 is exact against f32 on the same samples. Blocks of 8, 16, 32 and 64 at half
+overlap, `pel` 1 or 2, `search=2`, `trymany=0`; anything else is refused.
+
+| GPU ms per frame, vectors only, 1080p 4:2:0 u16 | Radeon 8060S | RTX 5090 | RTX 5070 Ti | RTX 5070 | RTX 3060 | RTX 2080 Ti |
+|---|---:|---:|---:|---:|---:|---:|
+| tr=1, blocks 16 refined to 8 | 3.7 | 2.1 | 2.4 | 2.7 | 5.7 | 5.1 |
+| the same, white noise of sigma 3 | 11.2 | 6.2 | 6.8 | 7.5 | 18.4 | 16.2 |
+| tr=2, blocks 64 refined to 8 | 10.9 | 6.1 | 6.5 | 6.6 | 11.6 | 10.4 |
+| the same, white noise of sigma 3 | 12.3 | 8.7 | 9.3 | 10.0 | 19.5 | 16.6 |
+
+Public clip of 32 frames, 18 of them behind a scene cut, `satd=True, mvlambda=100`, one
+request, from timestamps over 28 frames. `DEGRAIN.md` has the whole chain beside a CPU and
+mvutensilsvk.
+
+## Implementation
+
+`src/filters/mvtools/analyse.{comp,cpp}`, `analyse_small.comp` for blocks from 16x16 up, and
+`motion.glsl` with what they share. `mv_layout.h` holds the layout of the super and vector
+frames.
+
+- **The serial scan as a fixed point.** MVUtensils starts each block from its neighbours'
+  results, so every block waits for the one before. Here all blocks start at once with the
+  coarser level's vectors as a guess for their neighbours. Then only those go again that
+  have a neighbour which came out different, until none is left. Each block has then seen
+  exactly what it would have seen in the scan.
+- **A serial last step** (`ENTRY_FINISH`) takes what the recorded rounds leave over, in scan
+  order. It also does the wide search of very bad blocks: its threshold depends on how
+  many there were before.
+- **No submission runs for seconds.** The serial step stops after `kPieceSteps` and goes on in
+  another dispatch. A frame whose worst case exceeds `kMostCost` goes out in several
+  submissions, under a lock, because they share the scratch buffers. At blocks 16 that is every
+  1080p frame, and costs 1 to 2% of `feel_degrain`.
+- **Rounds are indirect dispatches** over a list that the round before wrote. An empty one
+  costs 2 to 3 us.
+- **Rules that depend on the scan have closed forms** in `motion.glsl`: the global vector,
+  which MVUtensils clips to every block it passes (`global_at()`), and the diagonal
+  neighbour, which is above only in the last row.
+- **Threads side by side, tiles stacked.** A 64x64 block has 16x4 threads with a column of
+  four 4x4 tiles each. NVIDIA fetches a load by the memory rows its 32 threads touch; this
+  layout compares 1.8 times as fast as four tiles in a row.
+- **A hexagon or ring shares its rows** (`WITH_WINDOWS`): each row is read and transformed
+  once for all candidates on it. The finest level and the coarser ones have a kernel each
+  that holds only their own patterns (`SearchSpec::together`).
+- **Blocks from 32x32 up remember their last 32 candidates** (`seen[]`), so a later round
+  measures only what is new.
+- **Most searches use other kernels**, see below. The ones above serve 8x8 blocks, chroma
+  other than 4:2:0, padding below 4, and `searchparam` or `pelsearch` other than 2
+  (`is_small()`).
+- **One set of scratch buffers per instance.** A barrier waits for the whole queue, so frames
+  could not overlap anyway. One set per frame took 296 instead of 40 MiB at blocks 16 with
+  8 requests.
+- **Creation checks every reachable read** (`fits()`): all blocks, with the outermost
+  vectors the clipping allows, against the planes of the super.
+
+### Tables, settling, rows
+
+`analyse_small.comp`, because the general rounds have too little to do at 16x16, where most of
+them only find out that nothing changes, and far too much with grain.
+
+- **Windows.** Each cell of half a block is compared once with 10x10 vectors around the mean of
+  the coarser level's vectors of the four blocks on it, and with zero and the global one.
+  All rounds then only add four table entries per candidate.
+- **An entry of a u16 cell of 8x8 is luma plus chroma, with luma's lowest byte on top.** MVUtensils
+  rounds the penalties of luma and chroma down separately; the low byte is enough to repeat
+  that (`with_penalty()`). Larger cells and floats keep the two apart.
+- **Settling.** A thread takes a block and follows its changes to the next one, up to 32
+  turns per round; a queue gives further blocks to idle threads. `stamp` counts the
+  changes nobody has looked at. Who raises it from 0 has to see to the block, and it goes
+  back to 0 only if it did not rise meanwhile, so no change is lost.
+- **Vectors outside the windows** are measured by all threads of the group together, 36,000 per
+  frame on the public clip at 16x16.
+- **After a scene cut nearly all are outside**, and a few groups had most of the work: 3,282
+  measuring steps against 274 on average. A group that passes `BUDGET` leaves its blocks to
+  the next round, which starts with 8 per group instead of 64.
+- **Rows, for grain** (`ENTRY_ROWS`). With white noise of sigma 10 a change goes on for up to
+  475 blocks. All at once, dozens of changes chase each other through the same blocks: 120
+  searches per block. So a group of `ENTRY_SETTLE` that still has more than 21 of 64 threads
+  busy after 8 turns gives up, and each row of blocks gets a group of its own, which works from
+  the first block that is due. A change only goes along a row and down, so a row is done soon
+  after the one above.
+- **A row's turn takes about 5 us.** It makes one trip to memory, for the row above and the
+  tables of up to 4 blocks, loaded as `uvec4`; single words came one after another and took
+  5.0 instead of 1.8 us. All else is in shared memory, and 8 threads try one candidate each.
+- **Rows leave no marks for each other.** A block remembers which vectors of its neighbours it
+  used (`used`) and is due when they are others now. Fences between marks and vectors had
+  cost more than reading the whole row above.
+- **Two dispatches of at most 4096 turns a row.** With 1024 turns and a shorter wait for the
+  row above, 2160p with noise of sigma 10 left so much to the serial step that a frame took
+  0.7 s on the RTX 5070; now it is 0.1 s.
+- **The top level has no rows.** Its vectors start from SADs, which `used` does not hold.
+
+### Exactness traps
+
+- **Samples are floats plus 2^23**, so the difference of two is exact without a conversion.
+  A sum of two is not: past 2^24 odd numbers are lost. `across()` and `hadamard()` need
+  `precise` on the subtraction and on the sum after it; NVIDIA's drivers 595, 615 and 620
+  add first otherwise (SADs off by up to 93); 580 and RADV do not.
+- **A `barrier()` must not depend on one block's state** where a group holds several.
+  Neither tests nor validation show it.
+- **Float sums in the tables are whole numbers**, fractions of a 16-bit code, so that they come
+  out the same in any order. Otherwise ties between vectors that lead to the same samples fall
+  differently than with measured ones.
+- **`NONE` as a cost must never be added to:** it wraps around and wins. Only a large
+  `mvlambda` shows it.
+- **Specialization constants in vector arithmetic** (`ivec2(A, B) - 1`) fail validation;
+  write `ivec2(A - 1, B - 1)`.
+- **GPU-AV's check of indirect dispatches** (`gpuav_indirect_dispatches_buffers`) crashes the
+  layer here and reset the Radeon once. Keep it off.
+
+### Tests
+
+`tests/test_motion_search.py` compares with MVUtensils through `tests/mv_reference.py`, which
+hands its super and vector frames over, so nothing else can hide or cause an error. The
+test clip has a cut, which leaves work for the serial last step in every case.
+
+## Performance
+
+The same runs by step, all levels together, on the RTX 5070:
+
+| ms | tables | settling | rows | serial step | refining to 8 | sum |
+|---|---:|---:|---:|---:|---:|---:|
+| tr=1, blocks 16 | 0.45 | 1.64 | 0.37 | 0.05 | 0.10 | 2.7 |
+| the same, sigma 3 | 0.45 | 1.43 | 5.13 | 0.06 | 0.36 | 7.5 |
+| tr=2, blocks 64 | 0.88 | 4.74 | 0.35 | 0.01 | 0.55 | 6.6 |
+| the same, sigma 3 | 0.86 | 1.98 | 5.37 | 0.01 | 1.78 | 10.0 |
+
+The longest single dispatch of rows at 2160p with sigma 10 takes 0.09 s on the Radeon and
+0.15 s on the RTX 3060 at tr=1, 0.25 and 0.43 s at tr=3: it is limited in turns, not in time, and
+grows with the directions.
+
+- **Loads and arithmetic cost about the same on NVIDIA.** One 64x64 luma candidate takes an
+  RTX 3060 7 ns with the arithmetic alone, 10 ns with the loads alone and 10 ns with both,
+  so saving only one of them gains little.
+- **The general kernels' late rounds are waiting, not work.** A round with a handful of blocks
+  takes 15 to 30 us on every NVIDIA card.
+- **Real footage is quiet:** after the first round 3 to 85% of the blocks go again, 1.1 to
+  2.8 turns per block in all.
+- **The shared rows cost the RTX 2080 Ti 16%** (246 to 206 fps), while the RTX 5070 and 5070 Ti
+  gain 11% and 6%. In a test of their own they are 1.6 times as fast there, too; in the
+  kernel its driver takes 128 instead of 96 registers. `kNoneTogether` in both `kSearch`
+  rows of `plan_levels()` turns them off.
+- **Settling and rows are waiting, too.** One turn follows the other, each with its trips to
+  memory, and a faster GPU does not make them shorter: with strong noise the RTX 5090 is as
+  fast as the RTX 5070.
+- **Creation compiles 1.0 to 2.7 s on NVIDIA** at blocks 64 refined to 8, once per setting;
+  from the cache on disk it takes 0.1 s. Every copy of the comparison adds to it, so one
+  loop runs all steps of a search.
+
+## Historical
+
+- **2026-12-24 — first version.** From one candidate after the other in a loop per step to
+  shared rows in one loop: 5.0 to 4.2 ms on the Radeon, 2.8 to 2.5 ms on the RTX 5070.
+
+## Open work
+
+- **Search several output frames in one pass.** They would share the waiting of the late
+  rounds. A larger radius does the same to the GPU and shows what to expect: the RTX 5090
+  takes 1.48 ms for 4 directions and 2.27 for 8, so pairs of frames would run 1.3 times as
+  fast and groups of four about 1.5 times. RTX 5070 Ti 1.2 and 1.3, RTX 5070 1.1 and 1.2, RTX
+  3060 and 2080 Ti under 1.1. It needs a cache of finished frames and pays only when frames are
+  asked for in order.
+- **Noise at blocks of 16.** At `feel_degrain`'s defaults a fast CPU or mvutensilsvk can be
+  quicker, see the tables in `DEGRAIN.md`. Nearly all of the time goes into the rows.
+- **Tables for 8x8 blocks, 4:2:2 and 4:4:4.** They use the general rounds, whose serial step has
+  a lot to do with noise.
+- Overlaps other than half, `pel=4`, the other values of `search`, and `trymany`.
+
+## Do not retry
+
+- **Quarter blocks shared by the four blocks on them, at 64x64:** 6.7 against 5.3 ms on the
+  Radeon, 4% slower on the RTX 2080 Ti, within 3% on the 50 series.
+- **A block's 8 candidates spread over more threads in late rounds:** slower everywhere.
+- **One group per row of blocks for the late rounds:** one unlucky row holds up all others.
+- **A group follows a change to the next block by itself, at 64x64.** With 4 turns the late
+  rounds and the serial step nearly vanish, but the first round grows by as much: 1.62 against
+  1.53 ms on the RTX 5090, 2.55 against 2.57 on the RTX 5070, 6.3 against 5.7 on the RTX 2080 Ti.
+  The waiting is in a block's turn, which reads the frame several times in a row, and not
+  between rounds. At 16x16 a turn only looks up tables, so there it pays.
+- **One window with offsets chosen at run time** for all patterns: the selects cost more than
+  the loads they save, and registers rise to the limit of 255.
+- **Aligned 8-byte loads:** up to 20% slower on the RTX 3060.
+- **Each chroma position once per step:** exact, but the bookkeeping costs more.
+- **Less state per thread:** 96 to 80 registers and 1% faster on the RTX 3060, 5% slower on the
+  RTX 5070.
+- **16x16: a group owning a fixed tile of blocks:** 12 times the work of a list.
+- **Rows claimed by any idle group** instead of one group each: most claims were lost, and the
+  marks they need cost two fences per turn.
+- **Rows: what a block measured kept for its next turn:** no gain on either vendor. A changed
+  start leads to other vectors.
+- **16x16: windows of 8x8 or 9x9** miss too often or waste a fifth of the steps; **a second window
+  per cell** costs 30% more for a third fewer misses; **other centres** made no difference.
+- **16x16: windows in shared memory:** 31 KB, 18,600 instructions, slower.
+- **16x16: the 8 positions around an outside vector from shared rows:** 13,400 instructions,
+  settling 1.16 against 0.90 ms on the RTX 5070.
+- **16x16: fewer starting blocks per group in the first round:** 15% slower on the RTX 5070.
+- **16x16: a first round without measuring, measuring while lookups are in flight, one patch
+  after the other to save registers:** no change in total.
+
+## Debug env vars
+
+None of its own. `VSFEEL_DEBUG=1|2` and `VSFEEL_TRACE=1|2` are shared.
