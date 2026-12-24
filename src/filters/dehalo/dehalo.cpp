@@ -8,7 +8,6 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <numbers>
 #include <numeric>
 #include <string>
 #include <utility>
@@ -19,6 +18,7 @@
 #include <VSHelper4.h>
 
 #include "vsfeel.h"
+#include "resize.h"
 #include "spirv_binaries.h"
 
 using namespace std::string_literals;
@@ -169,124 +169,6 @@ struct DehaloData {
         }
     }
 };
-
-// ---------------------------------------------------------------------------
-// zimg's resizers
-// ---------------------------------------------------------------------------
-
-struct DehaloAxis {
-    int size {};            // of a window
-    int taps {};            // samples with weights, fewer in a small plane
-    std::vector<int> begin; // of the window, per output sample; can be outside
-    std::vector<int> first; // of the samples with weights
-    std::vector<uint32_t> weights; // `taps` each, int32 or float
-
-    uint32_t weight(int sample, int source) const {
-        const int k = source - first[sample];
-        return k >= 0 && k < taps
-                   ? weights[static_cast<size_t>(sample) * taps + k]
-                   : 0;
-    }
-};
-
-static double lanczos3(double x) {
-    const auto sinc = [](double v) {
-        return v == 0.0
-                   ? 1.0
-                   : std::sin(v * std::numbers::pi) / (v * std::numbers::pi);
-    };
-    x = std::abs(x);
-    return x < 3.0 ? sinc(x) * sinc(x / 3.0) : 0.0;
-}
-
-static double mitchell(double x) {
-    constexpr double b = 1.0 / 3.0;
-    constexpr double c = 1.0 / 3.0;
-    x = std::abs(x);
-    if (x < 1.0) {
-        return (6 - 2 * b) / 6 + x * x *
-                                     ((-18 + 12 * b + 6 * c) / 6 +
-                                      x * ((12 - 9 * b - 6 * c) / 6));
-    }
-    if (x < 2.0) {
-        return (8 * b + 24 * c) / 6 +
-               x * ((-12 * b - 48 * c) / 6 +
-                    x * ((6 * b + 30 * c) / 6 + x * ((-b - 6 * c) / 6)));
-    }
-    return 0.0;
-}
-
-// The tables of zimg (https://github.com/sekrit-twc/zimg, by sekrit-twc, WTFPL): its
-// compute_filter, and the weights rounded to 14 bits or to floats, with the error
-// carried on to the next one.
-static DehaloAxis make_axis(const std::function<double(double)> & filter,
-                            double support, int src, int dst, bool whole,
-                            double shift = 0.0) {
-    const double scale = static_cast<double>(dst) / src;
-    const double step = std::min(scale, 1.0);
-    const int size =
-        std::max(static_cast<int>(std::ceil(support / step)) * 2, 1);
-    std::vector<std::map<int, double>> rows(dst);
-    DehaloAxis axis;
-    axis.size = size;
-    for (int i = 0; i < dst; ++i) {
-        const double pos = (i + 0.5) / scale + shift;
-        const double begin = std::floor(pos - size / 2.0 + 0.5) + 0.5;
-        axis.begin.push_back(static_cast<int>(std::floor(begin)));
-        double total = 0.0;
-        for (int j = 0; j < size; ++j) {
-            total += filter((begin + j - pos) * step);
-        }
-        for (int j = 0; j < size; ++j) {
-            const double x = begin + j;
-            const double inside = x < 0.0 ? -x : x >= src ? 2.0 * src - x : x;
-            const int at =
-                std::clamp(static_cast<int>(std::floor(inside)), 0, src - 1);
-            rows[i][at] += filter((x - pos) * step) / total;
-        }
-        axis.taps = std::max(axis.taps, rows[i].rbegin()->first -
-                                            rows[i].begin()->first + 1);
-    }
-    for (const auto & row : rows) {
-        const int first = std::min(row.begin()->first, src - axis.taps);
-        axis.first.push_back(first);
-        std::vector<int32_t> ints;
-        double error = 0.0;
-        for (int k = 0; k < axis.taps; ++k) {
-            const auto it = row.find(first + k);
-            const double want =
-                (it == row.end() ? 0.0 : it->second) * (whole ? 16384 : 1) +
-                error;
-            if (whole) {
-                ints.push_back(static_cast<int32_t>(std::lrint(want)));
-                error = want - ints.back();
-            } else {
-                const float v = static_cast<float>(want);
-                error = want - static_cast<double>(v);
-                axis.weights.push_back(std::bit_cast<uint32_t>(v));
-            }
-        }
-        if (whole) {
-            const auto most = std::ranges::max_element(
-                ints, {}, [](int32_t v) { return std::abs(v); });
-            *most += 16384 - std::accumulate(ints.begin(), ints.end(), 0);
-            for (const int32_t v : ints) {
-                axis.weights.push_back(static_cast<uint32_t>(v));
-            }
-        }
-    }
-    return axis;
-}
-
-// How far zimg moves the rows of a resize for a field (0 bottom, 1 top, or -1) and for the
-// site of chroma, times 1 - 1 / ratio.
-static double vertical_shift(int field, int64_t location, int subsampling) {
-    const double part = 0.5 - 1.0 / (2 << subsampling);
-    const double chroma = location == 2 || location == 3   ? part
-                          : location == 4 || location == 5 ? -part
-                                                           : 0.0;
-    return field < 0 ? chroma : (field ? 0.25 : -0.25) + chroma / 2;
-}
 
 // vs-jetpack's ramp for an edge, step by step as LLVM computes its expression.
 struct DehaloRamp {
@@ -1039,8 +921,8 @@ static void VS_CC DehaloCreate(const VSMap * in, VSMap * out, void * userData,
             const auto gauss = [&](double x) {
                 return std::exp(-x * x / (2.0 * sigma * sigma));
             };
-            const DehaloAxis x_axis = make_axis(gauss, s.radius, w, w, whole);
-            const DehaloAxis y_axis = make_axis(gauss, s.radius, h, h, whole);
+            const ResizeAxis x_axis = make_axis(gauss, s.radius, w, w, whole);
+            const ResizeAxis y_axis = make_axis(gauss, s.radius, h, h, whole);
             const int taps = 2 * s.radius;
             plane.halo_across = offset();
             for (int x = 0; x < w; ++x) {
@@ -1089,7 +971,7 @@ static void VS_CC DehaloCreate(const VSMap * in, VSMap * out, void * userData,
                                  site * (1.0 - static_cast<double>(from) / to));
             };
             struct Resize {
-                DehaloAxis up, limits, down;
+                ResizeAxis up, limits, down;
             };
             const auto resize = [&](int from, int to, double site) {
                 return Resize { resizer(false, from, to, site),
@@ -1142,7 +1024,7 @@ static void VS_CC DehaloCreate(const VSMap * in, VSMap * out, void * userData,
                           at.up(large_from + large_rows - 1) + own.up <=
                               d->rows + kReachAlong;
                 const auto add = [&](std::vector<uint32_t> & block,
-                                     const DehaloAxis & axis, int sample,
+                                     const ResizeAxis & axis, int sample,
                                      int size, int first, int taps, int src) {
                     // In floats a filter's zeros can have the rounding error of the
                     // weight before them.
@@ -1191,7 +1073,7 @@ static void VS_CC DehaloCreate(const VSMap * in, VSMap * out, void * userData,
                 }
             }
 
-            const auto weights = [&](const DehaloAxis & axis, int sample,
+            const auto weights = [&](const ResizeAxis & axis, int sample,
                                      int taps) {
                 for (int k = 0; k < taps; ++k) {
                     table.push_back(

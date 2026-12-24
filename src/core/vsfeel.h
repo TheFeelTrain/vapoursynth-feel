@@ -1871,6 +1871,7 @@ void vsfeel_register_degrain(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_dehalo(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_gaussblur(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_dering(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
+void vsfeel_register_grainer(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_hysteresis(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_dfttest(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_motion(const VSPLUGINAPI * vspapi, VSPlugin * plugin);

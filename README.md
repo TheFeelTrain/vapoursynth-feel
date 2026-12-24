@@ -486,6 +486,50 @@ core.vsfeel.GaussBlur(clip clip[,
     float[] sigma=0.5])             # blur strength; per-plane, chroma default = sigma[0]/sqrt((1<<ssw)*(1<<ssh))
 ```
 
+### Grainer
+
+Vulkan version of `Grainer` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, with the noise of [vs-noise](https://github.com/wwww-wwww/vs-noise) by w and of [libplacebo](https://github.com/haasn/libplacebo) by haasn.
+
+Grainer adds [film grain](https://en.wikipedia.org/wiki/Film_grain) or other noise to a clip. It can make the grain coarser, let it change more slowly from frame to frame, and keep it away from black, white, and gray areas.
+
+```python
+core.vsfeel.Grainer(clip clip,
+    float[] strength[,              # how much grain; one value, or one for the brightness and one for the colors
+    string  type="gauss",           # "gauss", "perlin", "simplex", "fbm_simplex", "poisson" or "placebo"
+    int     static=0,               # 1 = the same grain in every frame
+    float[] size=2,                 # size of the pattern (width, height); for perlin, simplex and fbm_simplex
+    int     seed=-1,                # another number gives other grain; not for placebo
+    float[] scale=1,                # makes the grain this many times coarser (width, height); 1 or more
+    float   sharp,                  # scales with GrainFactory's Bicubic of this sharpness; default: Lanczos
+    float[] temporal=[0, 0],        # blends the grain with that of nearby frames: how much (0..1), how many (0..15)
+    float[] protect_edges=1,        # no grain where it would go below black or above white; 0 = off,
+                                    #   or your own lowest and highest value (for each plane)
+    float   protect_edges_blend=0,  # fades the grain out over this range instead of cutting it off
+    int     protect_neutral_chroma, # no color grain on gray; default: on for YUV
+    float   protect_neutral_chroma_blend, # fades it out over this range; default: 2 of 255
+    float   luma_scaling,           # less grain in bright areas, the higher the less; below 0: less in dark areas
+    int[]   planes,                 # planes to process; default: all
+    int     neutral_out=0,          # 1 = return only the grain, on gray
+    int     norm_brightness=0,      # 1 = the grain does not change the brightness of a frame
+    float   hcorr=0,                # draws the grain out sideways, 0..1; for gauss
+    float   vcorr=0,                # draws the grain out downwards, 0..1; for gauss
+    int     every=1])               # changes the grain only every so many frames
+```
+
+| `type` | Grain |
+|---|---|
+| `gauss` | fine and even, like film or a camera sensor |
+| `perlin`, `simplex` | soft blobs of one size, set by `size` |
+| `fbm_simplex` | blobs of five sizes at once |
+| `poisson` | like photons on a camera sensor; here a **higher** `strength` means less grain |
+| `placebo` | the grain of libplacebo, each value equally likely |
+
+With the same arguments, `gauss`, `perlin`, `simplex` and `fbm_simplex` give the same picture as in vs-jetpack, apart from rounding. `poisson` looks the same, but the grains sit in other places. `poisson` and `placebo` for float clips and a negative `luma_scaling` work here, but not in vs-jetpack. The range (`_Range`) is read from every frame, there only from the first.
+
+Two things look different from vs-jetpack because vs-noise reads the wrong memory there: with `perlin` 1 in 256 rows of the pattern, and with `perlin`, `simplex` and `fbm_simplex` the green and blue of RGB clips, unless `static=1`.
+
+`gauss` is already fast on the CPU. It pays if the clip is on the GPU anyway. If it is not, copying it there and back can take longer than adding the grain. The other types are faster here in any case.
+
 ### HQDering
 
 Vulkan version of `hq_dering` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by mawen1250.
@@ -762,6 +806,12 @@ dehaloed = core.vsfeel.FineDehalo(clip, edgemask=Kirsch().edgemask(clip))
 rounds = core.vsfeel.DehaloAlpha(core.vsfeel.DehaloAlpha(clip, blur=1.2), blur=1.8)
 rounds = vsrgtools.contrasharpening_dehalo(core.std.GPUDownload(rounds), clip, 0.5)
 dehaloed = core.vsfeel.FineDehalo(clip, dehaloed=rounds)
+
+# grained = Grainer.GAUSS(clip, 2, temporal=(0.25, 2), luma_scaling=8)
+grained = core.vsfeel.Grainer(clip, 2, temporal=[0.25, 2], luma_scaling=8)
+
+# grained = Grainer.PERLIN(clip, (1.65, 0.65), size=3.0, seed=333)
+grained = core.vsfeel.Grainer(clip, [1.65, 0.65], type="perlin", size=3.0, seed=333)
 ```
 
 Others have a Python function that keeps every step on the GPU:

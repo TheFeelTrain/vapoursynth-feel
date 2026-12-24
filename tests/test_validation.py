@@ -123,6 +123,10 @@ FILTERS = [
     "FineDehalo",
     "FineDehalo_f16",
     "FineDehalo_f32",
+    "Grainer",
+    "Grainer_u8",
+    "Grainer_f16",
+    "Grainer_f32",
     "WNNM",
     "WNNM_u16",
     "WNNM_f16",
@@ -374,6 +378,16 @@ _SCRIPT = textwrap.dedent(f"""\
     elif name.startswith("FineDehalo"):
         clips = dict(FineDehalo=g16, FineDehalo_f16=gh, FineDehalo_f32=gs)
         node = core.vsfeel.FineDehalo(clips[name])
+    elif name.startswith("Grainer"):
+        # Luma only, for the same reason. Each depth with other kinds and options.
+        g8 = core.resize.Point(gs, format=vs.GRAY8)
+        clip, kwargs = dict(
+            Grainer=(g16, dict(scale=1.7, temporal=[0.3, 1], luma_scaling=8)),
+            Grainer_u8=(g8, dict(type="simplex", norm_brightness=1)),
+            Grainer_f16=(gh, dict(type="poisson", scale=3, sharp=60)),
+            Grainer_f32=(gs, dict(type="perlin", temporal=[0.3, 2])),
+        )[name]
+        node = core.vsfeel.Grainer(clip, 4, **kwargs)
     elif name == "WNNM":
         node = core.vsfeel.WNNM(gs, sigma=3.0, radius=0)
     elif name == "WNNM_u16":
@@ -449,6 +463,7 @@ def test_validation_layer_smoke(filter_name):
         ("Hysteresis", {}),
         ("FineSharp", {}),
         ("FineDehalo", {}),
+        ("Grainer", {"strength": 4}),
     ],
 )
 def test_variable_format_clips_are_rejected(filter_name, kwargs):

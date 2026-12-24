@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Unsharpen, a GPU version of `vsrgtools.unsharpen`
 - DehaloAlpha, a GPU version of `vsdehalo.dehalo_alpha`
 - FineDehalo, a GPU version of `vsdehalo.fine_dehalo`
+- Grainer, a GPU version of `vsdeband.Grainer`
 - Bilateral: `fast=1` is about twice as fast and slightly less exact, like vszip's Bilateral
 - Repair supports all of zsmooth's modes, `0-24`, and accepts `repairclip`, zsmooth's name for its reference clip
 
