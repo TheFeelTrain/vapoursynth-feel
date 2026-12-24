@@ -183,7 +183,7 @@ _SWEEP_SCRIPT = COMPARE_PRELUDE + textwrap.dedent(f"""\
 """)
 
 
-def _sweep_diffs(cases, frames=(0, 11, 23)) -> list[tuple[float, int, float]]:
+def _sweep_diffs(cases, frames=(0, 11, 23), env=None) -> list[tuple[float, int, float]]:
     """Per case the worst diff against nnedi3vk, how many samples are off by more
     than 1, and the mean signed diff, in one subprocess."""
     reference_or_skip("nnedi3vk", "NNEDI3")
@@ -191,6 +191,7 @@ def _sweep_diffs(cases, frames=(0, 11, 23)) -> list[tuple[float, int, float]]:
         _SWEEP_SCRIPT,
         [json.dumps(cases), json.dumps(list(frames))],
         timeout=1200,
+        env=env,
     )
 
 
@@ -233,9 +234,14 @@ REFERENCE_CASES_U16 = [
 CLAMPED_NETWORK = {"nsize": 3, "nns": 4, "qual": 2}
 
 
-def test_nnedi3_matches_reference_u16(clip_gray16):
-    """The full GRAY16 sweep, batched into one reference subprocess."""
-    *diffs, (clamped, _, _) = _sweep_diffs([*REFERENCE_CASES_U16, CLAMPED_NETWORK])
+@pytest.mark.parametrize("per_neuron", ["0", "1"])
+def test_nnedi3_matches_reference_u16(clip_gray16, per_neuron):
+    """The full GRAY16 sweep, batched into one reference subprocess, for both
+    predictors: a device picks one of them by default."""
+    *diffs, (clamped, _, _) = _sweep_diffs(
+        [*REFERENCE_CASES_U16, CLAMPED_NETWORK],
+        env={"VSFEEL_NNEDI3_PER_NEURON": per_neuron},
+    )
     for kwargs, (worst, above, bias) in zip(REFERENCE_CASES_U16, diffs, strict=True):
         # pscrn=1 decides two samples of this clip by one f32 rounding step (f64
         # scores 2e-7 and 3e-7 apart), so devices may send them either way.
