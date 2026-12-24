@@ -2,6 +2,8 @@
 
 Full-frame antialiasing using [EEDI3](eedi3.md). For edge-masked antialiasing with supersampling and postfiltering, use [BasedAA](basedaa.md).
 
+Vulkan version of [VapourSynth-EEDI3](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-EEDI3) by HolyWu. Original Avisynth version by tritical.
+
 Replaces a four-step vs-jetpack chain in one call: double-rate EEDI3 averaged across both fields, followed by the same pass horizontally with EEDI3H.
 
 ```python
