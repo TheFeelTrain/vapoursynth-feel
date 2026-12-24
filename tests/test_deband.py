@@ -188,6 +188,53 @@ def test_agrees_with_placebo_f32(clip_grays, kwargs, bound):
     _compare(clip_grays, kwargs, bound, kind="grays")
 
 
+def _model(codes, seed, iterations, threshold, radius=16.0, grain=4.0):
+    """deband.comp in NumPy: f32 throughout, every operation rounded once."""
+    f32, u32 = np.float32, np.uint32
+    h, w = codes.shape
+    y, x = np.indices((h, w))
+    state = [x.astype(u32), y.astype(u32), np.full((h, w), seed, u32)]
+
+    def rand():
+        v = [c * u32(1664525) + u32(1013904223) for c in state]
+        for shift in (True, False):
+            v[0] = v[0] + v[1] * v[2]
+            v[1] = v[1] + v[2] * v[0]
+            v[2] = v[2] + v[0] * v[1]
+            if shift:
+                v = [c ^ (c >> u32(16)) for c in v]
+        state[:] = v
+        return [c.astype(f32) * f32(2**-32) for c in v]
+
+    value = codes.astype(f32) * (f32(1) / f32(65535))
+    res = value
+    for i in range(1, iterations + 1):
+        r = rand()
+        dist, theta = r[0] * (f32(i) * f32(radius)), r[1] * f32(6.283185)
+        dx, dy = dist * np.cos(theta), dist * np.sin(theta)
+
+        def tap(ox, oy):
+            cx = (x.astype(f32) + f32(0.5) + ox).astype(int).clip(0, w - 1)
+            return value[(y.astype(f32) + f32(0.5) + oy).astype(int).clip(0, h - 1), cx]
+
+        avg = (tap(dx, dy) + tap(-dx, dy) + tap(-dx, -dy) + tap(dx, -dy)) * f32(0.25)
+        res = np.where(np.abs(res - avg) > f32(threshold) / f32(1000) / f32(i), res, avg)
+    noise = np.minimum(np.abs(res), f32(grain) / f32(1000)) * (rand()[0] - f32(0.5))
+    return np.rint(np.clip(res + noise, 0, 1) * 65535.0)
+
+
+@pytest.mark.parametrize("iterations", [1, 2, 4])
+def test_threshold_on_a_step_of_8bit_material(clip_gray8, iterations):
+    """8 bits raised to 16 put many differences right on such a threshold. A driver
+    that merges the rounding of two operations then decides otherwise, up to 1.3% of
+    the samples. Apart from that, a sine can move a tap to the next pixel."""
+    clip = vs.core.std.Expr(clip_gray8, "x 257 *", vs.GRAY16)
+    threshold = 1000 / 255
+    got = _px(_run(clip, iterations=iterations, threshold=threshold), n=1)
+    want = _model(_plane(clip.get_frame(1), 0, dtype=np.uint16), 1, iterations, threshold)
+    assert np.mean(np.abs(got - want) > 40) <= 1e-4
+
+
 def test_grain_only_agrees_to_one_code(clip_gray16):
     """With no rounds the output is the sample plus grain: a tight pin.
 

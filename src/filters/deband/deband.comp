@@ -200,13 +200,15 @@ void deband_round(int i, int gx, int gy, inout uvec3 state, inout float res) {
     float theta = r.y * 6.283185; // the reference's printed 2*pi literal
     float dx = dist * cos(theta);
     float dy = dist * sin(theta);
-    float avg = 0.0;
-    avg += fetch(gx, gy, dx, dy);
+    // All of it `precise`: drivers 615 and 620 merge the rounding of a load into a
+    // sum that is not, whatever the load says. That decides `diff > bound` where the
+    // two are equal, which material that was 8 bit once can hit all over a frame.
+    precise float avg = fetch(gx, gy, dx, dy);
     avg += fetch(gx, gy, -dx, dy);
     avg += fetch(gx, gy, -dx, -dy);
     avg += fetch(gx, gy, dx, -dy);
     avg *= 0.25;
-    float diff = abs(res - avg);
+    precise const float diff = abs(res - avg);
     float bound = pc.threshold / float(i);
     res = diff > bound ? res : avg;
 }
