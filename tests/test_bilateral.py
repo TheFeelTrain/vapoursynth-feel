@@ -996,3 +996,87 @@ def test_bilateral_parallel_load_matches_serial(clip_grays):
     for n in range(clip_grays.num_frames):
         seq = plane_to_ndarray(ref.get_frame(n), 0, np.float32)
         assert np.array_equal(par[n], seq), f"parallel/serial mismatch at frame {n}"
+
+
+# ---------------------------------------------------------------------------
+# fast=1: the samples of vszip's BilateralDirect
+# ---------------------------------------------------------------------------
+
+# vszip sums the pixels in float32, vsfeel their differences from the centre
+# pixel. Against float64, vszip is off by up to 2.5e-6 and vsfeel by 3e-7.
+FAST_TOL = {"gray16": 1.0, "yuv420p16": 1.0, "grays": 4e-6, "grayh": F16_TOL}
+
+
+@pytest.mark.parametrize(
+    "fmt,params,guide",
+    [
+        ("gray16", {}, None),
+        ("grays", {}, None),
+        ("grayh", {}, None),
+        ("yuv420p16", {}, None),
+        ("gray16", dict(sigma_spatial=6.0, sigma_color=0.1), None),
+        ("grays", dict(sigma_spatial=6.0, sigma_color=0.1), None),
+        ("gray16", dict(radius=12), None),
+        ("gray16", dict(radius=13), None),
+        ("gray16", {}, "flipvertical"),
+        ("grays", {}, "flipvertical"),
+        ("gray16", dict(use_shared_memory=0), "flipvertical"),
+    ],
+    ids=[
+        "u16",
+        "f32",
+        "f16",
+        "yuv420-u16",
+        "wide-sigma-u16",
+        "wide-sigma-f32",
+        "fourth-ring-unrolled-u16",
+        "fourth-ring-u16",
+        "guide-u16",
+        "guide-f32",
+        "plain-guide-u16",
+    ],
+)
+def test_bilateral_fast_matches_vszip(fmt, params, guide):
+    """Up to radius 12 the kernel is unrolled; above, it walks the rings."""
+    reference_or_skip("vszip", "BilateralDirect")
+    spec = reference_spec(
+        "vszip",
+        "BilateralDirect",
+        fmt,
+        frames=(0, 11),
+        kwargs=params,
+        vsfeel_kwargs=dict(fast=1),
+        vsfeel_filter="Bilateral",
+        guide=guide and {"kind": guide},
+    )
+    worst = reference_compare(spec)["maxdiff"]
+    assert worst <= FAST_TOL[fmt], f"max diff {worst}"
+
+
+@pytest.mark.parametrize(
+    "params",
+    [dict(radius=2, use_shared_memory=0), dict(sigma_spatial=45.0)],
+    ids=["plain", "broad"],
+)
+def test_bilateral_fast_repeats_the_edge(params):
+    """vszip reads the whole window there. The exact plain kernel would clip it."""
+    reference_or_skip("vszip", "BilateralDirect")
+    spec = reference_spec(
+        "vszip",
+        "BilateralDirect",
+        "gray16",
+        frames=(0,),
+        kwargs=params,
+        vsfeel_kwargs=dict(fast=1),
+        vsfeel_filter="Bilateral",
+        crop=dict(left=288, right=288, top=156, bottom=156),
+        upload=True,
+    )
+    worst = reference_compare(spec)["maxdiff"]
+    assert worst <= 1.0, f"max diff {worst} codes"
+
+
+def test_bilateral_fast_keeps_the_exact_kernel_at_radius_2():
+    """vszip reads the whole window there, so there is nothing to leave out."""
+    assert _tier_banner(fast=1)[0] == "fast"
+    assert _tier_banner(fast=1, radius=2)[0] == "shared"

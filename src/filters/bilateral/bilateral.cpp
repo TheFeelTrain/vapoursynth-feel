@@ -46,6 +46,7 @@ struct BilateralPlaneConfig {
     int cols {}; // output columns per thread (2 for the two-column shared tile)
     bool shared {};
     bool clip {}; // shared kernel that clips its window at the border
+    bool fast {}; // the kernel that reads about half of the window
     // Two columns in one store (the shared two-column kernel only). False means
     // the kernel's stores stay element-wise, so the output copy still pays.
     bool pair_store {};
@@ -142,6 +143,8 @@ struct BilateralSpecData {
     int32_t block_x;
     int32_t block_y;
     int32_t pair_store;
+    int32_t cols;
+    std::array<int32_t, 4> rings;
 };
 
 static constexpr std::array<VkSpecializationMapEntry, 13> shared_entries { {
@@ -172,14 +175,61 @@ static constexpr std::array<VkSpecializationMapEntry, 9> plain_entries { {
     { 11, 44, sizeof(int32_t) },
 } };
 
+static constexpr std::array<VkSpecializationMapEntry, 17> fast_entries { {
+    { 0, 0, sizeof(int32_t) },
+    { 1, 4, sizeof(int32_t) },
+    { 2, 8, sizeof(int32_t) },
+    { 3, 12, sizeof(float) },
+    { 4, 16, sizeof(float) },
+    { 5, 20, sizeof(int32_t) },
+    { 6, 24, sizeof(int32_t) },
+    { 7, 28, sizeof(int32_t) },
+    { 8, 32, sizeof(int32_t) },
+    { 9, 36, sizeof(int32_t) },
+    { 10, 40, sizeof(int32_t) },
+    { 11, 44, sizeof(int32_t) },
+    { 12, 52, sizeof(int32_t) },
+    { 13, 56, sizeof(int32_t) },
+    { 14, 60, sizeof(int32_t) },
+    { 15, 64, sizeof(int32_t) },
+    { 16, 68, sizeof(int32_t) },
+} };
+
+// The rings of fast=1 as squared distances (see bilateral_fast.comp), by the
+// rule of vszip's BilateralDirect. All zero where that reads the whole window:
+// up to radius 2, and above 128 unless the spatial weight has run out by then.
+static std::array<int32_t, 4> bilateral_fast_rings(float sigma, float scaled,
+                                                   int radius) {
+    constexpr int kMaxRing = 128;
+    // a sample whose spatial weight is below 2^-24 is left out
+    const int limit = static_cast<int>(std::min(-24.0f / scaled, 1e9f));
+    if (radius <= 2 || (radius > kMaxRing && limit > kMaxRing * kMaxRing)) {
+        return {};
+    }
+    const int edge = std::min(radius, kMaxRing);
+    const int reach = std::min(edge * edge, limit);
+    const auto ring = [&](float sigmas) {
+        return static_cast<int>(
+            std::roundf(std::min(sigmas * sigma, float { kMaxRing })));
+    };
+    const int r0 = std::max(ring(2.0f), 3);
+    const int r1 = std::max(ring(2.75f), r0 + 2);
+    const int r2 = std::max(ring(3.25f), r1 + 2);
+    return { std::min(r0 * r0, reach), std::min(r1 * r1, reach),
+             std::min(r2 * r2, reach), reach };
+}
+
 static std::variant<VkPipeline, std::string>
-create_pipeline(const GPUDevice & dev, bool use_shared,
+create_pipeline(const GPUDevice & dev, bool use_shared, bool fast,
                 const BilateralSpecData & spec, const uint32_t * code,
                 size_t code_size, VkPipelineLayout layout) {
 
     const VkSpecializationMapEntry * entries;
     uint32_t entry_count;
-    if (use_shared) {
+    if (fast) {
+        entries = fast_entries.data();
+        entry_count = static_cast<uint32_t>(std::size(fast_entries));
+    } else if (use_shared) {
         entries = shared_entries.data();
         entry_count = static_cast<uint32_t>(std::size(shared_entries));
     } else {
@@ -604,6 +654,20 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
         }
     }
 
+    // fast=1 leaves samples out; a plane keeps the exact kernel where the rule
+    // it follows would read all of them (see the tier loop for the exception).
+    const bool fast = !!vsapi->mapGetInt(in, "fast", 0, &error);
+    std::array<std::array<int32_t, 4>, 3> rings {};
+    for (int i = 0; i < std::ssize(rings); ++i) {
+        if (fast && d->process[i]) {
+            rings[i] = bilateral_fast_rings(sigma_spatial[i],
+                                            sigma_spatial_scaled[i], radius[i]);
+            while (rings[i][3] > 0 && radius[i] * radius[i] > rings[i][3]) {
+                --radius[i];
+            }
+        }
+    }
+
     bool use_shared_memory =
         !!vsapi->mapGetInt(in, "use_shared_memory", 0, &error);
     if (error) {
@@ -734,6 +798,7 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
         bool shared;
         bool clip;
         bool pair_store;
+        std::array<int32_t, 4> rings;
 
         bool operator==(const PipelineKey & other) const noexcept {
             return width == other.width && height == other.height &&
@@ -741,7 +806,7 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
                    radius == other.radius && block_x == other.block_x &&
                    block_y == other.block_y && cols == other.cols &&
                    shared == other.shared && clip == other.clip &&
-                   pair_store == other.pair_store;
+                   pair_store == other.pair_store && rings == other.rings;
         }
     };
     std::array<PipelineKey, 3> pipeline_keys {};
@@ -783,6 +848,7 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
                                  sigma_spatial_scaled[plane],
                                  sigma_color_scaled[plane],
                                  radius[plane] };
+        pipeline_keys[plane].rings = rings[plane];
         pipeline_valid[plane] = true;
     }
 
@@ -798,6 +864,9 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
     // shared, unless a pinned axis rules one out.
     constexpr int kMinSharedBlockX = 4;
     constexpr int kMinSharedBlockY = 8;
+    // fast=1 clamps at the border with or without a tile, so it only takes one
+    // that enough threads share: a group below 16x16 is slower than none.
+    constexpr int kMinFastBlockX = 16;
 
     for (int plane = 0; plane < d->vi->format.numPlanes; ++plane) {
         if (!pipeline_valid[plane]) {
@@ -843,16 +912,26 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
         cfg.cols = 1;
         cfg.shared = false;
         cfg.clip = false;
+        // The exact kernel clips its window at the border here, where vszip
+        // repeats the edge. So fast=1 reads the whole window with its own
+        // kernel, as a first ring that reaches into the corners.
+        if (fast && !ref_shared && key.rings[0] == 0) {
+            key.rings[0] = 2 * key.radius * key.radius;
+        }
+        cfg.fast = key.rings[0] > 0;
         // A plane the reference filters plain still has an interior that matches
         // our tile; only its border groups differ (it clips the window, we
         // clamp). The clipped variant takes the reference's window there, so the
         // tier follows our own LDS fit instead of the reference's budget.
         if (use_shared_memory) {
-            cfg.clip = !ref_shared;
+            cfg.clip = !ref_shared && !cfg.fast;
             const int x_floor =
-                block_x_default ? std::min(block_x, kMinSharedBlockX) : block_x;
-            const int y_floor =
-                block_y_default ? std::min(block_y, kMinSharedBlockY) : block_y;
+                block_x_default ? std::min(block_x, cfg.fast ? kMinFastBlockX
+                                                             : kMinSharedBlockX)
+                                : block_x;
+            const int y_floor = block_y_default && !cfg.fast
+                                    ? std::min(block_y, kMinSharedBlockY)
+                                    : block_y;
             for (int by = block_y; by >= y_floor && !cfg.shared; by /= 2) {
                 for (int bx = block_x; bx >= x_floor; bx /= 2) {
                     const int cols = tile_bytes(bx, by, 2) <= max_lds   ? 2
@@ -882,7 +961,7 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
         // RADV rounds toward zero where the scalar store's OpFConvert rounds to
         // nearest even, so output would sit up to one half step off vszipcl.
         // u16 packs the scalar expression and f32 is exact.
-        const bool pair_fits = cfg.shared && cfg.cols == 2 &&
+        const bool pair_fits = cfg.shared && cfg.cols == 2 && !cfg.fast &&
                                (key.stride % 2 == 0) &&
                                (key.width % 2 == 0 || key.stride > key.width);
         const bool pair_default = !d->half || vsfeel_is_nvidia(*d->gpu);
@@ -925,9 +1004,10 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
             }
             const auto & cfg = planes[plane];
             const int plane_radius = pipeline_keys[plane].radius;
-            const char * tier = !cfg.shared ? "plain"
-                                : cfg.clip  ? "shared+clipped"
-                                            : "shared";
+            const char * tier = cfg.fast ? cfg.shared ? "fast" : "fast+plain"
+                                : !cfg.shared ? "plain"
+                                : cfg.clip    ? "shared+clipped"
+                                              : "shared";
             const size_t lds =
                 cfg.shared
                     ? static_cast<size_t>(1 + has_ref) *
@@ -955,6 +1035,8 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
     size_t clip_x1_size = 0;
     const uint32_t * plain_code = nullptr;
     size_t plain_size = 0;
+    const uint32_t * fast_code = nullptr;
+    size_t fast_size = 0;
     switch (d->bits) {
     case 16:
         if (d->half) {
@@ -968,6 +1050,8 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
             clip_x1_size = bilateral_shared_f16_clip_x1_spv_size;
             plain_code = bilateral_plain_f16_spv;
             plain_size = bilateral_plain_f16_spv_size;
+            fast_code = bilateral_fast_f16_spv;
+            fast_size = bilateral_fast_f16_spv_size;
         } else {
             c2_code = bilateral_shared_u16_spv;
             c2_size = bilateral_shared_u16_spv_size;
@@ -979,6 +1063,8 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
             clip_x1_size = bilateral_shared_u16_clip_x1_spv_size;
             plain_code = bilateral_plain_u16_spv;
             plain_size = bilateral_plain_u16_spv_size;
+            fast_code = bilateral_fast_u16_spv;
+            fast_size = bilateral_fast_u16_spv_size;
         }
         break;
     case 32:
@@ -992,6 +1078,8 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
         clip_x1_size = bilateral_shared_f32_clip_x1_spv_size;
         plain_code = bilateral_plain_f32_spv;
         plain_size = bilateral_plain_f32_spv_size;
+        fast_code = bilateral_fast_f32_spv;
+        fast_size = bilateral_fast_f32_spv_size;
         break;
     default:
         return set_error("unsupported io type.");
@@ -1037,20 +1125,30 @@ static void VS_CC BilateralCreate(const VSMap * in, VSMap * out,
                                      shared_bytes / sizeof(float)),
                                  .block_x = cfg.block_x,
                                  .block_y = cfg.block_y,
-                                 .pair_store = cfg.pair_store ? 1 : 0 };
+                                 .pair_store = cfg.pair_store ? 1 : 0,
+                                 .cols = cfg.cols,
+                                 .rings = key.rings };
+        if (cfg.fast && !cfg.shared) {
+            spec.tile_x = 0;
+            spec.shared_floats = 1;
+        }
 
         const bool use_c2 = cfg.shared && cfg.cols == 2;
         const uint32_t * code = plain_code;
         size_t code_size = plain_size;
-        if (cfg.shared && cfg.clip) {
+        if (cfg.fast) {
+            code = fast_code;
+            code_size = fast_size;
+        } else if (cfg.shared && cfg.clip) {
             code = use_c2 ? clip_c2_code : clip_x1_code;
             code_size = use_c2 ? clip_c2_size : clip_x1_size;
         } else if (cfg.shared) {
             code = use_c2 ? c2_code : x1_code;
             code_size = use_c2 ? c2_size : x1_size;
         }
-        const auto result = create_pipeline(*d->gpu, cfg.shared, spec, code,
-                                            code_size, d->pipeline_layout);
+        const auto result =
+            create_pipeline(*d->gpu, cfg.shared, cfg.fast, spec, code,
+                            code_size, d->pipeline_layout);
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }
@@ -1104,7 +1202,8 @@ void vsfeel_register_bilateral(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "use_shared_memory:int:opt;"
                              "ref:vnode:gpu:opt;"
                              "block_x:int:opt;"
-                             "block_y:int:opt;",
+                             "block_y:int:opt;"
+                             "fast:int:opt;",
                              "clip:vnode:gpu;", BilateralCreate, nullptr,
                              plugin);
 }

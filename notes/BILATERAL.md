@@ -16,6 +16,12 @@ Design:
   `bilateral.cpp`). Border mode follows the *reference*, not the tier: a plane
   vszipcl filters shared runs clamped, one it filters plain runs the
   `-DCLIP_BORDERS` build (2.1x at R=50-52). `use_shared_memory=0` selects plain.
+- `fast=1` runs `bilateral_fast.comp`: the samples and weights of vszip's
+  `BilateralDirect`, 173 of the 361 at R=9 (see Performance). It clamps at the
+  borders in every tier, as vszip does. That rule reads everything at R <= 2, and at
+  R > 128 unless the spatial weight has fallen below 2^-24 by then. A plane keeps
+  the exact kernel there if that clamps too; otherwise the fast one reads the
+  whole window.
 - u16/f16/f32 selected by format (half = `stFloat`+16): a storage width — the
   f16 path runs the f32 tile/arithmetic, widens exactly on load, narrows once
   (round-to-nearest-even), so output is the f32 result rounded once.
@@ -44,9 +50,20 @@ Scoreboard — 1080p jpbd, sigma 3.0/0.02 (R=9), medians of 3 (pre-wall-clock
 Compute-only the depths tie (`exp2`-bound, f32 tile/arithmetic); only the
 downloaded f32 row pays twice the transfer bytes.
 
+Against vszip's `BilateralDirect`, same settings, 1080p u16, no transfers (the other
+formats are within 5%):
+
+| card | vszip | default | `fast=1` | `fast=1` with `ref` |
+|---|---|---|---|---|
+| RTX 5070 Ti | 3962 fps | 0.85x | 1.73x | 1.61x |
+| RTX 3060 | 1110 fps | 0.80x | 1.73x | 2.06x |
+| RTX 2080 Ti | 1716 fps | 0.87x | 2.31x | 2.02x |
+| Radeon 8060S (±10%) | 1597 fps | 0.71x | 1.50x | 1.44x |
+
 ## Implementation
 
-`bilateral.cpp` + `bilateral_shared.comp` / `bilateral_plain.comp`. Per-plane
+`bilateral.cpp` + `bilateral_shared.comp` / `bilateral_plain.comp` /
+`bilateral_fast.comp` (tiled or not by a spec constant). Per-plane
 `BilateralPlaneConfig` (identical configs share a pipeline). Frame path binds
 core planes via push descriptors, dispatches per plane (disjoint buffers, no
 barrier), submits via the exec pool. Tier/border selection, pair-store gating
@@ -58,6 +75,43 @@ rejection, radius ≤32767 (`kMaxRadius`). u16 rounding `uint(v*PEAK+0.5)&0xFFFF
 f16 `float16_t(v)` (RNE, no saturation).
 
 ## Performance
+
+### `fast=1`
+
+- **It is not visibly different, but not exact.** Error against the exact filter in
+  float64, 1080p u16, in 8-bit steps:
+
+  | sigma_spatial / sigma_color | mean | 99.9% below | largest | PSNR |
+  |---|---|---|---|---|
+  | 3 / 0.02 (defaults) | 0.018 | 0.19 | 1.16 | 79.5 dB |
+  | 1 / 0.02 | 0.004 | 0.02 | 0.07 | 93 dB |
+  | 5 / 0.02 | 0.014 | 0.14 | 0.84 | 82 dB |
+  | 3 / 0.005 | 0.013 | 0.09 | 0.25 | 82 dB |
+  | 3 / 0.1 | 0.034 | 0.29 | 1.31 | 75 dB |
+  | 5 / 0.1 | 0.027 | 0.16 | 1.22 | 77 dB |
+
+  The default path stays within 0.004 (one u16 code) in all six. The largest errors
+  sit at edges, where few neighbours count.
+- **vszip's output within one u16 code.** The float outputs are up to 3e-6 apart at
+  sigma 6: vszip is 2.5e-6 off the same filter in float64, vsfeel 3e-7, because it
+  sums differences from the centre.
+- **One quarter of the pattern serves all of it.** A quarter turn maps the pattern
+  onto itself, so four samples share a spatial weight: 5 operations per sample.
+- **Unrolled up to R=12, a loop over the rings above.** At R=9 unrolling gives 1.2x
+  on NVIDIA. At R=15 the loop is 1.1x faster on an RTX 3060 and an RTX 2080 Ti,
+  equal elsewhere, and compiles in 10 ms instead of up to a second (RADV, R=36).
+  R=12 is as much as the instruction cache of those two holds: with one more
+  operation per sample it dropped from 1.8x to 1.4x of vszip there.
+- **`ref`: guide and source side by side in the tile.** One 64-bit read instead of
+  two reads per sample: 1.3x on Blackwell, 1.04x on Turing.
+- **No tile for a group below 16x16.** The exact path shrinks its group down to 4x8
+  to match vszipcl's borders. With that, `fast=1` at sigma 17-20 was 0.36-0.98x of
+  vszip; without a tile it is 1.15-1.5x. A tile that fits is 1.3-2x faster than none.
+- **Two columns 32 apart, not adjacent.** A subgroup then reads consecutive words
+  and no two threads hit one bank: 1.2x on Turing, neutral elsewhere. Adjacent
+  columns cannot share the reads of the thinned rings anyway.
+
+### Default path
 
 - **Two columns per thread: +16%, and the win was a predicate.** Sharing the
   tile read is ~2.75%; putting the second-column test inside the tap loop as a
@@ -166,6 +220,14 @@ Benchmark: `MANGOHUD=0 uv run tools/benchmark.py --filter bilateral
 
 ## Do not retry
 
+- **`fast=1`, unrolled over the tile** (each sample read once for both columns):
+  0.65-0.73x of vszip on an RTX 5070 Ti, 0.55x on Turing; only RADV likes it.
+- **`fast=1`, a quarter loop that tests every point for its ring**: 0.7x of the
+  unrolled form on Blackwell. It keeps visiting points that are left out.
+- **`fast=1`, the spatial weight applied to the sum of four samples**: -2% on
+  Blackwell, -8% on RADV. **wave32** there: -10%.
+- **A vector of specialization constants in `bilateral_fast.comp`**: the validation
+  layer folds it in front of a constant it uses and reports invalid SPIR-V.
 - **Denormal stalls as a wide-radius theory**: minimum weight ~3e-14 is nowhere
   near subnormal; the wide-radius gap was ALU throughput. Do not re-chase it.
 - **One-column `restrict` on binding 1**: tried, screen noisy (16-35% spread at

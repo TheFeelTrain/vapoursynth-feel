@@ -1,0 +1,237 @@
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
+
+/*
+ * Bilateral filter compute shader, fast=1: about half of the window's samples.
+ *
+ * The samples and their weights are those of BilateralDirect in vszip (MIT,
+ * https://github.com/dnjulek/vapoursynth-zip): a disk that thins out towards
+ * its edge. Every sample counts up to 2 sigma from the centre, every second one
+ * up to 2.75 sigma, every fourth one up to 3.25 sigma, and every eighth one
+ * beyond. A sample stands for the ones left out around it, so its weight
+ * doubles from ring to ring. Outside the plane the edge pixels repeat.
+ *
+ * A quarter turn maps this pattern onto itself, so each point of one quarter
+ * stands for four samples with the same spatial weight. Small windows are
+ * unrolled into one straight run without any address or weight left to compute.
+ * Large ones walk each ring with its own step, and never visit a left-out point.
+ *
+ * Each thread computes two columns, one group width apart. A subgroup then
+ * reads consecutive words of shared memory, which no two of its threads fetch
+ * from the same bank.
+ *
+ * The tiles hold both clips in units of sigma_color, and the sums run over the
+ * differences from the centre pixel. That is five operations per sample, and it
+ * rounds less than sums over the pixels themselves.
+ *
+ * Compile-time variants: -DIO_U16 / -DIO_F16 / -DIO_F32 select the element type.
+ */
+
+#if defined(IO_U16)
+#define IO_TYPE uint16_t
+#define PEAK 65535.0f
+// direct uint16_t->float conversion chokes glslc; int() widens cleanly
+#define TO_FLOAT(v) float(int(v))
+#elif defined(IO_F16)
+#define IO_TYPE float16_t
+#define PEAK 1.0f
+#define TO_FLOAT(v) float(v)
+#else
+#define IO_TYPE float
+#define PEAK 1.0f
+#define TO_FLOAT(v) (v)
+#endif
+
+layout(constant_id = 0) const int WIDTH = 1920;
+layout(constant_id = 1) const int HEIGHT = 1080;
+layout(constant_id = 2) const int STRIDE = 1920;
+layout(constant_id = 3) const float SIGMA_SPATIAL_SCALED = 0.0;
+layout(constant_id = 4) const float SIGMA_COLOR_SCALED = -1.0;
+layout(constant_id = 5) const int RADIUS = 9;
+layout(constant_id = 6) const int HAS_REF = 0;
+layout(constant_id = 7) const int TILE_X = 82; // 0 reads the planes without a tile
+layout(constant_id = 8) const int TILE_Y = 26;
+layout(constant_id = 9) const int SHARED_FLOATS = 2132;
+layout(constant_id = 12) const int COLS = 2;
+// Squared distances up to which every sample, every second, fourth and eighth
+// one counts. The last is the edge of the window. A first ring that covers the
+// corners, with nothing in the others, reads the whole square.
+layout(constant_id = 13) const int RING_0 = 36;
+layout(constant_id = 14) const int RING_1 = 64;
+layout(constant_id = 15) const int RING_2 = 81;
+layout(constant_id = 16) const int RING_3 = 81;
+
+layout(local_size_x_id = 10, local_size_y_id = 11, local_size_z = 1) in;
+
+layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
+layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_TYPE dst[]; };
+layout(std430, binding = 2) restrict readonly buffer RefBuf { IO_TYPE ref[]; };
+
+shared float buf[SHARED_FLOATS];
+
+// The largest radius that is unrolled. Beyond it the code outgrows the
+// instruction cache of older NVIDIA cards, and compiling it takes a second.
+const int UNROLL_RADIUS = 12;
+
+const int BLOCK_X = int(gl_WorkGroupSize.x);
+const int BLOCK_Y = int(gl_WorkGroupSize.y);
+
+ivec2 pixel;              // of the first column
+int tile_index;           // the same pixel's place in the tile
+float color_scale;        // from element units to units of sigma_color
+vec2 centre[2]; // source, guide
+float num[2], den[2];
+
+float load_src(int i) {
+    return TO_FLOAT(src[i]) * color_scale;
+}
+
+float load_ref(int i) {
+    return TO_FLOAT(ref[i]) * color_scale;
+}
+
+// The source and the guide at (x, y) from the thread's pixel in column col.
+vec2 load_pixel(int col, int x, int y) {
+    vec2 v = vec2(0.0f);
+    if (TILE_X > 0) {
+        const int i = tile_index + col * BLOCK_X + y * TILE_X + x;
+        if (HAS_REF == 1) {
+            v = vec2(buf[2 * i], buf[2 * i + 1]);
+        } else {
+            v.x = buf[i];
+        }
+    } else {
+        const int i = clamp(pixel.y + y, 0, HEIGHT - 1) * STRIDE +
+                      clamp(pixel.x + col * BLOCK_X + x, 0, WIDTH - 1);
+        v.x = load_src(i);
+        if (HAS_REF == 1) {
+            v.y = load_ref(i);
+        }
+    }
+    return v;
+}
+
+void add_sample(int col, int x, int y, float space) {
+    const vec2 v = load_pixel(col, x, y);
+    const float d = v.x - centre[col].x;
+    const float range = HAS_REF == 1 ? v.y - centre[col].y : d;
+    const float weight = exp2(space - range * range);
+    num[col] += weight * d;
+    den[col] += weight;
+}
+
+// The four samples that (x, y) stands for, a quarter turn apart.
+void add_point(int x, int y, int ring) {
+    const float space =
+        float(x * x + y * y) * SIGMA_SPATIAL_SCALED + float(ring);
+    [[unroll]] for (int col = 0; col < COLS; ++col) {
+        add_sample(col, x, y, space);
+        add_sample(col, -x, -y, space);
+        add_sample(col, -y, x, space);
+        add_sample(col, y, -x, space);
+    }
+}
+
+// The ring that (x, y) counts in, or -1 where it is left out.
+int ring_of(int x, int y) {
+    const int d = x * x + y * y;
+    if (d <= RING_0) {
+        return 0;
+    }
+    if (d <= RING_1) {
+        return ((x + y) & 1) == 0 ? 1 : -1;
+    }
+    if (d <= RING_2) {
+        return ((x | y) & 1) == 0 ? 2 : -1;
+    }
+    return d <= RING_3 && ((x | y) & 1) == 0 && ((x + y) & 2) == 0 ? 3 : -1;
+}
+
+void store_value(int i, float v) {
+#if defined(IO_U16)
+    // rounding can carry a mean of white samples past 65535
+    dst[i] = uint16_t(uint(clamp(v + 0.5f, 0.0f, 65535.0f)));
+#elif defined(IO_F16)
+    dst[i] = float16_t(v); // rounds to nearest even, see bilateral_shared.comp
+#else
+    dst[i] = v;
+#endif
+}
+
+void main() {
+    const ivec2 local = ivec2(gl_LocalInvocationID.xy);
+    pixel.x = int(gl_WorkGroupID.x) * COLS * BLOCK_X + local.x;
+    pixel.y = int(gl_GlobalInvocationID.y);
+    tile_index = (RADIUS + local.y) * TILE_X + RADIUS + local.x;
+    color_scale = sqrt(-SIGMA_COLOR_SCALED) / PEAK;
+
+    if (TILE_X > 0) {
+        for (int y = local.y; y < TILE_Y; y += BLOCK_Y) {
+            const int row =
+                clamp(pixel.y - local.y - RADIUS + y, 0, HEIGHT - 1) * STRIDE;
+            for (int x = local.x; x < TILE_X; x += BLOCK_X) {
+                const int i = row + clamp(pixel.x - local.x - RADIUS + x, 0,
+                                          WIDTH - 1);
+                const int o = y * TILE_X + x;
+                if (HAS_REF == 1) {
+                    buf[2 * o] = load_src(i);
+                    buf[2 * o + 1] = load_ref(i);
+                } else {
+                    buf[o] = load_src(i);
+                }
+            }
+        }
+        barrier();
+    }
+    if (pixel.x >= WIDTH || pixel.y >= HEIGHT) {
+        return;
+    }
+
+    [[unroll]] for (int col = 0; col < COLS; ++col) {
+        centre[col] = load_pixel(col, 0, 0);
+        num[col] = 0.0f;
+        den[col] = 1.0f;
+    }
+
+    if (RADIUS <= UNROLL_RADIUS) {
+        [[unroll]] for (int y = 0; y <= RADIUS; ++y) {
+            [[unroll]] for (int x = 1; x <= RADIUS; ++x) {
+                const int ring = ring_of(x, y);
+                if (ring >= 0) {
+                    add_point(x, y, ring);
+                }
+            }
+        }
+    } else {
+        // each loop goes on where the one before it stopped, at the next x that
+        // its ring keeps
+        for (int y = 0; y <= RADIUS; ++y) {
+            int x = 1;
+            // only a ring that covers the corners can pass the radius
+            for (; (RING_3 > 0 || x <= RADIUS) && x * x + y * y <= RING_0;
+                 ++x) {
+                add_point(x, y, 0);
+            }
+            for (x += (x + y) & 1; x * x + y * y <= RING_1; x += 2) {
+                add_point(x, y, 1);
+            }
+            if ((y & 1) == 0) {
+                for (x += x & 1; x * x + y * y <= RING_2; x += 2) {
+                    add_point(x, y, 2);
+                }
+                for (x += (x + y) & 2; x * x + y * y <= RING_3; x += 4) {
+                    add_point(x, y, 3);
+                }
+            }
+        }
+    }
+
+    [[unroll]] for (int col = 0; col < COLS; ++col) {
+        const int x = pixel.x + col * BLOCK_X;
+        if (x < WIDTH) {
+            store_value(pixel.y * STRIDE + x,
+                        (centre[col].x + num[col] / den[col]) / color_scale);
+        }
+    }
+}

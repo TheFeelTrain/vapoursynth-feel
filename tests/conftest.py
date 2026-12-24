@@ -593,6 +593,8 @@ def build_guide(clip, spec):
 
 spec = json.loads(sys.argv[1])
 clip = build_clip(spec)
+if spec.get("upload"):
+    clip = core.std.GPUUpload(clip)
 guide = build_guide(clip, spec.get("guide"))
 frames = spec.get("frames", [0, 11, 23])
 if clip.format.sample_type == vs.FLOAT:
@@ -637,6 +639,7 @@ print("REF ok", flush=True)
 
 # --- vsfeel phase ---
 try:
+    kwargs.update(spec.get("vsfeel_kwargs") or {})
     my_node = cpu_node(getattr(core.vsfeel, spec.get("vsfeel_filter", spec["filter"]))(clip, **kwargs))
     maxdiff = 0.0
     ndiff = 0
@@ -676,22 +679,26 @@ def reference_spec(
     planes=None,
     kwargs=None,
     ref_kwargs=None,
+    vsfeel_kwargs=None,
     guide=None,
     guide_kwarg="ref",
     crop=None,
     vsfeel_filter=None,
     source=None,
     diff_tol=None,
+    upload=False,
 ):
     """Build the JSON spec consumed by :data:`REFERENCE_SCRIPT`.
 
     ``clip`` names the input format ("grays", "gray16", "yuv420p16", ...);
     ``ref_kwargs`` go only to the reference call, for an argument the
-    reference has and vsfeel does not (e.g. nnedi3vk's ``coopvec``);
+    reference has and vsfeel does not (e.g. nnedi3vk's ``coopvec``), and
+    ``vsfeel_kwargs`` only to vsfeel's;
     ``guide`` is a JSONable description of the joint-filter clip, if any;
     ``source`` overrides the input file (default: the committed noise clip);
     ``diff_tol`` counts only differences above it in ``ndiff_frac`` (default:
-    any nonzero difference).
+    any nonzero difference); ``upload`` puts the clip in GPU memory, for a
+    reference whose CPU path refuses the arguments.
     """
     spec = {
         "source": source or CLIP_PATH,
@@ -704,6 +711,8 @@ def reference_spec(
     }
     if ref_kwargs is not None:
         spec["ref_kwargs"] = dict(ref_kwargs)
+    if vsfeel_kwargs is not None:
+        spec["vsfeel_kwargs"] = dict(vsfeel_kwargs)
     if planes is not None:
         spec["planes"] = list(planes)
     if crop is not None:
@@ -715,6 +724,8 @@ def reference_spec(
         spec["vsfeel_filter"] = vsfeel_filter
     if diff_tol is not None:
         spec["diff_tol"] = float(diff_tol)
+    if upload:
+        spec["upload"] = True
     return spec
 
 
