@@ -937,12 +937,16 @@ def _bm3d_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str
 
 
 def _bilateral_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
-    # No vszip arm: neither vszip bilateral matches vsfeel.Bilateral's
-    # full-square filter. BilateralDirect (the Vulkan one) subsamples its
-    # taps (multi-ring disk schedule; 96% of samples differ on the test
-    # clip), and BilateralRecursive -- the renamed VapourSynth-Bilateral --
-    # is a CPU-only PBFIC/truncated approximation (99.7% differ, max 1202
-    # codes) with no Vulkan backend in 25.0.0.
+    # vszip calls its counterpart BilateralDirect. The arguments mean the same
+    # there: up to a radius of 2 both read the full square and agree within one
+    # 16-bit code. From a radius of 3 on the work is UNEQUAL: vszip reads a
+    # thinned disk with importance weights, 173 of the 361 samples at
+    # sigma_spatial=3 and about half at any sigma, and no argument turns that
+    # off. Its output is another one, too: at the defaults 96% of the test
+    # clip's samples differ, by up to 190 codes. The other three do all 361.
+    #
+    # BilateralRecursive, the renamed VapourSynth-Bilateral, is a CPU-only
+    # approximation and not an arm.
     args = f"sigma_spatial={ns.bilateral_sigma_spatial}, sigma_color={ns.bilateral_sigma_color}"
     # block shape is a vsfeel-only knob; the references do not accept it
     vsfeel_args = args
@@ -952,6 +956,7 @@ def _bilateral_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dic
         vsfeel_args += f", block_y={ns.bilateral_block_y}"
     return {
         "vsfeel": f"core.vsfeel.Bilateral({clip}, {vsfeel_args})",
+        "vszip": f"core.vszip.BilateralDirect({clip}, {args})",
         "vszipcl": f"core.vszipcl.Bilateral({clip}, {args}, num_streams=2)",
         "vszipcu": f"core.vszipcu.Bilateral({clip}, {args}, num_streams=2)",
     }
@@ -1363,9 +1368,9 @@ FILTERS: dict[str, FilterSpec] = {
             ),
         ],
         build=_bilateral_build,
-        # vsfeel's Bilateral runs on the R80 GPU API (vnode:gpu in/out); the
+        # vsfeel's and vszip's bilaterals are vnode:gpu; the OpenCL/CUDA
         # references take the downloaded frames.
-        gpu_plugins=frozenset({"vsfeel"}),
+        gpu_plugins=frozenset({"vsfeel", "vszip"}),
     ),
     "gaussblur": FilterSpec(
         title="GaussBlur",
