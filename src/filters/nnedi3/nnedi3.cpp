@@ -8,6 +8,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <string>
@@ -59,9 +60,6 @@ constexpr int NNEDI3_YDIM[7] { 6, 6, 6, 6, 4, 4, 4 };
 constexpr int NNEDI3_NNS[5] { 16, 32, 64, 128, 256 };
 
 constexpr uint32_t kPrescreenInvocations = 64;
-constexpr uint32_t kPredictInvocations = 256;
-// Vulkan 1.4 guarantees this much per uniform range, and NVIDIA has no more.
-constexpr VkDeviceSize kUniformRange = 65536;
 
 // Weight blob linked into the binary (see CMakeLists.txt): the assembler's
 // .incbin everywhere except Windows, which embeds the same bytes as an RCDATA
@@ -352,9 +350,8 @@ struct Nnedi3Plane {
     int rows {}; // field rows == interpolated output rows
     uint32_t pre_grid_x {}, pre_grid_y { 1 }; // prescreen dispatch
     uint32_t pred_grid_direct_x {}, pred_grid_direct_y { 1 }; // direct predict
-    size_t direct_short {}; // which predictor that grid is for
     VkPipeline pre_pipeline {};
-    // For long lists and for short ones; the second may be null.
+    // The second is for short lists and may be null.
     std::array<VkPipeline, 2> pred_pipelines {};
     int32_t list_elem {}; // the rejected-group list, uint offset into scratch
     // Source row *indices* of one field, one list per parity, so staging can
@@ -392,14 +389,11 @@ struct Nnedi3Data {
     std::shared_ptr<GPUDevice> gpu;
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
-    // The prescreener's weights with the predictor's biases, and the
-    // predictor's weights: pure device-local uniform buffers, filled through
+    // The prescreener's weights with the predictor's biases (uniform), and the
+    // predictor's weights (storage): pure device-local buffers, filled through
     // one staging upload at creation (see vsfeel_upload_table).
     GpuBuffer tables {};
     GpuBuffer weights {};
-    // The weights are bound as an array of blocks (BLOCK_PAIRS in the shader).
-    VkDeviceSize block_bytes {};
-    uint32_t blocks {};
 
     VkDeviceSize scratch_bytes { 4 };
     std::array<Nnedi3Plane, 3> planes {};
@@ -467,7 +461,6 @@ struct Nnedi3Data {
             pool = nullptr;
         }
         VkDevice dev = gpu->device;
-        // One pipeline per (plane, role): three planes times pre/long/short.
         std::vector<VkPipeline> pipes_all;
         pipes_all.reserve(planes.size() * 3);
         for (const auto & plane : planes) {
@@ -501,8 +494,11 @@ struct Nnedi3Spec {
     int32_t field_staged;
     uint32_t lanes;
     int32_t pinned;
-    uint32_t short_list, short_wg, long_wg, invocations;
-    int32_t slices, is_short, block_pairs;
+    uint32_t invocations;
+    int32_t step, slices;
+    uint32_t workgroup_groups;
+    uint32_t short_list, short_workgroup_groups;
+    int32_t is_short;
 };
 
 static constexpr std::array<VkSpecializationMapEntry, 19> spec_entries = [] {
@@ -740,10 +736,8 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
 
     rt_lap(kLapFills); // scratch + indirect reset + its barrier
 
-    gpu_push_uniform_blocks(*d->gpu, cmd, d->pipeline_layout, 3,
-                            d->tables.buffer, kUniformRange, 1);
     gpu_push_uniform_blocks(*d->gpu, cmd, d->pipeline_layout, 4,
-                            d->weights.buffer, d->block_bytes, d->blocks);
+                            d->tables.buffer, VK_WHOLE_SIZE, 1);
 
     // Plane dispatches touch disjoint buffers (and disjoint scratch regions),
     // so no barrier separates them; only the two stages of one list-mode plane
@@ -843,9 +837,10 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
         }
 
         // The scratch slot has a stand-in where pscrn=0 reads nothing.
-        const VkBuffer buffers[3] { src_buffer, dst_buffer,
-                                    d->use_list ? scratch.buffer : src_buffer };
-        gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 3);
+        const VkBuffer buffers[4] { src_buffer, dst_buffer,
+                                    d->use_list ? scratch.buffer : src_buffer,
+                                    d->weights.buffer };
+        gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 4);
 
         // max_grid_x rides along so the compaction can cap X and publish the Y
         // extent it folded into; clamped to INT32_MAX so the int32 push word
@@ -869,26 +864,26 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
         }
         if (d->use_list) {
             // The predictors launch off the count prescreen accumulated, and at
-            // most one of them has work. (An over-launch probe measured
-            // 2026-09-05: a full-grid direct launch was SLOWER -- exiting
-            // subgroups still pay the window gather -- so the exact indirect
-            // grid stays.)
+            // most one of them has work. (An
+            // over-launch probe measured 2026-09-05: a full-grid direct launch
+            // was SLOWER -- exiting subgroups still pay the window gather -- so
+            // the exact indirect grid stays.)
             barrier_prescreen_to_predict(*d->gpu, cmd);
-            for (size_t i = 0; i < cfg.pred_pipelines.size(); ++i) {
-                if (cfg.pred_pipelines[i]) {
-                    d->gpu->vk->vkCmdBindPipeline(
-                        cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                        cfg.pred_pipelines[i]);
-                    d->gpu->vk->vkCmdDispatchIndirect(
-                        cmd, scratch.buffer,
-                        (static_cast<VkDeviceSize>(p) * 2 + i) * 16);
-                }
+        }
+        for (size_t i = 0; i < cfg.pred_pipelines.size(); ++i) {
+            if (!cfg.pred_pipelines[i]) {
+                continue;
             }
-        } else {
             d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                          cfg.pred_pipelines[cfg.direct_short]);
-            d->gpu->vk->vkCmdDispatch(cmd, cfg.pred_grid_direct_x,
-                                      cfg.pred_grid_direct_y, 1);
+                                          cfg.pred_pipelines[i]);
+            if (d->use_list) {
+                d->gpu->vk->vkCmdDispatchIndirect(
+                    cmd, scratch.buffer,
+                    (static_cast<VkDeviceSize>(p) * 2 + i) * 16);
+            } else {
+                d->gpu->vk->vkCmdDispatch(cmd, cfg.pred_grid_direct_x,
+                                          cfg.pred_grid_direct_y, 1);
+            }
         }
         if (gputrace && p == probe_plane) {
             d->gpu->vk->vkCmdWriteTimestamp2(
@@ -1229,9 +1224,89 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
         }
     }
 
-    // Predictor weights and biases: (softmax, elliott) of two neurons per vec4,
-    // the weights in [q][pair][k] order.
-    std::vector<float> pdw_blob(num_q * nns * fs * 2);
+    // Whether a lane of the predictor is a few neurons or a group of pixels (see
+    // the shader). The first works on subgroups of 32 that shuffle.
+    uint32_t lanes = d->gpu->subgroup_size;
+    uint32_t invocations = 256;
+    uint32_t pred_subgroup_size = 0;
+    d->gpu->resolve_subgroup_size(32, 128, pred_subgroup_size);
+    const bool per_neuron =
+        vsfeel_tuning(*d->gpu).nnedi3_per_neuron && pred_subgroup_size == 32 &&
+        d->gpu->has_subgroup_ops(VK_SUBGROUP_FEATURE_SHUFFLE_BIT);
+    // Neurons a lane takes at once, or pairs of them.
+    size_t step = 2;
+    // How many subgroups share a group's neurons: enough that no invocation of a
+    // large network runs for long, few enough that a small one is not all window
+    // reads.
+    size_t slices = 1;
+    // A list of up to this many groups takes as long as one invocation, so it
+    // gets as many subgroups as fit: about the work that keeps a large GPU busy
+    // for that time. 0 where that is no more than `slices`.
+    uint32_t short_list = 0;
+    size_t short_slices = 1;
+    uint32_t short_invocations = invocations;
+    if (per_neuron) {
+        lanes = 32;
+        invocations = 128;
+        step = nns >= 64 ? 2 : 1;
+    } else {
+        const size_t macs = num_q * nns * fs * 8;
+        const auto fits = [&](size_t n, uint32_t limit) {
+            return n * lanes <= limit && 4 * n <= nns;
+        };
+        while (macs > 24576 * slices && fits(slices * 2, invocations)) {
+            slices *= 2;
+        }
+        // A workgroup has to fit one compute unit, so a larger one leaves fewer
+        // registers: RADV spills with eight 64-lane subgroups.
+        const uint32_t short_max =
+            std::min({ lanes > 32 ? 256u : 512u,
+                       d->gpu->limits.maxComputeWorkGroupInvocations,
+                       d->gpu->limits.maxComputeSharedMemorySize /
+                           (32 * static_cast<uint32_t>(num_q)) });
+        short_slices = slices;
+        while (fits(short_slices * 2, short_max)) {
+            short_slices *= 2;
+        }
+        if (short_slices > slices) {
+            short_list = static_cast<uint32_t>((size_t { 1 } << 29) / macs);
+            short_invocations = std::max(
+                invocations, static_cast<uint32_t>(short_slices) * lanes);
+        }
+        // The teams are cut from the invocation index where the size cannot be
+        // pinned (0 here).
+        d->gpu->resolve_subgroup_size(lanes, short_invocations,
+                                      pred_subgroup_size);
+    }
+    const uint32_t workgroup_groups =
+        per_neuron ? invocations / 8
+                   : invocations / static_cast<uint32_t>(slices);
+    const uint32_t short_workgroup_groups =
+        short_invocations / static_cast<uint32_t>(short_slices);
+    const auto shared_bytes = [&](uint32_t size) {
+        return static_cast<uint32_t>(
+            per_neuron ? workgroup_groups * (fs / 4 * 7 + 8 * d->ydim + 9) * 4
+                       : size * 32 * num_q);
+    };
+
+    // Per neuron the weights go in transformed: those of a run of four taps, a
+    // cubic, at the points of the shader's transform, over each one's factor.
+    static constexpr std::array<std::array<double, 2>, 7> points { {
+        { 0.0, -1.0 },
+        { 0.5, 32.0 / 45.0 },
+        { -0.5, 32.0 / 45.0 },
+        { 1.0, -2.0 / 9.0 },
+        { -1.0, -2.0 / 9.0 },
+        { 2.0, 1.0 / 90.0 },
+        { -2.0, 1.0 / 90.0 },
+    } };
+    const size_t cells = fs / 4;
+    // Neurons of one pass, whose weights lie together where a lane has its own.
+    const size_t wide = 32 * step;
+    const size_t loads = step * cells * 7 / 2;
+    std::vector<float> pdw_blob(per_neuron
+                                    ? num_q * std::max(nns, wide) * cells * 14
+                                    : num_q * nns * fs * 2);
     for (size_t q = 0; q < num_q; ++q) {
         const std::vector<float> * const tab[2] {
             q == 0 ? &model.sm1 : &model.sm2, q == 0 ? &model.el1 : &model.el2
@@ -1243,97 +1318,60 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
         for (size_t p = 0; p < nns; ++p) {
             const size_t pair = q * nns / 2 + p / 2;
             for (size_t i = 0; i < 2; ++i) {
-                const size_t lane = p % 2 * 2 + i;
+                const size_t half = p % 2 * 2 + i;
+                const float * const w = tab[i]->data() + p * fs;
                 double sum = 0.0;
                 for (size_t k = 0; k < fs; ++k) {
-                    const float w = (*tab[i])[p * fs + k];
-                    pdw_blob[(pair * fs + k) * 4 + lane] = w;
-                    sum += w;
+                    sum += w[k];
                 }
-                ps_blob[(70 + pair) * 4 + lane] = (*bias[i])[p];
-                ps_blob[(326 + pair) * 4 + lane] = static_cast<float>(sum);
+                // [q][pair][k], (softmax, elliott) of two neurons per vec4.
+                for (size_t k = 0; k < fs && !per_neuron; ++k) {
+                    pdw_blob[(pair * fs + k) * 4 + half] = w[k];
+                }
+                // [q][pass][load][lane], a load being two cells of point 0 or one
+                // of +a and -a for one neuron.
+                const size_t first =
+                    ((q * std::max<size_t>(nns / wide, 1) + p / wide) * loads +
+                     p % wide / 32) *
+                        32 +
+                    p % 32;
+                for (size_t t = 0; t < points.size() && per_neuron; ++t) {
+                    for (size_t c = 0; c < cells; ++c) {
+                        const auto [x, factor] = points[t];
+                        const float * run = w + c * 4;
+                        const size_t load =
+                            t == 0 ? c / 2
+                                   : cells / 2 + (t - 1) / 2 * cells + c;
+                        const size_t part = t == 0 ? c % 2 : (t - 1) % 2;
+                        pdw_blob[(first + load * step * 32) * 4 + part * 2 +
+                                 i] =
+                            static_cast<float>(
+                                factor *
+                                (run[0] +
+                                 x * (run[1] + x * (run[2] + x * run[3]))));
+                    }
+                }
+                // The softmax side (i == 0) counts in powers of two.
+                ps_blob[(70 + pair) * 4 + half] = static_cast<float>(
+                    (*bias[i])[p] * (i == 0 ? std::numbers::log2e : 1.0));
+                ps_blob[(326 + pair) * 4 + half] = static_cast<float>(sum);
             }
         }
-    }
-
-    // How many teams share a group's neurons. For a long list: enough that no
-    // invocation of a large network runs for long on its own, few enough that a
-    // small one is not all window reads.
-    const size_t pairs = num_q * nns / 2;
-    const size_t group_macs = pairs * fs * 16;
-    // Neuron pairs per uniform block, whole passes only.
-    const auto block_pairs = [&](size_t n) {
-        return kUniformRange / 16 / fs / (2 * n) * (2 * n);
-    };
-    const uint32_t lanes = d->gpu->subgroup_size;
-    // Uniform buffers besides the tables: what the push descriptors leave, or
-    // the device's limit. Vulkan guarantees 15, enough for every network but
-    // nsize=3 with nns=4 and qual=2 once the slices give way.
-    const uint32_t max_uniform =
-        d->gpu->limits.maxPerStageDescriptorUniformBuffers;
-    const size_t max_blocks = std::min(24u, max_uniform - 1);
-    // Whether `n` teams fit a workgroup, the neurons of a pass and the blocks.
-    const auto fits = [&](size_t n, uint32_t invocations) {
-        return n * lanes <= invocations && 4 * n <= nns &&
-               pairs <= max_blocks * block_pairs(n);
-    };
-    size_t slices = 1;
-    while (group_macs > 24576 * slices &&
-           fits(slices * 2, kPredictInvocations)) {
-        slices *= 2;
-    }
-    // A short list takes as long as one invocation, so it gets as many teams as
-    // fit. A workgroup has to fit one compute unit, so a larger one leaves fewer
-    // registers: RADV spills with eight 64-lane subgroups.
-    const uint32_t short_max = std::min(
-        { lanes > 32 ? 256u : 512u,
-          d->gpu->limits.maxComputeWorkGroupInvocations,
-          d->gpu->limits.maxComputeSharedMemorySize / (32 * d->qual) });
-    size_t short_slices = slices;
-    while (fits(short_slices * 2, short_max)) {
-        short_slices *= 2;
-    }
-    const uint32_t short_invocations = std::max(
-        kPredictInvocations, static_cast<uint32_t>(short_slices) * lanes);
-    // Up to about the work that keeps a large GPU busy for one invocation's time.
-    const uint32_t short_list =
-        short_slices > slices
-            ? static_cast<uint32_t>((size_t { 1 } << 29) / group_macs)
-            : 0;
-    d->blocks = static_cast<uint32_t>((pairs + block_pairs(short_slices) - 1) /
-                                      block_pairs(short_slices));
-    d->block_bytes = block_pairs(short_slices) * fs * 16;
-    if (d->blocks > max_blocks) {
-        return set_error("this network needs " + std::to_string(d->blocks + 1) +
-                         " uniform buffers; this device allows " +
-                         std::to_string(max_uniform) +
-                         " per shader (maxPerStageDescriptorUniformBuffers). "
-                         "Lower \"nns\" or \"qual\", or use a smaller "
-                         "\"nsize\" window.");
     }
 
     // Push descriptor layout: one whole-buffer binding per shader buffer, so
     // each dispatch rebinds its own view of the planes and nothing is
     // allocated from a descriptor pool.
     {
-        // Source plane, output plane, scratch, and the two uniform buffers.
-        const uint32_t counts[5] { 1, 1, 1, 1, d->blocks };
+        // Source plane, output plane, scratch, weights, and the uniform table.
+        const uint32_t counts[5] { 1, 1, 1, 1, 1 };
         const auto result = gpu_push_set_layout(*d->gpu, counts, 5,
-                                                /*uniform_from=*/3);
+                                                /*uniform_from=*/4);
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }
         d->set_layout = std::get<VkDescriptorSetLayout>(result);
     }
-    {
-        const auto result =
-            gpu_pipeline_layout(*d->gpu, d->set_layout, 6 * sizeof(int32_t));
-        if (std::holds_alternative<std::string>(result)) {
-            return set_error(std::get<std::string>(result));
-        }
-        d->pipeline_layout = std::get<VkPipelineLayout>(result);
-    }
-
     {
         char err[512] {};
         d->pool =
@@ -1348,43 +1386,71 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     // window whose shader reads measured several times slower (see
     // vsfeel_upload_table). One staging upload at creation.
     auto make_weights = [&](GpuBuffer & buf, const void * data, size_t bytes,
+                            VkBufferUsageFlags usage,
                             const char * what) -> std::string {
-        std::string e =
-            vsfeel_upload_table(*d->gpu, core, d->pool, data, bytes, buf,
-                                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+        std::string e = vsfeel_upload_table(*d->gpu, core, d->pool, data, bytes,
+                                            buf, usage);
         if (!e.empty()) {
             return std::string(what) + " buffer: " + e;
         }
         return {};
     };
-    if (std::string e =
-            make_weights(d->tables, ps_blob.data(),
-                         ps_blob.size() * sizeof(float), "prescreener weights");
+    if (std::string e = make_weights(
+            d->tables, ps_blob.data(), ps_blob.size() * sizeof(float),
+            VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, "prescreener weights");
         !e.empty()) {
         return set_error(e);
     }
-    if (std::string e =
-            make_weights(d->weights, pdw_blob.data(),
-                         pdw_blob.size() * sizeof(float), "predictor weights");
+    if (std::string e = make_weights(
+            d->weights, pdw_blob.data(), pdw_blob.size() * sizeof(float),
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "predictor weights");
         !e.empty()) {
         return set_error(e);
     }
 
+    {
+        const auto result =
+            gpu_pipeline_layout(*d->gpu, d->set_layout, 6 * sizeof(int32_t));
+        if (std::holds_alternative<std::string>(result)) {
+            return set_error(std::get<std::string>(result));
+        }
+        d->pipeline_layout = std::get<VkPipelineLayout>(result);
+    }
+
     // Shader blobs for this io depth.
-    const uint32_t * pre_code = nnedi3_f32_prescreen_spv;
-    size_t pre_size = nnedi3_f32_prescreen_spv_size;
-    const uint32_t * pred_code = nnedi3_f32_predict_spv;
-    size_t pred_size = nnedi3_f32_predict_spv_size;
+    const uint32_t * pre_code {};
+    const uint32_t * pred_code {};
+    size_t pre_size {}, pred_size {};
     if (d->half) {
         pre_code = nnedi3_f16_prescreen_spv;
         pre_size = nnedi3_f16_prescreen_spv_size;
-        pred_code = nnedi3_f16_predict_spv;
-        pred_size = nnedi3_f16_predict_spv_size;
+        if (per_neuron) {
+            pred_code = nnedi3_f16_predict_per_neuron_spv;
+            pred_size = nnedi3_f16_predict_per_neuron_spv_size;
+        } else {
+            pred_code = nnedi3_f16_predict_spv;
+            pred_size = nnedi3_f16_predict_spv_size;
+        }
     } else if (d->elem_bytes == 2) {
         pre_code = nnedi3_u16_prescreen_spv;
         pre_size = nnedi3_u16_prescreen_spv_size;
-        pred_code = nnedi3_u16_predict_spv;
-        pred_size = nnedi3_u16_predict_spv_size;
+        if (per_neuron) {
+            pred_code = nnedi3_u16_predict_per_neuron_spv;
+            pred_size = nnedi3_u16_predict_per_neuron_spv_size;
+        } else {
+            pred_code = nnedi3_u16_predict_spv;
+            pred_size = nnedi3_u16_predict_spv_size;
+        }
+    } else {
+        pre_code = nnedi3_f32_prescreen_spv;
+        pre_size = nnedi3_f32_prescreen_spv_size;
+        if (per_neuron) {
+            pred_code = nnedi3_f32_predict_per_neuron_spv;
+            pred_size = nnedi3_f32_predict_per_neuron_spv_size;
+        } else {
+            pred_code = nnedi3_f32_predict_spv;
+            pred_size = nnedi3_f32_predict_spv_size;
+        }
     }
 
     // The prescreen compacts with subgroup arithmetic and ballots, which Vulkan
@@ -1395,11 +1461,6 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
             "device cannot run the NNEDI3 prescreen kernel (it needs "
             "subgroup arithmetic and ballot operations).");
     }
-    // The predictors split their workgroup by subgroup where the device's default
-    // size can be pinned, and by invocation index where it cannot (0 here).
-    uint32_t pred_subgroup_size = 0;
-    d->gpu->resolve_subgroup_size(lanes, short_invocations, pred_subgroup_size);
-
     // Per-plane geometry, grids and pipelines, deduplicated across identical
     // planes.
     // A dispatch may not exceed the device's per-dimension workgroup count
@@ -1473,13 +1534,13 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
                 "prescreen", cfg.pre_grid_x, cfg.pre_grid_y)) {
             return set_error(*e);
         }
-        cfg.direct_short = groups <= short_list ? 1 : 0;
-        if (auto e = fold_grid(
-                cfg.direct_short
-                    ? groups_of(groups * short_slices, short_invocations)
-                    : groups_of(groups * slices, kPredictInvocations),
-                "direct predictor", cfg.pred_grid_direct_x,
-                cfg.pred_grid_direct_y)) {
+        // Without a list the plane's size decides, once and for all.
+        const bool direct_short = !d->use_list && groups <= short_list;
+        if (auto e = fold_grid(groups_of(groups, direct_short
+                                                     ? short_workgroup_groups
+                                                     : workgroup_groups),
+                               "direct predictor", cfg.pred_grid_direct_x,
+                               cfg.pred_grid_direct_y)) {
             return set_error(*e);
         }
 
@@ -1498,27 +1559,25 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
             }
         }
         if (ki == n_keys) {
-            Nnedi3Spec spec {
-                cfg.width,
-                cfg.rows,
-                d->peak,
-                d->pscrn,
-                d->xdim,
-                d->ydim,
-                d->nns,
-                d->qual,
-                d->dh ? 1 : 0,
-                (d->stage && d->stage_field && !d->dh) ? 1 : 0,
-                lanes,
-                pred_subgroup_size != 0 ? 1 : 0,
-                short_list,
-                short_invocations / static_cast<uint32_t>(short_slices),
-                kPredictInvocations / static_cast<uint32_t>(slices),
-                kPredictInvocations,
-                static_cast<int32_t>(slices),
-                0,
-                static_cast<int32_t>(block_pairs(short_slices))
-            };
+            Nnedi3Spec spec { cfg.width,
+                              cfg.rows,
+                              d->peak,
+                              d->pscrn,
+                              d->xdim,
+                              d->ydim,
+                              d->nns,
+                              d->qual,
+                              d->dh ? 1 : 0,
+                              (d->stage && d->stage_field && !d->dh) ? 1 : 0,
+                              lanes,
+                              pred_subgroup_size != 0 ? 1 : 0,
+                              invocations,
+                              static_cast<int32_t>(step),
+                              static_cast<int32_t>(slices),
+                              workgroup_groups,
+                              d->use_list ? short_list : 0,
+                              short_workgroup_groups,
+                              0 };
             // Each handle lands in d->planes the moment it is created: the next
             // create can still fail, and the destructor walks only d->planes,
             // so a handle left in a local would leak.
@@ -1532,19 +1591,17 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
                 pre_pipes[n_keys] = std::get<VkPipeline>(result);
                 cfg.pre_pipeline = pre_pipes[n_keys];
             }
-            // For long lists, then for short ones where that takes more teams.
-            for (size_t i = 0; i < (short_list != 0 ? 2 : 1); ++i) {
-                if (i == 1) {
+            for (size_t i = 0; i < (spec.short_list != 0 ? 2 : 1); ++i) {
+                if (i == 1 || direct_short) {
                     spec.invocations = short_invocations;
                     spec.slices = static_cast<int32_t>(short_slices);
-                    spec.is_short = 1;
+                    spec.is_short = static_cast<int32_t>(i);
                 }
-                // Its teams share two vec4 per invocation and qual pass.
                 const auto result = create_pipeline(
                     *d->gpu, spec, pred_code, pred_size, d->pipeline_layout,
                     GpuWorkgroup { .x = spec.invocations,
                                    .shared_bytes =
-                                       spec.invocations * 32 * d->qual },
+                                       shared_bytes(spec.invocations) },
                     pred_subgroup_size);
                 if (std::holds_alternative<std::string>(result)) {
                     return set_error(std::get<std::string>(result));

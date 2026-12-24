@@ -14,11 +14,9 @@
  *   ENTRY_PREDICT   — the network over the listed (or all) groups, launched
  *                     indirectly off the count the prescreen maintains.
  *
- * Both work on groups of four neighbouring pixels in one invocation, because
- * the windows overlap: 66 samples in registers serve four 8x6 windows. The
- * weights are uniform buffers, which NVIDIA reads as an operand of the
- * multiply-add and RADV through scalar registers, so the network's inner loop
- * loads nothing (notes/NNEDI3.md has the operand rates this layout is built on).
+ * Both work on groups of four neighbouring pixels, whose windows overlap: 66
+ * samples serve four 8x6 windows. The predictor comes in two forms, by how the
+ * device likes to read its weights (there, and in notes/NNEDI3.md).
  *
  * The kernels read the source frame plane at its own row pitch (or a field the
  * host staged compactly, FIELD_STAGED), field row f mapping to source row
@@ -33,10 +31,13 @@
 
 #if defined(IO_U16)
 #define IO_TYPE uint16_t
+#define IO_VEC4 u16vec4
 #elif defined(IO_F16)
 #define IO_TYPE float16_t
+#define IO_VEC4 f16vec4
 #else
 #define IO_TYPE float
+#define IO_VEC4 vec4
 #endif
 
 layout(constant_id = 0) const int WIDTH = 1920;
@@ -56,24 +57,27 @@ layout(constant_id = 9) const int FIELD_STAGED = 0;
 // guarantees it. A SPIR-V 1.6 module may run at another size otherwise.
 layout(constant_id = 10) const uint LANES = 32u;
 layout(constant_id = 11) const int PINNED = 1;
-// There are two predictors where that pays: one for lists of up to SHORT_LIST
-// groups, whose time is that of a single invocation, and one for longer lists.
-// Each launches off its own indirect struct and leaves the other's lists alone.
-layout(constant_id = 12) const uint SHORT_LIST = 0u;
-layout(constant_id = 13) const uint SHORT_WG = 32u; // groups per workgroup
-layout(constant_id = 14) const uint LONG_WG = 128u;
+layout(constant_id = 15) const uint WORKGROUP_GROUPS = 64u;
+// Where a second predictor pays, one with more subgroups per group of pixels, it
+// serves the lists of up to SHORT_LIST groups. At most one of the two has work.
+layout(constant_id = 16) const uint SHORT_LIST = 0u;
+layout(constant_id = 17) const uint SHORT_WORKGROUP_GROUPS = 64u;
 
 const int GROUPS_X = (WIDTH + 3) / 4;
-layout(std430, binding = 0) readonly buffer FieldBuf { IO_TYPE fieldBuf[]; };
+// The source in fours: a stride is a multiple of four samples, and every window
+// starts within the group of four left of it. The kept rows are copied sample by
+// sample, since 16-bit values may not be held in a variable.
+layout(std430, binding = 0) readonly buffer FieldBuf { IO_VEC4 fieldBuf[]; };
+layout(std430, binding = 0) readonly buffer KeptBuf { IO_TYPE keptBuf[]; };
 layout(std430, binding = 1) writeonly buffer DstBuf { IO_TYPE dstBuf[]; };
 // Per plane: the list, one word per group holding a rejected pixel (group
-// index << 4 | rejected pixels), and {groupsX, groupsY, groupsZ} of the
-// predictors for long and for short lists, with the count behind the first.
+// index << 4 | rejected pixels), and the predictor's {groupsX, groupsY, groupsZ}
+// with the count behind it, then the same for short lists.
 layout(std430, binding = 2) buffer ScratchBuf { uint scratch[]; };
 // Prescreener weights (layer 0 transposed: vec k holds all four neurons'
 // weights for window element k), then the predictor's biases, a (softmax,
 // elliott) pair per neuron, and the sums of its weights in the same form.
-layout(std140, binding = 3) uniform Tables {
+layout(std140, binding = 4) uniform Tables {
     vec4 psW[70];
     vec4 pdB[256];
     vec4 pdSum[256];
@@ -88,20 +92,31 @@ layout(push_constant) uniform PushConstants {
     int max_grid_x;   // device maxComputeWorkGroupCount[0], for the Y fold below
 } pc;
 
-// Window samples repeat the field's edges.
+// Window samples repeat the field's edges. A row is its first group of four.
 int fieldRow(int f) {
     f = clamp(f, 0, ROWS - 1);
     return ((DH != 0 || FIELD_STAGED != 0) ? f : 2 * f + pc.parity) *
-        pc.src_stride;
+        (pc.src_stride / 4);
 }
 
-float fieldAt(int row, int x) {
-    const int i = row + clamp(x, 0, WIDTH - 1);
+// Samples 4 * g to 4 * g + 3 of a row.
+vec4 fieldAt(int row, int g) {
+    const int i = row + clamp(g, 0, GROUPS_X - 1);
 #if defined(IO_U16)
-    return float(int(fieldBuf[i]));
+    vec4 v = vec4(ivec4(fieldBuf[i]));
 #else
-    return float(fieldBuf[i]);
+    vec4 v = vec4(fieldBuf[i]);
 #endif
+    if (g < 0)
+        v = v.xxxx;
+    if (g >= GROUPS_X - 1) {
+        // Not a remainder: the validation layer folds that one wrongly.
+        const int last = WIDTH - 1 - 4 * (GROUPS_X - 1);
+        [[unroll]] for (int x = 0; x < 4; ++x)
+            if (g >= GROUPS_X || x > last)
+                v[x] = v[last];
+    }
+    return v;
 }
 
 // The grids fold into Y where they exceed the device's X group limit.
@@ -166,12 +181,22 @@ bool rejectedOld(int t, int n) {
     return max(o.z, o.w) > max(o.x, o.y);
 }
 
-// New prescreener: one 16x4 window and two layers decide a group's pixels.
-uint rejectedNew(int t) {
-    precise vec4 acc = vec4(0.0);
+// New prescreener: one 16x4 window and two layers decide a group's pixels. The
+// first layer takes each weight to all groups at once: NVIDIA before Blackwell is
+// slow at a uniform that is not used again at once.
+vec4 first[TILE_ROWS];
+void firstLayer() {
+    [[unroll]] for (int t = 0; t < TILE_ROWS; ++t)
+        first[t] = vec4(0.0);
     [[unroll]] for (int k = 0; k < 64; ++k)
-        acc += psW[k] * win[t + k / 16][k % 16];
-    const vec4 a = elliott(acc + psW[64]);
+        [[unroll]] for (int t = 0; t < TILE_ROWS; ++t) {
+            precise const vec4 sum =
+                first[t] + psW[k] * win[t + k / 16][k % 16];
+            first[t] = sum;
+        }
+}
+uint rejectedNew(int t) {
+    const vec4 a = elliott(first[t] + psW[64]);
     uint mask = 0u;
     [[unroll]] for (int n = 0; n < 4; ++n)
         if (!(dot4(psW[65 + n], a, 0.0) + psW[69][n] > 0.0))
@@ -197,10 +222,19 @@ void main() {
     if (PSCRN != 0) {
         [[unroll]] for (int i = 0; i < TILE_ROWS + 3; ++i) {
             const int row = fieldRow(r0 + i - 1 - pc.parity);
-            [[unroll]] for (int c = 0; c < 16; ++c)
-                win[i][c] = fieldAt(row, x0 - WIN_X + c);
+            [[unroll]] for (int g = 0; g < 5; ++g) {
+                const vec4 v = fieldAt(row, gx - 2 + g);
+                [[unroll]] for (int x = 0; x < 4; ++x) {
+                    const int c = g * 4 + x - 8 + WIN_X;
+                    if (c >= 0 && c < 16)
+                        win[i][c] = v[x];
+                }
+            }
         }
     }
+
+    if (PSCRN > 1)
+        firstLayer();
 
     // A listed group's word, 0 for the others.
     uint found[TILE_ROWS];
@@ -210,11 +244,11 @@ void main() {
         const int r = r0 + t;
         found[t] = 0u;
         if (r < ROWS) {
-            const int src = fieldRow(r) + x0;
+            const int src = fieldRow(r) * 4 + x0;
             const int dst = (2 * r + pc.parity) * pc.dst_stride + x0;
             [[unroll]] for (int n = 0; n < 4; ++n)
                 if (x0 + n < WIDTH)
-                    dstBuf[dst + n] = fieldBuf[src + n];
+                    dstBuf[dst + n] = keptBuf[src + n];
         }
         if (r < ROWS && PSCRN != 0) {
             uint mask = 0u;
@@ -255,9 +289,10 @@ void main() {
         base = atomicAdd(scratch[pc.d_base + 3], total);
         const uint count = base + total;
         if (SHORT_LIST != 0u)
-            growGrid(pc.d_base + 4, min(count, SHORT_LIST), SHORT_WG);
+            growGrid(pc.d_base + 4, min(count, SHORT_LIST),
+                     SHORT_WORKGROUP_GROUPS);
         if (count > SHORT_LIST)
-            growGrid(pc.d_base, count, LONG_WG);
+            growGrid(pc.d_base, count, WORKGROUP_GROUPS);
     }
     uint at = uint(pc.a_base) + subgroupBroadcastFirst(base) +
         subgroupExclusiveAdd(cnt);
@@ -268,44 +303,371 @@ void main() {
 
 #elif defined(ENTRY_PREDICT)
 
-layout(local_size_x_id = 15) in;
-layout(constant_id = 15) const uint INVOCATIONS = 256u;
-// Teams that share a group's neurons.
-layout(constant_id = 16) const int SLICES = 1;
-// Whether this is the predictor for short lists.
-layout(constant_id = 17) const int SHORT = 0;
-// Neuron pairs per block of weights.
-layout(constant_id = 18) const int BLOCK_PAIRS = 32;
+layout(local_size_x_id = 12) in;
+layout(constant_id = 12) const uint INVOCATIONS = 128u;
+// PER_NEURON: neurons of a lane. Else pairs of neurons a lane takes together.
+layout(constant_id = 13) const int STEP = 2;
+// Subgroups that share a group's neurons (not PER_NEURON).
+layout(constant_id = 14) const int SLICES = 1;
+// Whether this is the predictor for short lists (not PER_NEURON).
+layout(constant_id = 18) const int SHORT = 0;
 
-const uint GROUPS_WG = INVOCATIONS / uint(SLICES);
+layout(std430, binding = 3) readonly restrict buffer Weights { vec4 pdW[]; };
+
+/*
+ * The predictor comes in two forms, by how the device likes to read weights:
+ *   PER_NEURON (NVIDIA): a lane is STEP neurons with weights of its own, and a
+ *              subgroup works on four groups of pixels, whose window it reads
+ *              together. NVIDIA is slow at weights a whole subgroup shares.
+ *   otherwise  a lane is one group of pixels and a subgroup reads one weight at a
+ *              time, which RADV loads into scalar registers.
+ */
 const int FS = XDIM * YDIM;
 // Four windows side by side.
 const int WIN_W = XDIM + 3;
-// Neuron pairs accumulated together, and per pass of a workgroup.
-const int STEP = 2;
+const int TEAMS = int(INVOCATIONS / LANES);
+const float LOG2_E = 1.4426950408889634;
+
+int team, lane;
+// The windows' first row and group of four, and the sample all others are taken
+// relative to. That keeps the network's sums free of the rounding a large common
+// offset brings. The host projects the mean out of the weights, but only up to
+// their rounding: what is left (pdSum) times the offset goes back in, or some
+// networks shift by a tenth of a code.
+int row0, col0;
+float origin;
+
+// The mean and squared deviations of the four windows over some of their rows.
+// They share all but three columns at either end, and both are taken about the
+// mean of the shared columns: an edge that only some of the windows see must not
+// reach a flat one beside it.
+vec2 middle, edge[6];
+float centre;
+void statsBegin(float columns, int rows) {
+    centre = columns / float((XDIM - 3) * rows);
+    middle = vec2(0.0);
+    [[unroll]] for (int e = 0; e < 6; ++e)
+        edge[e] = vec2(0.0);
+}
+void statsAdd(int x, float v) {
+    const float d = v - centre;
+    const vec2 m = vec2(d, d * d);
+    if (x < 3)
+        edge[x] += m;
+    else if (x >= XDIM)
+        edge[x - XDIM + 3] += m;
+    else
+        middle += m;
+}
+mat2x4 statsEnd(int rows) {
+    const vec2 left = middle + edge[2], right = middle + edge[3];
+    const mat2x4 sums = transpose(mat4x2(
+        left + edge[1] + edge[0], left + edge[1] + edge[3],
+        right + edge[2] + edge[4], right + edge[4] + edge[5]));
+    const vec4 off = sums[0] / float(XDIM * rows);
+    return mat2x4(centre + off, sums[1] - sums[0] * off);
+}
+
+// The windows' means and deviations, 0 where a window counts as flat.
+mat2x4 finishStats(vec4 mean, vec4 var) {
+    vec4 sd = vec4(0.0);
+    [[unroll]] for (int p = 0; p < 4; ++p)
+        if (var[p] >= 1.1920929e-7)
+            sd[p] = sqrt(var[p]);
+    return mat2x4(origin + mean, sd);
+}
+
+// `precise` with explicit fma throughout: exp(80) leaves so little headroom that
+// two divisions brought over one denominator overflow (seen on NVIDIA). The
+// softmax side counts in powers of two, bias included.
+#define SOFTMAX(T, A) precise const T e = exp2(min(A, 80.0 * LOG2_E))
+#define ELLIOTT(T, A) precise const T l = (A) / (1.0 + abs(A))
+
+float blend(float v, float w, float sd, float mean) {
+    return w > 1e-10 ? fma(5.0 * v / w, sd, mean) : mean;
+}
+
+uint listed() {
+    return PSCRN != 0 ? scratch[pc.d_base + 3] : uint(GROUPS_X) * uint(ROWS);
+}
+
+// Where the group behind a list entry is; returns its first column and row and
+// the pixels to write.
+ivec3 openGroup(uint i) {
+    uint group = i, mask = 15u;
+    if (PSCRN != 0) {
+        mask = scratch[uint(pc.a_base) + i];
+        group = mask >> 4;
+    }
+    const int r = int(group / uint(GROUPS_X));
+    const int gx = int(group % uint(GROUPS_X));
+    col0 = gx - XDIM / 8;
+    origin = fieldAt(fieldRow(r), gx).x;
+    row0 = r - YDIM / 2 + 1 - pc.parity;
+    return ivec3(gx * 4, r, mask & 15u);
+}
+
+void storePixel(ivec3 at, int p, float v) {
+    if ((at.z & (1 << p)) != 0 && at.x + p < WIDTH)
+        storeDst(at.y, at.x + p, v / float(QUAL));
+}
+
+void share() {
+    memoryBarrierShared();
+    barrier();
+}
+
+#if defined(PER_NEURON)
+
+#extension GL_KHR_shader_subgroup_shuffle : require
+
+/*
+ * Four neighbouring pixels are four outputs of one filter, which takes 7
+ * products per run of four taps instead of 16 (Toom-Cook): the outputs are
+ * coefficients of a polynomial product, computed at the points 0, +-1/2, +-1
+ * and +-2. The host evaluates the weights there, constant factors included. A
+ * run of seven samples becomes one cell per point (transform), and the sums over
+ * the cells give the four pixels back. The cells of integer input are exact.
+ */
+const int HALVES = 3;
+const int RUNS = XDIM / 4;
+const int CELLS = RUNS * YDIM;
+// Groups of pixels in the workgroup.
+const int SLOTS = TEAMS * 4;
+// By point (0, then +a and -a in turn) and cell, a component per group.
+shared vec4 cells[TEAMS * 7 * CELLS];
+// The mean and squared deviations of each row of a group's windows, the sample
+// they are relative to, and the windows' own.
+shared mat2x4 moment[YDIM * SLOTS];
+shared vec4 origins[TEAMS];
+shared mat2x4 stats[SLOTS];
+
+// Neurons a subgroup takes per pass, and the loads that takes a lane: point 0
+// holds two cells per vec4, the others the weights of +a and -a.
+const int WIDE = 32 * STEP;
+const int PASSES = NNS < WIDE ? 1 : NNS / WIDE;
+const int LOADS = STEP * CELLS * 7 / 2;
+
+// One row of the four windows, whose first sample is the second of its group.
+float line[WIN_W];
+void readRow(int y) {
+    const int row = fieldRow(row0 + y);
+    [[unroll]] for (int g = 0; g <= RUNS; ++g) {
+        const vec4 v = fieldAt(row, col0 + g) - origin;
+        [[unroll]] for (int x = 0; x < 4; ++x)
+            if (g * 4 + x > 0)
+                line[g * 4 + x - 1] = v[x];
+    }
+}
+
+float pointAt(int k) {
+    return k == 0 ? 0.5 : k == 1 ? 1.0 : 2.0;
+}
+
+// The rows' moments put together.
+mat2x4 windowStats(int slot) {
+    vec4 mean = vec4(0.0), var = vec4(0.0);
+    [[unroll]] for (int y = 0; y < YDIM; ++y)
+        mean += moment[y * SLOTS + slot][0] * (1.0 / float(YDIM));
+    [[unroll]] for (int y = 0; y < YDIM; ++y) {
+        const mat2x4 m = moment[y * SLOTS + slot];
+        const vec4 off = m[0] - mean;
+        var += m[1] / float(FS) + off * off * (1.0 / float(YDIM));
+    }
+    return finishStats(mean, var);
+}
+
+// A function, or the `precise` of the network's end would reach the transform.
+void keep(int cell, int g, float v) {
+    cells[team * 7 * CELLS + cell][g] = v;
+}
+
+// The cells of row y of this lane's group.
+void transform(int y, int g) {
+    [[unroll]] for (int n = 0; n < RUNS; ++n) {
+        const int c = y * RUNS + n, i = n * 4;
+        keep(c, g, fma(line[i + 2] - line[i + 4], 5.25,
+                       line[i + 6] - line[i]));
+        [[unroll]] for (int k = 0; k < HALVES; ++k) {
+            const vec2 r = k == 0 ? vec2(4.0, -5.0)
+                : k == 1 ? vec2(1.0, -4.25) : vec2(0.25, -1.25);
+            const float even =
+                fma(line[i + 4], r.y, fma(line[i + 2], r.x, line[i + 6]));
+            const float odd = pointAt(k) *
+                fma(line[i + 3], r.y, fma(line[i + 1], r.x, line[i + 5]));
+            keep((1 + 2 * k) * CELLS + 2 * c, g, even + odd);
+            keep((1 + 2 * k) * CELLS + 2 * c + 1, g, even - odd);
+        }
+    }
+}
+
+// Every lane has the sums of its neurons for 16 pixels; lanes n and n + 16 end
+// with the total for pixel n. Halving the values with every exchange takes a
+// third of what 16 subgroup sums do.
+float reduce(vec4 of[4]) {
+    float v[16];
+    [[unroll]] for (int i = 0; i < 16; ++i)
+        v[i] = of[i / 4][i % 4];
+    [[unroll]] for (int s = 8; s > 0; s /= 2) {
+        const bool upper = (lane & s) != 0;
+        [[unroll]] for (int i = 0; i < s; ++i)
+            v[i] = (upper ? v[i + s] : v[i]) +
+                subgroupShuffleXor(upper ? v[i] : v[i + s], uint(s));
+    }
+    return v[0] + subgroupShuffleXor(v[0], 16u);
+}
+
+void main() {
+    team = int(gl_SubgroupID);
+    lane = int(gl_SubgroupInvocationID);
+    const uint count = listed();
+    const uint first = (workgroupIndex() * uint(TEAMS) + uint(team)) * 4u;
+    const bool live = first < count;
+    const int g = lane % 4, y0 = lane / 4;
+    const int slot = team * 4 + g;
+    ivec3 at = ivec3(0);
+    if (live) {
+        // Past the end of the list the last group stands in.
+        at = openGroup(min(first + uint(g), count - 1u));
+        if (y0 == 0)
+            origins[team][g] = origin;
+        if (y0 < YDIM) {
+            readRow(y0);
+            float sum = 0.0;
+            [[unroll]] for (int x = 3; x < XDIM; ++x)
+                sum += line[x];
+            statsBegin(sum, 1);
+            [[unroll]] for (int x = 0; x < WIN_W; ++x)
+                statsAdd(x, line[x]);
+            moment[y0 * SLOTS + slot] = statsEnd(1);
+            transform(y0, g);
+        }
+    }
+    share();
+    if (live && y0 == 0)
+        stats[slot] = windowStats(slot);
+    share();
+    if (!live)
+        return;
+
+    vec4 scale[4];
+    [[unroll]] for (int i = 0; i < 4; ++i) {
+        const vec4 sd = stats[team * 4 + i][1];
+        [[unroll]] for (int p = 0; p < 4; ++p)
+            scale[p][i] = sd[p] > 0.0 ? 1.0 / sd[p] : 0.0;
+    }
+    const vec4 offset = origins[team];
+    const int own = team * 7 * CELLS;
+    float result = 0.0;
+    [[dont_unroll]] for (int q = 0; q < QUAL; ++q) {
+        vec4 vsum[4], wsum[4];
+        [[unroll]] for (int p = 0; p < 4; ++p)
+            vsum[p] = wsum[p] = vec4(0.0);
+        [[dont_unroll]] for (int n = 0; n < PASSES; ++n) {
+            const int from = (q * PASSES + n) * LOADS * 32 + lane;
+            const int neuron = q * NNS + n * WIDE + lane;
+            const int DOTS = 2 * STEP;
+            // Softmax and elliott sums in turn, a component per group.
+            vec4 y[4 * DOTS];
+            [[unroll]] for (int m = 0; m < STEP; ++m) {
+                const int i = neuron + m * 32;
+                const vec4 two = pdSum[i / 2];
+                const vec2 left = i % 2 == 0 ? two.xy : two.zw;
+                [[unroll]] for (int p = 0; p < 4; ++p) {
+                    y[p * DOTS + m * 2] = left.x * offset;
+                    y[p * DOTS + m * 2 + 1] = left.y * offset;
+                }
+            }
+            [[unroll]] for (int c = 0; c < CELLS; c += 2) {
+                vec4 w[STEP];
+                [[unroll]] for (int m = 0; m < STEP; ++m)
+                    w[m] = pdW[from + (c / 2 * STEP + m) * 32];
+                [[unroll]] for (int j = 0; j < 2; ++j) {
+                    const vec4 v = cells[own + c + j];
+                    [[unroll]] for (int t = 0; t < DOTS; ++t)
+                        y[t] = fma(vec4(w[t / 2][j * 2 + t % 2]), v, y[t]);
+                }
+            }
+            // Rolled, so that one point's values are live at a time. Unrolled,
+            // NVIDIA loads them all ahead and runs out of registers.
+            [[dont_unroll]] for (int k = 0; k < HALVES; ++k) {
+                vec4 plus[DOTS], minus[DOTS];
+                [[unroll]] for (int t = 0; t < DOTS; ++t)
+                    plus[t] = minus[t] = vec4(0.0);
+                const int at_w = from + (CELLS / 2 + k * CELLS) * STEP * 32;
+                const int at_c = own + (1 + 2 * k) * CELLS;
+                [[unroll]] for (int c = 0; c < CELLS; ++c) {
+                    vec4 w[STEP];
+                    [[unroll]] for (int m = 0; m < STEP; ++m)
+                        w[m] = pdW[at_w + (c * STEP + m) * 32];
+                    const vec4 u = cells[at_c + 2 * c];
+                    const vec4 v = cells[at_c + 2 * c + 1];
+                    [[unroll]] for (int t = 0; t < DOTS; ++t) {
+                        plus[t] = fma(vec4(w[t / 2][t % 2]), u, plus[t]);
+                        minus[t] =
+                            fma(vec4(w[t / 2][2 + t % 2]), v, minus[t]);
+                    }
+                }
+                const float a = pointAt(k);
+                [[unroll]] for (int t = 0; t < DOTS; ++t) {
+                    const vec4 even = plus[t] + minus[t];
+                    const vec4 odd = plus[t] - minus[t];
+                    y[t] += even;
+                    y[DOTS + t] = fma(odd, vec4(a), y[DOTS + t]);
+                    y[2 * DOTS + t] =
+                        fma(even, vec4(a * a), y[2 * DOTS + t]);
+                    y[3 * DOTS + t] =
+                        fma(odd, vec4(a * a * a), y[3 * DOTS + t]);
+                }
+            }
+            [[unroll]] for (int m = 0; m < STEP; ++m) {
+                const int i = neuron + m * 32;
+                const vec4 two = pdB[i / 2];
+                const vec2 bias = i % 2 == 0 ? two.xy : two.zw;
+                // A network of 16 neurons leaves half of the lanes idle.
+                if (NNS >= 32 || lane < NNS)
+                    [[unroll]] for (int p = 0; p < 4; ++p) {
+                        const vec4 a = fma(y[p * DOTS + m * 2],
+                                           scale[p] * LOG2_E, vec4(bias.x));
+                        const vec4 b = fma(y[p * DOTS + m * 2 + 1], scale[p],
+                                           vec4(bias.y));
+                        SOFTMAX(vec4, a);
+                        ELLIOTT(vec4, b);
+                        precise const vec4 v = fma(e, l, vsum[p]);
+                        vsum[p] = v;
+                        wsum[p] += e;
+                    }
+            }
+        }
+        const float v = reduce(vsum), w = reduce(wsum);
+        if (y0 < 4)
+            result += blend(v, w, stats[slot][1][y0], stats[slot][0][y0]);
+    }
+    if (y0 < 4 && first + uint(g) < count)
+        storePixel(at, y0, result);
+}
+
+#else
+
+const uint GROUPS_WG = INVOCATIONS / uint(SLICES);
 const int PASS = STEP * SLICES;
 const int PAIRS = NNS / 2;
-// A uniform range holds 64 KiB on NVIDIA, so the weights are an array of
-// blocks. The host sizes them so that a pass never straddles two, which keeps
-// the index into the array uniform for the workgroup.
-const int BLOCKS = (PAIRS * QUAL + BLOCK_PAIRS - 1) / BLOCK_PAIRS;
-// (softmax, elliott) weights of two neurons per window element.
-layout(std140, binding = 4) uniform Weights { vec4 w[4096]; } pdW[BLOCKS];
-
 // Hold a small window in registers, else read it again for every pass, a row at
 // a time: unrolled, those reads pile up and spill (RADV was 4x slower at 48x6).
 const bool HELD = WIN_W * YDIM <= 80;
 float held[HELD ? WIN_W * YDIM : 1];
-// The windows' top left corner.
-int row0, col0;
-// Samples are taken relative to one of their own, which keeps the network's sums
-// free of the rounding a large common offset brings. The host projects the mean
-// out of the weights, but only up to their rounding: what is left (pdSum) times
-// the offset goes back in, or some networks shift by a tenth of a code.
-float origin;
+// Each team's elliott and softmax sums per qual pass.
+shared mat2x4 part[INVOCATIONS * QUAL];
 
-float sampleAt(int row, int x) {
-    return fieldAt(row, col0 + x) - origin;
+// Sample x of a window row, loaded alone: RADV has instructions for that, and
+// the wide windows have no registers for a row of them.
+float inputAt(int row, int x) {
+    const int i = row * 4 + clamp(col0 * 4 + 1 + x, 0, WIDTH - 1);
+#if defined(IO_U16)
+    return float(int(keptBuf[i])) - origin;
+#else
+    return float(keptBuf[i]) - origin;
+#endif
 }
 
 // BODY(sample x of row y) for every row y of the window.
@@ -316,61 +678,9 @@ float sampleAt(int row, int x) {
     } else {                                                    \
         [[dont_unroll]] for (int y = 0; y < YDIM; ++y) {        \
             const int row = fieldRow(row0 + y);                 \
-            BODY(sampleAt(row, x))                              \
+            BODY(inputAt(row, x))                               \
         }                                                       \
     }
-
-// The mean and variance of the four windows, which share all but three columns
-// at either end. Both are taken about the mean of the shared columns: an edge
-// that only some of the windows see must not reach a flat one beside it.
-void windowStats(out vec4 mean, out vec4 var) {
-    float centre = 0.0;
-#define ADD(V)                                 \
-    [[unroll]] for (int x = 3; x < XDIM; ++x)  \
-        centre += V;
-    EACH_ROW(ADD)
-#undef ADD
-    centre /= float((XDIM - 3) * YDIM);
-    // Sums of the differences and of their squares.
-    vec2 middle = vec2(0.0);
-    vec2 edge[6];
-    [[unroll]] for (int i = 0; i < 6; ++i)
-        edge[i] = vec2(0.0);
-#define ADD(V)                                 \
-    [[unroll]] for (int x = 0; x < WIN_W; ++x) { \
-        const float d = (V) - centre;          \
-        const vec2 v = vec2(d, d * d);         \
-        if (x < 3)                             \
-            edge[x] += v;                      \
-        else if (x >= XDIM)                    \
-            edge[x - XDIM + 3] += v;           \
-        else                                   \
-            middle += v;                       \
-    }
-    EACH_ROW(ADD)
-#undef ADD
-    const vec2 left = middle + edge[2], right = middle + edge[3];
-    const mat4x2 sums = mat4x2(
-        left + edge[1] + edge[0], left + edge[1] + edge[3],
-        right + edge[2] + edge[4], right + edge[4] + edge[5]);
-    [[unroll]] for (int p = 0; p < 4; ++p) {
-        const vec2 v = sums[p] / float(FS);
-        mean[p] = origin + (centre + v.x);
-        var[p] = v.y - v.x * v.x;
-    }
-}
-
-// Each team's elliott and softmax sums per qual pass.
-shared vec4 part[INVOCATIONS * QUAL * 2];
-
-// The four pixels of one qual pass from its sums.
-vec4 blend(vec4 vsum, vec4 wsum, vec4 sd, vec4 mean) {
-    vec4 o = mean;
-    [[unroll]] for (int p = 0; p < 4; ++p)
-        if (wsum[p] > 1e-10)
-            o[p] = fma(5.0 * vsum[p] / wsum[p], sd[p], mean[p]);
-    return o;
-}
 
 // The four pixels of a group share an invocation. That alone would leave a
 // nearly empty list waiting for a few very long invocations, so SLICES teams of
@@ -379,47 +689,42 @@ void main() {
     // Any split of the workgroup into teams of LANES is correct. Taking the
     // subgroups for it, where they have that size, shows the compiler that a
     // subgroup reads one weight at a time (1.8x on RADV).
-    const uint team =
-        PINNED != 0 ? gl_SubgroupID : gl_LocalInvocationIndex / LANES;
-    const uint lane =
-        PINNED != 0 ? gl_SubgroupInvocationID : gl_LocalInvocationIndex % LANES;
-    const uint me = team * LANES + lane;
-    const int slice = int(team) % SLICES;
+    team = int(PINNED != 0 ? gl_SubgroupID : gl_LocalInvocationIndex / LANES);
+    lane = int(PINNED != 0 ? gl_SubgroupInvocationID
+                           : gl_LocalInvocationIndex % LANES);
+    const int me = team * int(LANES) + lane, slice = team % SLICES;
     const uint i = workgroupIndex() * GROUPS_WG +
-        team / uint(SLICES) * LANES + lane;
-    const uint count = PSCRN != 0 ? scratch[pc.d_base + 3]
-                                  : uint(GROUPS_X) * uint(ROWS);
+        uint(team / SLICES * int(LANES) + lane);
+    const uint count = listed();
     const bool live = i < count && (count <= SHORT_LIST) == (SHORT != 0);
-    int r = 0, x0 = 0;
-    uint mask = 15u;
-    vec4 mean = vec4(0.0), sd = vec4(0.0);
-    vec4 result = vec4(0.0);
+    ivec3 at = ivec3(0);
+    mat2x4 stat = mat2x4(0.0);
     if (live) {
-        uint group = i;
-        if (PSCRN != 0) {
-            mask = scratch[uint(pc.a_base) + i];
-            group = mask >> 4;
-        }
-        r = int(group / uint(GROUPS_X));
-        x0 = int(group % uint(GROUPS_X)) * 4;
-        col0 = x0 - XDIM / 2 + 1;
-        origin = fieldAt(fieldRow(r), x0);
-        row0 = r - YDIM / 2 + 1 - pc.parity;
+        at = openGroup(i);
         if (HELD)
             [[unroll]] for (int y = 0; y < YDIM; ++y) {
                 const int row = fieldRow(row0 + y);
                 [[unroll]] for (int x = 0; x < WIN_W; ++x)
-                    held[y * WIN_W + x] = sampleAt(row, x);
+                    held[y * WIN_W + x] = inputAt(row, x);
             }
-
-        vec4 var;
-        windowStats(mean, var);
-        vec4 scale = vec4(0.0);
+        float columns = 0.0;
+#define ADD(V)                                 \
+    [[unroll]] for (int x = 3; x < XDIM; ++x)  \
+        columns += V;
+        EACH_ROW(ADD)
+#undef ADD
+        statsBegin(columns, YDIM);
+#define ADD(V)                                 \
+    [[unroll]] for (int x = 0; x < WIN_W; ++x) \
+        statsAdd(x, V);
+        EACH_ROW(ADD)
+#undef ADD
+        const mat2x4 m = statsEnd(YDIM);
+        stat = finishStats(m[0], m[1] / float(FS));
+        vec2 scale[4];
         [[unroll]] for (int p = 0; p < 4; ++p)
-            if (var[p] >= 1.1920929e-7) {
-                sd[p] = sqrt(var[p]);
-                scale[p] = 1.0 / sd[p];
-            }
+            scale[p] = stat[1][p] > 0.0 ? vec2(LOG2_E, 1.0) / stat[1][p]
+                                        : vec2(0.0);
 
         // The window's scale can wait for the finished sums.
         [[unroll]] for (int q = 0; q < QUAL; ++q) {
@@ -428,13 +733,12 @@ void main() {
             vec4 vsum = vec4(0.0), wsum = vec4(0.0);
             // Two passes unrolled side by side spill on RADV, 5x slower.
             [[dont_unroll]] for (int n = 0; n < PAIRS; n += PASS) {
-                const int at = q * PAIRS + n;
-                const int block = at / BLOCK_PAIRS;
-                const int own = slice * STEP;
-                const int first = (at % BLOCK_PAIRS + own) * FS;
+                // Under 256 anyway. The mask tells RADV so, which then folds the
+                // rest of a weight's address into its load.
+                const int own = (q * PAIRS + n + slice * STEP) & 255;
                 vec4 acc[4 * STEP];
                 [[unroll]] for (int t = 0; t < 4 * STEP; ++t)
-                    acc[t] = pdSum[at + own + t % STEP] * origin;
+                    acc[t] = pdSum[own + t % STEP] * origin;
 #define ACCUMULATE(V)                                             \
     [[unroll]] for (int x = 0; x < WIN_W; ++x) {                  \
         const vec4 v = vec4(V);                                   \
@@ -442,22 +746,18 @@ void main() {
             if (x >= p && x < p + XDIM)                           \
                 [[unroll]] for (int t = 0; t < STEP; ++t)         \
                     acc[p * STEP + t] =                           \
-                        fma(pdW[block].w[first + t * FS +         \
-                                         y * XDIM + x - p],       \
+                        fma(pdW[(own + t) * FS + y * XDIM + x - p], \
                             v, acc[p * STEP + t]);                \
     }
                 EACH_ROW(ACCUMULATE)
 #undef ACCUMULATE
                 [[unroll]] for (int t = 0; t < STEP; ++t) {
-                    const vec4 bias = pdB[at + own + t];
+                    const vec4 bias = pdB[own + t];
                     [[unroll]] for (int p = 0; p < 4; ++p) {
                         const vec4 a =
-                            fma(acc[p * STEP + t], vec4(scale[p]), bias);
-                        // `precise` with explicit fma: exp(80) leaves so
-                        // little headroom that the two divisions brought over
-                        // one denominator overflow (seen on NVIDIA).
-                        precise const vec2 e = exp(clamp(a.xz, -80.0, 80.0));
-                        precise const vec2 l = a.yw / (1.0 + abs(a.yw));
+                            fma(acc[p * STEP + t], scale[p].xyxy, bias);
+                        SOFTMAX(vec2, a.xz);
+                        ELLIOTT(vec2, a.yw);
                         precise const float v =
                             fma(e.y, l.y, fma(e.x, l.x, vsum[p]));
                         vsum[p] = v;
@@ -465,32 +765,24 @@ void main() {
                     }
                 }
             }
-            if (SLICES > 1) {
-                part[(me * QUAL + q) * 2] = vsum;
-                part[(me * QUAL + q) * 2 + 1] = wsum;
-            } else {
-                result += blend(vsum, wsum, sd, mean);
-            }
+            part[me * QUAL + q] = mat2x4(vsum, wsum);
         }
     }
-
-    if (SLICES > 1) {
-        memoryBarrierShared();
-        barrier();
-        if (live && slice == 0)
-            [[unroll]] for (int q = 0; q < QUAL; ++q) {
-                vec4 vsum = vec4(0.0), wsum = vec4(0.0);
-                [[unroll]] for (int s = 0; s < SLICES; ++s) {
-                    vsum += part[((me + s * LANES) * QUAL + q) * 2];
-                    wsum += part[((me + s * LANES) * QUAL + q) * 2 + 1];
-                }
-                result += blend(vsum, wsum, sd, mean);
-            }
-    }
+    share();
     if (live && slice == 0)
-        [[unroll]] for (int p = 0; p < 4; ++p)
-            if ((mask & (1u << p)) != 0u && x0 + p < WIDTH)
-                storeDst(r, x0 + p, result[p] / float(QUAL));
+        [[unroll]] for (int p = 0; p < 4; ++p) {
+            float result = 0.0;
+            [[unroll]] for (int q = 0; q < QUAL; ++q) {
+                vec2 total = vec2(0.0);
+                [[unroll]] for (int s = 0; s < SLICES; ++s) {
+                    const mat2x4 m = part[(me + s * int(LANES)) * QUAL + q];
+                    total += vec2(m[0][p], m[1][p]);
+                }
+                result += blend(total.x, total.y, stat[1][p], stat[0][p]);
+            }
+            storePixel(at, p, result);
+        }
 }
 
+#endif
 #endif

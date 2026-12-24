@@ -955,16 +955,17 @@ def test_subgroup_size_requests_require_compute_stage_support():
     """
     labels = ["dfttest", "nlmeans", "nnedi3", "bm3d"]
     cases = [{"label": name, "filter": name} for name in labels]
-    default = _run_limits(cases)
-    cleared = _run_limits(cases, {"VSFEEL_LIMIT_SUBGROUP_STAGES": "0"})
+    # One NNEDI3 predictor throughout: NVIDIA's own needs the pinned size.
+    env = {"VSFEEL_NNEDI3_PER_NEURON": "0"}
+    default = _run_limits(cases, env)
+    env["VSFEEL_LIMIT_SUBGROUP_STAGES"] = "0"
+    cleared = _run_limits(cases, env)
     for label in labels:
         assert default[label].get("finite") is True, default[label]
         assert cleared[label].get("finite") is True, cleared[label]
     # RADV can run a device that reports 64 lanes at 32, as an unpinned SPIR-V
     # 1.6 module may; elsewhere the variable does nothing.
-    varied = _run_limits(
-        cases[2:3], {"VSFEEL_LIMIT_SUBGROUP_STAGES": "0", "RADV_PERFTEST": "cswave32"}
-    )
+    varied = _run_limits(cases[2:3], {**env, "RADV_PERFTEST": "cswave32"})
     assert varied["nnedi3"]["sha1"] == default["nnedi3"]["sha1"], varied["nnedi3"]
     # BM3D aggregates with atomicAdd, so its last bits differ run to run and a
     # digest cannot be compared across processes; the others are exact.
