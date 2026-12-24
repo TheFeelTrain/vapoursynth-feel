@@ -110,9 +110,9 @@ sub-frames) and reuses `ENTRY_COMPOSE` with a `comp_fuse` constant.
   no barrier between them. EEDI3's parallel vcheck writes the output
   plane itself, kept rows included (`fuse_out`: no vout, no blit). Output frames are
   batched (`d->batch_size`, `VSFEEL_EEDI3_BATCH`) and cached for sibling `getFrame`
-  calls (`eedi3_take_or_claim` takes-or-claims under one lock — the gap used to
+  calls (`FrameBatches` takes-or-claims under one lock — the gap used to
   return NULL with no error).
-- **Only sequential access is batched** (`eedi3_plan`). A frame is served alone,
+- **Only sequential access is batched** (`FrameBatches::plan`). A frame is served alone,
   pulling one input frame, until six of the last eight frames of its playback
   position were requested; from then on it gets its whole aligned block, so a
   linear run repeats almost no work. Four positions are tracked, and a step of
