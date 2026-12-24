@@ -6,41 +6,14 @@
 list(APPEND VK_VARIANTS
     "bm3d|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|"
     "bm3d_1plane|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DONE_PLANE"
-    "bm3d_lds|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DPATCH_LDS"
-    "bm3d_lds_1plane|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DPATCH_LDS -DONE_PLANE"
     "bm3d_cas|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DNO_FLOAT_ATOMICS"
     "bm3d_cas_1plane|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DNO_FLOAT_ATOMICS -DONE_PLANE"
-    "bm3d_cas_lds|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DNO_FLOAT_ATOMICS -DPATCH_LDS"
-    "bm3d_cas_lds_1plane|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DNO_FLOAT_ATOMICS -DPATCH_LDS -DONE_PLANE"
-    # The match/filter split (VSFEEL_BM3D_SPLIT_KERNEL): the search half writes
-    # each group to a buffer and the filter half reads it. The matcher needs
-    # neither ONE_PLANE nor the atomics arm (it touches no estimate stack) and
-    # the filter needs no PATCH_LDS (it reads no reference patch), so the pair
-    # costs six variants rather than sixteen.
-    "bm3d_match|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_MATCH"
-    "bm3d_match_lds|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_MATCH -DPATCH_LDS"
-    # The four-candidate window shape (GR4_ROW in src/filters/bm3d/bm3d.comp)
-    # builds with either reference patch arm.
-    "bm3d_match_lds_m4|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_MATCH -DPATCH_LDS -DMATCH_GRP4"
-    "bm3d_match_m4|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_MATCH -DMATCH_GRP4"
-    # The warp-per-block search (VSFEEL_BM3D_MATCH_WARP): one 32-lane warp per
-    # reference block. Only the split search build has it, because the estimate
-    # half is still eight lanes per group.
-    "bm3d_match_lds_w|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_MATCH -DPATCH_LDS -DMATCH_WARP"
-    "bm3d_lds_m4|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DPATCH_LDS -DMATCH_GRP4"
-    "bm3d_lds_m4_1plane|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DPATCH_LDS -DMATCH_GRP4 -DONE_PLANE"
-    "bm3d_m4|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DMATCH_GRP4"
-    "bm3d_m4_1plane|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DMATCH_GRP4 -DONE_PLANE"
+    # The split (VSFEEL_BM3D_SPLIT_KERNEL): the matcher writes each group to a
+    # buffer and the filter build of bm3d.comp reads it. The matcher touches no
+    # accumulator, so it needs no further variants.
+    "bm3d_match|${CMAKE_CURRENT_LIST_DIR}/bm3d_match.comp|"
     "bm3d_filter|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_FILTER"
     "bm3d_filter_1plane|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_FILTER -DONE_PLANE"
-    # The estimate group staged in shared memory (VSFEEL_BM3D_EST_LDS).
-    "bm3d_filter_lds|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_FILTER -DEST_LDS"
-    "bm3d_filter_lds_1plane|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_FILTER -DEST_LDS -DONE_PLANE"
-    # Without a Wiener guide the reference group is dead weight, and dropping it
-    # halves the group's shared memory (6 -> 12 CTAs per SM): the basic stage
-    # always takes this one.
-    "bm3d_filter_lds_nw|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_FILTER -DEST_LDS -DEST_NO_WIENER"
-    "bm3d_filter_lds_nw_1plane|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_FILTER -DEST_LDS -DEST_NO_WIENER -DONE_PLANE"
     "bm3d_filter_cas|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_FILTER -DNO_FLOAT_ATOMICS"
     "bm3d_filter_cas_1plane|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_FILTER -DNO_FLOAT_ATOMICS -DONE_PLANE"
     "bm3d_agg_f32|${CMAKE_CURRENT_LIST_DIR}/bm3d_agg.comp|-DIO_F32"

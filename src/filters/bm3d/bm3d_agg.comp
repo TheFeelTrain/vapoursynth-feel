@@ -11,8 +11,9 @@
  * frame it came from: one numerator add per pixel, and one denominator add per
  * block at the block's origin. The denominator of a pixel is therefore the sum
  * of the weights of the BLOCK x BLOCK block origins in [p - BLOCK + 1, p],
- * computed here from a shared tile separably (rows, then columns). Origins off
- * the block grid are zero, so the contiguous box is the right sum.
+ * summed separably (rows, then columns). Origins no block landed on are zero, so
+ * the contiguous box is the right sum. A thread takes four pixels, which reads
+ * and writes both buffers in aligned vec4s.
  *
  * -DIO_U16 / -DIO_F16 / -DIO_F32 selects the destination plane's element type.
  * The accumulator and the source ring are float at every depth.
@@ -28,7 +29,7 @@
 #define PEAK 1.0f
 #endif
 
-layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(local_size_x = 8, local_size_y = 32, local_size_z = 1) in;
 
 layout(constant_id = 0) const int HEIGHT = 1080;
 layout(constant_id = 1) const int STRIDE = 1920;
@@ -38,14 +39,14 @@ layout(constant_id = 3) const int NPLANES = 1;
 // keyed by frame even when this plane's own radius is 0.
 layout(constant_id = 4) const int RINGED = 0;
 
-layout(std430, binding = 0) readonly buffer AccBuf { float acc[]; };
-layout(std430, binding = 1) readonly buffer SrcBuf { float src[]; };
+layout(std430, binding = 0) readonly buffer AccBuf { vec4 acc[]; };
+layout(std430, binding = 1) readonly buffer SrcBuf { vec4 src[]; };
 #if defined(IO_U16)
-layout(std430, binding = 2) buffer DstBuf { uint16_t dst16[]; };
+layout(std430, binding = 2) writeonly buffer DstBuf { u16vec4 dst[]; };
 #elif defined(IO_F16)
-layout(std430, binding = 2) buffer DstBuf { float16_t dst16[]; };
+layout(std430, binding = 2) writeonly buffer DstBuf { f16vec4 dst[]; };
 #else
-layout(std430, binding = 2) buffer DstBuf { float dst[]; };
+layout(std430, binding = 2) writeonly buffer DstBuf { vec4 dst[]; };
 #endif
 
 layout(push_constant) uniform PushConstants {
@@ -60,9 +61,11 @@ layout(push_constant) uniform PushConstants {
 } pc;
 
 const int BLOCK = 8;
-const int TILE = 16;
+const int TILE = 32;             // pixels each way
+const int COLS = TILE / 4;
 const int SPAN = TILE + BLOCK - 1;
-const int PE = HEIGHT * STRIDE;
+const int ROW = STRIDE / 4;      // a row in vec4s
+const int PE = HEIGHT * ROW;
 const int ACC_SLOT = NPLANES * 2 * PE;
 
 // The accumulator slot the output frame was scattered into.
@@ -74,80 +77,86 @@ int slot_of(int frame) {
     return ((rel % RES_CAP) + RES_CAP) % RES_CAP;
 }
 
-int num_at(int x, int y) {
-    return slot_of(pc.n) * ACC_SLOT + pc.plane_off + y * STRIDE + x;
-}
-
-float den_at(int x, int y) { return acc[num_at(x, y) + PE]; }
-
-// One accumulated result to a native output sample, or to a float if the clip
-// is float. The integer arm is the reference's Float2Int: it scales by 65535,
+// Four accumulated results to native output samples, or to floats if the clip is
+// float. The integer arm is the reference's Float2Int: it scales by 65535,
 // adds 0.5, clips to the format's [0, 65535] and truncates, `Clip(v * gain +
 // 0.5, floor, ceil)`, with a chroma plane carrying the 32768 neutral the copy
 // kernel removed. That clip is not optional -- the weight sums num/den can land
 // an ulp above 1.0, and a bare mask-and-truncate would wrap that to 0. The
 // float arms store the value as-is (a half element narrows to nearest even,
 // declared in tools/spirv_rte_half.py, with no saturation).
-void store_result(int x, int y, float v) {
-    const int o = y * STRIDE + x;
+void store_result(int at, vec4 v) {
 #if defined(IO_U16)
     // The inverse of the copy kernel's widening, with this frame's own _Range
     // mapping: out_gain is 65535 full, 56064 limited luma, 57344 chroma, and
     // out_bias is the neutral code plus the reference's 0.5 rounding term.
     // Clip to the whole code range so limited output keeps its headroom.
-    const float s = clamp(v * pc.out_gain + pc.out_bias, 0.0f, PEAK);
-    dst16[o] = uint16_t(uint(s));
+    dst[at] = u16vec4(uvec4(clamp(v * pc.out_gain + pc.out_bias, 0.0f, PEAK)));
 #elif defined(IO_F16)
-    dst16[o] = float16_t(v);
+    dst[at] = f16vec4(v);
 #else
     // The f32 arm also serves RGB, whose three OPP planes share the scratch.
-    dst[pc.dst_base + o] = v;
+    dst[pc.dst_base / 4 + at] = v;
 #endif
 }
 
-// The weight tile of the BLOCK-1 columns/rows before this workgroup's output
-// tile, so every pixel's box is a contiguous span of it.
-shared float blockWeights[SPAN][SPAN];
-shared float rowSums[SPAN][TILE];
+// For each row of the tile and the BLOCK - 1 above it, the sum of the weights in
+// columns p - BLOCK + 1 .. p of its pixels p.
+shared vec4 row_sums[SPAN][COLS];
 
 void main() {
-    const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-    const ivec2 origin = ivec2(gl_WorkGroupID.xy) * TILE - ivec2(BLOCK - 1);
-    const int lx = int(gl_LocalInvocationID.x);
-    const int ly = int(gl_LocalInvocationID.y);
+    const int col = int(gl_LocalInvocationID.x);
+    const int line = int(gl_LocalInvocationID.y);
+    const int x0 = int(gl_WorkGroupID.x) * COLS;
+    const int y0 = int(gl_WorkGroupID.y) * TILE;
+    const int num = slot_of(pc.n) * ACC_SLOT + pc.plane_off / 4;
+    const int weights = num + PE;
 
-    // Every invocation takes part in both barriers, including those covering
-    // the padding columns past STRIDE.
-    for (int i = int(gl_LocalInvocationIndex); i < SPAN * SPAN; i += TILE * TILE) {
-        const int c = i % SPAN;
-        const int r = i / SPAN;
-        const ivec2 q = origin + ivec2(c, r);
-        const bool inside = q.x >= 0 && q.y >= 0 && q.x < STRIDE && q.y < HEIGHT;
-        blockWeights[r][c] = inside ? den_at(q.x, q.y) : 0.0;
-    }
-    barrier();
-
-    // Row sums: rowSums[r][x] covers block weights x .. x + BLOCK - 1.
-    for (int r = ly; r < SPAN; r += TILE) {
-        float sum = 0.0;
-        for (int c = 0; c < BLOCK; ++c) {
-            sum += blockWeights[r][lx + c];
+    for (int i = int(gl_LocalInvocationIndex); i < SPAN * COLS; i += TILE * COLS) {
+        const int x = x0 + i % COLS;
+        const int y = y0 + i / COLS - (BLOCK - 1);
+        vec4 a = vec4(0.0);
+        vec4 b = vec4(0.0);
+        vec4 c = vec4(0.0);
+        if (y >= 0 && y < HEIGHT && x < ROW) {
+            const int at = weights + y * ROW + x;
+            c = acc[at];
+            if (x >= 1) {
+                b = acc[at - 1];
+            }
+            if (x >= 2) {
+                a = acc[at - 2];
+            }
         }
-        rowSums[r][lx] = sum;
+        vec4 sum = vec4(a.yzw, b.x);
+        sum += vec4(a.zw, b.xy);
+        sum += vec4(a.w, b.xyz);
+        sum += b;
+        sum += vec4(b.yzw, c.x);
+        sum += vec4(b.zw, c.xy);
+        sum += vec4(b.w, c.xyz);
+        sum += c;
+        row_sums[i / COLS][i % COLS] = sum;
     }
     barrier();
 
-    float den = 0.0;
+    vec4 den = vec4(0.0);
     for (int r = 0; r < BLOCK; ++r) {
-        den += rowSums[ly + r][lx];
+        den += row_sums[line + r][col];
     }
 
-    if (p.x >= STRIDE || p.y >= HEIGHT) {
+    const int x = x0 + col;
+    const int y = y0 + line;
+    if (x >= ROW || y >= HEIGHT) {
         return;
     }
     // A denominator of zero means no block covered the pixel, which only the
     // padded columns can have; the honest output there is the source pixel.
-    const float v = den > 0.0 ? acc[num_at(p.x, p.y)] / den
-                              : src[pc.src_base + p.y * STRIDE + p.x];
-    store_result(p.x, p.y, v);
+    const int at = y * ROW + x;
+    const bvec4 none = lessThanEqual(den, vec4(0.0));
+    vec4 v = acc[num + at] / mix(den, vec4(1.0), none);
+    if (any(none)) {
+        v = mix(v, src[pc.src_base / 4 + at], none);
+    }
+    store_result(at, v);
 }
