@@ -228,7 +228,19 @@ jobs:
           ninja:p
           shaderc:p
           toolchain:p
-          uv:p
+    # MSYS2 no longer packages uv for MINGW64.
+    - uses: astral-sh/setup-uv@v10.4.2
+      id: uv
+      if: steps.published.outputs.skip != 'true'
+      with:
+        enable-cache: false
+    - name: Put uv on the MSYS2 shell's PATH
+      if: steps.published.outputs.skip != 'true'
+      env:
+        UV_EXE: ${{ steps.uv.outputs.uv-path }}
+      run: |
+        cp "$(cygpath -u "$UV_EXE")" "$MINGW_PREFIX/bin/"
+        uv --version
     - name: Build
       if: steps.published.outputs.skip != 'true'
       env:
