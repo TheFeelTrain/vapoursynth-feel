@@ -120,7 +120,7 @@ def test_floats_on_a_limit(kwargs, tmp_path):
 @pytest.mark.parametrize("detector", [Kirsch(), Prewitt(clamp=(2, 255))], ids=["Kirsch", "clamp"])
 def test_given_mask(fmt, detector, tmp_path):
     """Its own lower limit counts: with the clamp, samples below 4 of 255 stay."""
-    clip = make_clip(fmt, size=(234, 98))
+    clip = make_clip(fmt, size=(160, 98))  # no padding, see test_repair_modes
     planes = list(range(clip.format.num_planes))
     assert_matches(clip, tmp_path, (0, 11), detector, planes=planes)
 
