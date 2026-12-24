@@ -328,7 +328,7 @@ denoised = core.vsfeel.BM3D(clip, ref=ref, sigma=1.5, radius=1)
 
 With 16-bit clips the picture is exactly the one `mc_degrain` makes. With float clips a few blocks can come out slightly different.
 
-It is fastest with large blocks, as in the example. With small blocks, like the default of 16, and strong noise, `feel_degrain` can be slower than `mc_degrain` on a fast CPU. The same goes for noisy 4:2:2 and 4:4:4 clips.
+It is fastest with large blocks, as in the example. With small blocks, like the default of 16, and strong noise, `feel_degrain` can be slower than `mc_degrain` on a fast CPU.
 
 The steps are also filters of their own:
 

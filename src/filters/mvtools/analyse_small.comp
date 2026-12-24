@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /*
- * Motion search for blocks of 16x16 to 64x64, on tables: later rounds, of which grain
+ * Motion search for blocks of 8x8 to 64x64, on tables: later rounds, of which grain
  * needs hundreds, then only look up and compare. Ported from MVUtensils
  * (https://github.com/myrsloik/mvutensils, version 2 of the GPL or later) by Fredrik
  * Mellbin, which continues MVTools by Manao, A.G. Balakhnin (Fizick), dubhater and
@@ -39,8 +39,10 @@
 #define ZERO WINDOW // two more vectors: none, and the global one
 #define GLOBAL (WINDOW + 1)
 #define VECTORS (WINDOW + 2)
-#define CHROMA_SPAN 6 // chroma moves half as far
-#define CHROMA_VECTORS (CHROMA_SPAN * CHROMA_SPAN)
+// Subsampled chroma moves half as far.
+const int CHROMA_SPAN_X = SS_W != 0 ? 6 : SPAN;
+const int CHROMA_SPAN_Y = SS_H != 0 ? 6 : SPAN;
+const int CHROMA_VECTORS = CHROMA_SPAN_X * CHROMA_SPAN_Y;
 // Per cell the centre, then per vector luma's sum, then chroma's sums for its own
 // vectors and those of the last two. Integers of small cells fit one word per vector:
 // the SAD with the lowest byte of luma's part on top. The kernels may read MARGIN words
@@ -121,8 +123,11 @@ uint chroma_sum(vec4 mine, vec4 other) {
     return to_sum(all);
 }
 
-// Chroma moves half as far as luma.
-ivec2 towards_zero_half(ivec2 v) { return (v + ivec2(uvec2(v) >> 31)) >> 1; }
+// The vector chroma moves by: where it is subsampled, half of luma's, rounded towards
+// zero.
+ivec2 of_chroma(ivec2 v) {
+    return (v + (ivec2(uvec2(v) >> 31) & ivec2(SS_W, SS_H))) >> ivec2(SS_W, SS_H);
+}
 
 #ifdef ENTRY_WINDOW
 // ---------------------------------------------------------------------------
@@ -131,13 +136,16 @@ ivec2 towards_zero_half(ivec2 v) { return (v + ivec2(uvec2(v) >> 31)) >> 1; }
 //
 // 16 threads per cell. For luma each has a quarter of the 4x4 tiles and a quarter of
 // the vectors, 5x5: those of one half-pel plane, or at pel 1 one corner of the
-// window. For chroma it has every fourth row and one half-pel plane.
+// window. For chroma it has a quarter of the rows or tiles and one half-pel plane.
+// A cell of 4x4 is a single tile, for 4 threads.
 
-#define TEAM 16
-#define TEAMS 4
+const int SLOTS = CELL < 8 ? 1 : 4; // quarters of a cell
+const int TEAM = 4 * SLOTS;
+const int TEAMS = THREADS / TEAM;
+#define PARTIAL (THREADS / 4) // TEAMS times SLOTS
 #define MOST REACH // vectors per row in a quarter
-shared uint luma_part[TEAMS][4][VECTORS];
-shared uint chroma_part[TEAMS][4][CHROMA_VECTORS + 2];
+shared uint luma_part[PARTIAL][VECTORS];
+shared uint chroma_part[PARTIAL][CHROMA_VECTORS + 2];
 
 // The nearest vector with which a cell stays `margin` pixels inside the picture.
 ivec2 fitting(ivec2 v, ivec2 cell, int margin) {
@@ -166,15 +174,76 @@ ivec2 centre_of(ivec2 cell, int direction) {
     return fitting(ivec2(floor((mean + 0.5) * whole + 0.5)) << g.pel_shift, cell, REACH);
 }
 
-#define SUM_OF(part, i)                                                           \
-    (part[team][0][i] + part[team][1][i] + part[team][2][i] + part[team][3][i])
+// Whether each quarter of the threads has a tile of chroma for itself: 4 rows of 4 pixels.
+const int CHROMA_WIDE = (CELL >> SS_W) / 4, CHROMA_HIGH = (CELL >> SS_H) / 4;
+const bool CHROMA_TILES = CHROMA_WIDE * CHROMA_HIGH >= (CELL < 8 ? 0 : 4);
+// The smallest cells have only 2 pixels a row, or 2 rows.
+const bool CHROMA_NARROW = CHROMA_WIDE == 0, CHROMA_LOW = CHROMA_HIGH == 0;
+
+// The SADs of 8 samples with a plane's positions in a row of the reference.
+void add_chroma_row(vec4 m0, vec4 m1, vec4 a, vec4 b, vec4 c, vec4 d, inout uint sums[MOST]) {
+    [[unroll]] for (int x = 0; x < MOST; ++x) {
+        if (x < CHROMA_SPAN_X / 2) {
+            const vec4 r0 = x == 0   ? a
+                            : x == 1 ? vec4(a.zw, b.xy)
+                            : x == 2 ? b
+                            : x == 3 ? vec4(b.zw, c.xy)
+                                     : c;
+            const vec4 r1 = x == 0   ? b
+                            : x == 1 ? vec4(b.zw, c.xy)
+                            : x == 2 ? c
+                            : x == 3 ? vec4(c.zw, d.xy)
+                                     : d;
+            sums[x] += chroma_sum(m0, r0) + (CHROMA_NARROW ? 0u : chroma_sum(m1, r1));
+        }
+    }
+}
+
+// A thread's rows at a time.
+const int CHROMA_ROWS = CHROMA_TILES ? (CHROMA_LOW ? 2 : 4) : 1;
+
+// A tile of chroma, or as much of it as the cell has.
+void load_tile(uvec2 base, int at, out vec4 v[4][GROUPS]) {
+    if (!CHROMA_NARROW && !CHROMA_LOW) {
+        load(base, at, g.chroma_pitch, 4, 2, true, v);
+    } else if (!CHROMA_NARROW) {
+        load(base, at, g.chroma_pitch, 2, 2, true, v);
+    } else if (!CHROMA_LOW) {
+        load(base, at, g.chroma_pitch, 4, 1, true, v);
+    } else {
+        load(base, at, g.chroma_pitch, 2, 1, true, v);
+    }
+}
+
+// Rows of chroma as far as all of a plane's positions reach.
+void load_wide(uvec2 base, int at, int rows, out vec4 near[4][GROUPS],
+               out vec4 far[4][GROUPS]) {
+    load(base, at, g.chroma_pitch, rows, 2, true, near);
+    if (CHROMA_NARROW) {
+        far = near;
+    } else if (SS_W != 0) {
+        load(base, at + 8, g.chroma_pitch, rows, 1, true, far);
+    } else {
+        load(base, at + 8, g.chroma_pitch, rows, 2, true, far);
+    }
+}
+
+#define SUM_OF(part, sum, i)                                                      \
+    sum = 0u;                                                                     \
+    [[unroll]] for (int nth = 0; nth < 4; ++nth) {                                \
+        if (nth < SLOTS) {                                                        \
+            sum += part[team * SLOTS + nth][i];                                   \
+        }                                                                         \
+    }
 
 void main() {
     // Threads side by side read samples side by side: first the tile's column, then
     // the cell, the tile's row, and the quarter last.
     const int lane = int(gl_LocalInvocationID.x);
-    const int team = lane >> 1 & 3;
-    const int member = lane >> 4 | (lane & 1) << 2 | (lane >> 3 & 1) << 3;
+    const int team = SLOTS == 1 ? lane & 15 : lane >> 1 & 3;
+    const int member =
+        lane >> 4 | (SLOTS == 1 ? 0 : (lane & 1) << 2 | (lane >> 3 & 1) << 3);
+    const int slot = team * SLOTS + (member >> 2);
     const ivec2 cell = ivec2(int(gl_WorkGroupID.x) * TEAMS + team, gl_WorkGroupID.y);
     const int direction = int(gl_WorkGroupID.z);
     const bool there = cell.x <= g.nbx;
@@ -208,14 +277,15 @@ void main() {
         uint other_sum = 0u;
         // Every other column of tiles, and half of its rows: a tile's lower rows are
         // the next one's upper ones.
-        [[dont_unroll]] for (int i = 0; i < CELL / 8; ++i) {
+        const int half_cell = max(CELL / 8, 1); // in tiles
+        [[dont_unroll]] for (int i = 0; i < half_cell; ++i) {
             const ivec2 p = at + ivec2(4 * tile.x + 8 * i, tile.y * CELL / 2);
             const int own = g.luma_at + p.y * g.luma_pitch + p.x;
             const int from = g.luma_at +
                              (plane * g.luma_rows + p.y + to.y) * g.luma_pitch + p.x + to.x;
             vec4 low[4][GROUPS], high[4][GROUPS];
             load(reference, from, g.luma_pitch, 4, 2, high);
-            [[dont_unroll]] for (int j = 0; j < CELL / 8; ++j) {
+            [[dont_unroll]] for (int j = 0; j < half_cell; ++j) {
                 [[unroll]] for (int k = 0; k < 4; ++k) {
                     low[k] = high[k];
                 }
@@ -267,75 +337,119 @@ void main() {
                 }
             }
         }
-        const int slot = member >> 2;
         [[unroll]] for (int y = 0; y < MOST; ++y) {
             [[unroll]] for (int x = 0; x < MOST; ++x) {
                 const ivec2 v = corner + apart * ivec2(x, y);
-                luma_part[team][slot][v.y * SPAN + v.x] = sums[y][x];
+                luma_part[slot][v.y * SPAN + v.x] = sums[y][x];
             }
         }
         if (outside_too) {
-            luma_part[team][slot][is_global ? GLOBAL : ZERO] = other_sum;
+            luma_part[slot][is_global ? GLOBAL : ZERO] = other_sum;
         }
     }
-    // Chroma moves half as far, rounded towards zero: up to 6 positions a row.
-    const ivec2 first = towards_zero_half(centre - REACH);
+    const ivec2 first = of_chroma(centre - REACH);
     if (CHROMA != 0 && there) {
-        const int slot = member >> 2;
+        const int part = member >> 2;
         const ivec2 wanted = ivec2(member & 1, member >> 1 & 1);
         const bool half_pel = g.pel_shift != 0;
-        // The first position of this plane, or at pel 1 of this quarter.
-        const ivec2 skip = half_pel ? (wanted ^ (first & 1)) : 3 * wanted;
+        // The first position of this plane, or at pel 1 of this quarter, and how many
+        // there are: 3 or 5 a row and as many or not down.
+        const ivec2 skip = half_pel ? (wanted ^ (first & 1))
+                                    : ivec2(CHROMA_SPAN_X / 2 * wanted.x,
+                                            CHROMA_SPAN_Y / 2 * wanted.y);
         const int apart = half_pel ? 2 : 1;
         const ivec2 whole = (first + skip) >> g.pel_shift;
         const int plane = half_pel ? wanted.x + 2 * wanted.y : 0;
-        uint sums[3][3];
-        [[unroll]] for (int y = 0; y < 3; ++y) {
-            [[unroll]] for (int x = 0; x < 3; ++x) {
+        uint sums[MOST][MOST];
+        [[unroll]] for (int y = 0; y < MOST; ++y) {
+            [[unroll]] for (int x = 0; x < MOST; ++x) {
                 sums[y][x] = 0u;
             }
         }
         uint other_sum = 0u;
-        // Every fourth row, 8 samples at a time.
-        [[dont_unroll]] for (int k = 0; k < CELL / 8 * (CELL / 8); ++k) {
-            const int row = slot + 4 * (k / (CELL / 8)), column = 8 * (k % (CELL / 8));
-            const int own =
-                g.chroma_at + (at.y / 2 + row) * g.chroma_pitch + at.x + column;
+        // Tiles one below the other, whose lower rows are the next one's upper ones. Or,
+        // where there are too few, every fourth row. 8 samples at a time: U and V of 4
+        // pixels.
+        const int columns = CHROMA_TILES ? max(CHROMA_WIDE / 4, 1) : CHROMA_WIDE;
+        const int rows = SLOTS == 1                        ? 1
+                         : CHROMA_TILES && CHROMA_WIDE < 4 ? CHROMA_HIGH / 2
+                                                           : CHROMA_HIGH;
+        [[dont_unroll]] for (int i = 0; i < columns; ++i) {
+            const ivec2 to = !CHROMA_TILES      ? ivec2(i, part)
+                             : CHROMA_WIDE >= 4 ? ivec2(part + 4 * i, 0)
+                                                : ivec2(part & 1, 4 * (part >> 1) * rows);
+            const int own = g.chroma_at + ((at.y >> SS_H) + to.y) * g.chroma_pitch +
+                            2 * (at.x >> SS_W) + 8 * to.x;
             const int from = own + (plane * g.chroma_rows + whole.y) * g.chroma_pitch +
                              2 * whole.x;
-            vec4 mine[4][GROUPS], near[4][GROUPS], far[4][GROUPS];
-            load(frame[0], own, g.chroma_pitch, 1, 2, mine);
-            load(reference, from, g.chroma_pitch, 3, 2, near);
-            load(reference, from + 8, g.chroma_pitch, 3, 1, far);
-            [[unroll]] for (int y = 0; y < 3; ++y) {
-                [[unroll]] for (int x = 0; x < 3; ++x) {
-                    const vec4 r0 = x == 0 ? near[y][0]
-                                    : x == 1 ? vec4(near[y][0].zw, near[y][1].xy)
-                                             : near[y][1];
-                    const vec4 r1 = x == 0 ? near[y][1]
-                                    : x == 1 ? vec4(near[y][1].zw, far[y][0].xy)
-                                             : far[y][0];
-                    sums[y][x] += chroma_sum(mine[0][0], r0) + chroma_sum(mine[0][1], r1);
+            // Up to 16 samples of a row each.
+            vec4 near[2][4][GROUPS], far[2][4][GROUPS];
+            if (CHROMA_TILES) {
+                load_wide(reference, from, 4, near[1], far[1]);
+            }
+            [[dont_unroll]] for (int j = 0; j < rows; ++j) {
+                const int down = 4 * j * g.chroma_pitch;
+                vec4 mine[4][GROUPS];
+                if (CHROMA_TILES) {
+                    load_tile(frame[0], own + down, mine);
+                    near[0] = near[1];
+                    far[0] = far[1];
+                    const int next = from + down + 4 * g.chroma_pitch;
+                    if (CHROMA_LOW) {
+                        // The first 4 rows were all.
+                    } else if (SS_H != 0 && j + 1 == rows) {
+                        load_wide(reference, next, 2, near[1], far[1]);
+                    } else {
+                        load_wide(reference, next, 4, near[1], far[1]);
+                    }
+                } else {
+                    load(frame[0], own + down, g.chroma_pitch, 1, 2, true, mine);
+                    if (SS_H != 0) {
+                        load_wide(reference, from + down, 3, near[0], far[0]);
+                    } else {
+                        load_wide(reference, from + down, 4, near[0], far[0]);
+                        load_wide(reference, from + down + 4 * g.chroma_pitch, 1, near[1],
+                                  far[1]);
+                    }
+                }
+                [[unroll]] for (int y = 0; y < MOST; ++y) {
+                    [[unroll]] for (int r = 0; r < 4; ++r) {
+                        if (y < CHROMA_SPAN_Y / 2 && r < CHROMA_ROWS) {
+                            const int k = (y + r) / 4, l = (y + r) % 4;
+                            add_chroma_row(mine[r][0], mine[r][1], near[k][l][0], near[k][l][1],
+                                           far[k][l][0], far[k][l][1], sums[y]);
+                        }
+                    }
+                }
+                if (outside_too) {
+                    Place o;
+                    o.chroma = own + down;
+                    vec4 u[4][GROUPS];
+                    if (CHROMA_TILES) {
+                        load_tile(reference, chroma_at(o, other), u);
+                    } else {
+                        load(reference, chroma_at(o, other), g.chroma_pitch, 1, 2, true, u);
+                    }
+                    [[unroll]] for (int r = 0; r < 4; ++r) {
+                        if (r < CHROMA_ROWS) {
+                            other_sum +=
+                                chroma_sum(mine[r][0], u[r][0]) +
+                                (CHROMA_NARROW ? 0u : chroma_sum(mine[r][1], u[r][1]));
+                        }
+                    }
                 }
             }
-            if (outside_too) {
-                Place o;
-                o.chroma = own;
-                load(reference, chroma_at(o, other), g.chroma_pitch, 1, 2, near);
-                other_sum += chroma_sum(mine[0][0], near[0][0]) +
-                             chroma_sum(mine[0][1], near[0][1]);
-            }
         }
-        [[unroll]] for (int y = 0; y < 3; ++y) {
-            [[unroll]] for (int x = 0; x < 3; ++x) {
+        [[unroll]] for (int y = 0; y < MOST; ++y) {
+            [[unroll]] for (int x = 0; x < MOST; ++x) {
                 const ivec2 v = skip + apart * ivec2(x, y);
-                if (all(lessThan(v, ivec2(CHROMA_SPAN)))) {
-                    chroma_part[team][slot][v.y * CHROMA_SPAN + v.x] = sums[y][x];
+                if (x < CHROMA_SPAN_X / 2 && y < CHROMA_SPAN_Y / 2) {
+                    chroma_part[slot][v.y * CHROMA_SPAN_X + v.x] = sums[y][x];
                 }
             }
         }
         if (outside_too) {
-            chroma_part[team][slot][CHROMA_VECTORS + int(is_global)] = other_sum;
+            chroma_part[slot][CHROMA_VECTORS + int(is_global)] = other_sum;
         }
     }
     sync();
@@ -347,25 +461,29 @@ void main() {
         window[record] = pack_vector(centre);
     }
     [[unroll]] for (int i = member; i < VECTORS; i += TEAM) {
-        const uint y = SUM_OF(luma_part, i);
+        uint y;
+        SUM_OF(luma_part, y, i)
         if (!PACKED) {
             window[record + 1 + i] = y;
         } else {
             uint uv = 0u;
             if (CHROMA != 0) {
                 const ivec2 v = ivec2(i % SPAN, i / SPAN);
-                const ivec2 w = towards_zero_half(centre - REACH + v) - first;
-                const int k = i < WINDOW ? w.y * CHROMA_SPAN + w.x
+                const ivec2 w = of_chroma(centre - REACH + v) - first;
+                const int k = i < WINDOW ? w.y * CHROMA_SPAN_X + w.x
                                          : CHROMA_VECTORS + i - WINDOW;
-                uv = SUM_OF(chroma_part, k);
+                SUM_OF(chroma_part, uv, k)
             }
             window[record + 1 + i] = (y + uv) | y << 24;
         }
     }
     if (!PACKED) {
         [[unroll]] for (int i = member; i < CHROMA_VECTORS + 2; i += TEAM) {
-            window[record + 1 + VECTORS + i] =
-                CHROMA != 0 ? SUM_OF(chroma_part, i) : 0u;
+            uint uv = 0u;
+            if (CHROMA != 0) {
+                SUM_OF(chroma_part, uv, i)
+            }
+            window[record + 1 + VECTORS + i] = uv;
         }
     }
 }
@@ -377,8 +495,8 @@ void main() {
 // ---------------------------------------------------------------------------
 
 // What the windows do not hold, all threads measure together. A thread takes a 4x8
-// part of luma and 2x4 pixels of chroma at a time. A wish is for one vector, or for the
-// 8 of a pattern around one, which share rows and so need little more time.
+// part of luma and the chroma that belongs to it at a time. A wish is for one vector, or
+// for the 8 of a pattern around one, which share rows and so need little more time.
 #ifdef ENTRY_ROWS
 #define WISHES 32 // vectors
 #else
@@ -453,10 +571,10 @@ void add_cell(inout Sums sums, int i, int at, ivec2 v, int other) {
     }
     sums.a += w;
     if (CHROMA != 0) {
-        const ivec2 d = clamp(towards_zero_half(v) -
-                                  towards_zero_half(unpack_vector(window_centre[i]) - REACH),
-                              ivec2(0), ivec2(CHROMA_SPAN - 1));
-        const int k = other < 0 ? d.y * CHROMA_SPAN + d.x : CHROMA_VECTORS + other;
+        const ivec2 d =
+            clamp(of_chroma(v) - of_chroma(unpack_vector(window_centre[i]) - REACH),
+                  ivec2(0), ivec2(CHROMA_SPAN_X - 1, CHROMA_SPAN_Y - 1));
+        const int k = other < 0 ? d.y * CHROMA_SPAN_X + d.x : CHROMA_VECTORS + other;
         sums.b += TABLE(window_at[i] + VECTORS + k);
     }
 }
@@ -574,6 +692,34 @@ void add_window(vec4 mine[2][4], uvec2 base, int at, int nx, int ny, int dx, int
     }
 }
 
+// A part's chroma: 2 or 4 pixels a row, and 4 or 8 rows.
+uint chroma_of_part(vec4 a[2][4][GROUPS], vec4 b[2][4][GROUPS]) {
+    uint sum = 0u;
+    [[unroll]] for (int i = 0; i < 2; ++i) {
+        [[unroll]] for (int r = 0; r < 4; ++r) {
+            if (i == 0 || SS_H == 0) {
+                sum += chroma_sum(a[i][r][0], b[i][r][0]);
+                if (SS_W == 0) {
+                    sum += chroma_sum(a[i][r][1], b[i][r][1]);
+                }
+            }
+        }
+    }
+    return sum;
+}
+
+void load_part(uvec2 base, int at, out vec4 v[2][4][GROUPS]) {
+    [[unroll]] for (int i = 0; i < 2; ++i) {
+        if (i == 0 || SS_H == 0) {
+            if (SS_W != 0) {
+                load(base, at + 4 * i * g.chroma_pitch, g.chroma_pitch, 4, 1, true, v[i]);
+            } else {
+                load(base, at + 4 * i * g.chroma_pitch, g.chroma_pitch, 4, 2, true, v[i]);
+            }
+        }
+    }
+}
+
 // A part of a pattern's 8 vectors around v.
 void measure_pattern(uint pattern, uvec2 centre, uvec2 reference, Place p, ivec2 v,
                      uint slot) {
@@ -629,19 +775,15 @@ void measure_pattern(uint pattern, uvec2 centre, uvec2 reference, Place p, ivec2
         atomicAdd(wished_luma[slot + k], luma[k]);
     }
     if (CHROMA != 0) {
-        vec4 own[4][GROUPS], other[4][GROUPS];
-        load(centre, p.chroma, g.chroma_pitch, 4, 1, true, own);
+        vec4 own[2][4][GROUPS], other[2][4][GROUPS];
+        load_part(centre, p.chroma, own);
         [[unroll]] for (int k = 0; k < 8; ++k) {
             const ivec2 to = v + (pattern == FIRST_OF_8     ? RING_1[k]
                                   : pattern == HEXAGON_OF_6 ? HEXAGON_OF_8[k]
                                   : pattern == SECOND_OF_8  ? RING_2[k]
                                                             : RING_2_END[k]);
-            load(reference, chroma_at(p, to), g.chroma_pitch, 4, 1, true, other);
-            uint chroma = 0u;
-            [[unroll]] for (int r = 0; r < 4; ++r) {
-                chroma += chroma_sum(own[r][0], other[r][0]);
-            }
-            atomicAdd(wished_chroma[slot + k], chroma);
+            load_part(reference, chroma_at(p, to), other);
+            atomicAdd(wished_chroma[slot + k], chroma_of_part(own, other));
         }
     }
 }
@@ -686,13 +828,9 @@ void measure_wishes(uint n) {
         }
         atomicAdd(wished_luma[w.z], tile_sum(a[0], b[0]) + tile_sum(a[1], b[1]));
         if (CHROMA != 0) {
-            load(centre, p.chroma, g.chroma_pitch, 4, 1, true, a[0]);
-            load(reference, chroma_at(p, v), g.chroma_pitch, 4, 1, true, b[0]);
-            uint chroma = 0u;
-            [[unroll]] for (int r = 0; r < 4; ++r) {
-                chroma += chroma_sum(a[0][r][0], b[0][r][0]);
-            }
-            atomicAdd(wished_chroma[w.z], chroma);
+            load_part(centre, p.chroma, a);
+            load_part(reference, chroma_at(p, v), b);
+            atomicAdd(wished_chroma[w.z], chroma_of_part(a, b));
         }
     }
 }
@@ -1093,18 +1231,18 @@ void main() {
 #define WORKING(direction) (pc.row_table + 2 * (direction) * g.nby + 1)
 #define VERSION(row) (pc.row_table + 2 * g.nby * pc.directions + (row)) // of its vectors
 #define WATCH 65536 // the most looks at the row above without work, a safeguard
-#define WIDEST 512 // blocks in a row
-#define EACH (WIDEST / THREADS)
+#define WIDEST 1024 // blocks in a row
 // The most this search has, and a thread's part of them.
 layout(constant_id = 18) const int ROW = WIDEST;
 const int PLACES = (ROW + THREADS - 1) / THREADS;
 // A thread's part of the tables, times 4 words: COPIED with the longest RECORD.
-#define TABLE_EACH ((AT_A_TIME * 4 * ((141 + 6) / 4) + THREADS - 1) / THREADS)
+#define TABLE_EACH ((AT_A_TIME * 4 * ((205 + 6) / 4) + THREADS - 1) / THREADS)
 const int TABLE_PLACES = (AT_A_TIME * 4 * COPIED + THREADS - 1) / THREADS;
 // By place in scan order.
-shared uint present[WIDEST]; // the row's vectors
-shared uint seen_above[WIDEST], seen_beyond[WIDEST]; // the ones its blocks used
-shared uint due[WIDEST / 32]; // a bit per block
+shared uint present[PLACES * THREADS]; // the row's vectors
+// The ones its blocks used.
+shared uint seen_above[PLACES * THREADS], seen_beyond[PLACES * THREADS];
+shared uint due[PLACES]; // a bit per block
 shared uint news, working; // the row's and the direction's words of the table
 shared uint version; // of the row above
 shared uint changed; // whether the row below has to be told
@@ -1300,14 +1438,14 @@ void main() {
     if (thread < AT_A_TIME) {
         lanes_missing[thread] = 0u;
     }
-    if (thread < WIDEST / 32) {
+    if (thread < PLACES) {
         due[thread] = 0u;
     }
     sync_buffers();
     uint told = news;
     bool at_work = told != 0u;
     {
-        uvec4 used[EACH];
+        uvec4 used[PLACES];
         [[unroll]] for (int j = 0; j < PLACES; ++j) {
             const int place = thread + j * THREADS;
             used[j] = uvec4(0u);
@@ -1346,7 +1484,7 @@ void main() {
         if (start >= 0) {
             const int w = start / 32, by = start & 31;
             near = due[w] >> by;
-            if (by > 0 && w + 1 < WIDEST / 32) {
+            if (by > 0 && w + 1 < PLACES) {
                 near |= due[w + 1] << (32 - by);
             }
         }
@@ -1433,7 +1571,7 @@ void main() {
         // The trip to memory.
         const ivec2 b = ivec2(way > 0 ? place : g.nbx - 1 - place, y);
         const int id = row * g.nbx + b.x;
-        uint above[EACH], beyond[EACH];
+        uint above[PLACES], beyond[PLACES];
         [[unroll]] for (int j = 0; j < PLACES; ++j) {
             const int at = thread + j * THREADS;
             above[j] = up != 0 && at < g.nbx ? vectors[record + way * at - up].x : 0u;

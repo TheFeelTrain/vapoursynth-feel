@@ -96,10 +96,9 @@ struct ListHead {
 // The shader's Block.
 constexpr VkDeviceSize kBlockBytes = 24 * sizeof(uint32_t);
 constexpr int kSeen = 32; // SEEN, 4 words each
-// analyse_small.comp's RECORD, if PACKED and if not, and MARGIN, in words, and a
-// thread's turns in a round.
+// analyse_small.comp's RECORD if PACKED, and MARGIN, in words, and a thread's turns in a
+// round.
 constexpr int kWindowWords = 103;
-constexpr int kLargeWindowWords = 141;
 constexpr int kWindowMargin = 64;
 constexpr int kTurns = 32;
 // The blocks its groups start with, more in a first round that has enough of them for
@@ -114,7 +113,7 @@ constexpr int kStagger = 4;
 constexpr int kMostThreads = 128;
 // ENTRY_ROWS: its WIDEST, a row's turns in a round, its rounds, and those of
 // ENTRY_SETTLE before them.
-constexpr int kWidest = 512;
+constexpr int kWidest = 1024;
 constexpr int kRowTurns = 4096;
 constexpr int kRowRounds = 2;
 constexpr int kListRounds = 2;
@@ -479,7 +478,7 @@ static const Kernel kWindow {
     { { { motion_u16_window_spv, motion_u16_window_spv_size },
         { motion_f16_window_spv, motion_f16_window_spv_size },
         { motion_f32_window_spv, motion_f32_window_spv_size } } },
-    { .x = kThreads, .shared_bytes = 8960 }
+    { .x = kThreads, .shared_bytes = 13056 }
 };
 static const Kernel kSettle {
     { { { motion_u16_settle_spv, motion_u16_settle_spv_size },
@@ -492,7 +491,7 @@ static const Kernel kRows {
     { { { motion_u16_rows_spv, motion_u16_rows_spv_size },
         { motion_f16_rows_spv, motion_f16_rows_spv_size },
         { motion_f32_rows_spv, motion_f32_rows_spv_size } } },
-    { .x = 32, .shared_bytes = 17300 },
+    { .x = 32, .shared_bytes = 27604 },
     32
 };
 static const Kernel kFinish {
@@ -614,10 +613,9 @@ static std::string plan_recalculate(SearchData * d, const Grid & old,
 // Whether analyse_small.comp can do it. It keeps its windows inside the luma plane;
 // with less padding a coarse chroma plane can be a pixel short of half of that.
 static bool is_small(const MvVectorGeometry & g, const SearchArgs & args) {
-    return g.blk_x >= 16 && g.blk_x <= 64 && g.overlap_x * 2 == g.blk_x &&
-           g.overlap_y * 2 == g.blk_y &&
-           (!g.chroma || (g.ss_w == 1 && g.ss_h == 1)) && g.pad_x >= 4 &&
-           g.pad_y >= 4 && args.searchparam == 2 && args.pelsearch == 2;
+    return g.blk_x <= 64 && g.overlap_x * 2 == g.blk_x &&
+           g.overlap_y * 2 == g.blk_y && g.pad_x >= 4 && g.pad_y >= 4 &&
+           args.searchparam == 2 && args.pelsearch == 2;
 }
 
 // Rounds over lists where no rows follow. A change travels along the scan and down, one
@@ -640,6 +638,10 @@ constexpr double kAtOnce = 1000.0; // blocks a round works on
 constexpr double kAreaPerCost = 5e8;
 constexpr double kRoundAreaPerCost = 3.5e7;
 constexpr double kRowAreaPerCost = 1.1e7;
+// Blocks of 8 are four times as many as those of 16.
+static double more_blocks(int blk) {
+    return blk < 16 ? 4.0 : 1.0;
+}
 // What a frame searches at once, so that no dispatch comes near kMostCost.
 constexpr double kMostArea = 4 * kRowAreaPerCost;
 
@@ -702,9 +704,9 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
     if (small) {
         const int64_t cells =
             int64_t { to.nbx + 1 } * (to.nby + 1) * directions;
-        const int words = d->sample_type == 0 && to.blk_x <= 16
-                              ? kWindowWords
-                              : kLargeWindowWords;
+        const int chroma = (to.ss_w ? 6 : 10) * (to.ss_h ? 6 : 10) + 2;
+        const int words =
+            kWindowWords + (d->sample_type == 0 && to.blk_x <= 16 ? 0 : chroma);
         d->scratch_bytes[kSeenVectors] =
             sizeof(uint32_t) * (words * cells + 2 * kWindowMargin);
     } else if (layout.lanes() >= kSeen) {
@@ -781,9 +783,9 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
         level.round_cost = n * (1 + search_steps(info)) / (kAtOnce * most);
         const double area = double { 1 } * plane.w * plane.h * directions;
         level.area_cost = area / kAreaPerCost;
-        level.row_cost = area / kRowAreaPerCost;
+        level.row_cost = more_blocks(to.blk_x) * area / kRowAreaPerCost;
         if (small) {
-            level.round_cost = area / kRoundAreaPerCost;
+            level.round_cost = more_blocks(to.blk_x) * area / kRoundAreaPerCost;
         }
         d->most_cost += level.area_cost + level.rounds * level.round_cost +
                         level.row_rounds * level.row_cost +
@@ -807,7 +809,7 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
         const bool large = to.blk_x > 16;
         wanted.push_back(
             { kSettle, k.settle, 0, large ? kMostThreads : kThreads });
-        wanted.push_back({ kRows, k.rows, 0, 2 * to.blk_x });
+        wanted.push_back({ kRows, k.rows, 0, std::max(2 * to.blk_x, 32) });
         if (!large && levels > 1) {
             wanted.push_back({ kSettle, k.settle_coarse, 0, kMostThreads });
             wanted.push_back({ kRows, k.rows_coarse, 0, kMostThreads });
@@ -1019,9 +1021,10 @@ struct Recorder {
         run(kernels.predict, push, plan.predict_groups);
         barrier(false);
         if (plan.small) {
-            // Four cells to a group.
-            run(kernels.window, push, plan.grid.nbx / 4 + 1, plan.grid.nby + 1,
-                directions);
+            // Four cells to a group, or 16 of the smallest.
+            const int cells = plan.grid.blk > 8 ? 4 : 16;
+            run(kernels.window, push, plan.grid.nbx / cells + 1,
+                plan.grid.nby + 1, directions);
             barrier(false);
         }
         const int per_group =
@@ -1620,7 +1623,8 @@ static void VS_CC SearchCreate(const VSMap * in, VSMap * out, void * userData,
 
     // A batch is planned like a frame with fewer directions.
     const MvVectorGeometry & whole = d->out.geometry;
-    const double area = double { 1 } * whole.grid_w * whole.grid_h;
+    const double area =
+        more_blocks(recalculate ? 16 : blk[0]) * whole.grid_w * whole.grid_h;
     d->batches = static_cast<int>(
         std::ceil(directions / std::max(std::floor(kMostArea / area), 1.0)));
     d->batch = (directions + d->batches - 1) / d->batches;

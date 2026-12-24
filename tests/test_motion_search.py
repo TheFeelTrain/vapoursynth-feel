@@ -109,11 +109,22 @@ def flash(clip):
         ("YUV420P16", 16, {"levels": -1, "super_blk": 32}),
         ("YUV420P16", 16, {"levels": -2, "searchparam": 1, "pelsearch": 5, "plevel": 2}),
         ("YUV420P16", 8, {"satd": 1, "mvlambda": 100}),
+        ("YUV420P16", 8, {"pel": 1, "pelsearch": 2}),
+        ("YUV420P16", 8, {"satd": 1, "searchparam": 1}),
+        ("YUV422P16", 8, {"satd": 1, "mvlambda": 100}),
+        ("YUV440P16", 8, {"satd": 1, "mvlambda": 100}),
+        ("YUV444P16", 8, {"satd": 1, "mvlambda": 100}),
+        ("YUV422P16", 16, {"satd": 1, "mvlambda": 100, "refine": 1}),
         ("YUV422P16", 32, {}),
+        ("YUV440P16", 64, {"satd": 1, "mvlambda": 100}),
         ("YUV444P16", 16, {}),
+        ("YUV444P16", 16, {"pel": 1, "pelsearch": 2, "satd": 1}),
+        ("YUV444P16", 64, {"satd": 1, "mvlambda": 100, "refine": 3}),
+        ("YUV444P16", 32, {"searchparam": 3}),
         ("GRAY16", 16, {"levels": 1, "pel": 1}),
         ("YUV420PS", 64, {"satd": 1, "mvlambda": 100, "refine": 3}),
         ("YUV420PS", 16, {}),
+        ("YUV444PS", 32, {"satd": 1, "mvlambda": 100}),
     ],
 )
 def test_analyse(fmt, blk, args):
@@ -194,13 +205,8 @@ def test_simultaneous_requests_on_the_gpu(blk, refine):
             assert_equal(mv.vectors(f), alone[n])
 
 
-def test_noise_in_pieces():
-    """
-    Noise leaves thousands of blocks to the serial step, which takes them in pieces, at
-    this size in several submissions. Frames asked for at once must not get in between.
-    """
-    mvu = reference_or_skip("mvu")
-    blank = vs.core.std.BlankClip(None, 1280, 640, vs.YUV420P16, length=4, keep=True)
+def noise(width, height, length):
+    blank = vs.core.std.BlankClip(None, width, height, vs.YUV420P16, length=length, keep=True)
 
     def fill(n, f):
         f, rng = f.copy(), np.random.default_rng(n)
@@ -209,8 +215,19 @@ def test_noise_in_pieces():
             plane[:] = rng.integers(0, 65536, plane.shape, np.uint16)
         return f
 
-    sup = mvu.Super(blank.std.ModifyFrame(blank, fill), blksize=8, overlap=4)
-    args = {"radius": 1, "blksize": 8, "overlap": 4, "satd": 1, "mvlambda": 100}
+    return blank.std.ModifyFrame(blank, fill)
+
+
+# With another search range than 2, noise leaves thousands of blocks to the serial step,
+# which takes them in pieces, at this size in several submissions; frames asked for at
+# once must not get in between. Otherwise each row of blocks settles by itself, here 639.
+@pytest.mark.parametrize(
+    "width,height,args", [(1280, 640, {"searchparam": 3, "pelsearch": 1}), (2560, 160, {})]
+)
+def test_noise(width, height, args):
+    mvu = reference_or_skip("mvu")
+    sup = mvu.Super(noise(width, height, 4), blksize=8, overlap=4)
+    args = {"radius": 1, "blksize": 8, "overlap": 4, "satd": 1, "mvlambda": 100} | args
     expected = mvu.AnalyseMany(sup, **args)
     actual = cpu_node(vs.core.vsfeel.AnalyseMany(mv.super_from_mvu(sup), **args))
     for n, future in enumerate([actual.get_frame_async(n) for n in range(4)]):
@@ -220,12 +237,12 @@ def test_noise_in_pieces():
 
 
 def test_directions_in_batches():
-    """So many directions at this size are searched in two batches, each its own submissions."""
+    """So many directions at this size are searched in batches of 15, 15 and 14."""
     mvu, vsfeel = reference_or_skip("mvu"), vs.core.vsfeel
     clip = make_clip("YUV420P16")
-    clip = clip.resize.Bicubic(1920, 1080).std.Loop(5)[:26]
+    clip = clip.resize.Bicubic(1920, 1080).std.Loop(5)[:24]
     old, new = {"blksize": 64, "overlap": 32}, {"blksize": 32, "overlap": 16}
-    args = {"radius": 12, "satd": 1, "mvlambda": 100}
+    args = {"radius": 22, "satd": 1, "mvlambda": 100}
     supers = [mvu.Super(clip, **size) for size in (old, new)]
     expected = mvu.AnalyseMany(supers[0], **args, **old)
     expected = mvu.Recalculate(supers[1], expected, satd=1, mvlambda=100, **new)
@@ -236,7 +253,7 @@ def test_directions_in_batches():
             second, vsfeel.AnalyseMany(first, **args, **old), satd=1, mvlambda=100, **new
         ),
     ):
-        for n in (5, 13):  # the first one lacks most of the frames before it
+        for n in (0, 12):  # the frames before and behind the clip are missing
             got = mv.vectors(cpu_node(actual).get_frame(n))
             assert_equal(got, dict(zip(got, (mv.mvu_vectors(c.get_frame(n)) for c in expected))))
 
