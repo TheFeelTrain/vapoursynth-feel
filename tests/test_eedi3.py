@@ -344,7 +344,13 @@ def test_eedi3_family_batches_only_sequential_access(name, field):
     requests.clear()
     for n in range(8, 33):
         node.get_frame(n)
-    assert sorted(requests) == list(range(8, 40)), "expected full batches up to 32..39"
+    assert sorted(requests) == list(range(8, 48)), "expected full batches up to 32..47"
+    # A step of more than eight frames is a cut, and what it skips may be broken.
+    requests.clear()
+    node = getattr(vs.core.vsfeel, name)(_tapped(requests), field=field)
+    for n in (*range(16), 25):
+        node.get_frame(n)
+    assert sorted(requests) == [*range(22), 25]
 
 
 @pytest.mark.parametrize(
