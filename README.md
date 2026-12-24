@@ -316,6 +316,22 @@ For integer clips the result is the same as `hq_dering`'s, for float clips the s
 
 When porting from vs-jetpack, check `planes`. There, `planes=None` means all planes. Here that is `planes=[0, 1, 2]`.
 
+### Hysteresis
+
+Vulkan version of [vapoursynth-hysteresis](https://github.com/sgt0/vapoursynth-hysteresis) by sgt.
+
+Hysteresis combines two masks of the same picture, a strict one and a loose one. It keeps every connected area of the loose mask that the strict mask touches, and removes the others. The strict mask alone has only pieces of the lines, the loose one also has noise. Together they give whole lines without the noise.
+
+```python
+core.vsfeel.Hysteresis(clip clipa,  # strict mask, which says what to keep
+    clip    clipb[,                 # loose mask, whose areas are kept; same format and dimensions
+    int[]   planes])                # planes to process; default: all; the others come from clipa
+```
+
+Every pixel above 0 belongs to a mask. Pixels that touch at a side or a corner are connected. The result is 0 or white, which is 1.0 for float clips. It takes clips with 8 to 16 bits, and 16-bit and 32-bit float.
+
+The output is the same as the original's, but each plane is processed by itself. The original remembers what it has seen in earlier planes, and can remove areas from later ones by mistake.
+
 ### NLMeans
 
 Vulkan version of [KNLMeansCL](https://github.com/Khanattila/KNLMeansCL) by Khanattila.

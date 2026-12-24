@@ -90,6 +90,9 @@ FILTERS = [
     "HQDering_u8",
     "HQDering_f16",
     "HQDering_f32",
+    "Hysteresis",
+    "Hysteresis_u8",
+    "Hysteresis_f32",
     "WNNM",
     "WNNM_u16",
     "WNNM_f16",
@@ -300,6 +303,11 @@ _SCRIPT = textwrap.dedent(f"""\
         g8 = core.resize.Point(gs, format=vs.GRAY8)
         clips = dict(HQDering=g16, HQDering_u8=g8, HQDering_f16=gh, HQDering_f32=gs)
         node = core.vsfeel.HQDering(clips[name])
+    elif name.startswith("Hysteresis"):
+        # Luma only, for the same reason.
+        g8 = core.resize.Point(gs, format=vs.GRAY8)
+        edges = core.std.Prewitt(dict(Hysteresis=g16, Hysteresis_u8=g8, Hysteresis_f32=gs)[name])
+        node = core.vsfeel.Hysteresis(core.std.Median(edges), edges)
     elif name == "WNNM":
         node = core.vsfeel.WNNM(gs, sigma=3.0, radius=0)
     elif name == "WNNM_u16":
@@ -372,6 +380,7 @@ def test_validation_layer_smoke(filter_name):
         ("DeblockQED", {}),
         ("EdgeCleaner", {}),
         ("HQDering", {}),
+        ("Hysteresis", {}),
     ],
 )
 def test_variable_format_clips_are_rejected(filter_name, kwargs):
@@ -390,8 +399,8 @@ def test_variable_format_clips_are_rejected(filter_name, kwargs):
         mismatch=1,
     )
     assert clip.format.color_family == vs.UNDEFINED
-    if filter_name == "Repair":
-        kwargs = {"repair": clip}
+    if filter_name in ("Repair", "Hysteresis"):
+        kwargs = {"repair" if filter_name == "Repair" else "clipb": clip}
     expected = "constant format" if filter_name == "Box" else "constant format|bitdepth"
     with pytest.raises(vs.Error, match=expected):
         getattr(core.vsfeel, filter_name)(clip, **kwargs)

@@ -6,7 +6,7 @@ shape, the budget and the rules that do not bend are requirements.
 
 One file per filter (`BILATERAL.md`, `BM3D.md`, `BOX.md`, `DEBAND.md`, `DEBLOCK.md`,
 `DERING.md`, `DFTTEST.md`, `EDGING.md`, `EEDI3.md`, `EEDI3AA.md`, `GAUSSBLUR.md`,
-`NLMEANS.md`, `NNEDI3.md`, `REPAIR.md`, `RETINEX.md`, `WNNM.md`), plus
+`HYSTERESIS.md`, `NLMEANS.md`, `NNEDI3.md`, `REPAIR.md`, `RETINEX.md`, `WNNM.md`), plus
 one cross-cutting file (`METHOD.md`). They are **tracked** in git: the durable
 design record, not scratch memory.
 

@@ -19,14 +19,8 @@ their constants.
 - **After Prewitt's threshold the mask is bits**, 32 rows of a column in a word. A
   median above 0 is "5 of 9 are marked", so the seeds, the dilation, the inflation's
   counts and the erosion are all additions and comparisons on whole words.
-- **Hysteresis joins pieces instead of growing them.** MASK joins the runs of marks
-  within a tile in shared memory, JOIN joins them across the tiles' borders, and
-  FILTER looks up which of them hang together with a seed. It is the same three
-  passes for every picture.
-- **Every search ends.** A run points to one with a smaller number or to itself, the
-  only writes are `atomicMin`, and 0 is the seed. So a path gets strictly smaller. `FAR`
-  is only there because a loop has to have a limit. While others join, a lane reads with
-  relaxed atomic loads: an older pointer only makes its path longer.
+- **Hysteresis is that of `core.vsfeel.Hysteresis`**, see `notes/HYSTERESIS.md`: MASK joins the
+  marks of a tile, JOIN the pieces of the tiles, and FILTER looks up which are kept.
 - **The threshold is compared with the square of the gradient**, `least_square` on the host.
   EdgeMasks' AVX2 and AVX-512 code contracts `x * x + y * y` to `fma(y, y, x * x)`, and
   `marked` decides as that sum does, without a fused operation. Rounding both squares moves
@@ -67,10 +61,8 @@ What the reference does and the kernel copies:
 
 What differs on purpose:
 
-- **Several planes: each comes out as if it was filtered alone.** Hysteresis 1.3.0 keeps its
-  list of visited samples for all planes, so a later plane loses what an earlier one
-  had at the same place. `core.hysteresis.Hysteresis(white, white)` of three white
-  planes returns one white plane and two black ones.
+- **Several planes: each comes out as if it was filtered alone.** Hysteresis 1.3.0 loses marks in
+  the later ones, see `notes/HYSTERESIS.md`.
 - `planes` is the luma if it is left out, and there is no `None` for all.
 - If only the luma is processed, `smooth` and `ref` can be gray or have the format of `clip`.
   The reference takes a gray `ref` only, and no `smooth` at all next to a YUV clip.
@@ -115,9 +107,6 @@ were wrong with a plain division.
 
 ## Do not retry
 
-- **Hysteresis in rounds**, each tile growing its marks until nothing changes: simulated on
-  the CPU only. Footage needs up to 26 rounds, and a spiral visits a tile up to 334 times,
-  so it needs a second method behind a limit.
 - **16-bit pairs in shared memory**: 4% faster on the Radeon, 4% to 10% slower on four NVIDIA
   cards with 16 requests. As `u16vec2` in registers too: 1.6x slower on an RTX 3060.
 - **32-bit integers in FILTER**: 14% slower on an RTX 3060 than floats, 8% faster on the
