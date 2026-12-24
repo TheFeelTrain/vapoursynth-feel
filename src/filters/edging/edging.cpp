@@ -156,16 +156,16 @@ static const VSFrame * VS_CC EdgingGetFrame(int n, int activationReason,
         return nullptr;
     };
 
-    const VSMap * props = vsapi->getFramePropertiesRO(src);
-    int error = 0;
-    if (d->shrink.pipeline && fmt.subSamplingH > 0 &&
-        vsapi->mapGetInt(props, "_FieldBased", 0, &error) > 0) {
+    const float phase = vsfeel_chroma_phase(src, vsapi);
+    if (d->shrink.pipeline && fmt.subSamplingH > 0 && phase < 0.0f) {
         return fail(
             "the chroma of interlaced frames is not supported, separate "
             "the fields first.");
     }
 
-    const int64_t range = vsapi->mapGetInt(props, "_Range", 0, &error);
+    int error = 0;
+    const int64_t range =
+        vsapi->mapGetInt(vsapi->getFramePropertiesRO(src), "_Range", 0, &error);
     const bool full = error ? fmt.colorFamily == cfRGB : range != 0;
     const VkBuffer levels = d->levels[full ? 1 : 0].buffer;
 
@@ -229,6 +229,8 @@ static const VSFrame * VS_CC EdgingGetFrame(int n, int activationReason,
         }
         if (p == 0 && d->shrink.pipeline) {
             gpu_barrier(*d->gpu, cmd);
+            gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &phase,
+                               sizeof(phase));
             dispatch(d->shrink);
             gpu_barrier(*d->gpu, cmd);
         }
@@ -391,7 +393,8 @@ static void VS_CC EdgingCreate(const VSMap * in, VSMap * out,
         d->set_layout = std::get<VkDescriptorSetLayout>(result);
     }
     {
-        const auto result = gpu_pipeline_layout(*d->gpu, d->set_layout, 0);
+        const auto result =
+            gpu_pipeline_layout(*d->gpu, d->set_layout, sizeof(float));
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }

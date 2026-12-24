@@ -198,6 +198,12 @@ def test_rejects_another_mask():
             cleaned(clip, edgemask=mask)
 
 
+@pytest.mark.parametrize("fmt", ["YUV420P8", "YUV420P16", "YUV440P8"])
+def test_separated_fields(fmt, tmp_path):
+    """Their chroma sits nearer to the field's own side of the frame."""
+    assert_matches(make_clip(fmt).std.SeparateFields(tff=True), tmp_path, strength=30, **ALL)
+
+
 def test_interlaced_chroma_is_an_error():
     """The reference resizes the mask of each field on its own."""
     clip = make_clip("YUV420P16").std.SetFrameProps(_FieldBased=2)

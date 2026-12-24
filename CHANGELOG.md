@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - DebandDetailMask, a GPU version of `vsdeband.deband_detail_mask`
 - Retinex, a GPU version of `vsmasktools.retinex`
 - EdgeCleaner, a GPU version of `vsdehalo.edge_cleaner`
+- AWarp, a GPU version of HolyWu's AWarp
+- AWarpSharp, a GPU version of `vsrgtools.awarpsharp`
 - HQDering, a GPU version of `vsdehalo.hq_dering`
 - Hysteresis, a GPU version of the vapoursynth-hysteresis plugin
 - Bilateral: `fast=1` is about twice as fast and slightly less exact, like vszip's Bilateral
