@@ -790,6 +790,9 @@ vsfeel_devices::Tuning vsfeel_tuning(const GPUDevice & gpu) {
         vsfeel_limit_u32("VSFEEL_LIMIT_VENDOR_ID", gpu.vendor_id),
         vsfeel_limit_u32("VSFEEL_LIMIT_DRIVER_ID", gpu.driver_id));
 
+    // BM3D's fused kernel lives off comparing four samples at once.
+    t.bm3d_split_kernel = t.bm3d_split_kernel || !gpu.fast_dot4x8;
+
     t.stage = env_flag_or("VSFEEL_STAGE", t.stage);
     // VSFEEL_OSTAGE falls back to VSFEEL_STAGE, so one switch still decides
     // both where a caller does not separate them.
@@ -873,6 +876,10 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
     // Chain push_desc off size_control: assigning subgroup.pNext twice dropped
     // it, so maxPushDescriptors stayed at its default and the query was dead.
     size_control.pNext = &push_desc;
+    VkPhysicalDeviceShaderIntegerDotProductProperties dot_product {};
+    dot_product.sType =
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES;
+    push_desc.pNext = &dot_product;
     subgroup.pNext = &size_control;
     VkPhysicalDeviceProperties2 props {};
     props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
@@ -893,6 +900,8 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
         size_control.maxComputeWorkgroupSubgroups;
     dev->subgroup_size_stages = size_control.requiredSubgroupSizeStages;
     dev->subgroup_ops = subgroup.supportedOperations;
+    dev->fast_dot4x8 =
+        dot_product.integerDotProduct4x8BitPackedUnsignedAccelerated == VK_TRUE;
     if (push_desc.maxPushDescriptors > 0) {
         // Clamped to the helper's fixed arrays: a device reporting more than
         // GPU_MAX_BINDINGS must not make gpu_push_set_layout index past them.
@@ -1039,13 +1048,14 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
         fprintf(
             stderr,
             "[vsfeel] queue family %u (timestamps=%u), subgroup %u [%u..%u] "
-            "ops=0x%x maxWorkgroupSubgroups=%u (control=%d full=%d stages=0x%x)\n",
+            "ops=0x%x maxWorkgroupSubgroups=%u (control=%d full=%d stages=0x%x), "
+            "dot4x8=%d\n",
             dev->queue_family, dev->timestamp_valid_bits, dev->subgroup_size,
             dev->min_subgroup_size, dev->max_subgroup_size,
             static_cast<unsigned>(dev->subgroup_ops),
             dev->max_compute_workgroup_subgroups, dev->subgroup_size_control,
             dev->compute_full_subgroups,
-            static_cast<unsigned>(dev->subgroup_size_stages));
+            static_cast<unsigned>(dev->subgroup_size_stages), dev->fast_dot4x8);
         fprintf(
             stderr,
             "[vsfeel] compute limits: invocations=%u, size=%ux%ux%u, "

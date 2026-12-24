@@ -36,9 +36,11 @@ constexpr int MAX_RADIUS = 16;
 // The shader does the search-window arithmetic ((2*range+1)^2, x±range) in
 // int32; beyond this, absurd-but-accepted values overflow it.
 constexpr int kMaxSearchRange = 8192;
-// The item-row search walks read up to 3 rows past the last plane; the source
-// ring carries this tail so those discarded rows stay in bounds.
-constexpr int kSrcTailRows = 4;
+// The fused kernel's search reads 12x12 samples even of a plane that has 8x8; the
+// source ring carries this tail so the last plane's rows stay in bounds, and what
+// a row of 8 is short of.
+constexpr int kFusedTile = 12;
+constexpr int kSrcTailRows = kFusedTile - 8;
 // The finished-frame cache's depth. The VRAM budget lowers it further at
 // creation, so a large frame does not pin forty of them by count alone.
 constexpr size_t kEmittedMax = 40;
@@ -570,17 +572,43 @@ struct BM3DData {
 // Pipeline creation
 // ---------------------------------------------------------------------------
 
+// Whether the fused kernel can search every entry: a place in its lists has eight
+// bits for a row and for a column, and it keeps two seeds. A frame away from the
+// centre its windows are up to two ps_range further apart.
+static bool fused_can_search(const BM3DData & d) {
+    int widest = 0;
+    for (int i = 0; i < d.num_planes; ++i) {
+        widest = std::max(widest, d.planes[i].process ? d.planes[i].radius : 0);
+    }
+    for (int i = 0; i < d.num_planes; ++i) {
+        const auto & p = d.planes[i];
+        // A joint entry searches luma, at the widest processed radius.
+        if (d.joint ? i > 0 : !p.process) {
+            continue;
+        }
+        const int radius = d.joint ? widest : p.radius;
+        if (p.bm_range > 127 || p.ps_num > 2 ||
+            p.bm_range + 2 * p.ps_range * radius + 1 > 256) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // The subgroup width the kernels run at. The 8-lane groups need a width that is
-// a multiple of 8, and 32 is the measured best on the target GPU
-// (VSFEEL_BM3D_SUBGROUP=64 forces the wave64 path). A device that cannot be
-// asked for 32 keeps its own width when that already suits the groups, and is
+// a multiple of 8. The fused kernel is 8-10% slower at 32 than at 64 (Radeon
+// 8060S), the split pair is measured at 32. A device that cannot be asked for
+// these keeps its own width when that already suits the groups, and is
 // otherwise asked for 16; only a width that both is not a multiple of 8 and
 // cannot be changed is refused.
 static std::variant<uint32_t, std::string>
-choose_subgroup(const GPUDevice & gpu) {
+choose_subgroup(const GPUDevice & gpu, bool split_kernel) {
     const int forced = env_int("VSFEEL_BM3D_SUBGROUP", 0);
     if (forced > 0) {
         return static_cast<uint32_t>(forced);
+    }
+    if (!split_kernel && gpu.has_subgroup_size(64, 64)) {
+        return 64u;
     }
     if (gpu.has_subgroup_size(32, 32)) {
         return 32u;
@@ -2708,15 +2736,19 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     // Fused or split is measured per GPU (src/core/vsfeel_devices.h);
     // vsfeel_tuning() has already applied VSFEEL_BM3D_SPLIT_KERNEL.
     const vsfeel_devices::Tuning tuning = vsfeel_tuning(*d->gpu);
-    d->split_kernel = tuning.bm3d_split_kernel;
+    const bool searchable = fused_can_search(*d);
+    d->split_kernel = tuning.bm3d_split_kernel || !searchable;
     // Name the source, not just the choice: a reader has to be able to tell a
     // GPU's measured default from an env-forced arm.
-    const char * split_policy = vsfeel_gate_override("VSFEEL_BM3D_SPLIT_KERNEL")
-                                    ? "VSFEEL_BM3D_SPLIT_KERNEL"
-                                    : tuning.name;
+    const char * split_policy =
+        !tuning.bm3d_split_kernel && !searchable
+            ? "search beyond the fused kernel"
+        : vsfeel_gate_override("VSFEEL_BM3D_SPLIT_KERNEL")
+            ? "VSFEEL_BM3D_SPLIT_KERNEL"
+            : tuning.name;
     // One launch shape for every pipeline of this instance: the split's
     // handoff and the per-plane grid are indexed by it.
-    const auto subgroup = choose_subgroup(*d->gpu);
+    const auto subgroup = choose_subgroup(*d->gpu, d->split_kernel);
     if (std::holds_alternative<std::string>(subgroup)) {
         return set_error(std::get<std::string>(subgroup));
     }
@@ -2960,14 +2992,18 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     // advances, so the source ring only has to hold one search window plus the
     // frame the next centre is about to add. Radius 0 has one slot, which all
     // frames share.
-    // The split's matcher reads 20 samples at a time, so a row has to hold them.
-    d->in_place = d->max_radius == 0 && d->bits == 32 && !d->rgb && !d->joint &&
-                  d->trace_frame < 0 &&
-                  std::all_of(
-                      d->planes.begin(), d->planes.begin() + d->num_planes,
-                      [split = d->split_kernel](const Bm3dPlane & p) {
-                          return !p.process || !split || p.stride >= 20;
-                      });
+    // The split's matcher reads 20 samples at a time, so a row has to hold them;
+    // the fused kernel's reads tiles of 12x12.
+    d->in_place =
+        d->max_radius == 0 && d->bits == 32 && !d->rgb && !d->joint &&
+        d->trace_frame < 0 &&
+        std::all_of(
+            d->planes.begin(), d->planes.begin() + d->num_planes,
+            [split = d->split_kernel](const Bm3dPlane & p) {
+                return !p.process || (split ? p.stride >= 20
+                                            : p.stride >= kFusedTile &&
+                                                  p.height >= kFusedTile);
+            });
     // Accumulators are keyed by output frame: the ring holds the 2r+1 frames
     // whose contributions are in flight. Radius 0 finishes a frame in one
     // submission and needs one of each. The ring is exactly one window wide: a
@@ -3003,10 +3039,11 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
         // In final mode each ring slot holds [ref][source], so the ring
         // doubles.
         const int clips = d->final ? 2 : 1;
+        const int stride = d->planes[g.planes[0]].stride;
         g.src_size =
             static_cast<VkDeviceSize>(g.src_ring) * clips * g.n_planes * g.pe +
-            static_cast<VkDeviceSize>(kSrcTailRows) *
-                d->planes[g.planes[0]].stride;
+            static_cast<VkDeviceSize>(kSrcTailRows) * stride +
+            static_cast<VkDeviceSize>(std::max(0, kFusedTile - stride));
         g.res_size =
             static_cast<VkDeviceSize>(g.res_cap) * 2 * g.n_planes * g.pe;
         buffers_fit = buffers_fit &&
@@ -3370,12 +3407,14 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
                     cas ? (one_plane ? bm3d_cas_1plane_spv_size
                                      : bm3d_cas_spv_size)
                         : (one_plane ? bm3d_1plane_spv_size : bm3d_spv_size);
-                // Per group, four rows of eight seeds and the reference patch:
-                // 72 floats, a multiple of 16 bytes so a patch row reads as
-                // vector loads, which also keeps the groups in different banks.
+                // Two members of every group in a transpose, which are also the
+                // search's lists, a task per thread, and per group its block at
+                // 8 bits and the state the pool needs: 32 words.
                 const auto result = create_bm3d_pipeline(
                     *d->gpu, *d, g, code, code_size, d->pipeline_layout,
-                    d->groups_per_wg * (4 * 8 + 72) * 4);
+                    (2 * 8 * (d->workgroup + 1) + d->workgroup +
+                     d->groups_per_wg * 32) *
+                        4);
                 if (std::holds_alternative<std::string>(result)) {
                     return set_error(std::get<std::string>(result));
                 }
