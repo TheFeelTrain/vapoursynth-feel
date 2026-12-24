@@ -254,9 +254,10 @@ Current-frame mechanisms only; superseded numbers live (at most) in Historical.
   into final 1.08-1.13. With a download behind the filter only 1-8% of requests met another
   one, and only `gpu_behind` made r=2 gain (1.02-1.15). Starting at one unfinished submission
   cost 6-7% at r=1 with two frames in flight.
-- **What the matcher's time goes on** (RTX 5070, r=0, each left out in turn): the block's own
-  two loads a row 24%, the tile's five 21%, shifting the samples into place 13%, the lists
-  7%. Leaving out half the multiply-adds saves 3%.
+- **What the matcher's time goes on** (RTX 5070, r=0, each left out): the block's own two
+  loads a row 24%, the tile's five 21%, shifting 13%, lists 7%, half the multiply-adds 3%.
+- **Equal distances must stay out of its lists**, a third of it on a constant frame, and a
+  search ends once only zeros could enter: 1.6-2.0x in fps there, 0-1% lost on heavy grain.
 - **A load costs NVIDIA one lookup per cache line its 32 lanes touch**, 8-9 lines with one
   lane per block. In a neighbour frame every block has its own window and nothing coalesces.
 - **The second window is mostly the first again**: 10-40 of its 81 origins are new over
@@ -292,12 +293,11 @@ Current-frame mechanisms only; superseded numbers live (at most) in Historical.
   asks for 64 lanes: waves of 32 are 8-10% slower at r=0 on a Radeon 8060S and 3-16% at
   r=2. 128 threads gain nothing. `VSFEEL_BM3D_WORKGROUP` forces.
 - **Widen at copy time; a u16 ring is a pessimisation.** The SSD re-reads each source
-  sample once per candidate origin out of an L1-resident window, so halving the
-  bytes saves no DRAM traffic while the load path doubles (+3% at 1080p when widened
-  at copy time). f16 is the same io-only win and inside the noise at the benchmark
-  config (f16 972–978, f32 960–973, u16 970–974 fps, 1000 frames x3): the ring and
-  accumulator stay f32. Narrowing the transport ships; narrowing the processing
-  mode does not (see Open work).
+  sample once per candidate origin out of an L1-resident window, so halving the bytes saves
+  no DRAM traffic while the load path doubles (+3% at 1080p when widened at copy time). f16
+  is the same io-only win and inside the noise at the benchmark config (f16 972–978, f32
+  960–973, u16 970–974 fps, 1000 frames x3): the ring and accumulator stay f32. Narrowing
+  the transport ships; narrowing the processing mode does not (see Open work).
 - **A forward seek re-anchors the cursor: 249 → 643 fps** (10 frames at 0 then
   500..2999 looped, 1080p f32, r=2, 5 s x3). Without it every later frame recomputed
   a full window; unconditional re-anchoring strands vspipe's prefetch batch
@@ -502,6 +502,11 @@ fixes are visible in `src/` and pinned by tests.
 
 ## Do not retry
 
+- **Offering the split's lists a tile's best candidate first.** 230-290 passes through them
+  a warp become 100-160, but each is dearer: +4-5% matcher time on real grain on an RTX
+  2080 Ti (-4 to -8% on a 3060). Checking the ten again after each pass is worse still.
+- **Testing for the end of the split's search after a tile, not before the next.** It
+  wastes one tile a search and costs other pictures 2% of the matcher instead of 1%.
 - **Workgroups 64/128/256**: -0.8 to -1.5% on an RTX 5060, 32 stays. (The estimation
   launch in Implementation starts at two waves and clamps by device; that is a
   different knob.)
