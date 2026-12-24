@@ -82,6 +82,10 @@ FILTERS = [
     "DeblockQED",
     "DeblockQED_f16",
     "DeblockQED_f32",
+    "EdgeCleaner",
+    "EdgeCleaner_u8",
+    "EdgeCleaner_f16",
+    "EdgeCleaner_f32",
     "WNNM",
     "WNNM_u16",
     "WNNM_f16",
@@ -280,6 +284,12 @@ _SCRIPT = textwrap.dedent(f"""\
         yuv = core.resize.Bicubic(src, 634, 354, format=vs.YUV420PS)
         yuv = core.resize.Point(yuv, format=fmt[name])
         node = core.vsfeel.DeblockQED(yuv, chroma_mode=1)
+    elif name.startswith("EdgeCleaner"):
+        # Three planes and every step: the chroma reads what the luma's pass writes.
+        fmt = dict(EdgeCleaner=vs.YUV420P16, EdgeCleaner_u8=vs.YUV420P8,
+                   EdgeCleaner_f16=vs.YUV420PH, EdgeCleaner_f32=vs.YUV420PS)
+        yuv = core.resize.Point(core.resize.Bicubic(src, format=vs.YUV420PS), format=fmt[name])
+        node = core.vsfeel.EdgeCleaner(yuv, hot=1, smode=1, planes=[0, 1, 2])
     elif name == "WNNM":
         node = core.vsfeel.WNNM(gs, sigma=3.0, radius=0)
     elif name == "WNNM_u16":
@@ -350,6 +360,7 @@ def test_validation_layer_smoke(filter_name):
         ("Repair", {}),
         ("Retinex", {}),
         ("DeblockQED", {}),
+        ("EdgeCleaner", {}),
     ],
 )
 def test_variable_format_clips_are_rejected(filter_name, kwargs):

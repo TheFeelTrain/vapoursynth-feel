@@ -2,6 +2,7 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
 #extension GL_EXT_control_flow_attributes : require
+#extension GL_GOOGLE_include_directive : require
 
 /*
  * Repair — zsmooth's Repair, all 24 modes, ported from its src/repair.zig:
@@ -49,6 +50,8 @@
 #define PACK(p, i)   pack32(p[i])
 #define DIST(a, b)   (max(a, b) - min(a, b))
 #define MOST         PAIR(65535us)
+#define INTEGERS
+#define TOP          PAIR(65535us)
 #elif defined(IO_F16)
 #define IO_TYPE float16_t
 #define PAIR    vec2
@@ -57,6 +60,8 @@
 #define PACK(p, i)   packHalf2x16(p[i])
 #define DIST(a, b)   abs((a) - (b))
 #define MOST         PAIR(3.4e38)
+#define TOP          PAIR(CHROMA ? 0.5 : 1.0)
+#define BOTTOM       (TOP - 1.0)
 #else
 #define IO_TYPE float
 #define PAIR    vec2
@@ -64,6 +69,8 @@
 #define UNPACK(g, i) uintBitsToFloat(uvec2(g[2 * i], g[2 * i + 1]))
 #define DIST(a, b)   abs((a) - (b))
 #define MOST         PAIR(3.4e38)
+#define TOP          PAIR(CHROMA ? 0.5 : 1.0)
+#define BOTTOM       (TOP - 1.0)
 #endif
 
 layout(constant_id = 0) const int MODE = 3;
@@ -97,38 +104,6 @@ int step_hi(int i, int n) {
     return i + 1 < n ? i + 1 : max(n - 2, 0);
 }
 
-PAIR lowest(PAIR a, PAIR b, PAIR c) {
-    return min(min(a, b), c);
-}
-PAIR highest(PAIR a, PAIR b, PAIR c) {
-    return max(max(a, b), c);
-}
-PAIR middle(PAIR a, PAIR b, PAIR c) {
-    return max(min(a, b), min(max(a, b), c));
-}
-
-// The RANK-th lowest of a window: `l` and `m` hold the lowest and the middle
-// sample of its three columns, `h0` is the smallest of their highest ones.
-PAIR rank_low(PAIR l[3], PAIR m[3], PAIR h0) {
-    if (RANK == 0) return lowest(l[0], l[1], l[2]);
-    const PAIR l1 = middle(l[0], l[1], l[2]);
-    const PAIR m0 = lowest(m[0], m[1], m[2]);
-    if (RANK == 1) return min(l1, m0);
-    const PAIR l2 = highest(l[0], l[1], l[2]);
-    if (RANK == 2) return min(max(l1, m0), min(l2, h0));
-    return min(min(max(l2, m0), max(l1, h0)), middle(m[0], m[1], m[2]));
-}
-// The RANK-th highest, the same upside down.
-PAIR rank_high(PAIR h[3], PAIR m[3], PAIR l2) {
-    if (RANK == 0) return highest(h[0], h[1], h[2]);
-    const PAIR h1 = middle(h[0], h[1], h[2]);
-    const PAIR m2 = highest(m[0], m[1], m[2]);
-    if (RANK == 1) return max(h1, m2);
-    const PAIR h0 = lowest(h[0], h[1], h[2]);
-    if (RANK == 2) return max(min(h1, m2), max(h0, l2));
-    return max(max(min(h0, m2), min(h1, l2)), middle(m[0], m[1], m[2]));
-}
-
 // Rounds a sum or difference of two halves to half, ties to even. In integers:
 // RADV's packHalf2x16 truncates, and lavapipe drops a conversion there and back.
 #if defined(IO_F16)
@@ -140,122 +115,7 @@ PAIR ROUND(PAIR v) {
 #define ROUND(v) (v)
 #endif
 
-// add and sub stop at the ends of the sample range, like the reference's.
-// pair_cost weighs what clamping `q` to a pair changes against the pair's range.
-#if defined(IO_U16)
-#define TOP PAIR(65535us)
-PAIR add(PAIR a, PAIR b) {
-    return a + min(b, ~a);
-}
-PAIR sub(PAIR a, PAIR b) {
-    return a - min(a, b);
-}
-PAIR pair_cost(PAIR q, PAIR lo, PAIR hi) {
-    const PAIR range = hi - lo;
-    const PAIR both = max(hi, q) - min(lo, q); // change + range
-    if (MODE == 9) return range;
-    if (MODE == 7) return both;
-    if (MODE == 8) return add(both, range);
-    const PAIR change = both - range;
-    return MODE == 6 || MODE == 16 ? add(both, change) : change;
-}
-#else
-#define TOP PAIR(CHROMA ? 0.5 : 1.0)
-PAIR add(PAIR a, PAIR b) {
-    return clamp(ROUND(a + b), TOP - 1.0, TOP);
-}
-PAIR sub(PAIR a, PAIR b) {
-    return clamp(ROUND(a - b), TOP - 1.0, TOP);
-}
-PAIR pair_cost(PAIR q, PAIR lo, PAIR hi) {
-    const PAIR range = ROUND(hi - lo);
-    const PAIR change = ROUND(max(max(lo - q, q - hi), 0.0));
-    if (MODE == 9) return range;
-    if (MODE == 7) return ROUND(change + range);
-    if (MODE == 8) return min(ROUND(change + 2.0 * range), TOP);
-    return MODE == 6 || MODE == 16 ? min(ROUND(2.0 * change + range), TOP)
-                                   : change;
-}
-#endif
-
-// Keeps the opposite pair `a`, `b` if it costs no more than the ones before it.
-// `q` is the sample the pair is judged for, `c` the centre.
-void try_pair(PAIR a, PAIR b, PAIR c, PAIR q, inout PAIR best, inout PAIR least,
-              inout PAIR most) {
-    PAIR lo = min(a, b), hi = max(a, b);
-    if (MODE < 10) {
-        lo = min(lo, c);
-        hi = max(hi, c);
-    }
-    const PAIR cost = MODE == 18 ? ROUND(max(DIST(q, a), DIST(q, b)))
-                                 : pair_cost(q, lo, hi);
-    const bvec2 take = lessThanEqual(cost, best);
-    best = min(best, cost);
-    least = mix(least, lo, take);
-    most = mix(most, hi, take);
-}
-
-void try_sample(PAIR a, PAIR q, inout PAIR best, inout PAIR nearest) {
-    const PAIR cost = ROUND(DIST(q, a));
-    nearest = mix(nearest, a, lessThanEqual(cost, best));
-    best = min(best, cost);
-}
-
-// The bounds of modes 5-10 and 15-24. `a` and `b` are the opposite pairs, the
-// one that wins a tie last: two diagonals, vertical, horizontal.
-void pair_bounds(PAIR a[4], PAIR b[4], PAIR c, PAIR q, out PAIR least,
-                 out PAIR most) {
-    PAIR best = MOST;
-    least = c;
-    most = c;
-    if (MODE == 10) {
-        try_sample(a[3], q, best, least);
-        try_sample(c, q, best, least);
-        try_sample(b[3], q, best, least);
-        try_sample(a[0], q, best, least);
-        try_sample(a[1], q, best, least);
-        try_sample(a[2], q, best, least);
-        try_sample(b[1], q, best, least);
-        try_sample(b[0], q, best, least);
-        try_sample(b[2], q, best, least);
-        most = least;
-    } else if (MODE == 17) {
-        const PAIR l = max(max(min(a[0], b[0]), min(a[1], b[1])),
-                           max(min(a[2], b[2]), min(a[3], b[3])));
-        const PAIR u = min(min(max(a[0], b[0]), max(a[1], b[1])),
-                           min(max(a[2], b[2]), max(a[3], b[3])));
-        least = min(l, u);
-        most = max(l, u);
-    } else if (MODE < 19) {
-        try_pair(a[0], b[0], c, q, best, least, most);
-        try_pair(a[1], b[1], c, q, best, least, most);
-        try_pair(a[2], b[2], c, q, best, least, most);
-        try_pair(a[3], b[3], c, q, best, least, most);
-    } else {
-        // The nearer and the farther sample of each pair.
-        PAIR n[4], f[4];
-        [[unroll]] for (int j = 0; j < 4; ++j) {
-            const PAIR da = DIST(q, a[j]), db = DIST(q, b[j]);
-            n[j] = min(da, db);
-            f[j] = max(da, db);
-        }
-        const PAIR n01 = min(n[0], n[1]), n23 = min(n[2], n[3]);
-        PAIR d = min(n01, n23);
-        const PAIR far = min(min(f[0], f[1]), min(f[2], f[3]));
-        if (MODE % 3 == 2) { // 20, 23: the second nearest of the eight
-            d = min(min(max(n01, n23), far),
-                    min(max(n[0], n[1]), max(n[2], n[3])));
-        }
-        if (MODE % 3 == 0) d = min(far, TOP); // 21, 24
-        d = ROUND(d);
-        least = sub(q, d);
-        most = add(q, d);
-    }
-    if (MODE > 14 && MODE < 19) {
-        least = min(least, c);
-        most = max(most, c);
-    }
-}
+#include "repair_modes.glsl"
 
 // A row's group, with the sample before it and the one after it as the last
 // pair. A picture that ends inside the group gets its mirrored sample there.
@@ -309,18 +169,18 @@ void main() {
         PAIR v = UNPACK(value, i), least = mid[i], most = mid[i];
         if (MODE <= 4) {
             const PAIR m[3] = PAIR[3](med_l, med[i], med_r);
-            least = rank_low(PAIR[3](low_l, low[i], low_r), m,
+            least = rank_low(RANK, PAIR[3](low_l, low[i], low_r), m,
                              lowest(top_l, top[i], top_r));
-            most = rank_high(PAIR[3](top_l, top[i], top_r), m,
+            most = rank_high(RANK, PAIR[3](top_l, top[i], top_r), m,
                              highest(low_l, low[i], low_r));
         } else if (MODE >= 11 && MODE <= 14) {
             // The middle column has two samples. The missing one never is the
             // answer: it counts as the highest for one end, the lowest for the
             // other.
-            least = min(rank_low(PAIR[3](low_l, lo[i], low_r),
+            least = min(rank_low(RANK, PAIR[3](low_l, lo[i], low_r),
                                  PAIR[3](med_l, hi[i], med_r),
                                  min(top_l, top_r)), mid[i]);
-            most = max(rank_high(PAIR[3](top_l, hi[i], top_r),
+            most = max(rank_high(RANK, PAIR[3](top_l, hi[i], top_r),
                                  PAIR[3](med_l, lo[i], med_r),
                                  max(low_l, low_r)), mid[i]);
         } else {
@@ -329,7 +189,7 @@ void main() {
             const PAIR b[4] = PAIR[4](AFTER(down, i), BEFORE(down, i), down[i],
                                       AFTER(mid, i));
             const PAIR q = MODE < 11 || MODE >= 22 ? v : mid[i];
-            pair_bounds(a, b, mid[i], q, least, most);
+            pair_bounds(MODE, a, b, mid[i], q, least, most);
             if (MODE >= 22) v = mid[i];
         }
         result[i] = min(max(v, least), most);

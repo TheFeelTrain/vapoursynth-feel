@@ -1,0 +1,609 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_GOOGLE_include_directive : require
+
+/*
+ * EdgeCleaner — vsdehalo.edge_cleaner in one pass per plane:
+ *
+ *   warp   = AWarp: a sample comes from up to a few pixels beside it, by the slope
+ *            of a mask: Sobel, limited, then a box blur over 5x5 twice
+ *   repair = clamps that to what a mode of Repair makes of the source's 3x3
+ *   keep   = Prewitt: 0 below LOW, white above HIGH, then a box blur over 3x3
+ *   out    = the source where `keep` is white, else the repaired sample
+ *   HOT    : clamps that again, with Repair's mode 2
+ *   SMODE  : the source again where it has detail that RemoveGrain's mode 17 takes
+ *            out: that difference through Levels, Prewitt and RemoveGrain's mode 7
+ *
+ * Ported from AWarp and EdgeMasks (https://github.com/HolyWu, Copyright (c) 2025
+ * HolyWu), BoxBlur (https://github.com/dnjulek/vapoursynth-zip, Copyright (c)
+ * 2024 Julek) and RemoveGrain (https://github.com/adworacz/zsmooth, Copyright (c)
+ * 2024 Austin Dworaczyk Wiltshire). All have the MIT licence, whose text is the
+ * same as in this repository's LICENSE-MIT.
+ *
+ * No step after the warp looks at the warped picture's neighbours, so a sample
+ * depends on the source within 6 pixels and where the warp reaches. A lane works
+ * on 16 rows of a column: steps along it stay in its registers, steps across go
+ * through shared memory. Taller tiles overlap less, but need so many registers
+ * that they are slower on every card tried.
+ *
+ * The blurs mirror at the frame's edge with the edge sample repeated. So the
+ * samples outside are computed like those inside, from mirrored input, and no
+ * later step has to know about the edge. All others mirror without repeating it,
+ * see `turns`.
+ *
+ * AWarp takes the luma's mask for subsampled chroma. The luma's pass then writes it
+ * to `warp` (WRITE), ENTRY_SHRINK makes it as small as the chroma, and the chroma's
+ * passes read it there (READ). In 4:4:4, vs-jetpack leaves the mask of the chroma
+ * empty, so nothing warps it (WARP above READ).
+ */
+
+// Shared memory and Repair work on PAIRs: a sample and the one below it. A float
+// holds every whole number that comes up, only the merge needs integers.
+#define PAIR vec2
+#define DIST(a, b) abs((a) - (b))
+#define MOST       PAIR(3.4e38)
+#define ROUND(v)   (v)
+#if defined(IO_U8)
+#define WHOLE // numbers
+#define IO_TYPE uint8_t
+#define TOP     PAIR(255.0)
+#define BOTTOM  PAIR(0.0)
+#elif defined(IO_U16)
+#define WHOLE
+#define IO_TYPE uint16_t
+#define TOP     PAIR(65535.0)
+#define BOTTOM  PAIR(0.0)
+#else
+#if defined(IO_F16)
+#define IO_TYPE float16_t
+#else
+#define IO_TYPE float
+#endif
+#define TOP     PAIR(CHROMA ? 0.5 : 1.0)
+#define BOTTOM  (TOP - 1.0)
+#endif
+
+layout(constant_id = 0) const int WIDTH = 1920;
+layout(constant_id = 1) const int HEIGHT = 1080;
+layout(constant_id = 2) const int STRIDE = 1920;
+layout(constant_id = 3) const int BITS = 16;
+layout(constant_id = 4) const float PEAK = 65535.0; // white
+layout(constant_id = 5) const bool CHROMA = false; // float from -0.5 to 0.5
+layout(constant_id = 6) const int MODE = 17; // of Repair
+layout(constant_id = 7) const float DEPTH_H = 0.009765625; // 1/128 pixels per code
+layout(constant_id = 8) const float DEPTH_V = 0.009765625;
+layout(constant_id = 9) const bool NEAR = true; // no shift reaches a pixel
+layout(constant_id = 10) const float LIMIT = 32768.0; // of the warp's mask
+layout(constant_id = 11) const float LOW = 1028.0;
+layout(constant_id = 12) const float HIGH = 8224.0;
+layout(constant_id = 13) const float HIGH2 = 4112.0; // SMODE's
+layout(constant_id = 14) const bool HOT = false;
+layout(constant_id = 15) const bool SMODE = false;
+layout(constant_id = 16) const float LEVEL_LOW = 0.0; // float only, else in a table
+layout(constant_id = 17) const float LEVEL_SCALE = 1.0;
+layout(constant_id = 18) const bool EDGES = false; // `edge` is given
+layout(constant_id = 19) const int WARP = 0;
+layout(constant_id = 20) const int WARP_BASE = 0; // where `warp` has the mask
+layout(constant_id = 21) const int SHRINK_H = 1; // ENTRY_SHRINK: samples per one
+layout(constant_id = 22) const int SHRINK_V = 1;
+const int WRITE = 1, WRITE_ONLY = 2, READ = 3; // WARP, else no warp
+
+layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
+layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_TYPE dst[]; };
+layout(std430, binding = 2) restrict buffer WarpBuf { float warp[]; };
+layout(std430, binding = 3) restrict readonly buffer EdgeBuf { IO_TYPE edge[]; };
+layout(std430, binding = 4) restrict readonly buffer LevelBuf { uint levels[]; };
+
+int mirror(int i, int n) {
+    return clamp(i < 0 ? -1 - i : i >= n ? 2 * n - 1 - i : i, 0, n - 1);
+}
+
+// To what the reference stores between two steps: whole numbers half up.
+#if defined(WHOLE)
+#define ROUNDED(v) floor((v) + 0.5)
+#define NUMBER(v)  float(uint(v))
+#define WHITEST    PEAK // of a gradient: a float has no limit
+#else
+#define WHITEST    3.4e38
+#define ROUNDED(v) (v)
+#define NUMBER(v)  float(v)
+#endif
+
+#if defined(ENTRY_SHRINK)
+
+// AWarp's resize.Bilinear of the luma's mask to the size of the chroma, which it
+// takes to sit at the left: first down, then across, both rounded. For a clip of 8
+// bits zimg rounds to 1/256, which only 4:1:0 needs, and then once, half to even.
+layout(local_size_x = 16, local_size_y = 8) in;
+
+void main() {
+    const ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    const int width = WIDTH / SHRINK_H, height = HEIGHT / SHRINK_V;
+    if (id.x >= width || id.y >= height) {
+        return;
+    }
+    const ivec2 size = ivec2(SHRINK_H, SHRINK_V);
+    const vec2 centre = vec2(id * size) + vec2(0.0, 0.5 * float(SHRINK_V - 1));
+    const ivec2 first = id * size - ivec2(SHRINK_H, SHRINK_V / 2);
+    float across = 0.0;
+    for (int i = 0; i <= 2 * SHRINK_H; ++i) {
+        float down = 0.0;
+        for (int j = 0; j <= 2 * SHRINK_V; ++j) {
+            const int y = first.y + j;
+            const float weight = max(1.0 - abs(float(y) - centre.y) / float(SHRINK_V), 0.0);
+            down += weight * warp[mirror(y, HEIGHT) * WIDTH + mirror(first.x + i, WIDTH)];
+        }
+        down /= float(SHRINK_V);
+        const float weight = max(1.0 - abs(float(first.x + i) - centre.x) / float(SHRINK_H), 0.0);
+        across += weight * (BITS == 8 ? down : ROUNDED(down));
+    }
+    across /= float(SHRINK_H);
+#if defined(WHOLE)
+    across = BITS == 8 ? roundEven(floor(across * 256.0 + 0.5) / 256.0) : floor(across + 0.5);
+#endif
+    warp[WARP_BASE + id.y * width + id.x] = across;
+}
+
+#else
+
+const int LANES = 128;
+const int HALO = 6;
+const int OUT = 16;
+const int ROWS = OUT + 2 * HALO;
+layout(local_size_x = LANES) in;
+
+#include "../repair/repair_modes.glsl"
+
+const int PAD = 1; // the outer lanes read beyond the tile
+shared PAIR tile[ROWS / 2 * LANES + 2 * PAD];
+
+int lane = int(gl_LocalInvocationIndex);
+
+// Whether the sample before (step -1) or after `i` is `i` itself, mirrored. The
+// steps that do not repeat the edge sample take the one on the other side.
+bool turns(int i, int step, int n) {
+    return mirror(i, n) == mirror(i + step, n);
+}
+
+// Rows `first` to `last` of the lane's column, an even number.
+void share(float v[ROWS], int first, int last) {
+    barrier();
+    [[unroll]] for (int i = first; i < last; i += 2) {
+        tile[PAD + (i >> 1) * LANES + lane] = PAIR(v[i], v[i + 1]);
+    }
+    barrier();
+}
+
+PAIR across(int row, int dx) {
+    return tile[PAD + (row >> 1) * LANES + lane + dx];
+}
+
+// EdgeMasks' length of a gradient. Its CPU code does not round the second square.
+// A GPU's root may be the float beside the right one: `high` has 12 bits of it, so
+// its square and what that leaves of the sum are exact. A float needs that only for
+// a limit it can fall on.
+float gradient(float x, float y, const bool limit) {
+    precise const float sum = fma(y, y, x * x);
+    precise float root = sqrt(sum);
+#if defined(WHOLE)
+    if (BITS <= 10) {
+        return ROUNDED(root);
+    }
+#else
+    if (!limit) {
+        return root;
+    }
+#endif
+    const float high = uintBitsToFloat(floatBitsToUint(root) & 0xFFFFF000);
+    precise const float rest = sum - high * high;
+    root = high + rest / max(root + high, 1e-30);
+#if defined(WHOLE)
+    root = floor(root + 0.5);
+#endif
+    return root;
+}
+
+// Which of two rows are the frame's first and last.
+struct Border {
+    bvec2 top, bottom;
+};
+
+Border border(int y, const bool inner) {
+    Border b = Border(bvec2(false), bvec2(false));
+    if (!inner) {
+        b.top = bvec2(turns(y, -1, HEIGHT), turns(y + 1, -1, HEIGHT));
+        b.bottom = bvec2(turns(y, 1, HEIGHT), turns(y + 1, 1, HEIGHT));
+    }
+    return b;
+}
+
+Window window(float own[ROWS], int i, ivec2 sides, Border at) {
+    Window w;
+    [[unroll]] for (int k = 0; k < 3; ++k) {
+        PAIR a = PAIR(own[i - 2], own[i - 1]), b = PAIR(own[i], own[i + 1]);
+        PAIR c = PAIR(own[i + 2], own[i + 3]);
+        if (k != 1) {
+            const int dx = k == 0 ? sides.x : sides.y;
+            a = across(i - 2, dx);
+            b = across(i, dx);
+            c = across(i + 2, dx);
+        }
+        a = PAIR(a.y, b.x);
+        c = PAIR(b.y, c.x);
+        w.above[k] = mix(a, c, at.top);
+        w.here[k] = b;
+        w.below[k] = mix(c, a, at.bottom);
+    }
+    return w;
+}
+
+// BoxBlur over 5x5, twice: two passes across, then two down, each rounded. Takes
+// all rows but the first and the last, and gives those 4 further in.
+void blur(inout float v[ROWS]) {
+    const int pairs = ROWS / 2 - 1;
+    // Across, the tile is turned: a lane takes 15 columns of two rows, as running
+    // sums need fewer reads and additions than each sample's own.
+    const int parts = LANES / 16, columns = (LANES - 8) / parts;
+    const int turned = PAD + lane / parts * LANES + lane % parts * columns;
+    const bool busy = lane < parts * pairs;
+    PAIR line[columns + 8];
+    barrier();
+    [[unroll]] for (int i = 0; i < pairs; ++i) {
+        tile[PAD + i * LANES + lane] = PAIR(v[2 * i + 1], v[2 * i + 2]);
+    }
+    barrier();
+    if (busy) {
+        [[unroll]] for (int k = 0; k < columns + 8; ++k) {
+            line[k] = tile[turned + k];
+        }
+    }
+    barrier();
+    if (busy) {
+        [[unroll]] for (int n = 0; n < 2; ++n) {
+            PAIR sum = line[0] + line[1] + line[2] + line[3];
+            [[unroll]] for (int k = 0; k < columns + 4 - 4 * n; ++k) {
+                const PAIR first = line[k];
+                sum += line[k + 4];
+                line[k] = ROUNDED(sum * 0.2);
+                sum -= first;
+            }
+        }
+        [[unroll]] for (int k = 0; k < columns; ++k) {
+            tile[turned + 4 + k] = line[k];
+        }
+    }
+    barrier();
+    [[unroll]] for (int i = 0; i < pairs; ++i) {
+        const PAIR p = tile[PAD + i * LANES + lane];
+        v[2 * i + 1] = p.x;
+        v[2 * i + 2] = p.y;
+    }
+    [[unroll]] for (int n = 0; n < 2; ++n) {
+        float sum = v[1] + v[2] + v[3] + v[4];
+        [[unroll]] for (int k = 1; k < ROWS - 5 - 4 * n; ++k) {
+            const float first = v[k];
+            sum += v[k + 4];
+            v[k] = ROUNDED(sum * 0.2);
+            sum -= first;
+        }
+    }
+    [[unroll]] for (int k = ROWS - 6; k > 4; --k) {
+        v[k] = v[k - 4];
+    }
+}
+
+// The three samples of a row across, all rows of the tile, for the gradients.
+struct Rows {
+    float left[ROWS], own[ROWS], right[ROWS];
+};
+
+void load_rows(inout Rows r, int i, ivec2 sides) {
+    const PAIR left = across(i, sides.x), right = across(i, sides.y);
+    r.left[i] = left.x;
+    r.left[i + 1] = left.y;
+    r.right[i] = right.x;
+    r.right[i + 1] = right.y;
+}
+
+#define PICK(v, i, up) (up ? v[i + 1] : v[i - 1])
+
+// The gradients of Prewitt (x, y) and Sobel (z, w) at row `i` of the tile, summed in
+// EdgeMasks' order: floats that were 8 bits once fall exactly on LOW and HIGH.
+vec4 slopes(Rows r, int i, bool first, bool last) {
+    precise const float a = PICK(r.left, i, first) - PICK(r.right, i, !last);
+    precise const float b = PICK(r.right, i, first) - PICK(r.left, i, !last);
+    precise const float h = r.left[i] - r.right[i];
+    precise const float v = PICK(r.own, i, first) - PICK(r.own, i, !last);
+    precise const vec2 sum = vec2(a - b, a + b);
+    precise const vec4 g = vec4(sum + vec2(h, v), sum + 2.0 * vec2(h, v));
+    return g;
+}
+
+float prewitt(vec4 slopes) {
+    const float v = gradient(slopes.x, slopes.y, true);
+    return v < LOW ? 0.0 : v;
+}
+
+float whitened(float v, float high) {
+    return v > high ? PEAK : v;
+}
+
+// The source where `mask` is white.
+PAIR merged(PAIR v, PAIR source, PAIR mask) {
+#if defined(WHOLE)
+    // (PEAK - mask) * v + mask * source, over PEAK, half up. The sum fits in 32
+    // bits; the product alone has a sign, but is right modulo 2^32.
+    // The shifts tell AMD's compiler that 24 bits are enough, which is faster.
+    const ivec2 whole = ivec2(v);
+    const ivec2 change = (ivec2(source - v) << 8 >> 8) * (ivec2(mask) << 8 >> 8);
+    const uvec2 sum = uvec2(change + (whole << BITS) - whole) + ((1u << BITS) - 1) / 2;
+    return PAIR((sum + (sum >> BITS) + 1) >> BITS);
+#else
+    return v + (source - v) * clamp(mask, 0.0, 1.0);
+#endif
+}
+
+// AWarp's step from a to b, `f` in 1/128. For floats in its order, bit for bit: a
+// mode of Repair that looks for the nearest sample can have a tie.
+PAIR between(PAIR a, PAIR b, PAIR f) {
+#if defined(WHOLE)
+    return ROUNDED(a + f / 128.0 * (b - a));
+#else
+    precise const PAIR v = (a * (128.0 - f) + b * f) / 128.0;
+    return v;
+#endif
+}
+
+// AWarp. `h` and `v` are the shift in 1/128 pixel, whole numbers.
+PAIR warped(Window w, PAIR h, PAIR v, ivec2 at) {
+    PAIR a, b, c, d; // across: a to b and c to d, then down
+    PAIR fh = abs(h), fv = abs(v);
+    if (NEAR) {
+        // Between the sample and its neighbour on the side of the shift, in its own
+        // row and in the one above or below.
+        const bvec2 left = lessThan(h, PAIR(0.0)), up = lessThan(v, PAIR(0.0));
+        a = w.here[1];
+        b = mix(w.here[2], w.here[0], left);
+        c = mix(w.below[1], w.above[1], up);
+        d = mix(mix(w.below[2], w.above[2], up), mix(w.below[0], w.above[0], up), left);
+    } else {
+        const ivec2 dx = ivec2(h) >> 7, dy = ivec2(v) >> 7;
+        fh = PAIR(ivec2(h) & 127);
+        fv = PAIR(ivec2(v) & 127);
+        [[unroll]] for (int k = 0; k < 2; ++k) {
+            // The clamps keep every read inside the frame, whatever the shift.
+            const int x = at.x + dx[k];
+            if (x < 0 || x >= WIDTH - 1) fh[k] = 0.0;
+            const int from = clamp(x, 0, WIDTH - 1), to = min(from + 1, WIDTH - 1);
+            const int row = clamp(at.y + k + dy[k], 0, HEIGHT - 2) * STRIDE;
+            a[k] = NUMBER(src[row + from]);
+            b[k] = NUMBER(src[row + to]);
+            c[k] = NUMBER(src[row + STRIDE + from]);
+            d[k] = NUMBER(src[row + STRIDE + to]);
+        }
+    }
+    return between(between(a, b, fh), between(c, d, fh), fv);
+}
+
+// SMODE: what RemoveGrain's mode 17 takes out of the source, through Levels.
+PAIR sharpness(Window w) {
+    const PAIR a = w.above[0], b = w.above[1], c = w.above[2], d = w.here[0];
+    const PAIR e = w.below[2], f = w.below[1], g = w.below[0], h = w.here[2];
+    const PAIR low = max(max(min(a, e), min(b, f)), max(min(c, g), min(d, h)));
+    const PAIR high = min(min(max(a, e), max(b, f)), min(max(c, g), max(d, h)));
+    const PAIR diff = w.here[1] - clamp(w.here[1], min(low, high), max(low, high));
+#if defined(WHOLE)
+    const ivec2 i = ivec2(clamp(diff + float(1 << (BITS - 1)), 0.0, PEAK));
+    return PAIR(levels[i.x], levels[i.y]);
+#else
+    // To the power of 1 / 0.35.
+    return pow(clamp((diff - LEVEL_LOW) * LEVEL_SCALE, 0.0, 1.0), PAIR(1.0 / 0.35));
+#endif
+}
+
+// RemoveGrain's mode 7: clamps to the opposite pair that is the cheapest, by its
+// range and the change it makes.
+PAIR cleaned(Window w) {
+    const PAIR a[4] = PAIR[4](w.above[0], w.above[2], w.above[1], w.here[0]);
+    const PAIR b[4] = PAIR[4](w.below[2], w.below[0], w.below[1], w.here[2]);
+    PAIR best = MOST, result = w.here[1];
+    [[unroll]] for (int k = 0; k < 4; ++k) {
+        const PAIR low = min(a[k], b[k]), high = max(a[k], b[k]);
+        const PAIR v = clamp(w.here[1], low, high);
+        const PAIR cost = abs(w.here[1] - v) + (high - low);
+        result = mix(result, v, lessThanEqual(cost, best));
+        best = min(best, cost);
+    }
+    return result;
+}
+
+// `inner`: the tile is inside the frame, so all about the edges drops out.
+void run(ivec2 corner, const bool inner) {
+    const int x = corner.x + lane;
+    const int y = corner.y;
+    const int column = inner ? x : mirror(x, WIDTH);
+    const ivec2 sides = ivec2(!inner && turns(x, -1, WIDTH) ? 1 : -1,
+                              !inner && turns(x, 1, WIDTH) ? -1 : 1);
+
+    Rows r;
+    [[unroll]] for (int i = 0; i < ROWS; ++i) {
+        r.own[i] = NUMBER(src[(inner ? y + i : mirror(y + i, HEIGHT)) * STRIDE + column]);
+    }
+    share(r.own, 0, ROWS);
+
+    // Sobel for the warp, Prewitt for what to keep. Row by row, so that few values
+    // wait in registers.
+    float mask[ROWS], keep[ROWS], sharp[ROWS];
+    [[unroll]] for (int i = 0; i < ROWS; ++i) {
+        mask[i] = 0.0;
+    }
+    keep[HALO - 2] = keep[ROWS - HALO + 1] = 0.0;
+    [[unroll]] for (int k = 0; k < ROWS; ++k) {
+        if (k % 2 == 0) {
+            load_rows(r, k, sides);
+        }
+        const int i = k - 1;
+        if (i < 1) {
+            continue;
+        }
+        const bool first = !inner && turns(y + i, -1, HEIGHT);
+        const bool last = !inner && turns(y + i, 1, HEIGHT);
+        const vec4 g = slopes(r, i, first, last);
+        if (WARP < READ) {
+            mask[i] = min(gradient(g.z, g.w, false), LIMIT);
+        }
+        if (i >= HALO - 1 && i <= ROWS - HALO) {
+            float v;
+            if (EDGES) {
+                v = NUMBER(edge[(inner ? y + i : mirror(y + i, HEIGHT)) * STRIDE + column]);
+            } else {
+                v = prewitt(g);
+            }
+            keep[i] = whitened(v, HIGH);
+        }
+    }
+    if (SMODE) {
+        [[unroll]] for (int i = HALO - 2; i < ROWS - HALO + 2; i += 2) {
+            const PAIR v = sharpness(window(r.own, i, sides, border(y + i, inner)));
+            sharp[i] = v.x;
+            sharp[i + 1] = v.y;
+        }
+    }
+
+    // Only for floats does vszip's BoxBlur of this size mirror like Prewitt.
+#if defined(WHOLE)
+    const ivec2 near = ivec2(-1, 1);
+#else
+    const ivec2 near = sides;
+#endif
+    share(keep, HALO - 2, ROWS - HALO + 2);
+    [[unroll]] for (int i = HALO - 2; i < ROWS - HALO + 2; i += 2) {
+        const PAIR sum = across(i, near.x) + PAIR(keep[i], keep[i + 1]) + across(i, near.y);
+        const PAIR mean = ROUNDED(sum * (1.0 / 3.0));
+        keep[i] = mean.x;
+        keep[i + 1] = mean.y;
+    }
+
+    // SMODE: sharp becomes the mask of the detail.
+    if (SMODE) {
+        Rows s;
+        share(sharp, HALO - 2, ROWS - HALO + 2);
+        s.own = sharp;
+        [[unroll]] for (int i = HALO - 2; i < ROWS - HALO + 2; i += 2) {
+            load_rows(s, i, sides);
+        }
+        [[unroll]] for (int i = HALO - 1; i <= ROWS - HALO; ++i) {
+            const vec4 g = slopes(s, i, !inner && turns(y + i, -1, HEIGHT),
+                                  !inner && turns(y + i, 1, HEIGHT));
+            sharp[i] = min(prewitt(g), WHITEST);
+        }
+        sharp[HALO - 2] = sharp[ROWS - HALO + 1] = 0.0;
+        share(sharp, HALO - 2, ROWS - HALO + 2);
+        PAIR next[OUT / 2];
+        [[unroll]] for (int n = 0; n < OUT / 2; ++n) {
+            const int i = HALO + 2 * n;
+            next[n] = cleaned(window(sharp, i, sides, border(y + i, inner)));
+        }
+        [[unroll]] for (int n = 0; n < OUT / 2; ++n) {
+            sharp[HALO + 2 * n] = whitened(next[n].x, HIGH2);
+            sharp[HALO + 2 * n + 1] = whitened(next[n].y, HIGH2);
+        }
+    }
+
+    PAIR slope[OUT / 2];
+    [[unroll]] for (int n = 0; n < OUT / 2; ++n) {
+        slope[n] = PAIR(0.0);
+    }
+    if (WARP < READ) {
+        blur(mask);
+        share(mask, HALO, ROWS - HALO);
+        [[unroll]] for (int n = 0; n < OUT / 2; ++n) {
+            slope[n] = across(HALO + 2 * n, -1) - across(HALO + 2 * n, 1);
+        }
+    }
+    share(r.own, HALO - 2, ROWS - HALO + 2);
+
+    if (lane < HALO || lane >= LANES - HALO || x >= WIDTH) {
+        return;
+    }
+    if (WARP == READ) {
+        [[unroll]] for (int i = HALO - 1; i <= ROWS - HALO; ++i) {
+            mask[i] = warp[WARP_BASE + clamp(y + i, 0, HEIGHT - 1) * WIDTH + x];
+        }
+    }
+    [[unroll]] for (int n = 0; n < OUT / 2; ++n) {
+        const int i = HALO + 2 * n;
+        const int row = y + i;
+        if (!inner && row >= HEIGHT) {
+            break;
+        }
+        const bool second = inner || row + 1 < HEIGHT;
+        if (WARP == WRITE || WARP == WRITE_ONLY) {
+            warp[row * WIDTH + x] = mask[i];
+            if (second) warp[(row + 1) * WIDTH + x] = mask[i + 1];
+            if (WARP == WRITE_ONLY) continue;
+        }
+        if (WARP == READ) {
+            const ivec2 rows = WARP_BASE + min(ivec2(row, row + 1), HEIGHT - 1) * WIDTH;
+            const int left = max(x - 1, 0), right = min(x + 1, WIDTH - 1);
+            slope[n] = PAIR(warp[rows.x + left], warp[rows.y + left]) -
+                PAIR(warp[rows.x + right], warp[rows.y + right]);
+        }
+        const Border at = border(row, inner);
+        const Window w = window(r.own, i, sides, at);
+
+        PAIR h = slope[n];
+        PAIR v = PAIR(mask[i - 1], mask[i]) - PAIR(mask[i + 1], mask[i + 2]);
+#if !defined(WHOLE)
+        // AWarp cuts a float's slope to a code of 8 bits.
+        precise const PAIR hr = h * 255.0 + 0.5, vr = v * 255.0 + 0.5;
+        h = trunc(hr);
+        v = trunc(vr);
+#endif
+        h = floor(h * DEPTH_H);
+        v = floor(v * DEPTH_V);
+        if (!inner || !NEAR) {
+            const PAIR rows = PAIR(row, row + 1);
+            if (x == 0 || x == WIDTH - 1) h = PAIR(0.0);
+            v = mix(mix(v, PAIR(0.0), at.top), PAIR(0.0), at.bottom);
+            // The last row takes a bit of the one above it.
+            v = clamp(v, -128.0 * rows, 128.0 * (float(HEIGHT) - rows) - 129.0);
+        }
+        // akarin, which has the modes from 26 on, does repeat the edge sample.
+        const Border none = Border(bvec2(false), bvec2(false));
+        const Window around = MODE > 25 ? window(r.own, i, ivec2(-1, 1), none) : w;
+        PAIR result = repaired(MODE, around, warped(w, h, v, ivec2(x, row)));
+
+        PAIR above = PAIR(keep[i - 1], keep[i]), below = PAIR(keep[i + 1], keep[i + 2]);
+#if !defined(WHOLE)
+        const PAIR first = above;
+        above = mix(above, below, at.top);
+        below = mix(below, first, at.bottom);
+#endif
+        const PAIR sum = above + PAIR(keep[i], keep[i + 1]) + below;
+        result = merged(result, w.here[1], ROUNDED(sum * (1.0 / 3.0)));
+        if (HOT) result = repaired(2, w, result);
+        if (SMODE) result = merged(result, w.here[1], PAIR(sharp[i], sharp[i + 1]));
+
+#if defined(WHOLE)
+        const uvec2 stored = uvec2(result);
+#else
+        const PAIR stored = result;
+#endif
+        dst[row * STRIDE + x] = IO_TYPE(stored.x);
+        if (second) dst[(row + 1) * STRIDE + x] = IO_TYPE(stored.y);
+    }
+}
+
+void main() {
+    const ivec2 corner = ivec2(gl_WorkGroupID.xy) * ivec2(LANES - 2 * HALO, OUT) - HALO;
+    if (corner.x >= 0 && corner.x + LANES <= WIDTH && corner.y >= 0 && corner.y + ROWS <= HEIGHT) {
+        run(corner, true);
+    } else {
+        run(corner, false);
+    }
+}
+
+#endif

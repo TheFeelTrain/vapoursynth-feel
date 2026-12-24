@@ -205,6 +205,26 @@ core.vsfeel.DFTTest(clip clip[,
     int[]   planes])                # planes to process; default: all
 ```
 
+### EdgeCleaner
+
+Vulkan version of `edge_cleaner` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, with the warp of [AWarp](https://github.com/HolyWu/VapourSynth-AWarp) by HolyWu.
+
+Removes the faint dirt and ringing right beside lines. It pulls the picture around an edge a little towards it, so that the dirt disappears into the line. The strongest edges stay as they are.
+
+```python
+core.vsfeel.EdgeCleaner(clip clip[,
+    int     strength=5,             # how far it pulls, -128 to 127; higher values also make lines a little thinner
+    int     rmode=17,               # mode of Repair that keeps the result close to the source, 0 to 24 or 26 to 28
+    int     hot=0,                  # 1 = limit the result once more, where edges come out too strong
+    int     smode=0,                # 1 = pull harder (strength + 4, so strength goes up to 123), then put small details back
+    clip    edgemask,               # which edges stay as they are; default: found with Prewitt
+    int[]   planes=0])              # planes to process; default: only the brightness; [0, 1, 2] = all
+```
+
+It takes integer clips with 8 to 16 bits and float clips with 16 or 32. For integers the result is the same as `edge_cleaner`'s. In float clips about 1 in 20,000 pixels can differ, because of rounding.
+
+`edgemask` is a clip with the format, size, and length of `clip` that is bright at edges. Where it is above 32 of 255 the source stays, and the filter softens the border itself. Remove weak edges first, for example with vs-jetpack: `Kirsch().edgemask(clip, lthr=4 / 255)` gives the same picture as `edge_cleaner` with `edgemask=Kirsch`. `smode` always finds its details with Prewitt.
+
 ### EEDI3
 
 Vulkan version of [VapourSynth-EEDI3](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-EEDI3) by HolyWu. Original Avisynth version by tritical.
@@ -426,6 +446,12 @@ deblocked = core.vsfeel.DeblockQED(clip, quant=[24, 26])
 mask = core.vsfeel.DebandMask(clip)
 debanded = core.vsfeel.Deband(clip, iterations=4, grain=0)
 debanded = core.std.MaskedMerge(debanded, clip, mask, first_plane=True)
+
+# cleaned = vsdehalo.edge_cleaner(clip, strength=8, hot=True)
+cleaned = core.vsfeel.EdgeCleaner(clip, strength=8, hot=True)
+
+# cleaned = vsdehalo.edge_cleaner(clip, edgemask=Kirsch)  (the filter takes the finished mask)
+cleaned = core.vsfeel.EdgeCleaner(clip, edgemask=Kirsch().edgemask(clip, lthr=4 / 255))
 ```
 
 Others have a Python function that keeps every step on the GPU:

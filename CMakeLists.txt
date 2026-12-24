@@ -199,7 +199,7 @@ endif()
 # The include list is explicit rather than globbed: a new filter is one name
 # here, and CMake does not depend on a configure-time glob refresh.
 set(VK_VARIANTS)
-foreach(filter bilateral bm3d box deband deblock dfttest eedi3 gaussblur
+foreach(filter bilateral bm3d box deband deblock dfttest edging eedi3 gaussblur
         nlmeans nnedi3 repair retinex wnnm)
     include("${VSFEEL_SRC_DIR}/filters/${filter}/variants.cmake")
 endforeach()
@@ -235,10 +235,11 @@ function(add_spv_variant out source defs)
     add_custom_command(
         OUTPUT "${spv}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${VK_SPV_DIR}"
-        COMMAND "${VK_GLSLC}" -O -Werror --target-env=${VK_SPV_ENV} -fshader-stage=compute ${flags} -o "${spv}" "${source}"
+        COMMAND "${VK_GLSLC}" -O -Werror --target-env=${VK_SPV_ENV} -fshader-stage=compute ${flags} -MD -MF "${spv}.d" -o "${spv}" "${source}"
         COMMAND "${Python3_EXECUTABLE}" "${VSFEEL_TOOLS_DIR}/spirv_rte_half.py" "${spv}"
         DEPENDS "${source}" "${stamp}" "${VK_GLSLC}"
                 "${VSFEEL_TOOLS_DIR}/spirv_rte_half.py"
+        DEPFILE "${spv}.d"
         VERBATIM)
     set(VK_SPV_OUTPUTS ${VK_SPV_OUTPUTS} "${spv}" PARENT_SCOPE)
 
@@ -388,6 +389,7 @@ add_library(vsfeel SHARED
     src/filters/dfttest/dfttest.cpp
     src/filters/nlmeans/nlmeans.cpp
     src/filters/wnnm/wnnm.cpp
+    src/filters/edging/edging.cpp
     src/filters/eedi3/eedi3.cpp
     src/filters/nnedi3/nnedi3.cpp
     src/filters/repair/repair.cpp
