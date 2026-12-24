@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Retinex, a GPU version of `vsmasktools.retinex`
 - EdgeCleaner, a GPU version of `vsdehalo.edge_cleaner`
 - HQDering, a GPU version of `vsdehalo.hq_dering`
+- Hysteresis, a GPU version of the vapoursynth-hysteresis plugin
 - Bilateral: `fast=1` is about twice as fast and slightly less exact, like vszip's Bilateral
 - Repair supports all of zsmooth's modes, `0-24`, and accepts `repairclip`, zsmooth's name for its reference clip
 

@@ -200,7 +200,7 @@ endif()
 # here, and CMake does not depend on a configure-time glob refresh.
 set(VK_VARIANTS)
 foreach(filter bilateral bm3d box deband deblock dering dfttest edging eedi3 gaussblur
-        nlmeans nnedi3 repair retinex wnnm)
+        hysteresis nlmeans nnedi3 repair retinex wnnm)
     include("${VSFEEL_SRC_DIR}/filters/${filter}/variants.cmake")
 endforeach()
 
@@ -386,6 +386,7 @@ add_library(vsfeel SHARED
     src/filters/deband/deband.cpp
     src/filters/deblock/deblock.cpp
     src/filters/gaussblur/gaussblur.cpp
+    src/filters/hysteresis/hysteresis.cpp
     src/filters/dfttest/dfttest.cpp
     src/filters/nlmeans/nlmeans.cpp
     src/filters/wnnm/wnnm.cpp

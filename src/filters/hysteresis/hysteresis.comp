@@ -1,0 +1,98 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_GOOGLE_include_directive : require
+
+/*
+ * Hysteresis — grows the mask in one clip into the mask in another: keeps every piece
+ * of `marks` that has at least one sample set in `seeds` too.
+ *
+ * MARK:  turns both planes into bits, and joins the marks of each tile to pieces.
+ * JOIN:  joins pieces across the borders of the tiles.
+ * WRITE: looks up which marks are kept.
+ *
+ * pieces.glsl has all but the loads and stores. Samples are read and written as whole
+ * numbers of their size, floats too.
+ *
+ * Does what Hysteresis of vapoursynth-hysteresis
+ * (https://github.com/sgt0/vapoursynth-hysteresis, Copyright (c) sgt) does, which has
+ * the MIT licence. Its text is the same as in this repository's LICENSE-MIT.
+ */
+
+#if IO_BITS == 8
+#define IO_TYPE uint8_t
+#elif IO_BITS == 16
+#define IO_TYPE uint16_t
+#else
+#define IO_TYPE uint
+#endif
+
+layout(constant_id = 0) const int WIDTH = 1920;
+layout(constant_id = 1) const int HEIGHT = 1080;
+layout(constant_id = 2) const uint LAST = ~0u; // sample above 0, so infinity for floats
+layout(constant_id = 3) const uint SET = 255u; // what a kept mark becomes
+
+layout(push_constant) uniform PushConstants { int seed_stride, mark_stride, dst_stride; } pc;
+
+layout(std430, binding = 0) restrict readonly buffer SeedBuf { IO_TYPE seeds_in[]; };
+layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_TYPE dst[]; };
+layout(std430, binding = 4) restrict readonly buffer MarkBuf { IO_TYPE marks_in[]; };
+
+const int LANES = 128;
+const int TILE = LANES;
+
+#if defined(ENTRY_MARK)
+shared uint marks[LANES];
+int lane = int(gl_LocalInvocationIndex);
+#define FIND_PIECES
+#endif
+
+#include "pieces.glsl"
+
+layout(local_size_x = LANES) in;
+
+// Above 0. Negative floats and those that are no number have a larger number.
+bool is_set(uint v) {
+    return v - 1u < LAST;
+}
+
+void main() {
+    const int x = int(gl_GlobalInvocationID.x);
+    const int row = int(gl_GlobalInvocationID.y);
+#if defined(ENTRY_MARK)
+    const bool inside = x < WIDTH;
+    uint word = 0, seeds = 0;
+    if (inside) {
+        [[unroll]] for (int k = 0; k < 32; ++k) {
+            const int y = min(row * 32 + k, HEIGHT - 1);
+            word |= uint(is_set(uint(marks_in[y * pc.mark_stride + x]))) << k;
+        }
+        if (HEIGHT - row * 32 < 32) {
+            word &= (1u << (HEIGHT & 31)) - 1u;
+        }
+    }
+    // Most columns of a mask are empty, and then no seed counts.
+    [[dont_flatten]] if (word != 0) {
+        [[unroll]] for (int k = 0; k < 32; ++k) {
+            const int y = min(row * 32 + k, HEIGHT - 1);
+            seeds |= uint(is_set(uint(seeds_in[y * pc.seed_stride + x]))) << k;
+        }
+    }
+    find_pieces(x, row, word, seeds, inside);
+#elif defined(ENTRY_JOIN)
+    if (x < WIDTH) {
+        join_tiles(x, row);
+    }
+#else
+    if (x < WIDTH) {
+        const uint kept = kept_marks(x, row, words[row * WIDTH + x]);
+        [[unroll]] for (int k = 0; k < 32; ++k) {
+            if (row * 32 + k < HEIGHT) {
+                dst[(row * 32 + k) * pc.dst_stride + x] = IO_TYPE((kept >> k & 1u) * SET);
+            }
+        }
+    }
+#endif
+}

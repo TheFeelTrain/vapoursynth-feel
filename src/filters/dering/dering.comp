@@ -12,18 +12,12 @@
  * MASK:   marks where the Prewitt gradient reaches a threshold, and which marks
  *         are seeds (5 of the 9 around them are marked: all that a median above
  *         0 says). Hysteresis keeps the marks that hang together with a seed.
- *         Each tile joins its own marks to pieces, and knows what a seed of its
- *         own reaches. The other pieces stay open.
- * JOIN:   joins open pieces across the borders of the tiles.
- * FILTER: looks up the open pieces, and makes the ring from the kept marks:
- *         dilated and inflated, less what is well inside. Rows of a tile without a
- *         ring are copied. The others stream through all steps of the filter, two
- *         at a time, so that a step holds only the few rows it looks at.
- *
- * The pieces are a forest in `roots`: every run of marks in a word points to
- * another run of its piece with a smaller number, or to itself, or to 0 once a
- * seed is found. A pointer only ever gets smaller, so every search ends, and the
- * number of passes does not depend on the picture.
+ * JOIN:   joins pieces of marks across the borders of the tiles. pieces.glsl
+ *         describes both.
+ * FILTER: looks up which marks are kept, and makes the ring from them: dilated and
+ *         inflated, less what is well inside. Rows of a tile without a ring are
+ *         copied. The others stream through all steps of the filter, two at a
+ *         time, so that a step holds only the few rows it looks at.
  *
  * A mark is a bit, 32 rows of a column in a word. A lane works on one column.
  * Steps along it stay in registers, steps across go through shared memory.
@@ -85,118 +79,28 @@ layout(push_constant) uniform PushConstants {
 
 layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
 layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_TYPE dst[]; };
-// Per word: all marks, and those that a seed of the same tile reaches.
-layout(std430, binding = 2) restrict buffer WordBuf { uvec2 words[]; };
-layout(std430, binding = 3) restrict buffer RootBuf { uint roots[]; };
 layout(std430, binding = 4) restrict readonly buffer SmoothBuf { IO_TYPE smoothed[]; };
 layout(std430, binding = 5) restrict readonly buffer RingBuf { IO_TYPE ring_in[]; };
 layout(std430, binding = 6) restrict readonly buffer RefBuf { IO_TYPE ref_in[]; };
 
 const int ROWS = (HEIGHT + 31) / 32; // of words
 const int LANES = 128;
-const int RUNS = 16; // at most in a word, as each starts at another even bit
-const int MASK_COLUMNS = LANES - 4; // of a tile, two on either side are its margin
+const int TILE = LANES - 4; // columns of MASK, two on either side are its margin
 
 int reflected(int i, int n) {
     return clamp(i < 0 ? -i : i >= n ? 2 * n - 2 - i : i, 0, n - 1);
-}
-
-// The lowest run of set bits.
-uint lowest_run(uint w) {
-    return w & ~(w + (w & (~w + 1)));
-}
-
-// The run around bit `b`, which is set.
-uint run_around(uint w, int b) {
-    const int start = findMSB(~w & ((1u << b) - 1u)) + 1;
-    return lowest_run(w & (~0u << start));
-}
-
-uint piece(int x, int row, uint run) {
-    return 1 + (row * WIDTH + x) * RUNS + (findLSB(run) >> 1);
-}
-
-const int FAR = 1 << 28; // no search is this long
-
-// JOIN reads while other lanes change what it reads.
-#if defined(ENTRY_JOIN)
-#define ROOT(id) atomicLoad(roots[id], gl_ScopeDevice, gl_StorageSemanticsNone, gl_SemanticsRelaxed)
-#else
-#define ROOT(id) roots[id]
-#endif
-
-uint root_of(uint id) {
-    for (int i = 0; i < FAR; ++i) {
-        const uint next = ROOT(id);
-        if (id == 0 || next == id) {
-            break;
-        }
-        id = next;
-    }
-    return id;
 }
 
 #if defined(ENTRY_JOIN)
 
 layout(local_size_x = 64) in;
 
-void join(uint a, uint b) {
-    for (int i = 0; i < FAR; ++i) {
-        a = root_of(a);
-        b = root_of(b);
-        if (a == b) {
-            break;
-        }
-        const uint high = max(a, b);
-        const uint low = min(a, b);
-        const uint old = atomicMin(roots[high], low);
-        if (old == high) {
-            break;
-        }
-        // Another lane was first: what it wrote belongs to this piece too.
-        a = old;
-        b = low;
-    }
-}
-
-uint piece_or_seed(int x, int row, uvec2 word, uint run) {
-    return (word.y & run) != 0 ? 0 : piece(x, row, run);
-}
+#include "../hysteresis/pieces.glsl"
 
 void main() {
-    const int x = int(gl_GlobalInvocationID.x);
-    const int row = int(gl_GlobalInvocationID.y);
-    if (x >= WIDTH) {
-        return;
-    }
-    const uvec2 word = words[row * WIDTH + x];
-    if (word.x == 0) {
-        return;
-    }
-    if (row > 0 && (word.x & 1u) != 0) {
-        const uint run = lowest_run(word.x);
-        const uint own = piece_or_seed(x, row, word, run);
-        for (int other = max(x - 1, 0); other <= min(x + 1, WIDTH - 1); ++other) {
-            const uvec2 above = words[(row - 1) * WIDTH + other];
-            if ((above.x >> 31) != 0) {
-                join(own, piece_or_seed(other, row - 1, above, run_around(above.x, 31)));
-            }
-        }
-    }
-    if (x > 0 && x % MASK_COLUMNS == 0) {
-        const uvec2 left = words[row * WIDTH + x - 1];
-        uint rest = word.x;
-        for (int i = 0; i < RUNS && rest != 0; ++i) {
-            const uint run = lowest_run(rest);
-            rest ^= run;
-            const uint own = piece_or_seed(x, row, word, run);
-            uint touched = (run | run << 1 | run >> 1) & left.x;
-            for (int k = 0; k < RUNS && touched != 0; ++k) {
-                const uint other = run_around(left.x, findLSB(touched));
-                touched &= ~other;
-                join(own, piece_or_seed(x - 1, row, left, other));
-            }
-        }
+    const ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    if (id.x < WIDTH) {
+        join_tiles(id.x, id.y);
     }
 }
 
@@ -211,7 +115,9 @@ int lane = int(gl_LocalInvocationIndex);
 const int PAIRS = 18; // of rows: two rows above the tile, 32, two below
 const int PAD = 1; // the outer lanes read beyond the tile
 shared uint marks[2 * LANES];
-shared uint parent[LANES * RUNS];
+
+#define FIND_PIECES
+#include "../hysteresis/pieces.glsl"
 
 #if defined(WHOLE)
 #define PAIR ivec2
@@ -238,41 +144,6 @@ PAIR beside(int i, int dx) {
 }
 #endif
 
-uint local_root(uint id) {
-    for (int i = 0; i < LANES * RUNS; ++i) {
-        // Atomic, as other lanes join meanwhile.
-        const uint next = atomicLoad(parent[id], gl_ScopeWorkgroup, gl_StorageSemanticsNone,
-                                     gl_SemanticsRelaxed);
-        if (next == id) {
-            break;
-        }
-        id = next;
-    }
-    return id;
-}
-
-void local_join(uint a, uint b) {
-    for (int i = 0; i < LANES * RUNS; ++i) {
-        a = local_root(a);
-        b = local_root(b);
-        if (a == b) {
-            break;
-        }
-        const uint high = max(a, b);
-        const uint low = min(a, b);
-        const uint old = atomicMin(parent[high], low);
-        if (old == high) {
-            break;
-        }
-        a = old;
-        b = low;
-    }
-}
-
-uint local_piece(int l, uint run) {
-    return l * RUNS + (findLSB(run) >> 1);
-}
-
 uint sum3(uint a, uint b, uint c, out uint carry) {
     carry = (a & b) | (c & (a ^ b));
     return a ^ b ^ c;
@@ -297,7 +168,7 @@ bvec2 marked(vec2 x, vec2 y) {
 }
 
 void main() {
-    const int x = int(gl_WorkGroupID.x) * MASK_COLUMNS + lane - 2;
+    const int x = int(gl_WorkGroupID.x) * TILE + lane - 2;
     const int row = int(gl_WorkGroupID.y);
     const int y = row * 32;
     const int column = reflected(x, WIDTH);
@@ -354,48 +225,7 @@ void main() {
     if (HEIGHT - y < 32) {
         word &= (1u << ((HEIGHT - y) & 31)) - 1u;
     }
-    barrier();
-    marks[lane] = word;
-    if (lane == 0) {
-        parent[0] = 0; // the seeds, as the outermost lane has no pieces
-    }
-    uint rest = word;
-    for (int i = 0; i < RUNS && rest != 0; ++i) {
-        const uint run = lowest_run(rest);
-        rest ^= run;
-        const uint id = local_piece(lane, run);
-        parent[id] = (run & five) != 0 ? 0 : id;
-    }
-    barrier();
-    const uint left = lane > 0 ? marks[lane - 1] : 0;
-    rest = word & (left | left << 1 | left >> 1);
-    for (int i = 0; i < RUNS && rest != 0; ++i) {
-        const uint run = run_around(word, findLSB(rest));
-        rest &= ~run;
-        uint touched = (run | run << 1 | run >> 1) & left;
-        for (int k = 0; k < RUNS && touched != 0; ++k) {
-            const uint other = run_around(left, findLSB(touched));
-            touched &= ~other;
-            local_join(local_piece(lane, run), local_piece(lane - 1, other));
-        }
-    }
-    barrier();
-    uint kept = 0;
-    rest = word;
-    for (int i = 0; i < RUNS && rest != 0; ++i) {
-        const uint run = lowest_run(rest);
-        rest ^= run;
-        const uint id = local_root(local_piece(lane, run));
-        if (id == 0) {
-            kept |= run;
-        } else {
-            const int base = x - lane + int(id / RUNS);
-            roots[piece(x, row, run)] = 1 + (row * WIDTH + base) * RUNS + id % RUNS;
-        }
-    }
-    if (inside) {
-        words[row * WIDTH + x] = uvec2(word, kept);
-    }
+    find_pieces(x, row, word, five, inside);
 }
 
 #else
@@ -433,6 +263,7 @@ vec2 rounded(vec2 v) {
 #define rounded(v) (v)
 #endif
 
+#include "../hysteresis/pieces.glsl"
 #include "../repair/repair_modes.glsl"
 
 const int OUTER = EXPAND + INFLATE;
@@ -457,19 +288,6 @@ shared uint live[WORDS]; // rows that have a ring, one bit each
 // ---------------------------------------------------------------------------
 // The ring
 // ---------------------------------------------------------------------------
-
-uint kept_marks(int x, int row, uvec2 word) {
-    uint kept = word.y;
-    uint open = word.x & ~word.y;
-    for (int i = 0; i < RUNS && open != 0; ++i) {
-        const uint run = lowest_run(open);
-        open ^= run;
-        if (root_of(piece(x, row, run)) == 0) {
-            kept |= run;
-        }
-    }
-    return kept;
-}
 
 // 32 of 64 bits, from bit `at`, which may lie outside.
 uint cut(uvec2 v, int at) {

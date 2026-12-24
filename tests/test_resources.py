@@ -58,6 +58,7 @@ FILTERS = [
     "DeblockQED",
     "EdgeCleaner",
     "HQDering",
+    "Hysteresis",
 ]
 
 CYCLES = 200
@@ -88,7 +89,8 @@ CORE.max_cache_size = 64
 
 NAMES = ["Bilateral", "GaussBlur", "DFTTest", "NLMeans", "BM3D",
          "EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Box", "Deband",
-         "Retinex", "DebandDetailMask", "DeblockQED", "EdgeCleaner", "HQDering"]
+         "Retinex", "DebandDetailMask", "DeblockQED", "EdgeCleaner", "HQDering",
+         "Hysteresis"]
 
 # u16-input predictors; the rest take gs
 _WIDE = ("EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Deband")
@@ -113,6 +115,7 @@ _KWARGS = {
     "DeblockQED": {},
     "EdgeCleaner": {"smode": 1},
     "HQDering": {},
+    "Hysteresis": {},
 }
 
 
@@ -127,6 +130,8 @@ def make_clips():
 def build(name, gs, g16):
     clip = g16 if name in _WIDE else gs
     kwargs = dict(_KWARGS[name])
+    if name == "Hysteresis":
+        kwargs["clipb"] = clip
     return getattr(CORE.vsfeel, name)(clip, **kwargs)
 
 

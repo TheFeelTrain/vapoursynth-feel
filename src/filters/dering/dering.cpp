@@ -657,8 +657,8 @@ static void VS_CC DeringCreate(const VSMap * in, VSMap * out,
         GpuWorkgroup workgroup {};
     };
     constexpr GpuWorkgroup join { .x = kJoinLanes };
-    constexpr GpuWorkgroup mask { .x = kLanes, .shared_bytes = 18440 };
-    constexpr GpuWorkgroup float_mask { .x = kLanes, .shared_bytes = 27664 };
+    constexpr GpuWorkgroup mask { .x = kLanes, .shared_bytes = 18444 };
+    constexpr GpuWorkgroup float_mask { .x = kLanes, .shared_bytes = 27668 };
     constexpr GpuWorkgroup filter { .x = kLanes, .shared_bytes = 26824 };
     const std::array<std::array<Kernel, 2>, 4> plane_kernels {
         std::array<Kernel, 2> {
