@@ -362,6 +362,7 @@ struct BM3DData {
     std::shared_ptr<GPUDevice> gpu;
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
+    GpuPipelines pipelines;
     int num_planes {}; // planes of the clip's format
     // Sample type of the clip's own planes: 16 for an integer or half clip. The
     // ring, the estimate stacks and every kernel's arithmetic are float either
@@ -554,10 +555,7 @@ struct BM3DData {
             gpu->vk->vkDestroyQueryPool(dev, probe.query, nullptr);
         }
         profile.destroy();
-        std::vector<VkPipeline> pipelines { copy_pipeline };
-        pipelines.reserve(3 + groups.size() * 2 + planes.size());
-        pipelines.push_back(opp_in_pipeline);
-        pipelines.push_back(opp_out_pipeline);
+        pipelines.destroy(*gpu);
         for (auto & g : groups) {
             for (auto & matches : g.matches) {
                 gpu_destroy_buffer(*gpu, matches);
@@ -566,13 +564,7 @@ struct BM3DData {
             gpu_destroy_buffer(*gpu, g.scratch_src);
             gpu_destroy_buffer(*gpu, g.res);
             gpu_destroy_buffer(*gpu, g.src);
-            pipelines.push_back(g.bm3d_pipeline);
-            pipelines.push_back(g.bm3d_match_pipeline);
         }
-        for (auto & p : planes) {
-            pipelines.push_back(p.agg_pipeline);
-        }
-        vsfeel_destroy_pipelines(*gpu, pipelines);
         gpu_destroy_buffer(*gpu, match_trace);
         if (pipeline_layout) {
             gpu->vk->vkDestroyPipelineLayout(dev, pipeline_layout, nullptr);
@@ -663,11 +655,9 @@ static uint64_t handoff_words(const Bm3dPlane & p, uint64_t groups_per_wg) {
     return ((blocks + 1) & ~uint64_t(1)) + blocks * 16;
 }
 
-static std::variant<VkPipeline, std::string>
-create_bm3d_pipeline(const GPUDevice & gpu, const BM3DData & d,
-                     const Bm3dGroup & group, const uint32_t * code,
-                     size_t code_size, VkPipelineLayout layout,
-                     uint32_t shared_bytes) {
+static void add_bm3d_pipeline(BM3DData & d, VkPipeline & handle,
+                              const Bm3dGroup & group, const uint32_t * code,
+                              size_t code_size, uint32_t shared_bytes) {
 
     // One entry's planes share their geometry, and the search parameters are
     // the first plane's (the reference's joint entry does the same); only the
@@ -749,17 +739,14 @@ create_bm3d_pipeline(const GPUDevice & gpu, const BM3DData & d,
     // the grid, the split's handoff and every pipeline agree on them.
     const GpuWorkgroup workgroup { .x = d.workgroup,
                                    .shared_bytes = shared_bytes };
-    return gpu_create_pipeline(gpu, code, code_size, layout, entries.data(),
-                               &spec, static_cast<uint32_t>(entries.size()),
-                               sizeof(spec), "bm3d", d.subgroup_size,
-                               workgroup);
+    d.pipelines.add(handle, code, code_size, d.pipeline_layout, entries.data(),
+                    &spec, static_cast<uint32_t>(entries.size()), sizeof(spec),
+                    "bm3d", d.subgroup_size, workgroup);
 }
 
-static std::variant<VkPipeline, std::string>
-create_agg_pipeline(const GPUDevice & gpu, const Bm3dPlane & plane,
-                    const Bm3dGroup & group, const BM3DData & d,
-                    const uint32_t * code, size_t code_size,
-                    VkPipelineLayout layout) {
+static void add_agg_pipeline(BM3DData & d, Bm3dPlane & plane,
+                             const Bm3dGroup & group, const uint32_t * code,
+                             size_t code_size) {
 
     struct Spec {
         int32_t height, stride, res_cap, nplanes, ringed;
@@ -775,41 +762,34 @@ create_agg_pipeline(const GPUDevice & gpu, const Bm3dPlane & plane,
     // A 32x32 tile, four pixels to a thread, with the row sums of the weights in
     // it and in the seven rows above.
     constexpr uint32_t kShared = (32 + 8 - 1) * 32 * 4;
-    return gpu_create_pipeline(
-        gpu, code, code_size, layout, entries.data(), &spec,
-        static_cast<uint32_t>(entries.size()), sizeof(spec), "bm3d_agg", 0,
-        GpuWorkgroup { .x = 8, .y = 32, .shared_bytes = kShared });
+    d.pipelines.add(
+        plane.agg_pipeline, code, code_size, d.pipeline_layout, entries.data(),
+        &spec, static_cast<uint32_t>(entries.size()), sizeof(spec), "bm3d_agg",
+        0, GpuWorkgroup { .x = 8, .y = 32, .shared_bytes = kShared });
 }
 
 // The copy-and-widen kernel an integer input needs: one linear range per source
 // plane, 256 threads per workgroup, no LDS. It declares the first two bindings
 // of the estimation kernels' set layout (source plane, ring) and its own block
 // inside their push-constant range, so the same pipeline layout serves it.
-static std::variant<VkPipeline, std::string>
-create_copy_pipeline(const GPUDevice & gpu, VkPipelineLayout layout,
-                     const uint32_t * code, size_t code_size) {
+static void add_copy_pipeline(BM3DData & d, const uint32_t * code,
+                              size_t code_size) {
     // The name is unique per file on purpose: tools/shader_limits.py keys its
     // workgroup table by variable name, so reusing `workgroup` here would
     // shadow the estimation kernel's and report a false mismatch.
     const GpuWorkgroup kCopyWorkgroup { .x = 256 };
-    return gpu_create_pipeline(gpu, code, code_size, layout, nullptr, nullptr,
-                               0, 0, "bm3d_copy", 0, kCopyWorkgroup);
+    d.pipelines.add(d.copy_pipeline, code, code_size, d.pipeline_layout,
+                    nullptr, nullptr, 0, 0, "bm3d_copy", 0, kCopyWorkgroup);
 }
 
 // The RGB <-> OPP pair (bm3d_opp.comp): four bindings and a linear index, so it
 // shares the estimation kernels' set layout and push-constant block range.
-static std::variant<VkPipeline, std::string>
-create_opp_pipeline(const GPUDevice & gpu, VkPipelineLayout layout,
-                    const uint32_t * code, size_t code_size, bool input) {
-    if (input) {
-        const GpuWorkgroup kOppInWorkgroup { .x = 256 };
-        return gpu_create_pipeline(gpu, code, code_size, layout, nullptr,
-                                   nullptr, 0, 0, "bm3d_opp_in", 0,
-                                   kOppInWorkgroup);
-    }
-    const GpuWorkgroup kOppOutWorkgroup { .x = 256 };
-    return gpu_create_pipeline(gpu, code, code_size, layout, nullptr, nullptr,
-                               0, 0, "bm3d_opp_out", 0, kOppOutWorkgroup);
+static void add_opp_pipeline(BM3DData & d, VkPipeline & handle,
+                             const uint32_t * code, size_t code_size,
+                             const char * tag) {
+    const GpuWorkgroup kOppWorkgroup { .x = 256 };
+    d.pipelines.add(handle, code, code_size, d.pipeline_layout, nullptr,
+                    nullptr, 0, 0, tag, 0, kOppWorkgroup);
 }
 
 // ---------------------------------------------------------------------------
@@ -3394,17 +3374,11 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     // geometry and the search parameters, only the sigmas differ) and one
     // aggregation pipeline per processed plane.
     if (d->bits == 16) {
-        const auto result =
-            d->half ? create_copy_pipeline(*d->gpu, d->pipeline_layout,
-                                           bm3d_copy_f16_spv,
-                                           bm3d_copy_f16_spv_size)
-                    : create_copy_pipeline(*d->gpu, d->pipeline_layout,
-                                           bm3d_copy_u16_spv,
-                                           bm3d_copy_u16_spv_size);
-        if (std::holds_alternative<std::string>(result)) {
-            return set_error(std::get<std::string>(result));
+        if (d->half) {
+            add_copy_pipeline(*d, bm3d_copy_f16_spv, bm3d_copy_f16_spv_size);
+        } else {
+            add_copy_pipeline(*d, bm3d_copy_u16_spv, bm3d_copy_u16_spv_size);
         }
-        d->copy_pipeline = std::get<VkPipeline>(result);
     }
 
     // RGB: the input conversion widens and mixes each source frame into OPP,
@@ -3429,18 +3403,10 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
                 out_size = bm3d_opp_out_u16_spv_size;
             }
         }
-        const auto in_pipe = create_opp_pipeline(*d->gpu, d->pipeline_layout,
-                                                 in_code, in_size, true);
-        if (std::holds_alternative<std::string>(in_pipe)) {
-            return set_error(std::get<std::string>(in_pipe));
-        }
-        d->opp_in_pipeline = std::get<VkPipeline>(in_pipe);
-        const auto out_pipe = create_opp_pipeline(*d->gpu, d->pipeline_layout,
-                                                  out_code, out_size, false);
-        if (std::holds_alternative<std::string>(out_pipe)) {
-            return set_error(std::get<std::string>(out_pipe));
-        }
-        d->opp_out_pipeline = std::get<VkPipeline>(out_pipe);
+        add_opp_pipeline(*d, d->opp_in_pipeline, in_code, in_size,
+                         "bm3d_opp_in");
+        add_opp_pipeline(*d, d->opp_out_pipeline, out_code, out_size,
+                         "bm3d_opp_out");
         d->opp_pe = d->planes[0].pe;
         std::string grid_err;
         if (!vsfeel_fold_grid(d->gpu->limits,
@@ -3464,15 +3430,11 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
             if (d->split_kernel) {
                 // The matcher's pool: each block's seeds and tile count, and
                 // ten distances per thread.
-                const auto result = create_bm3d_pipeline(
-                    *d->gpu, *d, g, bm3d_match_spv, bm3d_match_spv_size,
-                    d->pipeline_layout,
+                add_bm3d_pipeline(
+                    *d, g.bm3d_match_pipeline, g, bm3d_match_spv,
+                    bm3d_match_spv_size,
                     static_cast<uint32_t>(blocks * (first.ps_num + 1)) * 4 +
                         d->workgroup * 10 * 4);
-                if (std::holds_alternative<std::string>(result)) {
-                    return set_error(std::get<std::string>(result));
-                }
-                g.bm3d_match_pipeline = std::get<VkPipeline>(result);
                 const uint32_t * code =
                     cas ? (one_plane ? bm3d_filter_cas_1plane_spv
                                      : bm3d_filter_cas_spv)
@@ -3484,13 +3446,8 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
                         : (one_plane ? bm3d_filter_1plane_spv_size
                                      : bm3d_filter_spv_size);
                 // Two members of every group on their way through a transpose.
-                const auto filter = create_bm3d_pipeline(
-                    *d->gpu, *d, g, code, code_size, d->pipeline_layout,
-                    2 * 8 * (d->workgroup + 1) * 4);
-                if (std::holds_alternative<std::string>(filter)) {
-                    return set_error(std::get<std::string>(filter));
-                }
-                g.bm3d_pipeline = std::get<VkPipeline>(filter);
+                add_bm3d_pipeline(*d, g.bm3d_pipeline, g, code, code_size,
+                                  2 * 8 * (d->workgroup + 1) * 4);
             } else {
                 const uint32_t * code =
                     cas ? (one_plane ? bm3d_cas_1plane_spv : bm3d_cas_spv)
@@ -3502,15 +3459,10 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
                 // Two members of every group in a transpose, which are also the
                 // search's lists, a task per thread, and per group its block at
                 // 8 bits and the state the pool needs: 32 words.
-                const auto result = create_bm3d_pipeline(
-                    *d->gpu, *d, g, code, code_size, d->pipeline_layout,
-                    (2 * 8 * (d->workgroup + 1) + d->workgroup +
-                     d->groups_per_wg * 32) *
-                        4);
-                if (std::holds_alternative<std::string>(result)) {
-                    return set_error(std::get<std::string>(result));
-                }
-                g.bm3d_pipeline = std::get<VkPipeline>(result);
+                add_bm3d_pipeline(*d, g.bm3d_pipeline, g, code, code_size,
+                                  (2 * 8 * (d->workgroup + 1) + d->workgroup +
+                                   d->groups_per_wg * 32) *
+                                      4);
             }
             // Two lanes own a block in the matcher, eight in the estimate.
             g.match_grid_x = static_cast<uint32_t>(
@@ -3532,25 +3484,23 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
             // them to locals first is what tools/shader_limits.py resolves, and
             // an identifier carrying the io stems attaches them to every other
             // helper it is passed through.
-            const auto result =
-                (d->rgb || d->bits != 16)
-                    ? create_agg_pipeline(*d->gpu, p, g, *d, bm3d_agg_f32_spv,
-                                          bm3d_agg_f32_spv_size,
-                                          d->pipeline_layout)
-                    : (d->half ? create_agg_pipeline(
-                                     *d->gpu, p, g, *d, bm3d_agg_f16_spv,
-                                     bm3d_agg_f16_spv_size, d->pipeline_layout)
-                               : create_agg_pipeline(*d->gpu, p, g, *d,
-                                                     bm3d_agg_u16_spv,
-                                                     bm3d_agg_u16_spv_size,
-                                                     d->pipeline_layout));
-            if (std::holds_alternative<std::string>(result)) {
-                return set_error(std::get<std::string>(result));
+            if (d->rgb || d->bits != 16) {
+                add_agg_pipeline(*d, p, g, bm3d_agg_f32_spv,
+                                 bm3d_agg_f32_spv_size);
+            } else if (d->half) {
+                add_agg_pipeline(*d, p, g, bm3d_agg_f16_spv,
+                                 bm3d_agg_f16_spv_size);
+            } else {
+                add_agg_pipeline(*d, p, g, bm3d_agg_u16_spv,
+                                 bm3d_agg_u16_spv_size);
             }
-            p.agg_pipeline = std::get<VkPipeline>(result);
             p.agg_grid_x = static_cast<uint32_t>((p.stride + 31) / 32);
             p.agg_grid_y = static_cast<uint32_t>((p.height + 31) / 32);
         }
+    }
+
+    if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
+        return set_error(e);
     }
 
     // One exec pool per instance, on the core's compute queue: it owns the

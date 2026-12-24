@@ -86,7 +86,8 @@ struct RetinexData {
     std::shared_ptr<GPUDevice> gpu;
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
-    std::array<VkPipeline, kKernels> pipelines {};
+    GpuPipelines pipelines;
+    std::array<VkPipeline, kKernels> kernels {};
     uint32_t grid_x {}, grid_y {};
     // Per blur: the downscale's rows, its columns, the upscaled rows.
     std::array<std::vector<RetinexStep>, 3> steps;
@@ -108,7 +109,7 @@ struct RetinexData {
         if (pool) {
             gpu->api->freeGPUExecPool(pool);
         }
-        vsfeel_destroy_pipelines(*gpu, pipelines.data(), pipelines.size());
+        pipelines.destroy(*gpu);
         if (pipeline_layout) {
             gpu->vk->vkDestroyPipelineLayout(gpu->device, pipeline_layout,
                                              nullptr);
@@ -317,7 +318,7 @@ static const VSFrame * VS_CC RetinexGetFrame(int n, int activationReason,
         gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &push,
                            sizeof(push));
         d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                      d->pipelines[kernel]);
+                                      d->kernels[kernel]);
         d->gpu->vk->vkCmdDispatch(cmd, x, y, 1);
     };
     const auto resample = [&](RetinexKernel kernel, int stage) {
@@ -888,14 +889,13 @@ static void VS_CC RetinexCreate(const VSMap * in, VSMap * out, void * userData,
                 own.src_stride = own.dst_stride;
             }
         }
-        const auto result = gpu_create_pipeline(
-            *d->gpu, kernel.code, kernel.size, d->pipeline_layout,
-            entries.data(), &own, static_cast<uint32_t>(entries.size()),
-            sizeof(own), "retinex", 0, kernel.workgroup);
-        if (std::holds_alternative<std::string>(result)) {
-            return set_error(std::get<std::string>(result));
-        }
-        d->pipelines[k] = std::get<VkPipeline>(result);
+        d->pipelines.add(d->kernels[k], kernel.code, kernel.size,
+                         d->pipeline_layout, entries.data(), &own,
+                         static_cast<uint32_t>(entries.size()), sizeof(own),
+                         "retinex", 0, kernel.workgroup);
+    }
+    if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
+        return set_error(e);
     }
 
     {

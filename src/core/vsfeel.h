@@ -1717,6 +1717,53 @@ struct GpuWorkgroup {
     }
 };
 
+// Why this device cannot run a kernel, or empty.
+inline std::string gpu_pipeline_error(const GPUDevice & g,
+                                      const std::string & tag,
+                                      uint32_t required_subgroup_size,
+                                      const GpuWorkgroup & workgroup,
+                                      bool full_subgroups) {
+    // Workgroup shape and shared memory against what the device reports. The
+    // shader's own static LDS is what binds; the driver would reject the
+    // pipeline anyway, so this is about saying which kernel and which number.
+    const uint32_t invocations = workgroup.invocations();
+    const VkPhysicalDeviceLimits & lim = g.limits;
+    if (workgroup.x > lim.maxComputeWorkGroupSize[0] ||
+        workgroup.y > lim.maxComputeWorkGroupSize[1] ||
+        workgroup.z > lim.maxComputeWorkGroupSize[2] ||
+        invocations > lim.maxComputeWorkGroupInvocations) {
+        return tag + " needs a " + std::to_string(workgroup.x) + "x" +
+               std::to_string(workgroup.y) + "x" + std::to_string(workgroup.z) +
+               " workgroup (" + std::to_string(invocations) +
+               " invocations); this device allows at most " +
+               std::to_string(lim.maxComputeWorkGroupInvocations) +
+               " invocations (" +
+               std::to_string(lim.maxComputeWorkGroupSize[0]) + "x" +
+               std::to_string(lim.maxComputeWorkGroupSize[1]) + "x" +
+               std::to_string(lim.maxComputeWorkGroupSize[2]) +
+               " per dimension)";
+    }
+    if (workgroup.shared_bytes > lim.maxComputeSharedMemorySize) {
+        return tag + " needs " + std::to_string(workgroup.shared_bytes) +
+               " bytes of workgroup memory; this device allows " +
+               std::to_string(lim.maxComputeSharedMemorySize);
+    }
+
+    if (required_subgroup_size != 0 &&
+        !g.has_subgroup_size(required_subgroup_size, invocations)) {
+        return tag + " requests subgroup size " +
+               std::to_string(required_subgroup_size) + " for a workgroup of " +
+               std::to_string(invocations) +
+               " invocations, which is not a subgroup size this device supports";
+    }
+    // REQUIRE_FULL_SUBGROUPS is only valid with the computeFullSubgroups feature.
+    if (full_subgroups && !g.compute_full_subgroups) {
+        return tag +
+               " needs full subgroups, which this device does not support";
+    }
+    return {};
+}
+
 // Compute pipeline from an embedded SPIR-V blob plus its specialization
 // constants. maintenance5 is part of the core's baseline, so the module is
 // chained straight into pipeline creation and never exists as an object.
@@ -1744,45 +1791,10 @@ inline std::variant<VkPipeline, std::string> gpu_create_pipeline(
             workgroup.shared_bytes, entry_count);
     }
 
-    // Workgroup shape and shared memory against what the device reports. The
-    // shader's own static LDS is what binds; the driver would reject the
-    // pipeline anyway, so this is about saying which kernel and which number.
-    const uint32_t invocations = workgroup.invocations();
-    const VkPhysicalDeviceLimits & lim = g.limits;
-    if (workgroup.x > lim.maxComputeWorkGroupSize[0] ||
-        workgroup.y > lim.maxComputeWorkGroupSize[1] ||
-        workgroup.z > lim.maxComputeWorkGroupSize[2] ||
-        invocations > lim.maxComputeWorkGroupInvocations) {
-        return std::string(tag) + " needs a " + std::to_string(workgroup.x) +
-               "x" + std::to_string(workgroup.y) + "x" +
-               std::to_string(workgroup.z) + " workgroup (" +
-               std::to_string(invocations) +
-               " invocations); this device allows at most " +
-               std::to_string(lim.maxComputeWorkGroupInvocations) +
-               " invocations (" +
-               std::to_string(lim.maxComputeWorkGroupSize[0]) + "x" +
-               std::to_string(lim.maxComputeWorkGroupSize[1]) + "x" +
-               std::to_string(lim.maxComputeWorkGroupSize[2]) +
-               " per dimension)";
-    }
-    if (workgroup.shared_bytes > lim.maxComputeSharedMemorySize) {
-        return std::string(tag) + " needs " +
-               std::to_string(workgroup.shared_bytes) +
-               " bytes of workgroup memory; this device allows " +
-               std::to_string(lim.maxComputeSharedMemorySize);
-    }
-
-    if (required_subgroup_size != 0 &&
-        !g.has_subgroup_size(required_subgroup_size, invocations)) {
-        return std::string(tag) + " requests subgroup size " +
-               std::to_string(required_subgroup_size) + " for a workgroup of " +
-               std::to_string(invocations) +
-               " invocations, which is not a subgroup size this device supports";
-    }
-    // REQUIRE_FULL_SUBGROUPS is only valid with the computeFullSubgroups feature.
-    if (full_subgroups && !g.compute_full_subgroups) {
-        return std::string(tag) +
-               " needs full subgroups, which this device does not support";
+    if (auto e = gpu_pipeline_error(g, tag, required_subgroup_size, workgroup,
+                                    full_subgroups);
+        !e.empty()) {
+        return e;
     }
 
     VkShaderModuleCreateInfo module_info {};
@@ -1832,15 +1844,10 @@ inline std::variant<VkPipeline, std::string> gpu_create_pipeline(
     // in-memory blob) here, once per family rather than once per filter.
     GpuPipelineCache & cache = g.pipeline_cache_for(tag);
     {
-        // vkCreateComputePipelines requires the host to serialize access to the
-        // cache it compiles into. The lock is always allocated with the device;
-        // the null check only keeps a hypothetical lockless device safe.
-        std::unique_lock<std::mutex> lock;
-        if (g.pipeline_cache_lock != nullptr) {
-            lock = std::unique_lock<std::mutex>(*g.pipeline_cache_lock);
-        }
+        // Without a lock: the driver guards the cache itself, as it was not
+        // created as externally synchronized.
         // Timed so a cold-start report can tell compilation apart from a slow
-        // frame: the first run compiles every kernel serially here.
+        // frame.
         const auto t0 = std::chrono::steady_clock::now();
         result = g.vk->vkCreateComputePipelines(g.device, cache.cache, 1, &info,
                                                 nullptr, &pipeline);
@@ -1857,6 +1864,40 @@ inline std::variant<VkPipeline, std::string> gpu_create_pipeline(
     }
     return pipeline;
 }
+
+// The pipelines of one filter: compiles them side by side and owns them.
+class GpuPipelines {
+  public:
+    // Takes what gpu_create_pipeline does and copies the values. compile()
+    // writes the pipeline to `handle`, which must not move until then. Equal
+    // ones, as planes of the same size have them, are compiled once.
+    void add(VkPipeline & handle, const uint32_t * code, size_t code_size,
+             VkPipelineLayout layout, const VkSpecializationMapEntry * entries,
+             const void * values, uint32_t entry_count, size_t values_size,
+             std::string tag, uint32_t required_subgroup_size = 0,
+             GpuWorkgroup workgroup = {}, bool full_subgroups = false);
+
+    // Empty, or the error of the first one that fails.
+    std::string compile(const GPUDevice & gpu);
+
+    void destroy(const GPUDevice & gpu);
+
+  private:
+    struct Job {
+        const uint32_t * code {};
+        size_t code_size {};
+        VkPipelineLayout layout {};
+        std::vector<VkSpecializationMapEntry> entries;
+        std::vector<std::byte> values;
+        std::string tag;
+        uint32_t required_subgroup_size {};
+        GpuWorkgroup workgroup;
+        bool full_subgroups {};
+        std::vector<VkPipeline *> handles;
+        std::variant<VkPipeline, std::string> result;
+    };
+    std::vector<Job> jobs;
+};
 
 // ---------------------------------------------------------------------------
 // Filter registration

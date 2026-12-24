@@ -481,7 +481,8 @@ if(WIN32 AND NOT MSVC)
     # to ask for the symbol up front.
     target_link_options(vsfeel PRIVATE -Wl,--undefined=__mingw_fe_dfl_env)
 endif()
-target_link_libraries(vsfeel PRIVATE Vulkan::Headers)
+find_package(Threads REQUIRED)
+target_link_libraries(vsfeel PRIVATE Vulkan::Headers Threads::Threads)
 # The filters reach the shared plumbing and device data with a bare
 # #include "vsfeel.h", so the core directory is the include root.
 target_include_directories(vsfeel PRIVATE

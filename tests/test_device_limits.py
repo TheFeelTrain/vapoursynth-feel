@@ -523,7 +523,7 @@ def test_gaussblur_takes_two_passes_where_its_tile_does_not_fit():
     """
     assert len(_gauss_lds(1.4, 16384, width=64)) == 1
     for sigma, limit in ((1.4, 16384), (20.0, 16384), (50.0, 16384), (50.0, 8192)):
-        lds = _gauss_lds(sigma, limit)
+        lds = sorted(_gauss_lds(sigma, limit))  # both compile at the same time
         assert len(lds) == 2 and lds[0] == 0, (sigma, limit, lds)
         assert 0 < lds[1] <= limit, (sigma, limit, lds)
 

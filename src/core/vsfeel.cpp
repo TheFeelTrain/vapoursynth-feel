@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #if defined(_WIN32)
 #include <process.h> // _getpid
 #include <stdio.h>   // _wfopen
@@ -20,6 +21,8 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -779,6 +782,108 @@ GPUDevice::~GPUDevice() {
     }
     delete pipeline_cache_lock;
     pipeline_cache_lock = nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// The pipelines of a filter
+// ---------------------------------------------------------------------------
+
+void GpuPipelines::add(VkPipeline & handle, const uint32_t * code,
+                       size_t code_size, VkPipelineLayout layout,
+                       const VkSpecializationMapEntry * entries,
+                       const void * values, uint32_t entry_count,
+                       size_t values_size, std::string tag,
+                       uint32_t required_subgroup_size, GpuWorkgroup workgroup,
+                       bool full_subgroups) {
+    const auto * bytes = static_cast<const std::byte *>(values);
+    Job job { .code = code,
+              .code_size = code_size,
+              .layout = layout,
+              .entries = { entries, entries + entry_count },
+              .values = { bytes, bytes + values_size },
+              .tag = std::move(tag),
+              .required_subgroup_size = required_subgroup_size,
+              .workgroup = workgroup,
+              .full_subgroups = full_subgroups,
+              .handles = {},
+              .result = {} };
+    // The code decides what the values mean, so the entries need no look.
+    auto same = std::ranges::find_if(jobs, [&](const Job & other) {
+        return other.code == code && other.layout == layout &&
+               other.values == job.values &&
+               other.required_subgroup_size == required_subgroup_size &&
+               other.full_subgroups == full_subgroups;
+    });
+    if (same == jobs.end()) {
+        same = jobs.insert(jobs.end(), std::move(job));
+    }
+    same->handles.push_back(&handle);
+}
+
+std::string GpuPipelines::compile(const GPUDevice & gpu) {
+    for (const Job & job : jobs) {
+        if (auto e =
+                gpu_pipeline_error(gpu, job.tag, job.required_subgroup_size,
+                                   job.workgroup, job.full_subgroups);
+            !e.empty()) {
+            return e;
+        }
+    }
+    // Taken in order, so everything before the first failure gets done.
+    std::atomic<size_t> next {};
+    std::atomic<bool> failed {};
+    const auto work = [&] {
+        while (!failed) {
+            const size_t i = next++;
+            if (i >= jobs.size()) {
+                return;
+            }
+            Job & job = jobs[i];
+            job.result = gpu_create_pipeline(
+                gpu, job.code, job.code_size, job.layout, job.entries.data(),
+                job.values.data(), static_cast<uint32_t>(job.entries.size()),
+                job.values.size(), job.tag.c_str(), job.required_subgroup_size,
+                job.workgroup, job.full_subgroups);
+            if (std::holds_alternative<std::string>(job.result)) {
+                failed = true;
+            }
+        }
+    };
+    {
+        const size_t threads = std::min<size_t>(
+            jobs.size(), std::max(std::thread::hardware_concurrency(), 1u));
+        // Their destructors wait. This thread is one of the workers.
+        std::vector<std::future<void>> helpers;
+        try {
+            while (helpers.size() + 1 < threads) {
+                helpers.push_back(std::async(std::launch::async, work));
+            }
+        } catch (const std::system_error &) { // NOLINT(bugprone-empty-catch)
+            // No more threads: the ones there are do it all.
+        }
+        work();
+        for (auto & helper : helpers) {
+            helper.get();
+        }
+    }
+    for (const Job & job : jobs) {
+        if (const auto * error = std::get_if<std::string>(&job.result)) {
+            return *error;
+        }
+        for (VkPipeline * handle : job.handles) {
+            *handle = std::get<VkPipeline>(job.result);
+        }
+    }
+    return {};
+}
+
+void GpuPipelines::destroy(const GPUDevice & gpu) {
+    for (const Job & job : jobs) {
+        if (const auto * pipeline = std::get_if<VkPipeline>(&job.result)) {
+            gpu.vk->vkDestroyPipeline(gpu.device, *pipeline, nullptr);
+        }
+    }
+    jobs.clear();
 }
 
 // ---------------------------------------------------------------------------

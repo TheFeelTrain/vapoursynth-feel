@@ -162,7 +162,7 @@ struct Eedi3PlaneConfig {
     int out_w {}; // output (frame order) plane dims
     int out_h {};
     int rows {};             // interp rows == height / 2
-    Eedi3Pipelines pipes {}; // shared per geometry (see width_pipes)
+    Eedi3Pipelines pipes {}; // equal planes share them
 
     // Grids of the three 1D element-wise dispatches, folded into X/Y (see
     // vsfeel_fold_grid): vcopy, the AA assemble merge and the blit.
@@ -261,6 +261,7 @@ struct Eedi3Data {
     VSCore * core {};
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
+    GpuPipelines pipelines;
     VSGPUExecPool * pool {};
 
     // shader blobs for this bit depth
@@ -297,21 +298,14 @@ struct Eedi3Data {
     VkQueryPool qt_pool {};
     std::atomic<uint64_t> qt_n {};
 
-    // one pipeline set per distinct plane geometry (like eedi3vk2); pipelines
-    // for the same geometry are shared by all planes. HORIZ is a spec constant
-    // (the vcheck's sclip layout), so it is part of the key.
+    // What a plane's pipelines depend on.
     struct WidthKey {
         int width, rows;
         bool horiz;
         int sub_w, sub_h;
-        bool operator==(const WidthKey & o) const {
-            return width == o.width && rows == o.rows && horiz == o.horiz &&
-                   sub_w == o.sub_w && sub_h == o.sub_h;
-        }
     };
 
     std::shared_ptr<GPUDevice> gpu;
-    std::vector<std::pair<WidthKey, Eedi3Pipelines>> width_pipes {};
 
     std::vector<std::pair<int, VSFrame *>>
         cache; // computed frames awaiting a caller
@@ -436,14 +430,7 @@ Eedi3Data::~Eedi3Data() {
         qt_pool = nullptr;
     }
     const GPUDevice & g = *gpu;
-    std::vector<VkPipeline> pipes;
-    pipes.reserve(width_pipes.size() * 11);
-    for (const auto & [key, p] : width_pipes) {
-        pipes.insert(pipes.end(), { p.row, p.vcheck, p.vcopy, p.blit, p.xpose,
-                                    p.compose, p.maskpack, p.maskdilate_raw,
-                                    p.maskdilate_tr, p.assemble, p.hpfill });
-    }
-    vsfeel_destroy_pipelines(g, pipes);
+    pipelines.destroy(g);
     if (pipeline_layout) {
         g.vk->vkDestroyPipelineLayout(g.device, pipeline_layout, nullptr);
     }
@@ -3136,7 +3123,7 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         }
     }
 
-    // Pipelines, one set per distinct geometry.
+    // Pipelines
     const bool mclip_on = d->mclip_node != nullptr;
     const bool sclip_on = d->vcheck > 0 && d->sclip_node != nullptr;
     // Mask kernel index: 0 = 8-bit, 1 = 16-bit integer, 2 = f32, 3 = f16. A
@@ -3146,15 +3133,7 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
             ? 3
             : ((d->mclip_bits == 16) ? 1 : (d->mclip_bits == 32 ? 2 : 0));
 
-    auto get_pipes =
-        [&](const Eedi3Data::WidthKey & key,
-            Eedi3Pipelines & result) -> std::optional<std::string> {
-        for (auto & [k, p] : d->width_pipes) {
-            if (k == key) {
-                result = p;
-                return std::nullopt;
-            }
-        }
+    auto add_pipes = [&](const Eedi3Data::WidthKey & key, Eedi3Pipelines & p) {
         // Three words per column and PAD of them on either side, and a flag.
         const uint32_t ladder_shared =
             4 * (3 * (static_cast<uint32_t>(key.width) + 4) + 1);
@@ -3177,28 +3156,16 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
                     key.horiz ? 1 : 0, spec.hpf, d->batch_size, d->skip_mask,
                     d->skip_row, d->skip_vcheck, d->skip_tail);
         }
-        auto add =
-            [&](const uint32_t * code, size_t size, const char * tag,
-                uint32_t subgroup, VkPipeline * dst,
-                GpuWorkgroup workgroup = {}) -> std::optional<std::string> {
-            if (!code) {
-                return std::nullopt;
+        auto add = [&](const uint32_t * code, size_t size, const char * tag,
+                       uint32_t subgroup, VkPipeline * dst,
+                       GpuWorkgroup workgroup = {}) {
+            if (code) {
+                d->pipelines.add(*dst, code, size, d->pipeline_layout,
+                                 row_entries.data(), &spec,
+                                 static_cast<uint32_t>(row_entries.size()),
+                                 sizeof(spec), tag, subgroup, workgroup);
             }
-            auto r = gpu_create_pipeline(
-                *d->gpu, code, size, d->pipeline_layout, row_entries.data(),
-                &spec, static_cast<uint32_t>(row_entries.size()), sizeof(spec),
-                tag, subgroup, workgroup);
-            if (std::holds_alternative<std::string>(r)) {
-                return std::get<std::string>(r);
-            }
-            *dst = std::get<VkPipeline>(r);
-            return std::nullopt;
         };
-        // The set is owned from the first create: an early error return then
-        // leaves every handle already created to the destructor, which walks
-        // width_pipes, instead of leaking the partial set.
-        d->width_pipes.emplace_back(key, Eedi3Pipelines {});
-        Eedi3Pipelines & p = d->width_pipes.back().second;
         // Row kernel LDS: the staged source columns, sized as in the shader.
         const int reach =
             2 / spec.hpf * (d->row_lanes * ROW_PAIRS - 1); // REACH
@@ -3208,12 +3175,8 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         const int walk = (6 * (d->mdis * spec.hpf + 1) + 35) * d->row_rows;
         const auto row_shared =
             static_cast<uint32_t>(4 * std::max(samples, walk));
-        if (auto e =
-                add(d->row_code, d->row_size, "eedi3-row", row_subgroup_size,
-                    &p.row,
-                    GpuWorkgroup { .x = SGSIZE, .shared_bytes = row_shared })) {
-            return e;
-        }
+        add(d->row_code, d->row_size, "eedi3-row", row_subgroup_size, &p.row,
+            GpuWorkgroup { .x = SGSIZE, .shared_bytes = row_shared });
         p.vcheck_para = para_ok;
         p.vcheck_lds =
             !p.vcheck_para && want_lds && d->have_lds && key.width <= MAXW_LDS;
@@ -3227,58 +3190,39 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
                     ? d->vcheck_para_size[d->vcheck_para - 1]
                     : (p.vcheck_lds ? d->vcheck_lds_size : d->vcheck_size);
             // tlineSh[2][MAXW] is the LDS variant's whole footprint.
-            if (auto e = add(
-                    vc_code, vc_size, "eedi3-vcheck", 0, &p.vcheck,
-                    GpuWorkgroup { .x = static_cast<uint32_t>(lsz_vcheck),
-                                   .shared_bytes =
-                                       p.vcheck_lds
-                                           ? 2 * MAXW_LDS * 4u
-                                           : (ladder ? ladder_shared : 0u) })) {
-                return e;
-            }
+            add(vc_code, vc_size, "eedi3-vcheck", 0, &p.vcheck,
+                GpuWorkgroup { .x = static_cast<uint32_t>(lsz_vcheck),
+                               .shared_bytes =
+                                   p.vcheck_lds
+                                       ? 2 * MAXW_LDS * 4u
+                                       : (ladder ? ladder_shared : 0u) });
             if (mclip_on && !p.vcheck_lds && !p.vcheck_para) {
-                if (auto e = add(d->vcopy_code, d->vcopy_size, "eedi3-vcopy", 0,
-                                 &p.vcopy, GpuWorkgroup { .x = 256 })) {
-                    return e;
-                }
+                add(d->vcopy_code, d->vcopy_size, "eedi3-vcopy", 0, &p.vcopy,
+                    GpuWorkgroup { .x = 256 });
             }
         }
         if (d->hp) {
-            if (auto e = add(d->hpfill_code, d->hpfill_size, "eedi3-hpfill", 0,
-                             &p.hpfill, GpuWorkgroup { .x = 256 })) {
-                return e;
-            }
+            add(d->hpfill_code, d->hpfill_size, "eedi3-hpfill", 0, &p.hpfill,
+                GpuWorkgroup { .x = 256 });
         }
         // Only the kernels this key's variant dispatches, gated on the key's
         // `horiz` (not d->horiz): EEDI3AA has horiz == false yet needs
         // xpose/compose for its transposed keys, and only an EEDI3 whose vcheck
         // does not write the output dispatches blit.
         if (!d->aa && !key.horiz && !d->fuse_out) {
-            if (auto e = add(d->blit_code, d->blit_size, "eedi3-blit", 0,
-                             &p.blit, GpuWorkgroup { .x = 256 })) {
-                return e;
-            }
+            add(d->blit_code, d->blit_size, "eedi3-blit", 0, &p.blit,
+                GpuWorkgroup { .x = 256 });
         }
         if (key.horiz) {
-            if (auto e = add(
-                    d->xpose_code, d->xpose_size, "eedi3-xpose", 0, &p.xpose,
-                    GpuWorkgroup {
-                        .x = 16, .y = 16, .shared_bytes = 16 * 17 * 4 })) {
-                return e;
-            }
-            if (auto e = add(
-                    d->compose_code, d->compose_size, "eedi3-compose", 0,
-                    &p.compose,
-                    GpuWorkgroup {
-                        .x = 16, .y = 16, .shared_bytes = 2 * 16 * 17 * 4 })) {
-                return e;
-            }
+            add(d->xpose_code, d->xpose_size, "eedi3-xpose", 0, &p.xpose,
+                GpuWorkgroup { .x = 16, .y = 16, .shared_bytes = 16 * 17 * 4 });
+            add(d->compose_code, d->compose_size, "eedi3-compose", 0,
+                &p.compose,
+                GpuWorkgroup {
+                    .x = 16, .y = 16, .shared_bytes = 2 * 16 * 17 * 4 });
         } else if (d->aa) {
-            if (auto e =
-                    add(d->assemble_code, d->assemble_size, "eedi3-assemblev",
-                        0, &p.assemble, GpuWorkgroup { .x = 256 })) {
-                return e;
-            }
+            add(d->assemble_code, d->assemble_size, "eedi3-assemblev", 0,
+                &p.assemble, GpuWorkgroup { .x = 256 });
         }
         if (mclip_on) {
             // row_words[]: the row's predicate words and two on either side.
@@ -3288,26 +3232,17 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
                     4 * ((static_cast<uint32_t>(spec.width) + 31) / 32 + 4)
             };
             if (key.horiz) {
-                if (auto e = add(d->maskpack_code[fmt], d->maskpack_size[fmt],
-                                 "eedi3-maskpack", 0, &p.maskpack,
-                                 GpuWorkgroup { .x = 32 })) {
-                    return e;
-                }
-                if (auto e = add(d->maskdilate_tr_code[fmt],
-                                 d->maskdilate_tr_size[fmt],
-                                 "eedi3-maskdilate-tr", row_subgroup_size,
-                                 &p.maskdilate_tr, dilate_group)) {
-                    return e;
-                }
-            } else if (auto e = add(d->maskdilate_raw_code[fmt],
-                                    d->maskdilate_raw_size[fmt],
-                                    "eedi3-maskdilate", row_subgroup_size,
-                                    &p.maskdilate_raw, dilate_group)) {
-                return e;
+                add(d->maskpack_code[fmt], d->maskpack_size[fmt],
+                    "eedi3-maskpack", 0, &p.maskpack, GpuWorkgroup { .x = 32 });
+                add(d->maskdilate_tr_code[fmt], d->maskdilate_tr_size[fmt],
+                    "eedi3-maskdilate-tr", row_subgroup_size, &p.maskdilate_tr,
+                    dilate_group);
+            } else {
+                add(d->maskdilate_raw_code[fmt], d->maskdilate_raw_size[fmt],
+                    "eedi3-maskdilate", row_subgroup_size, &p.maskdilate_raw,
+                    dilate_group);
             }
         }
-        result = p;
-        return std::nullopt;
     };
 
     for (int plane = 0; plane < numPlanes; ++plane) {
@@ -3318,16 +3253,15 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         const int sub_h = plane > 0 ? d->vi->format.subSamplingH : 0;
         auto & cfg = d->planes[plane];
         Eedi3Data::WidthKey key { cfg.width, cfg.rows, d->horiz, sub_w, sub_h };
-        if (auto e = get_pipes(key, cfg.pipes)) {
-            return set_error(*e);
-        }
+        add_pipes(key, cfg.pipes);
         if (d->aa) {
             auto & a = d->aplanes[plane];
             Eedi3Data::WidthKey akey { a.width, a.rows, true, sub_w, sub_h };
-            if (auto e = get_pipes(akey, a.pipes)) {
-                return set_error(*e);
-            }
+            add_pipes(akey, a.pipes);
         }
+    }
+    if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
+        return set_error(e);
     }
 
     std::vector<VSFilterDependency> deps;

@@ -50,8 +50,6 @@ struct DeringSpec {
     VkBool32 soft;
     int32_t shrink;
     VkBool32 inside, expression;
-
-    bool operator==(const DeringSpec &) const = default;
 };
 
 struct DeringPush {
@@ -77,7 +75,7 @@ struct DeringData {
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
     std::array<DeringPlane, 3> planes {};
-    std::vector<VkPipeline> pipelines;
+    GpuPipelines pipelines;
     VSGPUExecPool * pool {};
 
     ~DeringData() {
@@ -89,7 +87,7 @@ struct DeringData {
         if (pool) {
             gpu->api->freeGPUExecPool(pool);
         }
-        vsfeel_destroy_pipelines(*gpu, pipelines);
+        pipelines.destroy(*gpu);
         if (pipeline_layout) {
             gpu->vk->vkDestroyPipelineLayout(gpu->device, pipeline_layout,
                                              nullptr);
@@ -690,28 +688,16 @@ static void VS_CC DeringCreate(const VSMap * in, VSMap * out,
         if (!plane.process) {
             continue;
         }
-        // Planes that agree in every compile-time value share their kernels.
-        auto * const same = std::ranges::find_if(
-            d->planes.begin(), d->planes.begin() + p, [&](const auto & other) {
-                return other.process && other.spec == plane.spec;
-            });
-        if (same != d->planes.begin() + p) {
-            plane.pipelines = same->pipelines;
-            continue;
-        }
         for (int k = d->nodes[kRing] ? kFilter : kMask; k < kKernels; ++k) {
             const Kernel & kernel = kernels[k];
-            const auto result = gpu_create_pipeline(
-                *d->gpu, kernel.code, kernel.size, d->pipeline_layout,
-                entries.data(), &plane.spec,
-                static_cast<uint32_t>(entries.size()), sizeof(plane.spec),
-                "dering", 0, kernel.workgroup);
-            if (std::holds_alternative<std::string>(result)) {
-                return set_error(std::get<std::string>(result));
-            }
-            plane.pipelines[k] = std::get<VkPipeline>(result);
-            d->pipelines.push_back(plane.pipelines[k]);
+            d->pipelines.add(plane.pipelines[k], kernel.code, kernel.size,
+                             d->pipeline_layout, entries.data(), &plane.spec,
+                             static_cast<uint32_t>(entries.size()),
+                             sizeof(plane.spec), "dering", 0, kernel.workgroup);
         }
+    }
+    if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
+        return set_error(e);
     }
 
     {

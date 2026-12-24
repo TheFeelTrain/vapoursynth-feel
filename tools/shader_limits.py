@@ -22,8 +22,8 @@ the shader), so read it next to the `GpuWorkgroup` literal at the call site.
 `--check` does that reading mechanically, so the table cannot rot away from the
 host unobserved. It resolves each `*_spv` symbol to the `GpuWorkgroup` the filter
 builds it with -- through the local `create_pipeline`/`add` helper every filter
-funnels `gpu_create_pipeline` through, through named `constexpr GpuWorkgroup`s,
-through the `ident = <stem>_spv` assignments the variant switches use, and through
+funnels `gpu_create_pipeline` or `GpuPipelines::add` through, through named
+`constexpr GpuWorkgroup`s, through the `ident = <stem>_spv` assignments the variant switches use, and through
 kernel-table rows that name both -- and then compares:
 
   * every local-size dimension the shader fixes at compile time must equal the
@@ -512,11 +512,11 @@ def parameters(params_text):
 
 
 def pipelined_call(body):
-    """The argument list the helper passes to `gpu_create_pipeline`, or None."""
-    at = body.find("gpu_create_pipeline(")
-    if at < 0:
+    """The argument list the helper passes on to the core, or None."""
+    call = re.search(r"\b(?:gpu_create_pipeline|pipelines\.add)\(", body)
+    if call is None:
         return None
-    open_i = body.index("(", at)
+    open_i = call.end() - 1
     return split_args(body[open_i + 1 : matching(body, open_i, "(", ")") - 1])
 
 
