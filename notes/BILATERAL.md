@@ -151,8 +151,14 @@ Benchmark: `MANGOHUD=0 uv run tools/benchmark.py --filter bilateral
   the SFU. The two-column shape was swept at R=9 only; the wide-radius auto
   rule (`32x16` above 12; basis: R=24 16x16 345 ≫ 16x8 228, R=12 32x16 ≈ 32x8)
   was tuned for one-column and not re-swept.
-- Exponent math is provably minimal at three ALU ops (`v_fmaak` folds only a
-  linear literal, so no two-op form keeps the subtraction's cancellation).
+- At sigma 3/0.02 little is left while every sample gets its own weight. Without
+  any weight function the frame time falls by 24% (RTX 5070 Ti Laptop) and 25-30%
+  (Radeon 8060S); that is the most a cheaper `exp2` could give.
+- Five operations per tap instead of seven (tile pre-scaled by the root of the
+  range factor, differences from the centre pixel summed, the row part of the
+  spatial weight applied to row sums) keep the output within 1 code and return
+  flat areas exactly. Speed: 0.96-1.05x on the RTX 5070 Ti Laptop, 1.05-1.09x on
+  the Radeon 8060S. Not shipped.
 - A packed two-pixels-per-lane f16 kernel cannot halve the frame (`exp2` is
   per-tap, unpackable) and is unlikely to clear the 30% bar.
 - One-column/plain tiers still publish through a copy on NVIDIA (coalesced
@@ -180,9 +186,18 @@ Benchmark: `MANGOHUD=0 uv run tools/benchmark.py --filter bilateral
   across ~32 sectors per wave vs the SFU's 2 cycles; table does not fit LDS.
 - **Hoisting the spatial term** (flat/-1.3%, moves output 1.8e-7): compiler
   cannot split it exactly and hand-splitting does not pay.
-- **Pre-scaling the tile** (+6.8% speed, wrong answer): scaling before the
-  subtraction destroys the `v≈c` cancellation (1.7e-6/3.8e-6 vs a <1e-6 bound);
-  rules out any pre-scaled tile.
+- **Pre-scaling the tile** (+6.8% speed, wrong answer): the rounding of the scaled
+  samples reaches the output (1.7e-6/3.8e-6 vs a <1e-6 bound). Summing differences
+  from the centre pixel cures that, see Open work.
+- **`exp2` from a table in shared memory**: 1.43x slower on the Radeon 8060S and
+  1.5x on the RTX 5070 Ti Laptop, with the nearest of 1024 entries, which is also
+  too coarse (2 codes).
+- **`exp2` as a polynomial** (12 operations, same output): 2.1x and 1.9x slower.
+- **Two or four rows per thread, or one column**: every shape within 5% of two
+  columns on both cards. Loads are not the limit.
+- **One weight for both samples of a pair**: it needs a store and a load of shared
+  memory per pair, or a margin that costs what the shared `exp2` saves (counted,
+  not built).
 - **A predicate inside the tap loop**: cost 13 of 16 points (Performance).
 - **Half LDS / half arithmetic**: −3.6% / −2.6% + error (Performance).
 - **EEDI3-style batching**: this dispatch already saturates (8100 workgroups,
