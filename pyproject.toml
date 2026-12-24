@@ -65,6 +65,7 @@ dev = [
     "vapoursynth-vszipcu>=1.2.0",
     "vapoursynth-znedi3>=3.3",
     "vapoursynth-nssfactory",
+    "vapoursynth-mvutensils>=11",
 ]
 
 lint = [

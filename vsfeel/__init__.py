@@ -34,6 +34,10 @@ is the same idea for the supersampler, running ``core.vsfeel.NNEDI3``.
 
 It is the same graph with every stage on the GPU, so only the input upload
 and the output download move between CPU and GPU.
+
+``vsdenoise.mc_degrain`` has one too, with the same output:
+
+    denoised = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
 """
 
 from .backend import Backend, FeelBackend
@@ -44,6 +48,7 @@ __all__ = [
     "EEDI3",
     "NNEDI3",
     "feel_aa",
+    "feel_degrain",
     "feel_dehalo",
 ]
 
@@ -57,4 +62,8 @@ def __getattr__(name: str):  # pragma: no cover - thin lazy re-export
         from .dehalo import feel_dehalo
 
         return feel_dehalo
+    if name == "feel_degrain":
+        from .degrain import feel_degrain
+
+        return feel_degrain
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

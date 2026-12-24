@@ -1,0 +1,820 @@
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Ported from MVUtensils (https://github.com/myrsloik/mvutensils, version 2 of
+// the GPL or later) by Fredrik Mellbin, which continues MVTools by Manao,
+// A.G. Balakhnin (Fizick), dubhater and others.
+
+/*
+ * Super and Degrain: the pixel half of the motion filters.
+ *
+ *   PLANES writes a picture with its padding and the three half-pel planes
+ *   LEVEL  halves a level of the super frame into the next coarser one
+ *
+ *   COUNT  counts, per direction, the blocks above thscd1
+ *   WEIGHT turns the SADs into each block's normalised weights, 8 bits each
+ *   RENDER averages every block with its motion compensated references and
+ *          blends the overlapping blocks with raised cosine windows. No block
+ *          is ever stored: with half overlap the grid cuts the picture into
+ *          cells of half a block, each covered by the same four blocks, and a
+ *          lane renders 4x4 samples of one cell.
+ *
+ * RENDER computes a half-pel sample where it is used, from the clip itself. That
+ * is exactly the sample of MVUtensils' padded half-pel planes, whose own rules
+ * for the outermost rows only ever see the repeated edge.
+ */
+
+#if defined(ENTRY_PLANES) || defined(ENTRY_LEVEL)
+
+layout(constant_id = 0) const int WIDTH = 1920; // the clip's plane
+layout(constant_id = 1) const int HEIGHT = 1080;
+layout(constant_id = 2) const int STRIDE = 1920;
+layout(constant_id = 3) const int OFFSET = 0; // MvPlane of level 0
+layout(constant_id = 4) const int PITCH = 1984;
+layout(constant_id = 5) const int ROWS = 1112;
+layout(constant_id = 6) const int PADDED_W = 1952;
+layout(constant_id = 7) const int PAD_X = 16;
+layout(constant_id = 8) const int PAD_Y = 16;
+layout(constant_id = 9) const int PARTS = 1; // 2: U and V, side by side
+
+layout(push_constant) uniform PushConstants {
+    uvec4 from; // PLANES: the addresses of one or two planes of the clip
+    // LEVEL, in samples: the finer level inside its padding, the whole coarser
+    // one, and the coarser one's size without the padding.
+    int src_at, src_pitch, dst_at, dst_pitch;
+    int w, h, pad_x, pad_y;
+} pc;
+
+#else
+
+layout(constant_id = 0) const int NBX = 479;
+layout(constant_id = 1) const int NBY = 269;
+layout(constant_id = 2) const int RECORDS = 480; // records per row of the vector clip
+layout(constant_id = 3) const int DIRS = 4;
+layout(constant_id = 4) const int SETS = 1; // of thresholds: luma's, chroma's
+layout(constant_id = 5) const uint SCD_SAD = 0;
+layout(constant_id = 6) const uint SCD_BLOCKS = 0;
+// RENDER: the planes it writes, in their own samples.
+layout(constant_id = 7) const int WIDTH = 1920;
+layout(constant_id = 8) const int HEIGHT = 1080;
+layout(constant_id = 9) const int STRIDE = 1920;
+layout(constant_id = 10) const int STEP_X = 4; // half a block
+layout(constant_id = 11) const int STEP_Y = 4;
+layout(constant_id = 12) const int SS_X = 0;
+layout(constant_id = 13) const int SS_Y = 0;
+layout(constant_id = 14) const int PLANE = 0; // the first of them
+layout(constant_id = 15) const int PLANES = 1;
+layout(constant_id = 16) const int SET = 0;
+layout(constant_id = 17) const int WINDOW = 0; // its windows, in the tables:
+// a block's rise and fall in width, then in height, each this far apart.
+#define WINDOW_STEP 32
+layout(constant_id = 18) const bool LIMITED = false;
+layout(constant_id = 19) const uint LIMIT = 0; // in codes, or a float's bits
+
+#define GROUPS ((DIRS + 3) / 4) // of four directions, whose weights share a word
+
+// Per direction and block, row after row: x | y << 16, SAD.
+layout(std430, binding = 0) restrict readonly buffer VectorBuf { uvec2 record[]; };
+// The blocks above thscd1 per direction, then plane addresses: three per
+// direction, three of the centre, three of the output. 0: no such frame.
+#define ADDRESS 50
+layout(std430, binding = 1) restrict buffer HeadBuf { uint head[]; };
+layout(std430, binding = 2) restrict buffer WeightBuf { uint weight[]; };
+// The caller's weight of every direction, then of the centre. THRESHOLD: per set
+// and distance the threshold, then from which SAD on the weight is below 1, 2,
+// ... 256. Then the windows, as floats.
+layout(std430, binding = 3) restrict readonly buffer TableBuf { uint table[]; };
+// The same two buffers again, to load whole vectors.
+layout(std430, binding = 4) restrict readonly buffer AddressBuf { uvec2 addresses[]; };
+layout(std430, binding = 5) restrict readonly buffer WindowBuf { vec4 windows[]; };
+#define THRESHOLD (DIRS + 1)
+
+uvec2 address(int dir, int plane) {
+    return addresses[ADDRESS / 2 + 3 * dir + plane];
+}
+
+#endif
+
+#if defined(ENTRY_COUNT)
+
+layout(local_size_x = 64) in;
+void main() {
+    const uint block = gl_WorkGroupID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x +
+                       gl_GlobalInvocationID.x;
+    const uint y = block / NBX;
+    for (int i = 0; i < DIRS; ++i) {
+        bool changed = false;
+        if (block < NBX * NBY && address(i, 0) != uvec2(0)) {
+            changed = record[(i * NBY + y) * RECORDS + block % NBX].y > SCD_SAD;
+        }
+        const uint sum = subgroupAdd(uint(changed));
+        if (subgroupElect() && sum > 0) {
+            atomicAdd(head[i], sum);
+        }
+    }
+}
+
+#elif defined(ENTRY_WEIGHT)
+
+// MVUtensils computes 256 * (1 - r * r) / (1 + r * r), r = SAD / threshold, in
+// doubles and cuts the fraction off. The host tabulates where that steps down.
+uint sad_weight(int set, int dir, uint sad) {
+    const int at = THRESHOLD + (set * (DIRS / 2) + dir / 2) * 257;
+    const uint threshold = table[at];
+    if (sad >= threshold) {
+        return 0;
+    }
+    const float r = float(sad) / float(threshold);
+    const int guess =
+        clamp(int(256.0 * (1.0 - r * r) / (1.0 + r * r)), 1, 255);
+    return sad < table[at + guess + 1] ? guess + 1
+           : sad < table[at + guess]   ? guess
+                                       : guess - 1;
+}
+
+// int(w * (256.0 / sum)) in doubles, for w < sum < 2^31.
+uint normalised(uint w, uint sum) {
+    uint rest = w;
+    uint q = 0;
+    [[unroll]] for (int i = 0; i < 8; ++i) {
+        rest <<= 1;
+        const bool one = rest >= sum;
+        rest -= one ? sum : 0;
+        q = q << 1 | uint(one);
+    }
+    if (rest != 0 || q == 0) {
+        return q;
+    }
+    // A whole quotient. 256.0 / sum has the 53 bits of 1 / odd; when they were
+    // rounded down by `rest`, the product may round to just below the quotient.
+    const uint odd = sum >> findLSB(sum);
+    if (odd == 1) {
+        return q; // 256.0 / sum is exact
+    }
+    const int bits = findMSB(odd) + 1;
+    rest = 1 % odd; // of 2^(bits + 52) / odd
+    for (int i = 0; i < bits + 52; ++i) {
+        rest <<= 1;
+        rest -= rest >= odd ? odd : 0;
+    }
+    uint high, low;
+    umulExtended(rest, q, high, low);
+    const int half_step = bits + findMSB(q) - ((q & (q - 1)) == 0 ? 2 : 1);
+    const uvec2 limit =
+        half_step < 32 ? uvec2(0, 1u << half_step) : uvec2(1u << (half_step - 32), 0);
+    const bool below = high > limit.x || (high == limit.x && low > limit.y);
+    return q - uint(below && rest <= odd / 2);
+}
+
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() {
+    const ivec2 block = ivec2(gl_GlobalInvocationID.xy);
+    if (block.x >= NBX || block.y >= NBY) {
+        return;
+    }
+    for (int set = 0; set < SETS; ++set) {
+        uint raw[DIRS];
+        uint sum = 256 * table[DIRS] + 1;
+        for (int i = 0; i < DIRS; ++i) {
+            raw[i] = 0;
+            if (address(i, 0) != uvec2(0) && head[i] <= SCD_BLOCKS) {
+                raw[i] = sad_weight(
+                    set, i, record[(i * NBY + block.y) * RECORDS + block.x].y);
+            }
+            raw[i] *= table[i];
+            sum += raw[i];
+        }
+        for (int g = 0; g < GROUPS; ++g) {
+            uint word = 0;
+            for (int i = 4 * g; i < min(4 * g + 4, DIRS); ++i) {
+                word |= normalised(raw[i], sum) << (8 * (i & 3));
+            }
+            weight[((set * NBY + block.y) * NBX + block.x) * GROUPS + g] = word;
+        }
+    }
+}
+
+#endif
+
+#if defined(ENTRY_PLANES) || defined(ENTRY_RENDER)
+
+// No array here may be indexed by anything but a constant, and no unrolled loop
+// may hold a branch around another loop: NVIDIA then moves the array to memory.
+
+// A lane writes HIGH rows of TILE samples.
+#ifndef HIGH
+#if defined(ENTRY_PLANES)
+#define HIGH 4
+#else
+#define HIGH TILE
+#endif
+#endif
+#if TILE == 4
+#define ROW vec4
+#define IROW ivec4
+#else
+#define ROW vec2
+#define IROW ivec2
+#endif
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Words {
+    uint w[];
+};
+#if defined(IO_F32)
+#define PER_WORD 1
+#else
+#define PER_WORD 2
+#endif
+#define PACK(x, y) (uint(x) | uint(y) << 16)
+
+vec4 unpack(uvec2 w) {
+#if defined(IO_U16)
+    return vec4(w.x & 0xFFFFu, w.x >> 16, w.y & 0xFFFFu, w.y >> 16);
+#else
+    return vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y));
+#endif
+}
+
+float sample_at(uvec2 plane, int i) {
+#if defined(IO_F32)
+    return uintBitsToFloat(Words(plane).w[i]);
+#else
+    return unpack(uvec2(Words(plane).w[i >> 1] >> (16 * (i & 1)), 0)).x;
+#endif
+}
+
+// What a tile's row needs of a reference: 2 samples left of it, 3 right.
+struct Span {
+    vec4 a;
+#if TILE == 4
+    vec4 b;
+    float c;
+#else
+    vec3 b;
+#endif
+};
+
+// Its words, through one address, so that the compiler can load them together.
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer SpanWords {
+#if defined(IO_F32)
+    Span span;
+#else
+    uvec4 w;
+#if TILE == 4
+    uint last;
+#endif
+#endif
+};
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer Pairs {
+    uvec2 w[];
+};
+layout(buffer_reference, std430, buffer_reference_align = 2) writeonly buffer Halves {
+    float16_t v[];
+};
+
+// The span from x on in row y, the picture's edge repeated. `edge` if its words
+// would leave the picture.
+#define SPAN_READ (TILE == 4 && PER_WORD == 2 ? 10 : 9)
+Span load_span(uvec2 plane, int x, int y, bool edge) {
+    const uint row = uint(clamp(y, 0, HEIGHT - 1)) * uint(STRIDE);
+    Span s;
+    if (edge) {
+#define AT(k) sample_at(plane, int(row) + clamp(x + k, 0, WIDTH - 1))
+        s.a = vec4(AT(0), AT(1), AT(2), AT(3));
+#if TILE == 4
+        s.b = vec4(AT(4), AT(5), AT(6), AT(7));
+        s.c = AT(8);
+#else
+        s.b = vec3(AT(4), AT(5), AT(6));
+#endif
+        return s;
+    }
+    const uint low = plane.x + 4 * ((row + uint(x)) / PER_WORD);
+    SpanWords from = SpanWords(uvec2(low, plane.y + uint(low < plane.x)));
+#if defined(IO_F32)
+    s = from.span;
+#else
+    uvec4 w = from.w;
+#if TILE == 4
+    uint last = from.last;
+#else
+    const uint last = 0;
+#endif
+    if ((x & 1) != 0) {
+        w = w >> 16 | uvec4(w.yzw, last) << 16;
+#if TILE == 4
+        last >>= 16;
+#endif
+    }
+    s.a = unpack(w.xy);
+#if TILE == 4
+    s.b = unpack(w.zw);
+    s.c = unpack(uvec2(last, 0)).x;
+#else
+    s.b = unpack(w.zw).xyz;
+#endif
+#endif
+    return s;
+}
+
+// The Wiener half-pel filter (1, -5, 20, 20, -5, 1) / 32.
+#if defined(IO_U16)
+// Whole numbers below 2^24, so floats are exact in any order.
+#define HALF_PEL(T)                                                            \
+    T half_pel(T a, T b, T c, T d, T e, T f) {                                 \
+        const T sum = a + f + 20.0 * (c + d) - 5.0 * (b + e) + 16.0;           \
+        return clamp(floor(sum * (1.0 / 32.0)), T(0.0), T(65535.0));           \
+    }
+#else
+// Never fused: a driver may split fma(), so only the rounding of MVUtensils'
+// build for CPUs without it can be the same everywhere.
+#define HALF_PEL(T)                                                            \
+    T half_pel(T a, T b, T c, T d, T e, T f) {                                 \
+        precise T inner = ((c + d) * 4.0 - (b + e)) * 5.0;                     \
+        precise T outer = a + (f + inner);                                     \
+        return outer * (1.0 / 32.0);                                           \
+    }
+#endif
+HALF_PEL(vec4)
+#if TILE == 4
+HALF_PEL(float)
+#else
+HALF_PEL(vec3)
+HALF_PEL(vec2)
+#endif
+
+Span half_down(Span a, Span b, Span c, Span d, Span e, Span f) {
+    Span s;
+    s.a = half_pel(a.a, b.a, c.a, d.a, e.a, f.a);
+    s.b = half_pel(a.b, b.b, c.b, d.b, e.b, f.b);
+#if TILE == 4
+    s.c = half_pel(a.c, b.c, c.c, d.c, e.c, f.c);
+#endif
+    return s;
+}
+
+ROW tile_row(Span s, bool half_right) {
+#if TILE == 4
+    return half_right
+               ? half_pel(s.a, vec4(s.a.yzw, s.b.x), vec4(s.a.zw, s.b.xy),
+                          vec4(s.a.w, s.b.xyz), s.b, vec4(s.b.yzw, s.c))
+               : vec4(s.a.zw, s.b.xy);
+#else
+    return half_right ? half_pel(s.a.xy, s.a.yz, s.a.zw, vec2(s.a.w, s.b.x),
+                                 s.b.xy, s.b.yz)
+                      : s.a.zw;
+#endif
+}
+
+#endif
+
+// The mean of two samples as MVUtensils rounds it.
+#if defined(IO_U16)
+#define MEAN(a, b) floor(((a) + (b) + 1.0) * 0.5)
+#else
+#define MEAN(a, b) (((a) + (b)) * 0.5)
+#endif
+
+#if defined(ENTRY_PLANES)
+
+#if defined(IO_F16)
+// packHalf2x16 may round toward zero, a store of a half does not.
+layout(std430, binding = 0) restrict writeonly buffer SuperBuf { float16_t super_[]; };
+#else
+layout(std430, binding = 0) restrict writeonly buffer SuperBuf { uint super_[]; };
+#endif
+
+// U and V together make the four samples of a store.
+#define LANE_PARTS (4 / TILE)
+
+Span mean_down(Span a, Span b) {
+    a.a = MEAN(a.a, b.a);
+    a.b = MEAN(a.b, b.b);
+#if TILE == 4
+    a.c = MEAN(a.c, b.c);
+#endif
+    return a;
+}
+
+// The samples half a pixel to the right, for a tile from column x of the padded
+// plane on. In MVUtensils the first two and the last four samples of a row or
+// column are plain means of two.
+ROW right_of(Span s, int x) {
+#if TILE == 4
+    const ivec4 at = x + ivec4(0, 1, 2, 3);
+    const vec4 mean = MEAN(tile_row(s, false), vec4(s.a.w, s.b.xyz));
+#else
+    const ivec2 at = x + ivec2(0, 1);
+    const vec2 mean = MEAN(tile_row(s, false), vec2(s.a.w, s.b.x));
+#endif
+    return mix(tile_row(s, true), mean,
+               lessThan(min(at - 2, PADDED_W - 5 - at), IROW(0)));
+}
+
+void store(int plane, int x, int y, ROW u, ROW v) {
+    const int to = OFFSET + (plane * ROWS + y) * PITCH + x * PARTS;
+#if TILE == 4
+    const vec4 o = u;
+#else
+    const vec4 o = vec4(u.x, v.x, u.y, v.y);
+#endif
+#if defined(IO_F32)
+    super_[to] = floatBitsToUint(o.x);
+    super_[to + 1] = floatBitsToUint(o.y);
+    super_[to + 2] = floatBitsToUint(o.z);
+    super_[to + 3] = floatBitsToUint(o.w);
+#elif defined(IO_F16)
+    super_[to] = float16_t(o.x);
+    super_[to + 1] = float16_t(o.y);
+    super_[to + 2] = float16_t(o.z);
+    super_[to + 3] = float16_t(o.w);
+#else
+    super_[to / 2] = PACK(o.x, o.y);
+    super_[to / 2 + 1] = PACK(o.z, o.w);
+#endif
+}
+
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy) * ivec2(TILE, HIGH);
+    if (at.x >= PADDED_W || at.y >= ROWS) {
+        return;
+    }
+    const int x = at.x - PAD_X - 2;
+    const int y = at.y - PAD_Y - 2;
+    const bool edge = x < 0 || x + SPAN_READ > WIDTH;
+    ROW o[8 * HIGH]; // by part, row and half-pel plane
+    [[unroll]] for (int part = 0; part < LANE_PARTS; ++part) {
+        const uvec2 plane = part == 0 ? pc.from.xy : pc.from.zw;
+        Span s[HIGH + 5];
+        [[unroll]] for (int k = 0; k < HIGH + 5; ++k) {
+            s[k] = load_span(plane, x, y + k, edge);
+        }
+        [[unroll]] for (int j = 0; j < HIGH; ++j) {
+            Span low = half_down(s[j], s[j + 1], s[j + 2], s[j + 3], s[j + 4],
+                                 s[j + 5]);
+            if (at.y + j < 2 || at.y + j >= ROWS - 4) {
+                low = mean_down(s[j + 2], s[j + 3]);
+            }
+            const int i = 4 * HIGH * part + 4 * j;
+            o[i] = tile_row(s[j + 2], false);
+            o[i + 1] = right_of(s[j + 2], at.x);
+            o[i + 2] = tile_row(low, false);
+            o[i + 3] = right_of(low, at.x);
+        }
+    }
+    [[unroll]] for (int j = 0; j < HIGH; ++j) {
+        if (at.y + j < ROWS) {
+            [[unroll]] for (int q = 0; q < 4; ++q) {
+                store(q, at.x, at.y + j, o[4 * j + q],
+                      o[4 * HIGH * (LANE_PARTS - 1) + 4 * j + q]);
+            }
+        }
+    }
+}
+
+#elif defined(ENTRY_LEVEL)
+
+#if defined(IO_U16)
+#define IO_TYPE uint16_t
+#elif defined(IO_F16)
+#define IO_TYPE float16_t
+#else
+#define IO_TYPE float
+#endif
+layout(std430, binding = 0) restrict buffer SuperBuf { IO_TYPE super_[]; };
+
+float load(int i) {
+#if defined(IO_U16)
+    return float(uint(super_[i]));
+#else
+    return float(super_[i]);
+#endif
+}
+
+// (1, 3, 3, 1) / 8, but the mean of the middle two at the picture's edge.
+float halve(float a, float b, float c, float d, bool edge) {
+#if defined(IO_U16)
+    return edge ? MEAN(b, c) : floor((a + 3.0 * (b + c) + d + 4.0) * 0.125);
+#else
+    precise float mean = MEAN(b, c);
+    precise float wide = (a + (b + c) * 3.0 + d) * 0.125;
+    return edge ? mean : wide;
+#endif
+}
+
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 size = ivec2(pc.w, pc.h);
+    const ivec2 pad = ivec2(pc.pad_x, pc.pad_y);
+    if (any(greaterThanEqual(at, size + 2 * pad))) {
+        return;
+    }
+    const ivec2 from = clamp(at - pad, ivec2(0), size - 1);
+    const bvec2 edge = bvec2(from.x == 0 || from.x == size.x - 1,
+                             from.y == 0 || from.y == size.y - 1);
+    for (int part = 0; part < PARTS; ++part) {
+        const int i = pc.src_at + 2 * (from.y * pc.src_pitch + from.x * PARTS) + part;
+        float column[4];
+        [[unroll]] for (int k = 0; k < 4; ++k) {
+            const int j = i + (k - 1) * PARTS;
+            column[k] = halve(load(j - pc.src_pitch), load(j), load(j + pc.src_pitch),
+                              load(j + 2 * pc.src_pitch), edge.y);
+        }
+        const float o = halve(column[0], column[1], column[2], column[3], edge.x);
+#if defined(IO_U16)
+        super_[pc.dst_at + at.y * pc.dst_pitch + at.x * PARTS + part] = uint16_t(uint(o));
+#else
+        super_[pc.dst_at + at.y * pc.dst_pitch + at.x * PARTS + part] = IO_TYPE(o);
+#endif
+    }
+}
+
+#elif defined(ENTRY_RENDER)
+
+// The tile of a reference at position at, in half pixels.
+void load_tile(uvec2 plane, ivec2 at, const bool tall, out ROW t[HIGH]) {
+    const ivec2 pel = at >> 1;
+    const int x = pel.x - 2;
+    const bool edge = x < 0 || x + SPAN_READ > WIDTH;
+    const bool half_right = (at.x & 1) != 0;
+    // The tile's own rows, before the branch: lanes that part there share them.
+    Span s[HIGH + 5];
+    [[unroll]] for (int k = 2; k < HIGH + 2; ++k) {
+        s[k] = load_span(plane, x, pel.y + k - 2, edge);
+    }
+    Span c[HIGH];
+    [[unroll]] for (int j = 0; j < HIGH; ++j) {
+        c[j] = s[j + 2];
+    }
+#if defined(IO_U16)
+    const bool between_rows = tall;
+#else
+    const bool between_rows = (at.y & 1) != 0;
+#endif
+    if (between_rows) {
+        s[0] = load_span(plane, x, pel.y - 2, edge);
+        s[1] = load_span(plane, x, pel.y - 1, edge);
+        [[unroll]] for (int k = HIGH + 2; k < HIGH + 5; ++k) {
+            s[k] = load_span(plane, x, pel.y + k - 2, edge);
+        }
+        [[unroll]] for (int j = 0; j < HIGH; ++j) {
+            c[j] = half_down(s[j], s[j + 1], s[j + 2], s[j + 3], s[j + 4],
+                             s[j + 5]);
+        }
+    }
+    [[unroll]] for (int j = 0; j < HIGH; ++j) {
+        t[j] = tile_row(c[j], half_right);
+    }
+}
+
+// The centre's samples; a tile starts on a whole word, rows on eight bytes.
+ROW centre_row(uvec2 plane, ivec2 at) {
+    const int i = min(at.y, HEIGHT - 1) * STRIDE + at.x;
+#if TILE == 4 && defined(IO_F32)
+    return uintBitsToFloat(uvec4(Pairs(plane).w[i / 2], Pairs(plane).w[i / 2 + 1]));
+#elif defined(IO_F32)
+    return uintBitsToFloat(Pairs(plane).w[i / 2]);
+#elif TILE == 4
+    return unpack(Pairs(plane).w[i / 4]);
+#else
+    return unpack(uvec2(Words(plane).w[i / 2], 0)).xy;
+#endif
+}
+
+// TILE steps of a window from an even step on.
+ROW window(int at) {
+    const vec4 four = windows[(WINDOW + at) / 4];
+#if TILE == 4
+    return four;
+#else
+    return (at & 2) != 0 ? four.zw : four.xy;
+#endif
+}
+
+// A vector in this plane's half pixels, as x | y << 16.
+uint plane_vector(uint v) {
+    const int x = bitfieldExtract(int(v), 0, 16) >> SS_X;
+    const int y = int(v) >> (16 + SS_Y);
+    return uint(x & 0xFFFF) | uint(y) << 16;
+}
+
+// What the items of a group of four directions have in common.
+struct ItemInfo {
+    ivec2 at;
+    int record0, group;
+    uint first;
+    uvec4 word;
+};
+
+// Adds the references of `todo`, a bit per direction and block, to the sums. TALL:
+// all of them lie between two rows; otherwise none does, or in floats any may.
+void add_items(const bool tall, uint todo, ItemInfo info, int plane, inout ROW sum[4 * HIGH]) {
+    for (int n = 0; n < 16 && todo != 0; ++n) {
+        const int item = findLSB(todo);
+        todo &= todo - 1;
+        const int i = item >> 2;
+        const int b0 = item & 3;
+        const int dir = 4 * info.group + i;
+        const uint v = plane_vector(
+            record[info.record0 + (dir * NBY + (b0 >> 1)) * RECORDS + (b0 & 1)].x);
+        ROW t[HIGH];
+        load_tile(address(dir, plane),
+                  2 * info.at + ivec2(bitfieldExtract(int(v), 0, 16), int(v) >> 16),
+                  tall, t);
+        const uvec4 same = uvec4(info.first >> 8 * i) >> uvec4(0, 2, 4, 6) & 3u;
+        const vec4 w = mix(vec4(0.0), vec4(info.word >> 8 * i & 0xFFu),
+                           equal(same, uvec4(b0)));
+        [[unroll]] for (int k = 0; k < 4 * HIGH; ++k) {
+#if defined(IO_U16)
+            sum[k] = fma(t[k % HIGH], ROW(w[k / HIGH]), sum[k]);
+#else
+            precise ROW product = t[k % HIGH] * w[k / HIGH];
+            precise ROW total = sum[k] + product;
+            sum[k] = total;
+#endif
+        }
+    }
+}
+
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy) * ivec2(TILE, HIGH);
+    if (at.x >= WIDTH || at.y >= HEIGHT) {
+        return;
+    }
+    const ivec2 cell = at / ivec2(STEP_X, STEP_Y);
+    const ivec2 inner = at - cell * ivec2(STEP_X, STEP_Y);
+
+    // The windows: a block's rise over its first half and its fall over the
+    // second. At the picture's edge there is only one block, with a window of
+    // 1. (Of a single block in a row only the last half counts as an edge, of
+    // a single one in a column only the first.)
+    ROW left = window(inner.x + WINDOW_STEP);
+    ROW right = window(inner.x);
+    ROW above = window(inner.y + 3 * WINDOW_STEP);
+    ROW below = window(inner.y + 2 * WINDOW_STEP);
+    if (cell.x == 0) {
+        left = ROW(0.0);
+        right = NBX > 1 ? ROW(1.0) : right;
+    }
+    if (cell.x == NBX) {
+        left = ROW(1.0);
+        right = ROW(0.0);
+    }
+    if (cell.y == 0) {
+        above = ROW(0.0);
+        below = ROW(1.0);
+    }
+    if (cell.y == NBY) {
+        above = NBY > 1 ? ROW(1.0) : above;
+        below = ROW(0.0);
+    }
+
+    // The four blocks: above left, above right, below left, below right.
+    const int corner = (cell.y - 1) * NBX + cell.x - 1;
+    const ivec4 block = corner + ivec4(0, 1, NBX, NBX + 1);
+    const int record0 = (cell.y - 1) * RECORDS + cell.x - 1;
+    const ivec4 records = record0 + ivec4(0, 1, RECORDS, RECORDS + 1);
+    const bvec4 exists =
+        bvec4(cell.x > 0 && cell.y > 0, cell.x < NBX && cell.y > 0,
+              cell.x > 0 && cell.y < NBY, cell.x < NBX && cell.y < NBY);
+#define WEIGHTS(b, g)                                                          \
+    (exists[b] ? weight[(SET * NBY * NBX + block[b]) * GROUPS + g] : 0)
+
+    // The centre's weights are what the references leave of 256.
+    uvec4 own = uvec4(256);
+    for (int g = 0; g < GROUPS; ++g) {
+        const uvec4 w =
+            uvec4(WEIGHTS(0, g), WEIGHTS(1, g), WEIGHTS(2, g), WEIGHTS(3, g));
+        const uvec4 two = (w & 0xFF00FFu) + (w >> 8 & 0xFF00FFu);
+        own -= (two & 0xFFFFu) + (two >> 16);
+    }
+
+    for (int plane = PLANE; plane < PLANE + PLANES; ++plane) {
+        const uvec2 centre = address(DIRS, plane);
+        ROW s[HIGH];
+        [[unroll]] for (int j = 0; j < HIGH; ++j) {
+            s[j] = centre_row(centre, at + ivec2(0, j));
+        }
+        // Per block and row. u16: at most 65535 * 256 + 128, exact in a float.
+#if defined(IO_U16)
+#define OPEN 128.0
+#else
+#define OPEN 0.0
+#endif
+        precise ROW sum[4 * HIGH];
+        [[unroll]] for (int j = 0; j < 4 * HIGH; ++j) {
+            precise ROW product = s[j % HIGH] * float(own[j / HIGH]);
+            sum[j] = product + OPEN;
+        }
+
+        for (int g = 0; g < GROUPS; ++g) {
+            const uvec4 word = uvec4(WEIGHTS(0, g), WEIGHTS(1, g),
+                                     WEIGHTS(2, g), WEIGHTS(3, g));
+            // Blocks that share a vector share its samples: `first` holds, two
+            // bits per direction and block, the first block with that vector.
+            uint todo = 0;
+            uint tall = 0;
+            uint first = 0;
+            [[unroll]] for (int i = 0; i < 4; ++i) {
+                const uvec4 w = word >> 8 * i & 0xFFu;
+                if (w != uvec4(0)) {
+                    const ivec4 from = records + (4 * g + i) * NBY * RECORDS;
+                    // No vector has this x.
+#define VECTOR(b) (w[b] != 0 ? plane_vector(record[from[b]].x) : 0x8000u | b << 16)
+                    const uvec4 v =
+                        uvec4(VECTOR(0), VECTOR(1), VECTOR(2), VECTOR(3));
+                    const uint f1 = v.y == v.x ? 0 : 1;
+                    const uint f2 = v.z == v.x ? 0 : v.z == v.y ? 1 : 2;
+                    const uint f3 = v.w == v.x   ? 0
+                                    : v.w == v.y ? 1
+                                    : v.w == v.z ? 2
+                                                 : 3;
+                    first |= (f1 << 2 | f2 << 4 | f3 << 6) << 8 * i;
+                    const uvec4 odd = (v >> 16 & 1u) << uvec4(0, 1, 2, 3);
+                    tall |= (odd.x | odd.y | odd.z | odd.w) << 4 * i;
+                    todo |= (uint(w.x != 0) | uint(w.y != 0 && f1 == 1) << 1 |
+                             uint(w.z != 0 && f2 == 2) << 2 |
+                             uint(w.w != 0 && f3 == 3) << 3)
+                            << 4 * i;
+                }
+            }
+
+#if defined(IO_U16)
+            // The vectors that need the vertical filter come in a loop of their
+            // own: lanes side by side then more often do the same.
+            add_items(true, todo & tall, ItemInfo(at, record0, g, first, word), plane, sum);
+            add_items(false, todo & ~tall, ItemInfo(at, record0, g, first, word), plane, sum);
+#else
+            // In MVUtensils' order, which floats depend on.
+            add_items(false, todo, ItemInfo(at, record0, g, first, word), plane, sum);
+#endif
+        }
+
+        const uvec2 target = address(DIRS + 1, plane);
+        [[unroll]] for (int j = 0; j < HIGH; ++j) {
+            precise ROW wa = above[j] * left;
+            precise ROW wb = above[j] * right;
+            precise ROW wc = below[j] * left;
+            precise ROW wd = below[j] * right;
+            const IROW ia = IROW(wa * 2048.0 + 0.5), ib = IROW(wb * 2048.0 + 0.5);
+            const IROW ic = IROW(wc * 2048.0 + 0.5), id = IROW(wd * 2048.0 + 0.5);
+#if defined(IO_U16)
+#define PART(b, w) ((IROW(sum[b * HIGH + j]) >> 8) * w >> 6)
+            IROW o = min(PART(0, ia) + PART(1, ib) + PART(2, ic) + PART(3, id) +
+                                 16 >> 5,
+                         IROW(65535));
+            if (LIMITED) {
+                const IROW code = IROW(s[j]);
+                o = clamp(o, code - int(LIMIT), code + int(LIMIT));
+            }
+#else
+            // A block that is not there has a window of 0 and a finite sum.
+            precise ROW pa = sum[j] * (1.0 / 256.0) * ROW(ia);
+            precise ROW pb = sum[HIGH + j] * (1.0 / 256.0) * ROW(ib);
+            precise ROW pc = sum[2 * HIGH + j] * (1.0 / 256.0) * ROW(ic);
+            precise ROW pd = sum[3 * HIGH + j] * (1.0 / 256.0) * ROW(id);
+            precise ROW o = pa * (1.0 / 64.0) + pb * (1.0 / 64.0);
+            o = o + pc * (1.0 / 64.0);
+            o = o + pd * (1.0 / 64.0);
+            o *= 1.0 / 32.0;
+            if (LIMITED) {
+                const float limit = uintBitsToFloat(LIMIT);
+                o = clamp(o, s[j] - limit, s[j] + limit);
+            }
+#endif
+            if (at.y + j < HEIGHT) {
+                const int to = (at.y + j) * STRIDE + at.x;
+#if defined(IO_F16)
+                // packHalf2x16 may round toward zero, a store of a half does not.
+                Halves(target).v[to] = float16_t(o.x);
+                Halves(target).v[to + 1] = float16_t(o.y);
+#if TILE == 4
+                Halves(target).v[to + 2] = float16_t(o.z);
+                Halves(target).v[to + 3] = float16_t(o.w);
+#endif
+#elif defined(IO_F32)
+                Pairs(target).w[to / 2] = floatBitsToUint(o.xy);
+#if TILE == 4
+                Pairs(target).w[to / 2 + 1] = floatBitsToUint(o.zw);
+#endif
+#elif TILE == 4
+                Pairs(target).w[to / 4] = uvec2(PACK(o.x, o.y), PACK(o.z, o.w));
+#else
+                Words(target).w[to / 2] = PACK(o.x, o.y);
+#endif
+            }
+        }
+    }
+}
+
+#endif

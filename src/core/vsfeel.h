@@ -1529,16 +1529,17 @@ inline void gpu_push_buffer_array(const GPUDevice & g, VkCommandBuffer cmd,
 }
 
 // Bind a uniform buffer to one binding as an array of `count` blocks, for
-// tables larger than the 64 KiB a uniform range may hold.
+// tables larger than the 64 KiB a uniform range may hold. The first starts at
+// `offset`.
 inline void gpu_push_uniform_blocks(const GPUDevice & g, VkCommandBuffer cmd,
                                     VkPipelineLayout layout, uint32_t binding,
                                     VkBuffer buffer, VkDeviceSize block_bytes,
-                                    uint32_t count) {
+                                    uint32_t count, VkDeviceSize offset = 0) {
     assert(count <= GPU_MAX_BINDINGS);
     VkDescriptorBufferInfo infos[GPU_MAX_BINDINGS] {};
     for (uint32_t i = 0; i < count; ++i) {
         infos[i].buffer = buffer;
-        infos[i].offset = i * block_bytes;
+        infos[i].offset = offset + i * block_bytes;
         infos[i].range = i + 1 < count ? block_bytes : VK_WHOLE_SIZE;
     }
     VkWriteDescriptorSet write {};
@@ -1866,10 +1867,12 @@ void vsfeel_register_bm3d(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_box(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_deband(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_deblock(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
+void vsfeel_register_degrain(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_gaussblur(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_dering(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_hysteresis(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_dfttest(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
+void vsfeel_register_motion(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_nlmeans(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_awarp(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_edging(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
@@ -1878,4 +1881,5 @@ void vsfeel_register_nnedi3(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_repair(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_sharp(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_retinex(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
+void vsfeel_register_super(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_wnnm(const VSPLUGINAPI * vspapi, VSPlugin * plugin);

@@ -261,6 +261,80 @@ core.vsfeel.DFTTest(clip clip[,
     int[]   planes])                # planes to process; default: all
 ```
 
+### Degrain
+
+Vulkan version of [MVUtensils](https://github.com/myrsloik/mvutensils) by Fredrik Mellbin, which continues [MVTools](https://github.com/dubhater/vapoursynth-mvtools) by Manao, Fizick, dubhater, and others.
+
+Degrain removes noise and grain and keeps the picture sharp. Noise is different in every frame, but the picture behind it hardly changes, so averaging a few frames cancels most of the noise. To keep moving things from smearing, it first finds out where every part of the picture was in the frames before and after ([motion compensation](https://en.wikipedia.org/wiki/Motion_compensation)), and averages the parts that belong together. Parts without a good match are left out, and so are frames behind a scene change.
+
+`vsfeel.feel_degrain` does all of it in one call. It is the GPU version of vs-jetpack's `mc_degrain`, with the same arguments:
+
+```python
+import vsfeel
+
+# Use two frames before and after, and look for moving parts of 64x64 pixels, then of 32, 16, and 8
+denoised = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
+
+# Or let BM3D do the denoising, with the result above to show it what is picture and what is noise
+clip = core.std.GPUUpload(clip)
+ref = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
+denoised = core.vsfeel.BM3D(clip, ref=ref, sigma=1.5, radius=1)
+```
+
+With 16-bit clips the picture is exactly the one `mc_degrain` makes. With float clips a few blocks can come out slightly different.
+
+It is fastest with large blocks, as in the example. With small blocks, like the default of 16, and strong noise, `feel_degrain` can be slower than `mc_degrain` on a fast CPU. The same goes for noisy 4:2:2 and 4:4:4 clips.
+
+The steps are also filters of their own:
+
+```python
+# Averages the parts that belong together.
+core.vsfeel.Degrain(clip clip,
+    clip    vectors[,               # where everything moves, from AnalyseMany
+    int     radius,                 # how many frames before and after to use; default: all that `vectors` has
+    int[]   thsad=[400, 400],       # how much a part may differ and still be averaged; brightness, color
+    int[]   thsad2=thsad,           # the same for the frames furthest away
+    int[]   planes,                 # planes to process; default: all
+    float[] limit,                  # largest change of a pixel; brightness, color; default: no limit
+    int[]   weights,                # how much each frame counts, from the last one to the first; default: all the same
+    int     thscd1=400,             # a part that differs more than this has changed
+    float   thscd2=51.0,            # percentage of changed parts that makes a scene change
+    clip    center])                # denoise this clip instead, with the frames before and after in `clip`
+
+# Prepares a clip for AnalyseMany. blksize is the size of the parts, overlap how much they share.
+core.vsfeel.Super(clip clip, int[] blksize, int[] overlap[,
+    int[]   pad=[16, 16],           # how far something may move out of the picture; horizontal, vertical
+    int     pel=2, int sharp=2, int rfilter=1,  # as in MVUtensils; only these values so far
+    int     onelevel=False])        # leave out what only AnalyseMany needs
+
+# Follows every part of the picture through the frames before and after, so that Degrain can
+# average things that move.
+core.vsfeel.AnalyseMany(clip super[,
+    int     radius=1,               # how many frames before and after to look at
+    int     refine=0,               # then halve the parts this many times, to follow small things too
+    int[]   blksize,                # size of the parts in pixels: 8, 16, 32 or 64; default: as in Super
+    int[]   overlap,                # how much they share; only half of blksize so far; default: as in Super
+    int     mvlambda=1000,          # how closely neighboring parts have to move together. Larger = steadier
+                                    #   in flat areas and noise, but small things may be missed
+    int     satd=False,             # compare patterns instead of single pixels: slower; feel_degrain does it
+    int     chroma=True,            # compare the color too
+    int     thsad=200,              # with refine: look again where a small part matches worse than this
+    int     badsad=10000,           # look much further away where a part matches worse than this,
+    int     badrange=24,            #   up to this many pixels
+    # The rest is for fine-tuning and works as in MVUtensils.
+    int     levels=0, int searchparam=2, int pelsearch=2, int delta=1, int lsad=400, int plevel=1,
+    int     globalmv=True, int pnew=25, int pzero=pnew, int pglobal=0, int meander=True,
+    int     search=2, int trymany=False])
+```
+
+Analyse looks at one other frame only, `delta` frames later, or earlier with a negative number. Recalculate is the `refine` step as a filter of its own: it takes a clip from AnalyseMany and the smaller `blksize`.
+
+Not supported so far:
+
+- Blocks that are not square, and an `overlap` other than half of `blksize` (`overlap_div=2` in `feel_degrain`)
+- `pel`, `sharp`, `rfilter`, `search`, and `trymany` with other values than the ones above
+- Vectors from other plugins. With `export_globals=True`, `feel_degrain` returns its own as a clip, to pass to another call as `vectors`.
+
 ### EdgeCleaner
 
 Vulkan version of `edge_cleaner` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, with the warp of [AWarp](https://github.com/HolyWu/VapourSynth-AWarp) by HolyWu.
@@ -612,6 +686,9 @@ aa = vsfeel.feel_aa(clip, supersampler=vsfeel.NNEDI3())
 
 # fine_dehalo with the mask, blurs, and resizes on the GPU
 dehaloed = vsfeel.feel_dehalo(clip, pre_ss=2)
+
+# mc_degrain, with the same picture for 16-bit clips; see Degrain above
+denoised = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
 ```
 
 ## License
