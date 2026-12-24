@@ -284,6 +284,38 @@ core.vsfeel.GaussBlur(clip clip[,
     float[] sigma=0.5])             # blur strength; per-plane, chroma default = sigma[0]/sqrt((1<<ssw)*(1<<ssh))
 ```
 
+### HQDering
+
+Vulkan version of `hq_dering` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by mawen1250.
+
+HQDering removes ringing, the faint ripples that compression and sharpening leave next to lines. It smooths a narrow ring around every line and leaves the lines themselves and the rest of the picture alone.
+
+```python
+core.vsfeel.HQDering(clip clip[,
+    clip    smooth,                 # your own smoothed clip; default: a light blur and median of clip
+    clip    ringmask,               # your own mask of where to smooth; default: made from the lines in clip
+    int     mrad=1,                 # how wide the ring around a line is, 0..14
+    int     msmooth=1,              # how softly the ring ends, 1..7; mrad and msmooth together at most 15
+    int     minp=1,                 # how far the ring reaches into the line, 0..16
+    float   mthr=60,                # how strong an edge has to be to count as a line, 0..255
+    int     incedge=0,              # 1 = smooth the lines too
+    float   contra=1.4,             # sharpens the smoothed clip by this much; 0 = off
+    int[]   drrep=24,               # Repair mode that brings detail back, 1..24 or 26..28; good ones: 24, 23, 13, 12, 1
+    clip    ref,                    # clip that the limits below compare with; default: clip
+    float[] dark_thr=12,            # how much darker a pixel may get, 0..255
+    float[] bright_thr=dark_thr/4,  # how much brighter a pixel may get, 0..255
+    float[] elast=2,                # a change this many times the limit is undone, in between it fades out
+    int[]   planes=0])              # planes to process; default: only the brightness
+```
+
+It also takes integer clips with 8 to 15 bits. All values from 0 to 255 mean the same at every bit depth.
+
+A change up to `dark_thr` or `bright_thr` is kept, a larger one is reduced or undone. For stronger cleaning, pass a smoother clip as `smooth`. `smooth` and `ref` need the format and length of `clip`, but can be gray if only the brightness is processed. `ringmask` can always be gray, and then counts for all planes.
+
+For integer clips the result is the same as `hq_dering`'s, for float clips the same within rounding. The one difference is on purpose: each plane is cleaned as if it were the only one. `hq_dering` misses some lines in the colors when it cleans several planes in one call.
+
+When porting from vs-jetpack, check `planes`. There, `planes=None` means all planes. Here that is `planes=[0, 1, 2]`.
+
 ### NLMeans
 
 Vulkan version of [KNLMeansCL](https://github.com/Khanattila/KNLMeansCL) by Khanattila.
@@ -452,6 +484,12 @@ cleaned = core.vsfeel.EdgeCleaner(clip, strength=8, hot=True)
 
 # cleaned = vsdehalo.edge_cleaner(clip, edgemask=Kirsch)  (the filter takes the finished mask)
 cleaned = core.vsfeel.EdgeCleaner(clip, edgemask=Kirsch().edgemask(clip, lthr=4 / 255))
+
+# deringed = vsdehalo.hq_dering(clip, mthr=40)
+deringed = core.vsfeel.HQDering(clip, mthr=40)
+
+# deringed = vsdehalo.hq_dering(clip, Prefilter.GAUSS)  (the filter takes the finished clip)
+deringed = core.vsfeel.HQDering(clip, Prefilter.GAUSS(clip))
 ```
 
 Others have a Python function that keeps every step on the GPU:

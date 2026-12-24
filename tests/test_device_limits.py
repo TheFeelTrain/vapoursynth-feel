@@ -93,6 +93,8 @@ def build(name, params):
         return core.vsfeel.DeblockQED(clip)
     if name == "edging":
         return core.vsfeel.EdgeCleaner(clip)
+    if name == "dering":
+        return core.vsfeel.HQDering(clip)
     raise SystemExit("unknown filter %r" % name)
 
 
@@ -831,8 +833,8 @@ def test_bilateral_clamps_an_oversized_explicit_block():
 def test_two_dimensional_grid_overflow_is_reported():
     """A 2D tiling kernel cannot fold an over-wide plane into Y.
 
-    Bilateral, GaussBlur, Box, DFTTest, Retinex, DeblockQED and EdgeCleaner address
-    their output as (ID.x, ID.y), so a width past the device's X group limit has
+    Bilateral, GaussBlur, Box, DFTTest, Retinex, DeblockQED, EdgeCleaner and
+    HQDering address their output as (ID.x, ID.y), so a width past the device's X group limit has
     nowhere to go: it must fail with the grid and the limits rather than dispatch a
     clamped grid that leaves the tail unwritten.
     """
@@ -844,6 +846,7 @@ def test_two_dimensional_grid_overflow_is_reported():
         {"label": "retinex", "filter": "retinex"},
         {"label": "deblock_qed", "filter": "deblock_qed"},
         {"label": "edging", "filter": "edging"},
+        {"label": "dering", "filter": "dering"},
     ]
     res = _run_limits(cases, {"VSFEEL_LIMIT_GRID_X": "2"})
     for case in cases:

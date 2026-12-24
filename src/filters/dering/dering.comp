@@ -1,0 +1,1153 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_GOOGLE_include_directive : require
+
+/*
+ * Dering — vsdehalo.hq_dering: smooths near edges, but not on them.
+ *
+ * MASK:   marks where the Prewitt gradient reaches a threshold, and which marks
+ *         are seeds (5 of the 9 around them are marked: all that a median above
+ *         0 says). Hysteresis keeps the marks that hang together with a seed.
+ *         Each tile joins its own marks to pieces, and knows what a seed of its
+ *         own reaches. The other pieces stay open.
+ * JOIN:   joins open pieces across the borders of the tiles.
+ * FILTER: looks up the open pieces, and makes the ring from the kept marks:
+ *         dilated and inflated, less what is well inside. Rows of a tile without a
+ *         ring are copied. The others stream through all steps of the filter, two
+ *         at a time, so that a step holds only the few rows it looks at.
+ *
+ * The pieces are a forest in `roots`: every run of marks in a word points to
+ * another run of its piece with a smaller number, or to itself, or to 0 once a
+ * seed is found. A pointer only ever gets smaller, so every search ends, and the
+ * number of passes does not depend on the picture.
+ *
+ * A mark is a bit, 32 rows of a column in a word. A lane works on one column.
+ * Steps along it stay in registers, steps across go through shared memory.
+ *
+ * At the edge of the frame zsmooth and EdgeMasks mirror without repeating the
+ * edge sample, the core's filters repeat it. The source is read mirrored the first
+ * way, and the blur treats the last row and column by itself. Then all steps mirror
+ * by themselves, because each is symmetric.
+ *
+ * Copies what hq_dering of vs-jetpack
+ * (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack, Copyright (c) 2020 -
+ * 2025 Jaded-Encoding-Thaumaturgy) makes of Prewitt from EdgeMasks
+ * (https://github.com/HolyWu/VapourSynth-EdgeMasks, Copyright (c) 2025 HolyWu),
+ * Hysteresis (https://github.com/sgt0/vapoursynth-hysteresis, Copyright (c) sgt),
+ * LimitFilter from vszip (https://github.com/dnjulek/vapoursynth-zip, Copyright (c)
+ * 2024 Julek), and Repair, median and blur from zsmooth
+ * (https://github.com/adworacz/zsmooth, Copyright (c) 2024 Austin Dworaczyk
+ * Wiltshire). All have the MIT licence, whose text is the same as in this
+ * repository's LICENSE-MIT.
+ */
+
+#if defined(IO_U8)
+#define WHOLE // numbers
+#define IO_TYPE uint8_t
+#elif defined(IO_U16)
+#define WHOLE
+#define IO_TYPE uint16_t
+#elif defined(IO_F16)
+#define IO_TYPE float16_t
+#else
+#define IO_TYPE float
+#endif
+
+layout(constant_id = 0) const int WIDTH = 1920;
+layout(constant_id = 1) const int HEIGHT = 1080;
+layout(constant_id = 2) const int MODE = 24; // of Repair
+layout(constant_id = 3) const bool CHROMA = false; // float from -0.5 to 0.5
+layout(constant_id = 4) const int BITS = 16;
+layout(constant_id = 5) const bool SMOOTH = false; // clips from the user
+layout(constant_id = 6) const bool RING = false;
+layout(constant_id = 7) const bool REF = false;
+layout(constant_id = 8) const float GAIN = 3.486; // of the sharpening, 0 = none
+layout(constant_id = 9) const float EDGE = 0.0; // least square of a gradient
+layout(constant_id = 10) const int EXPAND = 1;
+layout(constant_id = 11) const int INFLATE = 1;
+layout(constant_id = 12) const bool SOFT = true; // the inside is inflated first
+layout(constant_id = 13) const int SHRINK = 1;
+layout(constant_id = 14) const bool INSIDE = false; // the ring covers the edge
+// Repair is vs-jetpack's expression, not zsmooth's. It repeats the samples at the
+// frame's edge, and nothing stops at the end of the range.
+layout(constant_id = 15) const bool EXPRESSION = false;
+
+layout(push_constant) uniform PushConstants {
+    int src_stride, dst_stride, smooth_stride, ring_stride, ref_stride;
+    // LimitFilter's two thresholds for changes to darker and to brighter, and 1
+    // over their difference.
+    float dark_low, dark_high, dark_scale, bright_low, bright_high, bright_scale;
+} pc;
+
+layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
+layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_TYPE dst[]; };
+// Per word: all marks, and those that a seed of the same tile reaches.
+layout(std430, binding = 2) restrict buffer WordBuf { uvec2 words[]; };
+layout(std430, binding = 3) restrict buffer RootBuf { uint roots[]; };
+layout(std430, binding = 4) restrict readonly buffer SmoothBuf { IO_TYPE smoothed[]; };
+layout(std430, binding = 5) restrict readonly buffer RingBuf { IO_TYPE ring_in[]; };
+layout(std430, binding = 6) restrict readonly buffer RefBuf { IO_TYPE ref_in[]; };
+
+const int ROWS = (HEIGHT + 31) / 32; // of words
+const int LANES = 128;
+const int RUNS = 16; // at most in a word, as each starts at another even bit
+const int MASK_COLUMNS = LANES - 4; // of a tile, two on either side are its margin
+
+int reflected(int i, int n) {
+    return clamp(i < 0 ? -i : i >= n ? 2 * n - 2 - i : i, 0, n - 1);
+}
+
+// The lowest run of set bits.
+uint lowest_run(uint w) {
+    return w & ~(w + (w & (~w + 1)));
+}
+
+// The run around bit `b`, which is set.
+uint run_around(uint w, int b) {
+    const int start = findMSB(~w & ((1u << b) - 1u)) + 1;
+    return lowest_run(w & (~0u << start));
+}
+
+uint piece(int x, int row, uint run) {
+    return 1 + (row * WIDTH + x) * RUNS + (findLSB(run) >> 1);
+}
+
+const int FAR = 1 << 28; // no search is this long
+
+// JOIN reads while other lanes change what it reads.
+#if defined(ENTRY_JOIN)
+#define ROOT(id) atomicLoad(roots[id], gl_ScopeDevice, gl_StorageSemanticsNone, gl_SemanticsRelaxed)
+#else
+#define ROOT(id) roots[id]
+#endif
+
+uint root_of(uint id) {
+    for (int i = 0; i < FAR; ++i) {
+        const uint next = ROOT(id);
+        if (id == 0 || next == id) {
+            break;
+        }
+        id = next;
+    }
+    return id;
+}
+
+#if defined(ENTRY_JOIN)
+
+layout(local_size_x = 64) in;
+
+void join(uint a, uint b) {
+    for (int i = 0; i < FAR; ++i) {
+        a = root_of(a);
+        b = root_of(b);
+        if (a == b) {
+            break;
+        }
+        const uint high = max(a, b);
+        const uint low = min(a, b);
+        const uint old = atomicMin(roots[high], low);
+        if (old == high) {
+            break;
+        }
+        // Another lane was first: what it wrote belongs to this piece too.
+        a = old;
+        b = low;
+    }
+}
+
+uint piece_or_seed(int x, int row, uvec2 word, uint run) {
+    return (word.y & run) != 0 ? 0 : piece(x, row, run);
+}
+
+void main() {
+    const int x = int(gl_GlobalInvocationID.x);
+    const int row = int(gl_GlobalInvocationID.y);
+    if (x >= WIDTH) {
+        return;
+    }
+    const uvec2 word = words[row * WIDTH + x];
+    if (word.x == 0) {
+        return;
+    }
+    if (row > 0 && (word.x & 1u) != 0) {
+        const uint run = lowest_run(word.x);
+        const uint own = piece_or_seed(x, row, word, run);
+        for (int other = max(x - 1, 0); other <= min(x + 1, WIDTH - 1); ++other) {
+            const uvec2 above = words[(row - 1) * WIDTH + other];
+            if ((above.x >> 31) != 0) {
+                join(own, piece_or_seed(other, row - 1, above, run_around(above.x, 31)));
+            }
+        }
+    }
+    if (x > 0 && x % MASK_COLUMNS == 0) {
+        const uvec2 left = words[row * WIDTH + x - 1];
+        uint rest = word.x;
+        for (int i = 0; i < RUNS && rest != 0; ++i) {
+            const uint run = lowest_run(rest);
+            rest ^= run;
+            const uint own = piece_or_seed(x, row, word, run);
+            uint touched = (run | run << 1 | run >> 1) & left.x;
+            for (int k = 0; k < RUNS && touched != 0; ++k) {
+                const uint other = run_around(left.x, findLSB(touched));
+                touched &= ~other;
+                join(own, piece_or_seed(x - 1, row, left, other));
+            }
+        }
+    }
+}
+
+#else
+
+layout(local_size_x = LANES) in;
+
+int lane = int(gl_LocalInvocationIndex);
+
+#if defined(ENTRY_MASK)
+
+const int PAIRS = 18; // of rows: two rows above the tile, 32, two below
+const int PAD = 1; // the outer lanes read beyond the tile
+shared uint marks[2 * LANES];
+shared uint parent[LANES * RUNS];
+
+#if defined(WHOLE)
+#define PAIR ivec2
+shared uint tile[PAIRS * LANES + 2 * PAD];
+
+void put(int i, PAIR v) {
+    tile[PAD + i * LANES + lane] = uint(v.x | v.y << 16);
+}
+
+PAIR beside(int i, int dx) {
+    const uint v = tile[PAD + i * LANES + lane + dx];
+    return PAIR(v & 0xFFFFu, v >> 16);
+}
+#else
+#define PAIR vec2
+shared PAIR tile[PAIRS * LANES + 2 * PAD];
+
+void put(int i, PAIR v) {
+    tile[PAD + i * LANES + lane] = v;
+}
+
+PAIR beside(int i, int dx) {
+    return tile[PAD + i * LANES + lane + dx];
+}
+#endif
+
+uint local_root(uint id) {
+    for (int i = 0; i < LANES * RUNS; ++i) {
+        // Atomic, as other lanes join meanwhile.
+        const uint next = atomicLoad(parent[id], gl_ScopeWorkgroup, gl_StorageSemanticsNone,
+                                     gl_SemanticsRelaxed);
+        if (next == id) {
+            break;
+        }
+        id = next;
+    }
+    return id;
+}
+
+void local_join(uint a, uint b) {
+    for (int i = 0; i < LANES * RUNS; ++i) {
+        a = local_root(a);
+        b = local_root(b);
+        if (a == b) {
+            break;
+        }
+        const uint high = max(a, b);
+        const uint low = min(a, b);
+        const uint old = atomicMin(parent[high], low);
+        if (old == high) {
+            break;
+        }
+        a = old;
+        b = low;
+    }
+}
+
+uint local_piece(int l, uint run) {
+    return l * RUNS + (findLSB(run) >> 1);
+}
+
+uint sum3(uint a, uint b, uint c, out uint carry) {
+    carry = (a & b) | (c & (a ^ b));
+    return a ^ b ^ c;
+}
+
+// Whether x * x + y * y reaches EDGE as EdgeMasks computes it: only x * x and the sum
+// are rounded. `lost` is what the rounding takes from y * y. An fma would do, but RADV
+// makes a product and a sum of it. A sum rounds up to EDGE from halfway between it and
+// the float before it, and halfway itself goes to the even one. Close to EDGE, where it
+// matters, all differences are exact.
+bvec2 marked(vec2 x, vec2 y) {
+    const uint edge = floatBitsToUint(EDGE);
+    const float half_step = (EDGE - uintBitsToFloat(edge - 1u)) * 0.5;
+    const vec2 high = uintBitsToFloat(floatBitsToUint(y) & 0xFFFFF000u);
+    precise const vec2 low = y - high;
+    precise const vec2 xx = x * x, yy = y * y;
+    precise const vec2 lost = high * high - yy + 2.0 * (high * low) + low * low;
+    const vec2 most = max(xx, yy), least = min(xx, yy);
+    const vec2 part = mix(vec2(EDGE * 0.5), vec2(EDGE), greaterThanEqual(most, vec2(EDGE * 0.5)));
+    precise const vec2 over = most - part + (least - (EDGE - part)) + half_step;
+    return (edge & 1u) == 0 ? greaterThanEqual(over, -lost) : greaterThan(over, -lost);
+}
+
+void main() {
+    const int x = int(gl_WorkGroupID.x) * MASK_COLUMNS + lane - 2;
+    const int row = int(gl_WorkGroupID.y);
+    const int y = row * 32;
+    const int column = reflected(x, WIDTH);
+
+    PAIR own[PAIRS];
+    [[unroll]] for (int i = 0; i < PAIRS; ++i) {
+        const int a = reflected(y - 2 + 2 * i, HEIGHT);
+        const int b = reflected(y - 1 + 2 * i, HEIGHT);
+        own[i] = PAIR(src[a * pc.src_stride + column], src[b * pc.src_stride + column]);
+        put(i, own[i]);
+    }
+    barrier();
+
+    // Prewitt, with EdgeMasks' order of the sums, which counts for floats. Bit k of
+    // `edge` is the row k - 1 of the tile.
+    uvec2 edge = uvec2(0);
+    PAIR above_left = PAIR(0), above_right = PAIR(0);
+    [[unroll]] for (int i = 0; i < PAIRS; ++i) {
+        const PAIR below_left = beside(i, -1), below_right = beside(i, 1);
+        if (i > 0) {
+            precise const PAIR falling = above_left - below_right;
+            precise const PAIR rising = above_right - below_left;
+            precise const PAIR down = own[i - 1] - own[i];
+            precise const PAIR across =
+                PAIR(above_left.y, below_left.x) - PAIR(above_right.y, below_right.x);
+            precise const PAIR gx = falling - rising + across;
+            precise const PAIR gy = falling + rising + down;
+            const uvec2 on = uvec2(marked(vec2(gx), vec2(gy)));
+            edge[i > 16 ? 1 : 0] |= (on.x | on.y << 1) << ((2 * i - 2) & 31);
+        }
+        above_left = below_left;
+        above_right = below_right;
+    }
+    marks[2 * lane] = edge.x;
+    marks[2 * lane + 1] = edge.y;
+    barrier();
+
+    // A seed has 5 marks or more in its 3x3.
+    uint ones[3], twos[3];
+    [[unroll]] for (int i = 0; i < 3; ++i) {
+        const int l = clamp(lane - 1 + i, 0, LANES - 1);
+        const uvec2 e = uvec2(marks[2 * l], marks[2 * l + 1]);
+        ones[i] = sum3(e.x, e.x >> 1 | e.y << 31, e.x >> 2 | e.y << 30, twos[i]);
+    }
+    uint two_a, four_a, four_b;
+    const uint one = sum3(ones[0], ones[1], ones[2], two_a);
+    const uint two_b = sum3(twos[0], twos[1], twos[2], four_a);
+    const uint two = two_a ^ two_b;
+    four_b = two_a & two_b;
+    const uint five = (four_a & four_b) | ((four_a | four_b) & (one | two));
+
+    const bool inside = lane >= 2 && lane < LANES - 2 && x < WIDTH;
+    uint word = inside ? edge.x >> 1 | edge.y << 31 : 0;
+    if (HEIGHT - y < 32) {
+        word &= (1u << ((HEIGHT - y) & 31)) - 1u;
+    }
+    barrier();
+    marks[lane] = word;
+    if (lane == 0) {
+        parent[0] = 0; // the seeds, as the outermost lane has no pieces
+    }
+    uint rest = word;
+    for (int i = 0; i < RUNS && rest != 0; ++i) {
+        const uint run = lowest_run(rest);
+        rest ^= run;
+        const uint id = local_piece(lane, run);
+        parent[id] = (run & five) != 0 ? 0 : id;
+    }
+    barrier();
+    const uint left = lane > 0 ? marks[lane - 1] : 0;
+    rest = word & (left | left << 1 | left >> 1);
+    for (int i = 0; i < RUNS && rest != 0; ++i) {
+        const uint run = run_around(word, findLSB(rest));
+        rest &= ~run;
+        uint touched = (run | run << 1 | run >> 1) & left;
+        for (int k = 0; k < RUNS && touched != 0; ++k) {
+            const uint other = run_around(left, findLSB(touched));
+            touched &= ~other;
+            local_join(local_piece(lane, run), local_piece(lane - 1, other));
+        }
+    }
+    barrier();
+    uint kept = 0;
+    rest = word;
+    for (int i = 0; i < RUNS && rest != 0; ++i) {
+        const uint run = lowest_run(rest);
+        rest ^= run;
+        const uint id = local_root(local_piece(lane, run));
+        if (id == 0) {
+            kept |= run;
+        } else {
+            const int base = x - lane + int(id / RUNS);
+            roots[piece(x, row, run)] = 1 + (row * WIDTH + base) * RUNS + id % RUNS;
+        }
+    }
+    if (inside) {
+        words[row * WIDTH + x] = uvec2(word, kept);
+    }
+}
+
+#else
+
+// Two rows of a column. Up to 65535 a float holds whole numbers exactly, needs no
+// conversion for the steps that calculate, and NVIDIA's cards add floats faster.
+#define PAIR vec2
+#define DIST(a, b) abs((a) - (b))
+#define MOST PAIR(3.4e38)
+#define ROUND(v) (v)
+#if defined(WHOLE)
+#define WEIGHT uvec2
+#define SAMPLE uint
+#define TOP PAIR(EXPRESSION ? 3.4e38 : BITS > 8 ? 65535.0 : 255.0) // as in zsmooth
+#define BOTTOM PAIR(0.0)
+
+// A float near 2^23 counts in ones, so its last bits are the number. Conversions
+// are slow on NVIDIA.
+float load_float(uint v) {
+    return uintBitsToFloat(v | 0x4B000000u) - 8388608.0;
+}
+uvec2 whole(vec2 v) { // half to even
+    precise const vec2 sum = v + 8388608.0;
+    return floatBitsToUint(sum) & 0xFFFFu;
+}
+vec2 rounded(vec2 v) {
+    return uintBitsToFloat(whole(v) | 0x4B000000u) - 8388608.0;
+}
+#else
+#define WEIGHT vec2
+#define SAMPLE float
+#define TOP PAIR(EXPRESSION ? 3.4e38 : CHROMA ? 0.5 : 1.0)
+#define BOTTOM PAIR(EXPRESSION ? -3.4e38 : CHROMA ? -0.5 : 0.0)
+#define load_float(v) float(v)
+#define rounded(v) (v)
+#endif
+
+#include "../repair/repair_modes.glsl"
+
+const int OUTER = EXPAND + INFLATE;
+const int INNER = SHRINK + (SOFT ? 1 : 0);
+const int REACH = OUTER > INNER ? OUTER : INNER;
+const int HALO = REACH > 7 ? REACH : 7; // the filter looks 7 samples far
+const int COLUMNS = LANES - 2 * HALO;
+const int WORDS = 2; // of 32 rows, per group
+const int FULL = (2 * INFLATE + 1) * (2 * INFLATE + 1) - 1;
+const int PLANES = INFLATE == 1 ? 4 : 8; // bits of a count up to FULL
+const uint PEAK = (1u << BITS) - 1u;
+
+// v / PEAK, rounded, up to the square of PEAK.
+uvec2 share_of_peak(uvec2 v) {
+    v += PEAK / 2;
+    return (v + (v >> BITS) + 1u) >> BITS;
+}
+
+shared uint marks[(WORDS + 2) * LANES];
+shared uint live[WORDS]; // rows that have a ring, one bit each
+
+// ---------------------------------------------------------------------------
+// The ring
+// ---------------------------------------------------------------------------
+
+uint kept_marks(int x, int row, uvec2 word) {
+    uint kept = word.y;
+    uint open = word.x & ~word.y;
+    for (int i = 0; i < RUNS && open != 0; ++i) {
+        const uint run = lowest_run(open);
+        open ^= run;
+        if (root_of(piece(x, row, run)) == 0) {
+            kept |= run;
+        }
+    }
+    return kept;
+}
+
+// 32 of 64 bits, from bit `at`, which may lie outside.
+uint cut(uvec2 v, int at) {
+    if (at <= -32 || at >= 64) {
+        return 0;
+    }
+    if (at < 0) {
+        return v.x << -at;
+    }
+    if (at >= 32) {
+        return v.y >> (at - 32);
+    }
+    return at == 0 ? v.x : v.x >> at | v.y << (32 - at);
+}
+
+// Rows and columns outside the frame repeat the ones inside, mirrored at the edge.
+void share_marks(int x, int first) {
+    x = clamp(x < 0 ? -1 - x : x >= WIDTH ? 2 * WIDTH - 1 - x : x, 0, WIDTH - 1);
+    uvec2 word[WORDS + 2];
+    [[unroll]] for (int i = 0; i < WORDS + 2; ++i) {
+        word[i] = words[clamp(first + i - 1, 0, ROWS - 1) * WIDTH + x];
+    }
+    uint kept[WORDS + 2];
+    [[unroll]] for (int i = 0; i < WORDS + 2; ++i) {
+        const int row = first + i - 1;
+        kept[i] = row >= 0 && row < ROWS ? kept_marks(x, row, word[i]) : 0;
+    }
+    const int end = (HEIGHT - 1) & 31; // the last row's bit
+    [[unroll]] for (int i = WORDS + 1; i > 0; --i) {
+        const int row = first + i - 1;
+        // Turn the last two words around, then the edge is where it was.
+        if (row == ROWS) {
+            const uvec2 turned = bitfieldReverse(uvec2(kept[i - 1], kept[max(i - 2, 0)]));
+            kept[i] = cut(turned, 62 - 2 * end);
+        } else if (row == ROWS - 1 && end < 31) {
+            const uvec2 turned = bitfieldReverse(uvec2(kept[i], kept[i - 1]));
+            kept[i] |= cut(turned, 30 - 2 * end) & (~0u << ((end + 1) & 31));
+        }
+    }
+    if (first == 0) {
+        kept[0] = bitfieldReverse(kept[1]);
+    }
+    [[unroll]] for (int i = 0; i < WORDS + 2; ++i) {
+        marks[i * LANES + lane] = kept[i];
+    }
+}
+
+uvec3 shifted_down(uvec3 v) { // every mark one row further
+    return v << 1 | uvec3(0, v.xy >> 31);
+}
+
+uvec3 shifted_up(uvec3 v) {
+    return v >> 1 | uvec3(v.yz << 31, 0);
+}
+
+uvec3 grown(uvec3 v, int rows) {
+    for (int i = 0; i < rows; ++i) {
+        v |= shifted_down(v) | shifted_up(v);
+    }
+    return v;
+}
+
+uvec3 marks_around(int word, int l) {
+    l = clamp(l, 0, LANES - 1);
+    return uvec3(marks[word * LANES + l], marks[(word + 1) * LANES + l],
+                 marks[(word + 2) * LANES + l]);
+}
+
+// 32 rows from the word's row `at` on, which is -31 to 31.
+uint rows_from(uvec3 v, int at) {
+    return at == 0 ? v.y : at < 0 ? v.y << -at | v.x >> (32 + at) : v.y >> at | v.z << (32 - at);
+}
+
+// The word with 16 rows above and below.
+uvec2 with_margin(uvec3 v) {
+    return uvec2(v.x >> 16 | v.y << 16, v.y >> 16 | v.z << 16);
+}
+
+uvec2 sum3(uvec2 a, uvec2 b, uvec2 c, out uvec2 carry) {
+    carry = (a & b) | (c & (a ^ b));
+    return a ^ b ^ c;
+}
+
+// Numbers from 0 to 8 for 64 rows, one bit of each in a word.
+struct Depths {
+    uvec2 bit[4];
+};
+
+Depths shallower(Depths a, Depths b) {
+    uvec2 less = uvec2(0), same = uvec2(~0u);
+    [[unroll]] for (int k = 3; k >= 0; --k) {
+        less |= same & ~a.bit[k] & b.bit[k];
+        same &= ~(a.bit[k] ^ b.bit[k]);
+    }
+    [[unroll]] for (int k = 0; k < 4; ++k) {
+        a.bit[k] = (a.bit[k] & less) | (b.bit[k] & ~less);
+    }
+    return a;
+}
+
+const int PAD = 8; // the outer lanes read beyond the tile
+const int COUNTS = 12;
+shared uint counts[COUNTS * LANES + 2 * PAD];
+
+void put_count(int i, uint v) {
+    counts[PAD + i * LANES + lane] = v;
+}
+
+uint count_beside(int i, int dx) {
+    return counts[PAD + i * LANES + lane + dx];
+}
+
+Depths depths_beside(int dx) {
+    Depths d;
+    [[unroll]] for (int k = 0; k < 4; ++k) {
+        d.bit[k] = uvec2(count_beside(3 + 2 * k, dx), count_beside(4 + 2 * k, dx));
+    }
+    return d;
+}
+
+void put_depths(Depths d) {
+    [[unroll]] for (int k = 0; k < 4; ++k) {
+        put_count(3 + 2 * k, d.bit[k].x);
+        put_count(4 + 2 * k, d.bit[k].y);
+    }
+}
+
+// Turns four words with a bit of 32 numbers each into four with eight numbers each.
+// Word i gets the rows i, i + 4, and so on.
+void put_numbers(int at, uvec4 v) {
+    const uvec2 even = (v.xz & 0x55555555u) | (v.yw & 0x55555555u) << 1;
+    const uvec2 odd = (v.xz >> 1 & 0x55555555u) | (v.yw & 0xAAAAAAAAu);
+    put_count(at, (even.x & 0x33333333u) | (even.y & 0x33333333u) << 2);
+    put_count(at + 1, (odd.x & 0x33333333u) | (odd.y & 0x33333333u) << 2);
+    put_count(at + 2, (even.x >> 2 & 0x33333333u) | (even.y & 0xCCCCCCCCu));
+    put_count(at + 3, (odd.x >> 2 & 0x33333333u) | (odd.y & 0xCCCCCCCCu));
+}
+
+// Leaves two numbers for every row of a word in `counts`: how many samples around
+// it are marked after the dilation, and from 0 to 8 how deep inside the marks it is.
+void count_marks(int word) {
+    const uvec3 kept = marks_around(word, lane);
+    uvec3 wide = kept;
+    for (int dx = 1; dx <= EXPAND; ++dx) {
+        wide |= marks_around(word, lane - dx) | marks_around(word, lane + dx);
+    }
+    wide = grown(wide, EXPAND);
+    [[unroll]] for (int i = 0; i < 3; ++i) {
+        put_count(i, wide[i]);
+    }
+
+    Depths depth;
+    const uvec2 centre = with_margin(kept);
+    [[unroll]] for (int k = 0; k < 4; ++k) {
+        depth.bit[k] = k == 3 ? centre : uvec2(0);
+    }
+    if (!INSIDE) {
+        if (SOFT) {
+            // An unmarked sample counts its marked neighbours.
+            uvec2 ones[3], twos[3];
+            [[unroll]] for (int i = 0; i < 3; ++i) {
+                const uvec3 v = i == 1 ? kept : marks_around(word, lane - 1 + i);
+                ones[i] = sum3(with_margin(shifted_down(v)), i == 1 ? uvec2(0) : with_margin(v),
+                               with_margin(shifted_up(v)), twos[i]);
+            }
+            uvec2 two_a, four_a;
+            const uvec2 one = sum3(ones[0], ones[1], ones[2], two_a);
+            const uvec2 two_b = sum3(twos[0], twos[1], twos[2], four_a);
+            const uvec2 four_b = two_a & two_b;
+            depth.bit[0] = one & ~centre;
+            depth.bit[1] = (two_a ^ two_b) & ~centre;
+            depth.bit[2] = (four_a ^ four_b) & ~centre;
+            depth.bit[3] = (four_a & four_b) | centre;
+        }
+        put_depths(depth);
+    }
+    barrier();
+
+    uint n[8] = uint[8](0, 0, 0, 0, 0, 0, 0, 0);
+    for (int dx = -INFLATE; dx <= INFLATE; ++dx) {
+        const uvec3 v = uvec3(count_beside(0, dx), count_beside(1, dx), count_beside(2, dx));
+        for (int dy = -INFLATE; dy <= INFLATE; ++dy) {
+            uint add = dx == 0 && dy == 0 ? 0 : rows_from(v, dy);
+            [[unroll]] for (int k = 0; k < PLANES; ++k) {
+                const uint carry = n[k] & add;
+                n[k] ^= add;
+                add = carry;
+            }
+        }
+    }
+    [[unroll]] for (int k = 0; k < 8; ++k) {
+        n[k] = (n[k] & ~wide.y) | ((FULL >> k & 1) != 0 ? wide.y : 0);
+    }
+    for (int step = 0; !INSIDE && step < SHRINK; ++step) {
+        if (step > 0) {
+            barrier();
+            put_depths(depth);
+            barrier();
+        }
+        depth = shallower(depth, shallower(depths_beside(-1), depths_beside(1)));
+        Depths above, below;
+        [[unroll]] for (int k = 0; k < 4; ++k) {
+            const uvec2 v = depth.bit[k];
+            above.bit[k] = uvec2(v.x << 1, v.y << 1 | v.x >> 31);
+            below.bit[k] = uvec2(v.x >> 1 | v.y << 31, v.y >> 1);
+        }
+        depth = shallower(depth, shallower(above, below));
+    }
+    barrier();
+    put_numbers(0, uvec4(n[0], n[1], n[2], n[3]));
+    if (INFLATE > 1) {
+        put_numbers(8, uvec4(n[4], n[5], n[6], n[7]));
+    }
+    if (!INSIDE) {
+        uvec4 v;
+        [[unroll]] for (int k = 0; k < 4; ++k) {
+            v[k] = depth.bit[k].x >> 16 | depth.bit[k].y << 16;
+        }
+        put_numbers(4, v);
+    }
+}
+
+uvec2 numbers_at(int at, int row) {
+    return uvec2(count_beside(at + (row & 3), 0), count_beside(at + (row & 3) + 1, 0)) >>
+        (row & 28) & 15u;
+}
+
+// a / b, rounded correctly, which the operator need not be. What a product of a
+// first guess leaves over is exact, as half a mantissa times half a mantissa fits
+// into a float. An fma would do, but RADV makes a product and a sum of it.
+vec2 divided(vec2 a, vec2 b, vec2 one_over_b) {
+    precise const vec2 guess = a * one_over_b;
+    const vec2 g = uintBitsToFloat(floatBitsToUint(guess) & 0xFFFFF000u);
+    const vec2 h = uintBitsToFloat(floatBitsToUint(b) & 0xFFFFF000u);
+    precise const vec2 g_rest = guess - g, h_rest = b - h;
+    precise const vec2 left = a - g * h - g * h_rest - g_rest * h - g_rest * h_rest;
+    precise const vec2 result = guess + left * one_over_b;
+    return result;
+}
+
+// The ring in two rows, counted from the word's first: dilated and inflated, less
+// what is inside. std.Inflate rounds a half up, Expr to even, which counts above a
+// radius of 1. There Expr's float product matters too, once in 2025 cases.
+WEIGHT ring_at(int row) {
+    uvec2 outer = numbers_at(0, row);
+    if (INFLATE > 1) {
+        outer |= numbers_at(8, row) << 4;
+    }
+    const uvec2 inner = INSIDE ? uvec2(0) : numbers_at(4, row);
+#if defined(WHOLE)
+    const uvec2 sum = outer * PEAK + uint(FULL / 2);
+    const uvec2 v = sum / uint(FULL);
+    const uvec2 rest = PEAK - (inner * PEAK + 4u >> 3);
+    if (INFLATE == 1) {
+        return share_of_peak(v * rest);
+    }
+    const uvec2 even = v - (v & uvec2(equal(sum % uint(FULL), uvec2(0))));
+    precise const vec2 product = vec2(even) * vec2(rest);
+    return whole(divided(product, vec2(PEAK), vec2(1.0 / float(PEAK))));
+#else
+    return vec2(outer) / float(FULL) * (1.0 - vec2(inner) * 0.125);
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// The filter
+// ---------------------------------------------------------------------------
+
+// What the lanes tell each other, twice: one side is read while the other is
+// written.
+const int SOURCE = 0, SOFT_COLUMN = 1; // and that blurred along the column
+const int HALF_BLUR = 2; // the smoothed clip, the same
+const int CORE = 3; // three pairs for the medians
+const int MEDIAN = 6, KEPT = 7, RESULT = 8;
+const int STAGES = 9;
+shared PAIR told[2 * STAGES * LANES + 2 * PAD];
+
+void tell(int stage, int side, PAIR v) {
+    told[PAD + (2 * stage + side) * LANES + lane] = v;
+}
+
+PAIR heard(int stage, int side, int dx) { // from the turn before
+    return told[PAD + (2 * stage + 1 - side) * LANES + lane + dx];
+}
+
+// The last three pairs of something, the newest first.
+void slide(inout PAIR v[3], PAIR next) {
+    v[2] = v[1];
+    v[1] = v[0];
+    v[0] = next;
+}
+
+// The rows above and below the pair in the middle of those three.
+PAIR rows_above(PAIR v[3]) {
+    return PAIR(v[2].y, v[1].x);
+}
+
+PAIR rows_below(PAIR v[3]) {
+    return PAIR(v[1].y, v[0].x);
+}
+
+// 1-2-1, as std.Convolution rounds it.
+PAIR blurred(PAIR a, PAIR b, PAIR c) {
+    return rounded((a + 2.0 * b + c) * 0.25);
+}
+
+// The rows above, of and below the pair in the middle. The frame's first and last
+// row have themselves beside them.
+PAIR[3] repeated_rows(PAIR v[3], int pair) {
+    PAIR up = rows_above(v), down = rows_below(v);
+    [[dont_flatten]] if (pair == 0 || pair == (HEIGHT - 1) / 2) {
+        const ivec2 row = ivec2(2 * pair, 2 * pair + 1);
+        up = mix(up, v[1], equal(row, ivec2(0)));
+        down = mix(down, v[1], equal(row, ivec2(HEIGHT - 1)));
+    }
+    return PAIR[3](up, v[1], down);
+}
+
+PAIR blurred_rows(PAIR v[3], int pair) {
+    const PAIR rows[3] = repeated_rows(v, pair);
+    return blurred(rows[0], rows[1], rows[2]);
+}
+
+// The rows that Repair looks at. zsmooth mirrors them at the frame's edge.
+PAIR[3] repair_rows(PAIR v[3], int pair) {
+    return EXPRESSION ? repeated_rows(v, pair) : PAIR[3](rows_above(v), v[1], rows_below(v));
+}
+
+#define SORT(a, b) { const float low = min(v[a], v[b]); v[b] = max(v[a], v[b]); v[a] = low; }
+#define LOW(a, b) v[a] = min(v[a], v[b]);
+#define HIGH(a, b) v[b] = max(v[a], v[b]);
+
+void sort(inout PAIR a, inout PAIR b) {
+    const PAIR low = min(a, b);
+    b = max(a, b);
+    a = low;
+}
+
+// The medians of the 5x5 around two samples, one above the other. They share four
+// rows, `low` and `high` have those of each column in order. `rest` has the row that
+// only the upper sample sees, and the one that only the lower sample sees.
+PAIR medians(PAIR low[5], PAIR high[5], PAIR rest[5]) {
+    // Only the middle six of the 20 can be the median of 25. The network finds them,
+    // in order. It was pruned as long as it gave the right answer for every set of
+    // zeros and ones.
+    float v[20];
+    [[unroll]] for (int i = 0; i < 5; ++i) {
+        v[4 * i] = low[i].x;
+        v[4 * i + 1] = low[i].y;
+        v[4 * i + 2] = high[i].x;
+        v[4 * i + 3] = high[i].y;
+    }
+    SORT(0, 4) SORT(12, 16) SORT(8, 16) SORT(8, 12) SORT(4, 16) HIGH(0, 12)
+    SORT(4, 12) HIGH(4, 8) SORT(1, 17) SORT(5, 13) SORT(1, 9) SORT(9, 17)
+    HIGH(1, 5) SORT(9, 13) SORT(5, 17) SORT(5, 9) SORT(13, 17) SORT(2, 6)
+    SORT(14, 18) SORT(10, 18) SORT(10, 14) LOW(6, 18) SORT(2, 14) SORT(2, 10)
+    SORT(6, 14) SORT(6, 10) SORT(3, 15) SORT(7, 19) SORT(3, 11) SORT(7, 15)
+    SORT(3, 7) LOW(11, 19) SORT(7, 11) LOW(11, 15) SORT(3, 10) LOW(7, 14)
+    LOW(13, 11) LOW(10, 17) HIGH(5, 2) HIGH(8, 3) SORT(6, 12) SORT(7, 16)
+    SORT(2, 7) SORT(3, 13) HIGH(2, 6) SORT(3, 9) SORT(12, 7) SORT(10, 13)
+    SORT(6, 9) SORT(12, 10) SORT(7, 13) SORT(3, 12) SORT(9, 7) SORT(10, 16)
+    HIGH(3, 6) SORT(9, 12) SORT(10, 7) LOW(13, 16)
+
+    PAIR r[5] = rest;
+    sort(r[0], r[1]);
+    sort(r[3], r[4]);
+    sort(r[2], r[4]);
+    sort(r[2], r[3]);
+    sort(r[1], r[4]);
+    sort(r[0], r[3]);
+    sort(r[0], r[2]);
+    sort(r[1], r[3]);
+    sort(r[1], r[2]);
+    // The sixth of the eleven left.
+    return min(min(min(max(PAIR(v[6]), r[4]), max(PAIR(v[9]), r[3])),
+                   min(max(PAIR(v[12]), r[2]), max(PAIR(v[10]), r[1]))),
+               min(max(PAIR(v[7]), r[0]), PAIR(v[13])));
+}
+
+// LimitFilter: a small change stays, a large one goes, in between it fades.
+vec2 limited(vec2 v, vec2 s, vec2 r) {
+    // NVIDIA rearranges a comparison with a difference that is not `precise`.
+    precise const vec2 change = v - r;
+    const vec2 far = abs(change);
+    const bvec2 brighter = greaterThan(change, vec2(0.0));
+    const vec2 low = mix(vec2(pc.dark_low), vec2(pc.bright_low), brighter);
+    const vec2 high = mix(vec2(pc.dark_high), vec2(pc.bright_high), brighter);
+    const vec2 scale = mix(vec2(pc.dark_scale), vec2(pc.bright_scale), brighter);
+    precise const vec2 range = high - low;
+    precise const vec2 part = (v - s) * (high - far);
+    const vec2 part_over_range = divided(part, range, scale);
+    precise const vec2 between = s + part_over_range;
+    return mix(mix(between, s, greaterThanEqual(far, high)), v, lessThanEqual(far, low));
+}
+
+// Repair 1: `v` between the lowest and the highest of the 3x3 in a stage, of which
+// `low` and `high` have the last three pairs.
+PAIR kept_between(PAIR v, int stage, int side, inout PAIR low[3], inout PAIR high[3]) {
+    const PAIR l = heard(stage, side, -1), c = heard(stage, side, 0), r = heard(stage, side, 1);
+    slide(low, lowest(l, c, r));
+    slide(high, highest(l, c, r));
+    return min(max(v, lowest(rows_above(low), low[1], rows_below(low))),
+               highest(rows_above(high), high[1], rows_below(high)));
+}
+
+PAIR load_pair(int pair, int column, bool from_smooth) {
+    const int a = reflected(2 * pair, HEIGHT);
+    const int b = reflected(2 * pair + 1, HEIGHT);
+    return from_smooth ? PAIR(load_float(smoothed[a * pc.smooth_stride + column]),
+                              load_float(smoothed[b * pc.smooth_stride + column]))
+                       : PAIR(load_float(src[a * pc.src_stride + column]),
+                              load_float(src[b * pc.src_stride + column]));
+}
+
+// Many loads, then many stores: one after the other, each would wait for memory.
+void copy_rows(int from, int to, int x) {
+    for (int y = from; y < to; y += 16) {
+        SAMPLE v[16];
+        [[unroll]] for (int i = 0; i < 16; ++i) {
+            v[i] = SAMPLE(src[min(y + i, to - 1) * pc.src_stride + x]);
+        }
+        [[unroll]] for (int i = 0; i < 16; ++i) {
+            if (y + i < to) {
+                dst[(y + i) * pc.dst_stride + x] = IO_TYPE(v[i]);
+            }
+        }
+    }
+}
+
+// Filters the rows of the pairs `from` to `to`. Every turn takes one more pair of the
+// source, and every step works on the pair that the steps before it have finished,
+// as they tell their neighbours one turn and hear them in the next. So the result
+// comes this many pairs behind the source:
+const int BEHIND = 12;
+// So many turns are written out one after the other, for which the pairs only change
+// their names. They load their pairs together, as many turns ahead. With four, the
+// code gets too long for the cards.
+const int TURNS = 2;
+
+void stream(int from, int to, int x, bool mine) {
+    const PAIR NONE[3] = PAIR[3](PAIR(0), PAIR(0), PAIR(0));
+    const int column = reflected(x, WIDTH);
+    const int left = x == 0 ? 0 : -1, right = x == WIDTH - 1 ? 0 : 1; // repeated
+    const int top = int(gl_WorkGroupID.y) * WORDS * 32;
+    int counted = -1;
+
+    // The source, the smoothed clip and its blur, by how far they are behind.
+    PAIR s[BEHIND + 1], q[11], blur[11];
+    [[unroll]] for (int i = 0; i <= BEHIND; ++i) {
+        s[i] = PAIR(0);
+    }
+    [[unroll]] for (int i = 0; i < 11; ++i) {
+        q[i] = blur[i] = PAIR(0);
+    }
+    PAIR s_left[3] = NONE, s_right[3] = NONE;
+    PAIR core[3] = NONE; // what CORE has told
+    PAIR low[3] = NONE, high[3] = NONE, low_kept[3] = NONE, high_kept[3] = NONE;
+    PAIR r_left[3] = NONE, r_here[3] = NONE, r_right[3] = NONE; // the result before Repair
+    PAIR next_s[TURNS], next_q[TURNS];
+    [[unroll]] for (int i = 0; i < TURNS; ++i) {
+        next_s[i] = load_pair(from - 4 + i, column, false);
+        next_q[i] = SMOOTH ? load_pair(from - 4 + i, column, true) : PAIR(0);
+    }
+
+    for (int start = from - 4; start < to + BEHIND; start += TURNS) {
+        const PAIR now_s[TURNS] = next_s, now_q[TURNS] = next_q;
+        if (start + TURNS < to + 4) {
+            [[unroll]] for (int i = 0; i < TURNS; ++i) {
+                next_s[i] = load_pair(start + TURNS + i, column, false);
+                if (SMOOTH) {
+                    next_q[i] = load_pair(start + TURNS + i, column, true);
+                }
+            }
+        }
+        [[unroll]] for (int turn = 0; turn < TURNS; ++turn) {
+            const int now = start + turn;
+            const int side = turn & 1;
+            barrier();
+            [[unroll]] for (int i = BEHIND; i > 0; --i) {
+                s[i] = s[i - 1];
+            }
+            [[unroll]] for (int i = 10; i > 0; --i) {
+                q[i] = q[i - 1];
+                blur[i] = blur[i - 1];
+            }
+            s[0] = now_s[turn];
+            q[0] = now_q[turn];
+
+            // MinBlur: the middle one of the source, its blur and its median.
+            if (!SMOOTH && now < to + 5) {
+                slide(s_left, heard(SOURCE, side, -1));
+                slide(s_right, heard(SOURCE, side, 1));
+                const PAIR s_here[3] = PAIR[3](s[1], s[2], s[3]);
+                PAIR low3[3], mid3[3], high3[3];
+                [[unroll]] for (int k = 0; k < 3; ++k) {
+                    const PAIR v[3] = k == 0 ? s_left : k == 1 ? s_here : s_right;
+                    const PAIR up = rows_above(v), down = rows_below(v);
+                    const PAIR lo = min(up, down), hi = max(up, down);
+                    low3[k] = min(lo, v[1]);
+                    mid3[k] = max(lo, min(hi, v[1]));
+                    high3[k] = max(hi, v[1]);
+                }
+                const PAIR median = middle(highest(low3[0], low3[1], low3[2]),
+                                           middle(mid3[0], mid3[1], mid3[2]),
+                                           lowest(high3[0], high3[1], high3[2]));
+                const PAIR soft =
+                    blurred(heard(SOFT_COLUMN, side, left), heard(SOFT_COLUMN, side, 0),
+                            heard(SOFT_COLUMN, side, right));
+                q[2] = middle(s[2], soft, median);
+                tell(SOURCE, side, s[0]);
+                tell(SOFT_COLUMN, side, blurred_rows(PAIR[3](s[0], s[1], s[2]), now - 1));
+            }
+
+            // contrasharpening_dehalo: what a median takes from the blur is put back.
+            PAIR result = q[10];
+            PAIR next_core[3] = core;
+            if (GAIN != 0.0 && now < to + 7) {
+                tell(HALF_BLUR, side, blurred_rows(PAIR[3](q[2], q[3], q[4]), now - 3));
+                blur[4] = blurred(heard(HALF_BLUR, side, left), heard(HALF_BLUR, side, 0),
+                                  heard(HALF_BLUR, side, right));
+                // Of the pair before: its rows and the two around them in order, then
+                // the rows next to those.
+                PAIR lower = PAIR(blur[6].y, blur[5].y), upper = PAIR(blur[5].x, blur[4].x);
+                sort(lower, upper);
+                const float a = max(lower.x, lower.y), b = min(upper.x, upper.y);
+                next_core[0] = PAIR(min(lower.x, lower.y), min(a, b));
+                next_core[1] = PAIR(max(a, b), max(upper.x, upper.y));
+                next_core[2] = PAIR(blur[6].x, blur[4].y);
+                [[unroll]] for (int i = 0; i < 3; ++i) {
+                    tell(CORE + i, side, next_core[i]);
+                }
+            }
+            if (GAIN != 0.0 && now >= from + 4 && now < to + 8) {
+                PAIR v[3][5];
+                [[unroll]] for (int i = 0; i < 3; ++i) {
+                    [[unroll]] for (int k = 0; k < 5; ++k) {
+                        v[i][k] = k == 2 ? core[i] : heard(CORE + i, side, k - 2);
+                    }
+                }
+                tell(MEDIAN, side, medians(v[0], v[1], v[2]));
+            }
+            core = next_core;
+            if (GAIN != 0.0 && now >= from + 5 && now < to + 11) {
+                tell(KEPT, side, kept_between(blur[8], MEDIAN, side, low, high));
+                const PAIR kept = kept_between(blur[10], KEPT, side, low_kept, high_kept);
+                precise const vec2 sharp = (blur[10] - kept) * GAIN;
+                precise const vec2 room = s[10] - q[10];
+                const vec2 change = mix(room, sharp, lessThan(abs(sharp), abs(room)));
+                const bvec2 agree =
+                    equal(greaterThan(sharp, vec2(0.0)), greaterThan(room, vec2(0.0)));
+                precise const vec2 sum = q[10] + mix(vec2(0.0), change, agree);
+                result = rounded(sum);
+            }
+            tell(RESULT, side, result);
+
+            // Repair, the limit and the ring.
+            slide(r_left, heard(RESULT, side, EXPRESSION ? left : -1));
+            slide(r_here, heard(RESULT, side, 0));
+            slide(r_right, heard(RESULT, side, EXPRESSION ? right : 1));
+            const int pair = now - BEHIND;
+            if (pair < from || pair >= to) {
+                continue;
+            }
+            const int word = (2 * pair - top) >> 5;
+            if (!RING && word != counted) {
+                barrier();
+                count_marks(word);
+                barrier();
+                counted = word;
+            }
+            if (!mine) {
+                continue;
+            }
+            const ivec2 y = min(ivec2(2 * pair, 2 * pair + 1), HEIGHT - 1);
+            const vec2 source = s[BEHIND];
+            vec2 reference = source;
+            if (REF) {
+                const ivec2 at = y * pc.ref_stride + x;
+                reference = vec2(load_float(ref_in[at.x]), load_float(ref_in[at.y]));
+            }
+            WEIGHT ring;
+            if (RING) {
+                ring = WEIGHT(ring_in[y.x * pc.ring_stride + x], ring_in[y.y * pc.ring_stride + x]);
+            } else {
+                ring = ring_at((2 * pair - top) & 31);
+            }
+            const PAIR l[3] = repair_rows(r_left, pair);
+            const PAIR c[3] = repair_rows(r_here, pair);
+            const PAIR r[3] = repair_rows(r_right, pair);
+            const Window window = Window(PAIR[3](l[0], c[0], r[0]), PAIR[3](l[1], c[1], r[1]),
+                                         PAIR[3](l[2], c[2], r[2]));
+            const vec2 filtered = limited(repaired(MODE, window, source), source, reference);
+#if defined(WHOLE)
+            precise const vec2 up_half = filtered + 0.5;
+            const uvec2 merged =
+                share_of_peak((PEAK - ring) * whole(source) + ring * uvec2(up_half));
+#else
+            const vec2 merged = source + (filtered - source) * clamp(ring, 0.0, 1.0);
+#endif
+            dst[y.x * pc.dst_stride + x] = IO_TYPE(merged.x);
+            if (2 * pair + 1 < HEIGHT) {
+                dst[y.y * pc.dst_stride + x] = IO_TYPE(merged.y);
+            }
+        }
+    }
+    barrier();
+}
+
+const int GAP = 16; // rows without a ring that are not worth a new start
+
+// The first row from `row` on that has a ring, or has none.
+int next_row(int row, bool alive) {
+    for (int word = row >> 5; word < WORDS; ++word) {
+        uint bits = alive ? live[word] : ~live[word];
+        if (word == row >> 5) {
+            bits &= ~0u << (row & 31);
+        }
+        if (bits != 0) {
+            return 32 * word + findLSB(bits);
+        }
+    }
+    return 32 * WORDS;
+}
+
+void main() {
+    const int x = int(gl_WorkGroupID.x) * COLUMNS + lane - HALO;
+    const int first = int(gl_WorkGroupID.y) * WORDS;
+    const int top = 32 * first;
+    const int rows = min(32 * WORDS, HEIGHT - top);
+    const bool mine = lane >= HALO && lane < LANES - HALO && x < WIDTH;
+
+    if (!RING) {
+        share_marks(x, first);
+    }
+    if (lane < WORDS) {
+        live[lane] = 0;
+    }
+    barrier();
+    [[unroll]] for (int i = 0; i < WORDS; ++i) {
+        uint bits = 0;
+        if (mine && !RING) {
+            uvec3 v = marks_around(i, lane);
+            for (int dx = 1; dx <= OUTER; ++dx) {
+                v |= marks_around(i, lane - dx) | marks_around(i, lane + dx);
+            }
+            bits = grown(v, OUTER).y;
+        } else if (mine) {
+            for (int k = 0; k < 32 && 32 * i + k < rows; ++k) {
+                bits |= uint(SAMPLE(ring_in[(top + 32 * i + k) * pc.ring_stride + x]) > 0) << k;
+            }
+        }
+        if (bits != 0) {
+            atomicOr(live[i], bits);
+        }
+    }
+    barrier();
+
+    int row = 0;
+    for (int i = 0; i < 16 * WORDS && row < rows; ++i) {
+        const int from = min(next_row(row, true) & ~1, rows);
+        if (mine) {
+            copy_rows(top + row, top + from, x);
+        }
+        if (from >= rows) {
+            break;
+        }
+        int to = next_row(from + 1, false);
+        for (int k = 0; k < 16 * WORDS; ++k) {
+            const int next = next_row(to, true);
+            if (next >= rows || next - to >= GAP) {
+                break;
+            }
+            to = next_row(next, false);
+        }
+        row = min((to + 1) & ~1, (rows + 1) & ~1);
+        stream((top + from) / 2, (top + row) / 2, x, mine);
+    }
+}
+
+#endif
+#endif

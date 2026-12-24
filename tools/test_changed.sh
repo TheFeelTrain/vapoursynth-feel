@@ -105,7 +105,8 @@ for path in "${paths[@]}"; do
             add_test tests/test_repair.py
             add_test tests/test_retinex.py
             add_test tests/test_deband_mask.py
-            add_test tests/test_edging.py ;;
+            add_test tests/test_edging.py
+            add_test tests/test_dering.py ;;
         tests/composed_deband_mask.py)
             add_test tests/test_deband_mask.py ;;
         tests/bm3d_oracle.py)
@@ -130,7 +131,8 @@ for path in "${paths[@]}"; do
                     add_test tests/test_deband_mask.py ;;
                 repair)
                     add_test tests/test_repair.py
-                    add_test tests/test_edging.py ;;
+                    add_test tests/test_edging.py
+                    add_test tests/test_dering.py ;;
                 *)
                     add_test "tests/test_${filter}.py" ;;
             esac ;;
