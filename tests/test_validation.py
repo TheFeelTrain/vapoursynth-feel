@@ -75,6 +75,10 @@ FILTERS = [
     "Retinex",
     "Retinex_f16",
     "Retinex_f32",
+    "DebandMask",
+    "DebandMask_u8",
+    "DebandMask_f16",
+    "DebandMask_f32",
     "WNNM",
     "WNNM_u16",
     "WNNM_f16",
@@ -261,6 +265,13 @@ _SCRIPT = textwrap.dedent(f"""\
     elif name.startswith("Retinex"):
         # Every pass once, with counters that the next one reads.
         node = core.vsfeel.Retinex(dict(Retinex=g16, Retinex_f16=gh, Retinex_f32=gs)[name])
+    elif name.startswith("DebandMask"):
+        # The frame, the planes around the retinex and the marks of the next tile.
+        # An 8 bit clip has wider planes in between than at both ends.
+        from vsfeel import feel_deband_mask
+        g8 = core.resize.Point(gs, format=vs.GRAY8)
+        clips = dict(DebandMask=g16, DebandMask_u8=g8, DebandMask_f16=gh, DebandMask_f32=gs)
+        node = feel_deband_mask(clips[name])
     elif name == "WNNM":
         node = core.vsfeel.WNNM(gs, sigma=3.0, radius=0)
     elif name == "WNNM_u16":

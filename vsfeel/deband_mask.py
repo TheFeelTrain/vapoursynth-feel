@@ -1,4 +1,4 @@
-"""``feel_deband_mask``: ``vsdeband.deband_detail_mask`` kept on the GPU.
+"""``feel_deband_mask``: ``vsdeband.deband_detail_mask`` on the GPU.
 
 Usage:
 
@@ -7,10 +7,10 @@ Usage:
     mask = feel_deband_mask(clip)
     debanded = core.std.MaskedMerge(core.vsfeel.Deband(clip), clip, mask, first_plane=True)
 
-Same arguments and defaults as ``deband_detail_mask``. The input is uploaded
-once and stays on the GPU after that, except for the ``rg_mode`` values named
-below. ``core.vsfeel.Retinex`` does the retinex, the rest are core filters and the
-EdgeMasks plugin.
+Same arguments and defaults as ``deband_detail_mask``. One plugin function does
+all of it, ``core.vsfeel.DebandMask``. This module computes what that needs: the
+weights of the blurs, and a table of what ``remove_grain`` makes of each 3x3
+neighbourhood.
 """
 
 from __future__ import annotations
@@ -25,109 +25,62 @@ if TYPE_CHECKING:
 __all__ = ["feel_deband_mask"]
 
 import numpy as np
-from jetpytools import to_arr
+from jetpytools import CustomValueError, to_arr
 from vsrgtools import remove_grain
 from vstools import Range, core, get_peak_value, get_y, scale_mask, vs
 
-from ._expr import expr
 from .vsaa import ensure_resident
 
 
-def _gauss(clip: vs.VideoNode, sigma: float) -> vs.VideoNode:
-    """``gauss_blur`` on the GPU.
+def _radius(sigma: float) -> int:
+    return ceil(sigma * 6 + 1) // 2
+
+
+def _weights(sigma: float, fmt: vs.VideoFormat) -> list[float]:
+    """The weights of ``gauss_blur``.
 
     zimg gives a kernel of radius r the 2r taps from 1 - r to r, so its blur is
     not quite symmetric. A symmetric one would show in the mask.
     """
-    fmt = clip.format
-    radius = ceil(sigma * 6 + 1) // 2
-    taps = np.exp(-(np.arange(-radius, radius + 1) ** 2) / (2 * sigma**2))
-    taps[0] = 0
+    radius = _radius(sigma)
+    taps = np.exp(-(np.arange(1 - radius, radius + 1) ** 2) / (2 * sigma**2))
 
-    if radius <= 12 and fmt.sample_type is vs.INTEGER and fmt.bits_per_sample > 8:
-        # Rounds between the passes, as zimg does. The weights are integers up to
-        # 1023: take the set that is closest to the real ones, whatever its sum.
+    if fmt.sample_type is vs.INTEGER and fmt.bits_per_sample > 8:
+        # zimg rounds between the passes, so these need whole numbers. Take the
+        # set up to 1023 that is closest to the real one, whatever its sum.
         sets = [np.rint(taps * peak) for peak in range(400, 1024)]
-        best = min(sets, key=lambda w: np.abs(w / w.sum() - taps / taps.sum()).max())
-        return core.std.Convolution(clip, best.tolist(), mode="hv")
+        taps = min(sets, key=lambda w: np.abs(w / w.sum() - taps / taps.sum()).max())
 
-    if fmt.id != vs.GRAYS:  # zimg does not round 8 bits in between.
-        clip = expr([clip], "x", format=vs.GRAYS)
-
-    if radius <= 12:
-        clip = core.std.Convolution(clip, taps.tolist(), mode="hv")
-    else:  # Too wide for a convolution. This one is symmetric.
-        clip = core.vsfeel.GaussBlur(clip, sigma)
-
-    return clip if fmt.id == vs.GRAYS else expr([clip], "x", format=fmt)
+    return taps.tolist()
 
 
-def _closing(clip: vs.VideoNode, radius: int) -> vs.VideoNode:
-    """``Morpho.closing`` for a mask of 0 and 255.
+def _remove_grain_table(mode: int, fmt: vs.VideoFormat) -> list[float]:
+    """What the reference makes of each 3x3 neighbourhood in a mask.
 
-    The sum over the window saturates if any sample is set. Less 255 for all
-    samples but one, it only passes if every sample is.
+    Bit 3x + y of a table index is the sample in column x and row y. The first half
+    is for even lines, because modes 13 to 16 only change every other line. Two
+    float masks add up to 2 where both are set, and most modes make something else
+    of that than of 1. For these the next nine bits say where it is.
     """
-    window = [1] * (2 * radius + 1)
-    dilated = core.std.Convolution(clip, window, divisor=1, mode="hv")
-
-    return core.std.Convolution(dilated, window, bias=-510 * radius, divisor=1, mode="hv")
-
-
-def _still(values: np.ndarray, fmt: vs.VideoFormat) -> vs.VideoNode:
-    """One frame with these samples."""
+    peak = get_peak_value(fmt, range_in=Range.FULL)
+    bits = 9 if fmt.sample_type is vs.INTEGER or mode in (0, 1, 2, 3, 4, 17) else 18
+    number = np.arange(1 << bits)[:, None]
+    cells = sum(number >> np.arange(i, i + 9) & 1 for i in range(0, bits, 9))
+    rows = cells.reshape(-1, 3, 3).transpose(2, 0, 1).reshape(3, -1) * peak
 
     def fill(n: int, f: vs.VideoFrame) -> vs.VideoFrame:
         f = f.copy()
-        np.asarray(f[0])[:] = values
+        np.asarray(f[0])[:] = np.vstack([rows[:1], rows, rows[2:]])
         return f
 
-    height, width = values.shape
-    blank = core.std.BlankClip(None, width, height, fmt, 1, keep=True)
+    # The wanted line of `rows` is on line 2 here, and on line 1 without line 0.
+    blank = core.std.BlankClip(None, rows.shape[1], 5, fmt, 1, keep=True)
+    still = core.std.ModifyFrame(blank, blank, fill)
+    even = remove_grain(still, mode).get_frame(0)
+    odd = remove_grain(still.std.Crop(top=1), mode).get_frame(0)
+    table = [np.asarray(even[0])[2, 1::3], np.asarray(odd[0])[1, 1::3]]
 
-    return core.std.ModifyFrame(blank, blank, fill)
-
-
-def _remove_grain(mask: vs.VideoNode, mode: int, fmt: vs.VideoFormat) -> vs.VideoNode:
-    """``remove_grain`` for a mask of 0 and 1 in GRAY9, returned in ``fmt``.
-
-    There are only 512 such 3x3 neighbourhoods, so the reference runs once on
-    all of them. A convolution then numbers the neighbourhood of each sample and
-    a table has its result.
-    """
-    cells = (np.arange(512)[:, None] >> np.arange(9) & 1).reshape(512, 3, 3)
-    pattern = cells.transpose(1, 0, 2).reshape(3, -1) * get_peak_value(fmt, range_in=Range.FULL)
-    results = np.asarray(remove_grain(_still(pattern, fmt), mode).get_frame(0)[0])[1, 1::3]
-
-    # The convolution repeats the edge. The reference reads the opposite
-    # neighbour instead (up to mode 24), which the table can still look up.
-    edges = np.zeros((mask.height, mask.width), int)
-    table = np.tile(results, (256, 1))
-
-    if mode <= 24:
-        for bit, line, outside, inside in (
-            (1, np.s_[:, 0], np.s_[:, :, 0], np.s_[:, :, 2]),
-            (2, np.s_[:, -1], np.s_[:, :, 2], np.s_[:, :, 0]),
-            (4, np.s_[0], np.s_[:, 0], np.s_[:, 2]),
-            (8, np.s_[-1], np.s_[:, 2], np.s_[:, 0]),
-        ):
-            edges[line] += bit
-            mirrored = cells.copy()
-            mirrored[outside] = mirrored[inside]
-            swap = mirrored.reshape(512, 9) @ (1 << np.arange(9))
-            for number in range(16):
-                if number & bit:
-                    table[number] = table[number ^ bit][swap]
-
-    number = core.std.Convolution(mask, [1 << i for i in range(9)], divisor=1)
-    edges = core.std.GPUUpload(_still(edges, core.get_video_format(vs.GRAY8)))
-
-    if fmt.sample_type is vs.INTEGER:
-        return core.std.Lut2(number, edges, lut=table.ravel().tolist(), bits=fmt.bits_per_sample)
-
-    out = core.std.Lut2(number, edges, lutf=table.ravel().tolist(), floatout=True)
-
-    return out if fmt.bits_per_sample == 32 else expr([out], "x", format=fmt)
+    return np.concatenate(table).clip(0, peak).tolist()
 
 
 def feel_deband_mask(
@@ -140,55 +93,48 @@ def feel_deband_mask(
 ) -> vs.VideoNode:
     """Same as ``vsdeband.deband_detail_mask``, on the GPU.
 
-    White where the clip has detail or edges that debanding would smooth away.
+    White where the clip has detail or edges that debanding would smooth away. A
+    frame needs at least 15 pixels each way, and 3 more per unit of a larger sigma.
 
     Args:
         clip: Source clip. Only its luma is used.
-        sigma: Blur that separates detail from flat areas.
+        sigma: Blur that separates detail from flat areas, up to 12.
         rxsigma: Blurs of the retinex that evens out the brightness first.
-        pf_sigma: Blur before the retinex, or None for no blur.
+        pf_sigma: Blur before the retinex, up to 12, or None for no blur.
         brz: Thresholds for detail and for edges, between 0 and 1.
-        rg_mode: ``remove_grain`` mode that cleans up the mask. This step runs on
-            the CPU for 13 to 16, and on float clips for all but 0 to 4 and 17.
+        rg_mode: ``remove_grain`` mode that cleans up the mask.
 
     Returns:
         Gray mask in the clip's bit depth, on the GPU.
     """
-    y = ensure_resident(get_y(clip))
-    fmt = y.format
-    is_float = fmt.sample_type is vs.FLOAT
-    peak = get_peak_value(y, range_in=Range.FULL)
-    detail_thr, edge_thr = (scale_mask(x, 32, y) for x in brz)
+    y = get_y(clip)
 
-    ret = y if pf_sigma is None else _gauss(y, pf_sigma)
+    for name, value in (("sigma", sigma), ("pf_sigma", pf_sigma)):
+        if value is None:
+            continue
+        if not 0 < value <= 12:
+            raise CustomValueError(
+                f'"{name}" must be above 0 and at most 12.', feel_deband_mask, value
+            )
+        if min(y.width, y.height) < _radius(value) + 12:
+            raise CustomValueError(
+                f'The clip is too small for this "{name}".', feel_deband_mask, (y.width, y.height)
+            )
+    if len(rxsigma) < 2 or not min(rxsigma) >= 1:
+        raise CustomValueError(
+            '"rxsigma" must have two values or more, each at least 1.', feel_deband_mask, rxsigma
+        )
 
-    if fmt.bits_per_sample >= 16:
-        ret = core.vsfeel.Retinex(ret, list(rxsigma), upper_thr=0.005)
-    else:  # Retinex takes no less than 16 bits, but has to round to these.
-        ret = core.vsfeel.Retinex(expr([ret], "x", format=vs.GRAYS), list(rxsigma), upper_thr=0.005)
-        ret = expr([ret], f"x {peak} *", format=fmt)
+    y = ensure_resident(y)
+    mode = int(to_arr(rg_mode)[0])
 
-    detail = core.std.Deflate(expr([_gauss(ret, sigma), ret], "x y -"))
-    # vszip.BoxBlur rounds after the horizontal pass. std.BoxBlur rounds up.
-    blurred = core.std.Convolution(detail, [1] * 9, mode="h")
-    blurred = core.std.Convolution(blurred, [1] * 9, mode="v")
-    detail = expr([detail, blurred], f"x y max {detail_thr} >= 255 0 ?", format=vs.GRAY8)
-
-    prewitt = core.std if fmt.id == vs.GRAYH else core.edgemasks
-    edges = expr([prewitt.Prewitt(y)], f"x {edge_thr} >= {peak} 0 ?")
-    edges = core.std.Inflate(core.std.Deflate(edges))
-    edges = expr([edges], f"x {edge_thr} >= 255 0 ?", format=vs.GRAY8)
-
-    masks = [_closing(detail, 3), _closing(edges, 2)]
-    mode = to_arr(rg_mode)[0]
-    ranks = mode in (0, 1, 2, 3, 4, 17)
-
-    if ranks or not (is_float or mode in (13, 14, 15, 16)):
-        binary = core.query_video_format(vs.GRAY, vs.INTEGER, 9).id
-        return _remove_grain(expr(masks, "x y max 255 /", format=binary), mode, fmt)
-
-    # These depend on the row, or see that two float masks add up to 2.
-    merged = expr(masks, f"x y + 255 / {peak} *", format=fmt)
-    cleaned = ensure_resident(remove_grain(core.std.GPUDownload(merged), mode))
-
-    return expr([cleaned], f"x 0 max {peak} min")
+    return core.vsfeel.DebandMask(
+        y,
+        list(rxsigma),
+        upper_thr=0.005,
+        weights=_weights(sigma, y.format),
+        thr=[scale_mask(x, 32, y) for x in brz],
+        rg_mode=mode,
+        table=_remove_grain_table(mode, y.format),
+        pf_weights=[] if pf_sigma is None else _weights(pf_sigma, y.format),
+    )

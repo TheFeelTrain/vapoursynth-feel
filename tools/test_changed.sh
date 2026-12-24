@@ -105,6 +105,8 @@ for path in "${paths[@]}"; do
             add_test tests/test_repair.py
             add_test tests/test_retinex.py
             add_test tests/test_deband_mask.py ;;
+        tests/composed_deband_mask.py)
+            add_test tests/test_deband_mask.py ;;
         tests/bm3d_oracle.py)
             add_test tests/test_bm3d_matcher.py ;;
         src/core/config.h.in)
@@ -122,6 +124,9 @@ for path in "${paths[@]}"; do
                     add_test tests/test_eedi3.py
                     add_test tests/test_eedi3aa.py
                     add_test tests/test_eedi3h.py ;;
+                retinex)
+                    add_test tests/test_retinex.py
+                    add_test tests/test_deband_mask.py ;;
                 *)
                     add_test "tests/test_${filter}.py" ;;
             esac ;;
@@ -133,6 +138,8 @@ for path in "${paths[@]}"; do
             add_shared "$path" ;;
         vsfeel/vsaa.py)
             add_test tests/test_vsaa.py ;;
+        vsfeel/deband_mask.py)
+            add_test tests/test_deband_mask.py ;;
         vsfeel/backend.py|vsfeel/__init__.py)
             add_test tests/test_python_backend.py
             add_test tests/test_vsaa.py ;;
