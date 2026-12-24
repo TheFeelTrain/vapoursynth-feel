@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -1032,6 +1033,14 @@ static const VSFrame * eedi3_error(Eedi3FrameGuard & guard,
     return nullptr;
 }
 
+// The batches of the next requests follow the load.
+static void eedi3_follow(Eedi3Data & d, const uint64_t signaled) {
+    const int now = d.batches.follow(*d.gpu, d.pool, signaled);
+    if (now && d.trace) {
+        fprintf(stderr, "[eedi3] batches of %d now\n", now);
+    }
+}
+
 // Fill the shared mask/sclip planes once (they are the same for every pass).
 static bool fill_mask_sclip(const Eedi3Data & d, const VSAPI * vsapi,
                             const VSFrame * scp, const VSFrame * mcp,
@@ -1471,6 +1480,7 @@ static const VSFrame * VS_CC Eedi3GetFrame(int n, int activationReason,
         qt.active = false;
     }
     eedi3_add_timing(*d, signaled, t0, t1, t2, t3, now());
+    eedi3_follow(*d, signaled);
 
     for (const VSFrame * f : inputs) {
         vsapi->freeFrame(f);
@@ -2006,6 +2016,7 @@ static const VSFrame * VS_CC Eedi3AaGetFrame(
         qt.active = false;
     }
     eedi3_add_timing(*d, signaled, t0, t1, t2, t3, now());
+    eedi3_follow(*d, signaled);
 
     for (const VSFrame * f : inputs) {
         vsapi->freeFrame(f);
@@ -2885,6 +2896,13 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         auto_batch = std::max(auto_batch, 1);
         d->batches.size =
             std::clamp(env_int("VSFEEL_EEDI3_BATCH", auto_batch), 1, kMaxBatch);
+        // The core's upload, which it also puts before a clip in system memory. If a
+        // later VapourSynth names it differently, batches stay full: slower between
+        // CPU filters, with the same picture. Then this test fails:
+        // test_eedi3_family_batches_follow_the_load.
+        d->batches.adapts =
+            !getenv("VSFEEL_EEDI3_BATCH") &&
+            std::string_view(vsapi->getNodeName(d->node)) == "GPUUpload";
         if (d->trace) {
             fprintf(stderr,
                     "[eedi3] batch cap=%.17g MiB (%s) scratch=%.17g MiB "

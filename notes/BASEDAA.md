@@ -31,7 +31,7 @@ at creation, twice with a transpose between, and reads its picture turned.
 - **The last pass is the fast Bilateral kernel** with other ends: `last.glsl` computes the
   clip it filters pixel by pixel, takes the median and merges by the mask.
 - **Batches** are EEDI3's (`FrameBatches`): the search waits for its longest rows, however many
-  frames share them.
+  frames share them. They stay full, unlike EEDI3's: NNEDI3 needs their many requests.
 - **Submissions** stay below 0.2 s: full mask, a Radeon 860M, 4 frames of 1080p 175 ms, one of
   2160p 145 ms. A Radeon 8060S takes 79 and 42 ms.
 

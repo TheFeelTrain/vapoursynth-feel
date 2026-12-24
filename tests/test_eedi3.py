@@ -46,6 +46,8 @@ import re
 import subprocess
 import sys
 import textwrap
+import time
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -381,6 +383,116 @@ def test_eedi3_family_bad_input_frame_is_contained(
 def test_eedi3_family_output_is_independent_of_request_order(name, field):
     """Whether a frame is computed alone, in a batch or again must not show."""
     assert_temporal_order_consistent(name, {"field": field}, tol=0.0, clip="yuv420p16")
+
+
+def _uneven(length, slow, bad=()):
+    """Small frames, eight different ones in turn. From the first to the second frame of
+    ``slow`` each takes 2 ms to come, and from the third to the fourth. ``bad`` ones there
+    fail."""
+    core = vs.core
+    ramp = core.std.BlankClip(None, 64, 48, vs.GRAY16, length=8, color=0, keep=True)
+
+    def draw(n, f):
+        out = f.copy()
+        y, x = np.mgrid[0:48, 0:64]
+        np.asarray(out[0])[:] = (x * (900 + 250 * n) + y * 2100) % 60000
+        return out
+
+    ramp = core.std.ModifyFrame(ramp, ramp, draw)
+    core.std.SetVideoCache(ramp, mode=1, fixedsize=1, maxsize=8)
+    ramp = core.std.Trim(core.std.Loop(ramp), length=length)
+
+    def slowly(part, start):
+        def wait(n, f):
+            if start + n in bad:
+                raise ValueError("bad frame")
+            time.sleep(0.002)
+            return f
+
+        return core.std.ModifyFrame(part, part, wait)
+
+    parts = [(ramp[a:b], a) for a, b in pairwise([0, *slow, length])]
+    parts = [slowly(*part) if i % 2 else part[0] for i, part in enumerate(parts)]
+    return core.std.Splice(parts)
+
+
+@pytest.mark.parametrize("name,field", FAMILY)
+def test_eedi3_family_batches_follow_the_load(monkeypatch, capfd, name, field):
+    """Many requests that wait for uploads get smaller batches, and single requests
+    bring the full ones back. The picture is the same in any case. Frames that are on
+    the card already keep full batches, however slowly they come."""
+    monkeypatch.setenv("VSFEEL_EEDI3_TRACE", "1")
+    monkeypatch.delenv("VSFEEL_EEDI3_BATCH", raising=False)
+    monkeypatch.setattr(vs.core, "num_threads", 16)
+    function = getattr(vs.core.vsfeel, name)
+
+    def sizes():
+        return [int(n) for n in re.findall(r"batches of (\d+) now", capfd.readouterr().err)]
+
+    capfd.readouterr()
+    clip = _uneven(1600, slow=(100, 700))
+    node = cpu_node(function(clip, field=field))
+    full = int(re.search(r"batch=(\d+)", capfd.readouterr().err)[1])
+    if full < 4:
+        pytest.skip("the device plans small batches anyway")
+    got = [np.asarray(f[0]).copy() for f in node[:700].frames(prefetch=16, close=True)]
+    small = sizes()
+    # EEDI3 knows an upload by the name of the core's filter. If VapourSynth changes it,
+    # nothing goes wrong but the speed, and only this line notices.
+    assert small, "no batch got smaller: is the core's upload still called GPUUpload?"
+    assert min(small) <= 2, f"never small while uploads were slow: {small}"
+    got += [pixels(node, n)[0] for n in range(700, node.num_frames)]
+    large = sizes()
+    assert large and large[-1] == full, f"not back at {full}: {small} {large}"
+
+    # A Trim is between the upload and the filter.
+    node = cpu_node(function(vs.core.std.GPUUpload(clip)[1:700], field=field))
+    for f in node.frames(prefetch=16, close=True):
+        assert f.width == 64
+    assert sizes() == []
+
+    monkeypatch.setenv("VSFEEL_EEDI3_BATCH", "1")
+    alone = function(_uneven(8, slow=()), field=field)
+    want = [pixels(alone, n)[0] for n in range(8)]
+    assert all(np.array_equal(f, want[n % 8]) for n, f in enumerate(got))
+
+
+@pytest.mark.parametrize("threads", [1, 2, 5, 16])
+@pytest.mark.parametrize("name,field", FAMILY)
+def test_eedi3_family_survives_changing_load(name, field, threads):
+    """Runs, cuts, steps back and repeats over slow, fast and broken inputs, by one to 16
+    threads, and a filter that is freed with requests open: every frame is right, only
+    those near a broken input fail, and nothing waits forever."""
+    core = vs.core
+    function = getattr(core.vsfeel, name)
+    alone = function(_uneven(8, slow=()), field=field)
+    want = [pixels(alone, n)[0] for n in range(8)]
+    order = [*range(150), *range(290, 420), 7, 390, 12, 12, 12, *range(120, 90, -1)]
+    order += [*range(200, 290), *range(150, 60, -2), *range(400, 600)]
+    before = core.num_threads
+    core.num_threads = threads
+    try:
+        node = cpu_node(
+            function(_uneven(600, slow=(80, 360, 380, 480), bad={333, 340}), field=field)
+        )
+        core.std.SetVideoCache(node, mode=0)
+        failed, flying = set(), []
+        for n in [*order, *[None] * 16]:
+            if len(flying) == 16 or n is None and flying:
+                m, future = flying.pop(0)
+                try:
+                    with future.result(timeout=60) as f:
+                        assert np.array_equal(np.asarray(f[0]), want[m % 8]), m
+                except vs.Error:
+                    failed.add(m)
+            if n is not None:
+                flying.append((n, node.get_frame_async(n)))
+        assert {333, 340} <= failed <= set(range(300, 375)), failed
+        flying = [node.get_frame_async(n) for n in range(100, 140)]
+        del node
+        assert np.array_equal(np.asarray(flying[-1].result(timeout=60)[0]), want[139 % 8])
+    finally:
+        core.num_threads = before
 
 
 def test_eedi3_parallel_vcheck_matches_serial(clip_gray16, monkeypatch):
