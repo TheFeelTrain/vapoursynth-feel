@@ -176,9 +176,9 @@ The longest submissions with white noise of sigma 10, which leaves the most to t
 - **Order on a list matters.** Recalculate's blocks once put themselves on it one by one, so
   neighbours ended up far apart and shared no reads: 0.75 instead of 0.33 ms to 8x8 on the RTX
   5090. Now a group puts its blocks there together, a list per direction.
-- **Creation compiles 3.2 s beside the RTX 5090 and 9.4 s beside the RTX 3060**, whose CPU is slow,
-  at blocks 64 refined to 8, and 1.6 and 3.6 s at the defaults; once per driver and setting,
-  from the cache on disk it takes 0.1 s. Every copy of the comparison adds to it.
+- **Creation compiles 2.7 s beside the RTX 5090 and 7.8 s beside the RTX 3060**, whose CPU is slow,
+  at blocks 64 refined to 8, and 1.3 and 3.0 s at the defaults; once per driver and setting,
+  from the cache on disk it takes 0.1 s. Every copy of the comparison or of the look-ups adds to it.
 
 ## Historical
 
