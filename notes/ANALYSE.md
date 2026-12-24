@@ -112,7 +112,14 @@ them only find out that nothing changes, and far too much with grain.
   5.0 instead of 1.8 us. All else is in shared memory, and 8 threads try one candidate each.
 - **Helpers for large blocks.** 32 threads own a row. With blocks of 64 there are 96 more, with
   32 another 32, that only measure: a level has 130 rows, the GPU room for thousands of
-  groups. Sigma 3 at 64x64 on the RTX 5090: 5.1 to 2.2 ms. At 16x16 one subgroup is faster.
+  groups. Sigma 3 at 64x64 on the RTX 5090: 5.1 to 2.2 ms.
+- **At 16x16 the coarser levels have pipelines of their own, with 128 threads to a group** for
+  settling and for rows. After a cut they take most of a frame, nearly all of it spent on vectors
+  outside the tables, and there are too few groups to fill a GPU. On the RTX 5090 settling them
+  takes 1.18 instead of 1.81 ms after a cut and the rows 0.68 instead of 1.33; a clean clip gains
+  11% there and 8% on the RTX 5070. The finest level keeps 64 and 32: with 128
+  for all rows the RTX 5070 is up to 19% slower with grain, the RTX 5090 up to 12% faster. At
+  32x32 it makes no difference.
 - **The width of the widest row is a constant of the pipeline.** Every turn compares the whole row
   above. With room for 512 blocks where 1080p has 239, the rows took 5.7 instead of 4.9 ms with
   sigma 3 on the RTX 5090, 5.7 instead of 5.0 on the RTX 5070. On the Radeon and the RTX 3060 the
@@ -190,8 +197,8 @@ The longest submissions with white noise of sigma 10, which leaves the most to t
 - **Order on a list matters.** Recalculate's blocks once put themselves on it one by one, so
   neighbours ended up far apart and shared no reads: 0.75 instead of 0.33 ms to 8x8 on the RTX
   5090. Now a group puts its blocks there together, a list per direction.
-- **Creation compiles 2.7 s beside the RTX 5090 and 7.8 s beside the RTX 3060**, whose CPU is slow,
-  at blocks 64 refined to 8, and 1.3 and 3.0 s at the defaults; once per driver and setting,
+- **Creation compiles 2.9 s beside the RTX 5090 and 7.5 s beside the RTX 3060**, whose CPU is slow,
+  at blocks 64 refined to 8, and 2.3 and 4.8 s at the defaults; once per driver and setting,
   from the cache on disk it takes 0.1 s. Every copy of the comparison or of the look-ups adds to it.
 
 ## Historical
@@ -206,7 +213,9 @@ The longest submissions with white noise of sigma 10, which leaves the most to t
 
 ## Open work
 
-- **Compile time.** The patterns doubled it; settling and rows each hold five of them.
+- **Compile time.** The patterns doubled it; settling and rows each hold five of them. "Coarse
+  level" and the half-pel step as constants of the pipelines take 10 to 15% off each kernel, but
+  at 64x64 they would need two more pipelines.
 - **Search several output frames in one pass.** They would share the waiting of the late
   rounds. A larger radius does the same to the GPU and shows what to expect: the RTX 5090
   takes 1.48 ms for 4 directions and 2.27 for 8, so pairs of frames would run 1.3 times as

@@ -109,6 +109,9 @@ constexpr int kGroups = 1024;
 // The turns over which they start on the finest level. Coarser ones have too few blocks to
 // wait for.
 constexpr int kStagger = 4;
+// A group's threads for large blocks, which take long to measure, and at blocks of 16 for all
+// levels but the finest: they have few blocks, and after a cut most vectors to measure.
+constexpr int kMostThreads = 128;
 // ENTRY_ROWS: its WIDEST, a row's turns in a round, its rounds, and those of
 // ENTRY_SETTLE before them.
 constexpr int kWidest = 512;
@@ -162,6 +165,7 @@ struct LevelKernels {
     VkPipeline search {}, search_coarse {};
     VkPipeline finish {};
     VkPipeline window {}, settle {}, rows {};
+    VkPipeline settle_coarse {}, rows_coarse {}; // of all levels but the finest
 };
 
 // One Recalculate: the vectors of one grid carried to another.
@@ -794,13 +798,20 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
         const Kernel & kernel;
         VkPipeline & pipeline;
         int32_t together {};
+        int32_t threads { kThreads };
     };
     std::vector<Wanted> wanted { { kPredict, k.predict },
                                  { kFinish, k.finish } };
     if (small) {
         wanted.push_back({ kWindow, k.window });
-        wanted.push_back({ kSettle, k.settle });
-        wanted.push_back({ kRows, k.rows });
+        const bool large = to.blk_x > 16;
+        wanted.push_back(
+            { kSettle, k.settle, 0, large ? kMostThreads : kThreads });
+        wanted.push_back({ kRows, k.rows, 0, 2 * to.blk_x });
+        if (!large && levels > 1) {
+            wanted.push_back({ kSettle, k.settle_coarse, 0, kMostThreads });
+            wanted.push_back({ kRows, k.rows_coarse, 0, kMostThreads });
+        }
     } else {
         wanted.push_back(
             { kSearch, k.search, to.pel == 2 ? kHalfPel : kNoneTogether });
@@ -813,16 +824,17 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
     if (args.globalmv && levels > 1) {
         wanted.push_back({ kGlobal, k.global });
     }
-    for (const auto & [kernel, pipeline, together] : wanted) {
+    for (const auto & [kernel, pipeline, together, threads] : wanted) {
         spec.together = together;
-        // More for large blocks, which take long to measure.
-        spec.threads = &kernel == &kSettle
-                           ? (to.blk_x > 16 ? 2 * kThreads : kThreads)
-                           : 2 * to.blk_x;
+        spec.threads = threads;
         spec.widest = std::min(to.nbx, kWidest);
         if (auto e = add_pipeline(d, kernel, spec, pipeline); !e.empty()) {
             return e;
         }
+    }
+    if (!k.settle_coarse) {
+        k.settle_coarse = k.settle;
+        k.rows_coarse = k.rows;
     }
     return {};
 }
@@ -991,10 +1003,11 @@ struct Recorder {
             plan.row_rounds > 0 ? plan.grid.nby * directions : directions;
         push.row_table = 2 * d->list_blocks;
         const LevelKernels & kernels = d->kernels;
-        const VkPipeline search = plan.small ? kernels.settle
-                                  : &plan == &d->levels[0]
-                                      ? kernels.search
-                                      : kernels.search_coarse;
+        const bool finest = &plan == &d->levels[0];
+        const VkPipeline search =
+            plan.small ? (finest ? kernels.settle : kernels.settle_coarse)
+                       : (finest ? kernels.search : kernels.search_coarse);
+        const VkPipeline rows = finest ? kernels.rows : kernels.rows_coarse;
         bind(plan.info, d->scratch[kVectors].buffer,
              last ? to : d->scratch[kVectors].buffer);
         if (!make_room(plan.area_cost)) {
@@ -1031,7 +1044,7 @@ struct Recorder {
                 run_listed(search, push, push.from);
             } else {
                 push.turns = kRowTurns;
-                run_listed(kernels.rows, push, push.from);
+                run_listed(rows, push, push.from);
             }
             barrier();
         }
