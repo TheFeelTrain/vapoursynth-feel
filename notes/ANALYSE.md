@@ -99,6 +99,10 @@ them only find out that nothing changes, and far too much with grain.
 - **Helpers for large blocks.** 32 threads own a row. With blocks of 64 there are 96 more, with
   32 another 32, that only measure: a level has 130 rows, the GPU room for thousands of
   groups. Sigma 3 at 64x64 on the RTX 5090: 5.1 to 2.2 ms. At 16x16 one subgroup is faster.
+- **The width of the widest row is a constant of the pipeline.** Every turn compares the whole row
+  above. With room for 512 blocks where 1080p has 239, the rows took 5.7 instead of 4.9 ms with
+  sigma 3 on the RTX 5090, 5.7 instead of 5.0 on the RTX 5070. On the Radeon and the RTX 3060 the
+  difference is within the scatter.
 - **Rows leave no marks for each other.** A block remembers which vectors of its neighbours it
   used (`used`) and is due when they are others now. Fences between marks and vectors had
   cost more than reading the whole row above.
@@ -221,6 +225,16 @@ The longest submissions with white noise of sigma 10, which leaves the most to t
 - **16x16: a group owning a fixed tile of blocks:** 12 times the work of a list.
 - **Rows claimed by any idle group** instead of one group each: most claims were lost, and the
   marks they need cost two fences per turn.
+- **Rows at 16x16: other ways to measure less.** Half of a turn or more goes into vectors outside
+  the tables, 2 to 3 times a turn. They are the neighbours' vectors, near nothing a table could be
+  centred on: tables built again around the vectors found so far, just before the rows, miss 7 to
+  17% more. Two parts per thread at once: 13% slower on the RTX 5090, 30% on the RTX 3060, and more
+  on clean footage. 64 threads per row: 14% slower on the RTX 5090.
+- **Rows at 16x16: more blocks per turn.** Simulated, 32 instead of 4 need 390 instead of 616 turns
+  with sigma 3, 526 instead of 1057 with sigma 10 and 113 instead of 162 with film grain, for 2.2,
+  2.7 and 1.4 times the searches. The Radeon and the RTX 3060 have no room for that. Not built.
+- **Settling gives up after 2, 4 or 16 turns instead of 8:** 2 and 4 cost the Radeon up to 15% on
+  clean footage or light noise, 16 is within the scatter.
 - **Rows: what a block measured kept for its next turn:** no gain on either vendor. A changed
   start leads to other vectors.
 - **16x16: windows of 8x8 or 9x9** miss too often or waste a fifth of the steps; **a second window

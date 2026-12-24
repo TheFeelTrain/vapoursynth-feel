@@ -1096,8 +1096,12 @@ void main() {
 #define WATCH 65536 // the most looks at the row above without work, a safeguard
 #define WIDEST 512 // blocks in a row
 #define EACH (WIDEST / THREADS)
+// The most this search has, and a thread's part of them.
+layout(constant_id = 18) const int ROW = WIDEST;
+const int PLACES = (ROW + THREADS - 1) / THREADS;
 // A thread's part of the tables, times 4 words: COPIED with the longest RECORD.
 #define TABLE_EACH ((AT_A_TIME * 4 * ((141 + 6) / 4) + THREADS - 1) / THREADS)
+const int TABLE_PLACES = (AT_A_TIME * 4 * COPIED + THREADS - 1) / THREADS;
 // By place in scan order.
 shared uint present[WIDEST]; // the row's vectors
 shared uint seen_above[WIDEST], seen_beyond[WIDEST]; // the ones its blocks used
@@ -1314,7 +1318,7 @@ void main() {
     bool at_work = told != 0u;
     {
         uvec4 used[EACH];
-        [[unroll]] for (int j = 0; j < EACH; ++j) {
+        [[unroll]] for (int j = 0; j < PLACES; ++j) {
             const int place = thread + j * THREADS;
             used[j] = uvec4(0u);
             if (place < g.nbx) {
@@ -1324,7 +1328,7 @@ void main() {
             }
         }
         sync();
-        [[unroll]] for (int j = 0; j < EACH; ++j) {
+        [[unroll]] for (int j = 0; j < PLACES; ++j) {
             const int place = thread + j * THREADS;
             if (place < g.nbx) {
                 seen_above[place] = used[j].y;
@@ -1345,7 +1349,7 @@ void main() {
         // The turn's blocks: the first ones that are due, at most 32 places apart, so
         // that each always has the same thread.
         int start = -1;
-        [[dont_unroll]] for (int w = 0; w < WIDEST / 32 && start < 0; ++w) {
+        [[dont_unroll]] for (int w = 0; w < PLACES && start < 0; ++w) {
             start = due[w] != 0u ? w * 32 + findLSB(due[w]) : -1;
         }
         uint near = 0u;
@@ -1440,13 +1444,13 @@ void main() {
         const ivec2 b = ivec2(way > 0 ? place : g.nbx - 1 - place, y);
         const int id = row * g.nbx + b.x;
         uint above[EACH], beyond[EACH];
-        [[unroll]] for (int j = 0; j < EACH; ++j) {
+        [[unroll]] for (int j = 0; j < PLACES; ++j) {
             const int at = thread + j * THREADS;
             above[j] = up != 0 && at < g.nbx ? vectors[record + way * at - up].x : 0u;
             beyond[j] = 0u;
         }
         if (last_row) {
-            [[unroll]] for (int j = 0; j < EACH; ++j) {
+            [[unroll]] for (int j = 0; j < PLACES; ++j) {
                 const int at = thread + j * THREADS + 1;
                 beyond[j] = at < g.nbx ? vectors[record + way * at - up].x : 0u;
             }
@@ -1463,13 +1467,13 @@ void main() {
                         : 0u;
         }
         uvec4 words[TABLE_EACH];
-        [[unroll]] for (int j = 0; j < TABLE_EACH; ++j) {
+        [[unroll]] for (int j = 0; j < TABLE_EACH && j < TABLE_PLACES; ++j) {
             const int at = thread + j * THREADS, n = at / COPIED;
             words[j] = n < AT_A_TIME * 4 && start >= 0
                            ? window_by_4[record_of[n] / 4 + at - n * COPIED]
                            : uvec4(0u);
         }
-        [[unroll]] for (int j = 0; j < TABLE_EACH; ++j) {
+        [[unroll]] for (int j = 0; j < TABLE_EACH && j < TABLE_PLACES; ++j) {
             const int at = MARGIN + 4 * (thread + j * THREADS);
             if (at < MARGIN + TABLES) {
                 tables[at] = words[j].x;
@@ -1489,7 +1493,7 @@ void main() {
         }
         looked = true;
         // Who has other neighbours above now.
-        [[unroll]] for (int j = 0; j < EACH; ++j) {
+        [[unroll]] for (int j = 0; j < PLACES; ++j) {
             const int at = thread + j * THREADS;
             if (at < g.nbx && !(live && at == place) &&
                 (above[j] != seen_above[at] || beyond[j] != seen_beyond[at])) {

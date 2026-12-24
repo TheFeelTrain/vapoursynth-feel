@@ -48,6 +48,7 @@ struct SearchSpec {
     int32_t remember;
     int32_t together;
     int32_t threads; // a group's, ENTRY_SETTLE's and ENTRY_ROWS'
+    int32_t widest;  // blocks in a row of ENTRY_ROWS'
 };
 
 // SearchSpec's `together`.
@@ -814,6 +815,7 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
         spec.threads = &kernel == &kSettle
                            ? (to.blk_x > 16 ? 2 * kThreads : kThreads)
                            : 2 * to.blk_x;
+        spec.widest = std::min(to.nbx, kWidest);
         if (auto e = add_pipeline(d, kernel, spec, pipeline); !e.empty()) {
             return e;
         }
