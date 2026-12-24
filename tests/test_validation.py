@@ -127,6 +127,9 @@ FILTERS = [
     "Grainer_u8",
     "Grainer_f16",
     "Grainer_f32",
+    "BasedAA",
+    "BasedAA_f16",
+    "BasedAA_f32",
     "WNNM",
     "WNNM_u16",
     "WNNM_f16",
@@ -388,6 +391,8 @@ _SCRIPT = textwrap.dedent(f"""\
             Grainer_f32=(gs, dict(type="perlin", temporal=[0.3, 2])),
         )[name]
         node = core.vsfeel.Grainer(clip, 4, **kwargs)
+    elif name.startswith("BasedAA"):
+        node = core.vsfeel.BasedAA(dict(BasedAA=g16, BasedAA_f16=gh, BasedAA_f32=gs)[name])
     elif name == "WNNM":
         node = core.vsfeel.WNNM(gs, sigma=3.0, radius=0)
     elif name == "WNNM_u16":
@@ -464,6 +469,7 @@ def test_validation_layer_smoke(filter_name):
         ("FineSharp", {}),
         ("FineDehalo", {}),
         ("Grainer", {"strength": 4}),
+        ("BasedAA", {}),
     ],
 )
 def test_variable_format_clips_are_rejected(filter_name, kwargs):

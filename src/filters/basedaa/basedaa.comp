@@ -1,0 +1,367 @@
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_GOOGLE_include_directive : require
+
+/*
+ * BasedAA: vsaa's based_aa (vs-jetpack, MIT) with NNEDI3 as the supersampler and its
+ * other defaults, on the luma. The passes, in the order in which they run:
+ *
+ * EDGE:   the edge mask: Prewitt from a threshold on, grown by a pixel and blurred.
+ * SEARCH: the mask at the double size, and the 20 columns on either side in which
+ *         EEDI3 searches as well, for both passes.
+ * SHIFT:  NNEDI3 leaves the 2x picture half a pixel off in both directions. This is
+ *         zimg's bicubic resizer (a=0, b=0.5) that moves it back, where EEDI3 reads it.
+ *         The picture is written twice, upright and turned, because the horizontal pass
+ *         of EEDI3 works on columns.
+ * EEDI3:  the FOUND_ONLY kernels of eedi3.comp, both fields next to each other. The
+ *         vertical pass puts what it changes into the turned picture, and the
+ *         horizontal pass what it changes on top of that into a third one.
+ * last:   bilateral_fast.comp with last.glsl: averages down, takes the error of the
+ *         2x picture off again, limits the result with a bilateral filter, and merges
+ *         it by the mask.
+ *
+ * Only pixels where EEDI3 finds a direction are changed. EEDI3 gets the 2x picture as
+ * sclip, which it takes everywhere else. So there the averages of both pictures are the
+ * same and cancel out, and the source remains, exactly.
+ *
+ * -DIO_U16 / -DIO_F16 / -DIO_F32 select the element type.
+ */
+
+#if defined(IO_U16)
+#define IO_TYPE uint16_t
+#define VALUE int
+#define LOAD(v) int(v)
+#elif defined(IO_F16)
+#define IO_TYPE float16_t
+#define VALUE float
+#define LOAD(v) float(v)
+#else
+#define IO_TYPE float
+#define VALUE float
+#define LOAD(v) (v)
+#endif
+
+layout(constant_id = 0) const int WIDTH = 1920;    // of the clip
+layout(constant_id = 1) const int HEIGHT = 1080;
+
+layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
+layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_TYPE dst[]; };
+layout(std430, binding = 2) restrict buffer WordBuf { uint words[]; };
+
+#include "push.glsl"
+
+#if !defined(IO_U16)
+// The original stores a picture after every step.
+#include "../box/stored.glsl"
+float stored(float v) { return quantize(vec4(v)).x; }
+#endif
+
+const int LANES = 128;
+layout(local_size_x = LANES) in;
+
+// Not as vectors: the validation layer rejects one that is made of specialization
+// constants.
+#define BIG_WIDTH (2 * WIDTH)
+#define BIG_HEIGHT (2 * HEIGHT)
+
+#define lane int(gl_LocalInvocationIndex)
+
+#if defined(ENTRY_EDGE)
+
+// 28x28 pixels, from the edges in 32x32, from 34x34 samples.
+const int TILE = 28;
+const int SIDE = TILE + 6;
+
+shared VALUE samples[SIDE * SIDE];
+shared uint marks[TILE + 4];
+
+// EdgeMasks mirrors at the frame's edge without the edge sample. For half floats
+// vs-jetpack takes std.Prewitt, which repeats it.
+int reflected(int i, int size) {
+#if !defined(IO_F16)
+    i = abs(i);
+    i = min(i, 2 * size - 2 - i);
+#endif
+    return clamp(i, 0, size - 1);
+}
+
+#if !defined(IO_U16)
+#define EDGE pc.edge
+#include "../dering/edge.glsl"
+#endif
+
+bool is_edge(int x, int y) {
+    const int at = y * SIDE + x;
+    const VALUE a = samples[at - SIDE - 1], b = samples[at - SIDE], c = samples[at - SIDE + 1];
+    const VALUE d = samples[at - 1], f = samples[at + 1];
+    const VALUE g = samples[at + SIDE - 1], h = samples[at + SIDE], i = samples[at + SIDE + 1];
+    // EdgeMasks' order of the sums, which counts for floats
+    precise const VALUE falling = a - i;
+    precise const VALUE rising = c - g;
+    precise const VALUE gx = falling - rising + (d - f);
+    precise const VALUE gy = falling + rising + (b - h);
+#if defined(IO_U16)
+    // pc.edge is a whole number below 2^32
+    const uint ax = uint(abs(gx)), ay = uint(abs(gy)), least = floatBitsToUint(pc.edge);
+    if (max(ax, ay) > 65535u) {
+        return true;
+    }
+    return ax * ax >= least || ay * ay >= least - ax * ax;
+#else
+    return EDGE <= 0.0f || marked(vec2(gx), vec2(gy)).x;
+#endif
+}
+
+// The blur repeats the edge sample, and for floats it mirrors without it.
+int blurred_from(int i, int size) {
+#if !defined(IO_U16)
+    i = abs(i);
+    i = min(i, 2 * size - 2 - i);
+#endif
+    return clamp(i, 0, size - 1);
+}
+
+// A row of the grown edges.
+uint grown(int row) {
+    const uint v = marks[row - 1] | marks[row] | marks[row + 1];
+    return v | (v << 1) | (v >> 1);
+}
+
+void main() {
+    // the edges start two pixels before the tile, and the samples three
+    const ivec2 tile = ivec2(gl_WorkGroupID.xy) * TILE;
+    for (int i = lane; i < SIDE * SIDE; i += LANES) {
+        const int x = reflected(tile.x - 3 + i % SIDE, WIDTH);
+        const int y = reflected(tile.y - 3 + i / SIDE, HEIGHT);
+        samples[i] = LOAD(src[y * pc.src_stride + x]);
+    }
+    if (lane < TILE + 4) {
+        marks[lane] = 0u;
+    }
+    barrier();
+    for (int i = lane; i < 32 * 32; i += LANES) {
+        const ivec2 at = ivec2(i % 32, i / 32), p = tile - 2 + at;
+        if (p.x >= 0 && p.y >= 0 && p.x < WIDTH && p.y < HEIGHT && is_edge(at.x + 1, at.y + 1)) {
+            atomicOr(marks[at.y], 1u << at.x);
+        }
+    }
+    barrier();
+    for (int i = lane; i < TILE * TILE; i += LANES) {
+        const ivec2 at = ivec2(i % TILE, i / TILE), p = tile + at;
+        if (p.x >= WIDTH || p.y >= HEIGHT) {
+            continue;
+        }
+        int count = 0;
+        [[unroll]] for (int dy = -1; dy <= 1; ++dy) {
+            const uint row = grown(blurred_from(p.y + dy, HEIGHT) - tile.y + 2);
+            [[unroll]] for (int dx = -1; dx <= 1; ++dx) {
+                count += int((row >> (blurred_from(p.x + dx, WIDTH) - tile.x + 2)) & 1u);
+            }
+        }
+#if defined(IO_U16)
+        const uint value = (uint(count) * 65535u + 4u) / 9u;
+        dst[pc.mask_base + p.y * pc.mask_stride + p.x] = uint16_t(value);
+#else
+        dst[pc.mask_base + p.y * pc.mask_stride + p.x] = IO_TYPE(float(count) / 9.0f);
+#endif
+    }
+}
+
+#elif defined(ENTRY_SHIFT)
+
+// 32x32 pixels of the 2x picture.
+const int TILE = 32;
+
+shared VALUE columns[(TILE + 4) * TILE];   // shifted down, turned like NNEDI3's picture
+shared uint wanted;
+
+// Repeats the edge sample.
+int mirrored(int i, int size) {
+    i = i < 0 ? -1 - i : i;
+    return clamp(i >= size ? 2 * size - 1 - i : i, 0, size - 1);
+}
+
+VALUE between(VALUE a, VALUE b, VALUE c, VALUE d) {
+#if defined(IO_U16)
+    return clamp((9 * (b + c) - (a + d) + 8) >> 4, 0, 65535);
+#else
+    precise const float v = -0.0625f * a + 0.5625f * b + 0.5625f * c + -0.0625f * d;
+    return stored(v);
+#endif
+}
+
+// Does EEDI3 search so close to the tile that it reads it? A direction leads up to 60
+// pixels along the line, which is two words, and the check up to 5 lines away. The first
+// and the last lines of a field pass through EEDI3 without a search.
+bool is_near(ivec2 tile) {
+    const int BESIDE = 5;
+    const ivec2 end = tile + TILE + BESIDE, first = tile / 32 - 2;
+    if (min(tile.x, tile.y) < BESIDE || end.x > BIG_WIDTH || end.y > BIG_HEIGHT) {
+        return true;
+    }
+    const int row_words = (BIG_WIDTH + 31) / 32, column_words = (BIG_HEIGHT + 31) / 32;
+    uint any_ = 0u;
+    for (int i = lane; i < 5 * (TILE + 2 * BESIDE); i += LANES) {
+        const ivec2 line = tile - BESIDE + i / 5, word = first + i % 5;
+        if (word.x >= 0 && word.x < row_words) {
+            const int at = ((line.y & 1) * HEIGHT + (line.y >> 1)) * row_words + word.x;
+            any_ |= words[pc.search_v + at];
+        }
+        if (word.y >= 0 && word.y < column_words) {
+            const int at = ((line.x & 1) * WIDTH + (line.x >> 1)) * column_words + word.y;
+            any_ |= words[pc.search_h + at];
+        }
+    }
+    if (lane == 0) {
+        wanted = 0u;
+    }
+    barrier();
+    if (any_ != 0u) {
+        atomicOr(wanted, 1u);
+    }
+    barrier();
+    return wanted != 0u;
+}
+
+VALUE shifted(int x, int y) {
+    const int at = x * TILE + y;
+    return between(columns[at], columns[at + TILE], columns[at + 2 * TILE], columns[at + 3 * TILE]);
+}
+
+void main() {
+    const ivec2 tile = ivec2(gl_WorkGroupID.xy) * TILE;
+    if (!is_near(tile)) {
+        return;
+    }
+    for (int i = lane; i < (TILE + 4) * TILE; i += LANES) {
+        const int row = mirrored(tile.x - 2 + i / TILE, BIG_WIDTH) * pc.raw_stride;
+        const int y = tile.y + i % TILE;
+        VALUE v[4];
+        [[unroll]] for (int k = 0; k < 4; ++k) {
+            v[k] = LOAD(src[row + mirrored(y - 2 + k, BIG_HEIGHT)]);
+        }
+        columns[i] = between(v[0], v[1], v[2], v[3]);
+    }
+    barrier();
+    // Neighbours in memory are written together, so each picture has its own order.
+    for (int i = lane; i < TILE * TILE; i += LANES) {
+        const ivec2 at = ivec2(i % TILE, i / TILE), p = tile + at;
+        if (p.x < BIG_WIDTH && p.y < BIG_HEIGHT) {
+            dst[pc.big_base + p.y * BIG_WIDTH + p.x] = IO_TYPE(shifted(at.x, at.y));
+        }
+    }
+    for (int i = lane; i < TILE * TILE; i += LANES) {
+        const ivec2 at = ivec2(i / TILE, i % TILE), p = tile + at;
+        if (p.x < BIG_WIDTH && p.y < BIG_HEIGHT) {
+            dst[pc.turned_base + p.x * BIG_HEIGHT + p.y] = IO_TYPE(shifted(at.x, at.y));
+        }
+    }
+}
+
+#else // ENTRY_SEARCH
+
+// 32x32 pixels, 64x64 at the double size. EEDI3 searches 20 columns there beyond the
+// mask, which are 10 pixels, and the enlarged mask reaches one further.
+const int TILE = 32;
+const int BESIDE = 11;
+const int SIDE = TILE + 2 * BESIDE;
+
+shared VALUE samples[SIDE * SIDE];
+// The mask at the double size as bits, for 64 lines from one word before the tile on.
+shared uint across[2 * TILE * 4];
+shared uint along[2 * TILE * 4];
+
+// zimg's bilinear resizer at the double size, `share` in sixteenths. Across comes first.
+VALUE mixed(VALUE near, VALUE far, int share) {
+#if defined(IO_U16)
+    return (share * near + (16 - share) * far + 8) >> 4;
+#else
+    return stored((float(share) * near + float(16 - share) * far) / 16.0f);
+#endif
+}
+
+// vszip's and eedi3m's rule for a mask: its value in 8 bits is not 0.
+bool is_on(VALUE v) {
+#if defined(IO_U16)
+    return v >= 129;
+#else
+    return v > 0.5f / 255.0f;
+#endif
+}
+
+// Word k of a line with every bit spread to the 20 on either side.
+uint spread(uint before, uint word, uint after) {
+    uvec2 up = uvec2(before, word), down = uvec2(word, after);
+    [[unroll]] for (int i = 0; i < 5; ++i) {
+        const int n = i < 4 ? 1 << i : 5;   // 1 + 2 + 4 + 8 + 5
+        up = up | uvec2(up.x << n, (up.y << n) | (up.x >> (32 - n)));
+        down = down | uvec2((down.x >> n) | (down.y << (32 - n)), down.y >> n);
+    }
+    return up.y | down.x;
+}
+
+uint cut(uint word, int first, int size) {
+    const int left = size - first;
+    return left >= 32 ? word : left <= 0 ? 0u : word & ((1u << left) - 1u);
+}
+
+void main() {
+    const ivec2 tile = ivec2(gl_WorkGroupID.xy) * TILE;
+    for (int i = lane; i < SIDE * SIDE; i += LANES) {
+        const int x = clamp(tile.x - BESIDE + i % SIDE, 0, WIDTH - 1);
+        const int y = clamp(tile.y - BESIDE + i / SIDE, 0, HEIGHT - 1);
+        samples[i] = LOAD(src[pc.mask_base + y * pc.mask_stride + x]);
+    }
+    for (int i = lane; i < 2 * TILE * 4; i += LANES) {
+        across[i] = 0u;
+        along[i] = 0u;
+    }
+    barrier();
+    for (int i = lane; i < (SIDE - 2) * (SIDE - 2); i += LANES) {
+        const ivec2 at = ivec2(i % (SIDE - 2), i / (SIDE - 2)) + 1 - BESIDE, p = tile + at;
+        const bvec2 inside = bvec2(at.x >= 0 && at.x < TILE, at.y >= 0 && at.y < TILE);
+        if (p.x < 0 || p.y < 0 || p.x >= WIDTH || p.y >= HEIGHT || !any(inside)) {
+            continue;
+        }
+        const int c = (at.y + BESIDE) * SIDE + at.x + BESIDE;
+        [[unroll]] for (int k = 0; k < 4; ++k) {
+            const ivec2 half_ = ivec2(k & 1, k >> 1);
+            const int nx = half_.x == 1 ? 1 : -1, ny = half_.y == 1 ? SIDE : -SIDE;
+            const VALUE near = mixed(samples[c], samples[c + nx], 12);
+            const VALUE far = mixed(samples[c + ny], samples[c + ny + nx], 12);
+            if (is_on(mixed(near, far, half_.y == 0 ? pc.near_above : pc.near_below))) {
+                const ivec2 big = 2 * at + half_, from = big + 32;
+                if (inside.y) {
+                    atomicOr(across[big.y * 4 + (from.x >> 5)], 1u << (from.x & 31));
+                }
+                if (inside.x) {
+                    atomicOr(along[big.x * 4 + (from.y >> 5)], 1u << (from.y & 31));
+                }
+            }
+        }
+    }
+    barrier();
+    // A field's lines follow each other: first the even ones, then the odd ones.
+    const int row_words = (BIG_WIDTH + 31) / 32, column_words = (BIG_HEIGHT + 31) / 32;
+    for (int i = lane; i < 2 * TILE * 2; i += LANES) {
+        const int line = i >> 1, k = i & 1;
+        const ivec2 first = 2 * tile + 32 * k, at = 2 * tile + line;
+        if (at.y < BIG_HEIGHT && first.x < BIG_WIDTH) {
+            const int word = ((at.y & 1) * HEIGHT + (at.y >> 1)) * row_words + (first.x >> 5);
+            words[pc.search_v + word] =
+                cut(spread(across[line * 4 + k], across[line * 4 + k + 1], across[line * 4 + k + 2]),
+                    first.x, BIG_WIDTH);
+            words[pc.found_v + word] = 0u;
+        }
+        if (at.x < BIG_WIDTH && first.y < BIG_HEIGHT) {
+            const int word = ((at.x & 1) * WIDTH + (at.x >> 1)) * column_words + (first.y >> 5);
+            words[pc.search_h + word] =
+                cut(spread(along[line * 4 + k], along[line * 4 + k + 1], along[line * 4 + k + 2]),
+                    first.y, BIG_HEIGHT);
+            words[pc.found_h + word] = 0u;
+        }
+    }
+}
+
+#endif

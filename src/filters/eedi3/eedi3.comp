@@ -44,6 +44,13 @@
  * 5 VCHECK_MODE, 6 local_size_row, 7 local_size_vcheck, 8 HPF, 9 SUB_W,
  * 10 SUB_H, 11 LADDER.
  *
+ * FOUND_ONLY is BasedAA's form of ENTRY_ROW and of the parallel ENTRY_VCHECK. There
+ * sclip is the source itself, so a pixel without a direction ends up as it was, and
+ * only the others are stored: their value in b1, their direction in b3 and a bit in b6,
+ * one word per 32 columns, which BasedAA clears before. So are all pixels of the first
+ * and the last interpolated row, which the vcheck passes on. Any address in the source,
+ * sclip and the output has a step per column of its own, as one pass is turned.
+ *
  * hp (HPF == 2) doubles the direction set (u in half-pel units) and takes the
  * s0 window of odd directions from the precomputed half-pel rows; s1/s2 keep
  * the kept rows at the half-pel direction (their spatial offset is twice the
@@ -326,7 +333,9 @@ layout(std430, binding = 4) readonly buffer BmaskBuf { uint bmask[]; };
 layout(std430, binding = 5) readonly buffer SclipBuf { IO_TYPE sclip[]; };
 // A thread sees what another wrote to a buffer only if the buffer is coherent:
 // the serial walk reads the previous row.
-#if defined(ENTRY_VCHECK) && !VCHECK_PARA && !VCHECK_LDS
+#if defined(FOUND_ONLY)
+layout(std430, binding = 6) buffer FoundBuf { uint found[]; };
+#elif defined(ENTRY_VCHECK) && !VCHECK_PARA && !VCHECK_LDS
 layout(std430, binding = 6) coherent buffer VoutBuf { SCRATCH_T vout[]; };
 #else
 layout(std430, binding = 6) buffer VoutBuf { SCRATCH_T vout[]; };
@@ -418,7 +427,7 @@ int mirror_col(int x) {
 // except that hp's fixups can leave one a little too long next to a masked edge.
 int tap_col(int x) { return HPF == 1 ? x : mirror_col(x); }
 
-float load_dst_val(int r, int x) {
+float load_dst(int r, int x) {
 #if defined(IO_U16)
     return float(int(dst[pc.dst_base + r * WIDTH + x]));
 #else
@@ -426,13 +435,29 @@ float load_dst_val(int r, int x) {
 #endif
 }
 
+#if defined(FOUND_ONLY)
+bool is_found(int r, int x) {
+    return ((found[pc.vout_base + r * ((WIDTH + 31) / 32) + (x >> 5)] >> (x & 31)) & 1u) != 0u;
+}
+int load_dir(int r, int x) { return is_found(r, x) ? int(dmap[pc.dmap_base + r * WIDTH + x]) : 0; }
+#define DIR_OF(r, x) load_dir(r, x)
+float load_dst_val(int r, int x);   // see ENTRY_VCHECK
+#else
+float load_dst_val(int r, int x) { return load_dst(r, x); }
+#define DIR_OF(r, x) int(dmap[pc.dmap_base + (r) * WIDTH + (x)])
+#endif
+
 float load_sclip_val(int r, int x) {
     // Vertical: the sclip plane read in frame order at interp row field+2r.
     // Horizontal: the packed transposed B' the xpose pass produced, one row of
     // WIDTH per interp row. HORIZ folds the choice away at pipeline creation.
+#if defined(FOUND_ONLY)
+    const int i = pc.sclip_base + (pc.field + 2 * r) * pc.sclip_stride + x * pc.sclip_packed;
+#else
     const int i = (pc.sclip_packed != 0)
         ? (pc.sclip_base + r * WIDTH + x)
         : (pc.sclip_base + (pc.field + 2 * r) * pc.sclip_stride + x);
+#endif
 #if defined(IO_U16)
     return float(int(sclip[i]));
 #elif defined(IO_F16)
@@ -472,6 +497,7 @@ float vc_quant(float v) {
 #endif
 }
 
+#if !defined(FOUND_ONLY)
 // Store one quantized value into the global vout row.
 void vout_store(int r, int x, float q) {
 #if defined(IO_U16)
@@ -480,6 +506,7 @@ void vout_store(int r, int x, float q) {
     vout[pc.vout_base + r * WIDTH + x] = q;
 #endif
 }
+#endif
 
 // Write a finished pixel of interp row r where the host wants it (pc.vout2_base): 0
 // is vout; 1 and 2 are EEDI3AA's vertical merge, where rows of one parity belong to
@@ -489,6 +516,10 @@ void vout_store(int r, int x, float q) {
 void emit(int r, int x, float v) {
     const int amode = pc.vout2_base;
     const int yf = pc.field + 2 * r;
+#if defined(FOUND_ONLY)
+#define EMIT_AT(yf, x) pc.out_base + (yf) * pc.dst_stride + (x) * pc.rt_base
+#else
+#define EMIT_AT(yf, x) pc.out_base + (yf) * WIDTH + (x)
     if (amode == 0) {
         vout_store(r, x, vc_quant(v));
         return;
@@ -501,16 +532,17 @@ void emit(int r, int x, float v) {
 #endif
         return;
     }
+#endif
     const float s = src_at(pc.raw_base + yf * pc.src_stride + x);
 #if defined(IO_U16)
-    avout[pc.out_base + yf * WIDTH + x] = IO_TYPE((int(s) + int(vc_quant(v)) + 1) >> 1);
+    avout[EMIT_AT(yf, x)] = IO_TYPE((int(s) + int(vc_quant(v)) + 1) >> 1);
 #elif defined(IO_F16)
     const float vv = half_rne(v);
     const float res = (amode == 1) ? vv + (s - vv) * 0.5f : s + (vv - s) * 0.5f;
-    avout[pc.out_base + yf * WIDTH + x] = IO_TYPE(half_rne(res));
+    avout[EMIT_AT(yf, x)] = IO_TYPE(half_rne(res));
 #else
     const float res = (amode == 1) ? v + (s - v) * 0.5f : s + (v - s) * 0.5f;
-    avout[pc.out_base + yf * WIDTH + x] = IO_TYPE(res);
+    avout[EMIT_AT(yf, x)] = IO_TYPE(res);
 #endif
 }
 
@@ -957,6 +989,11 @@ void main() {
     g_on = !spare && first + g_slot < pc.rows;
     g_row = min(first + g_slot, pc.rows - 1);
     const int top = pc.field + 2 * first;   // the first row's place in the output
+#if defined(FOUND_ONLY)
+    // Groups without a column to search do not return here: with a `return` before the
+    // search, an RTX 3060 (driver 580) finds other directions in f32 and f16.
+    const bool ends = first == 0 || first + ROWS >= pc.rows;   // has the first or last row
+#endif
     const int table = pc.pbt_base + g_row * (PB_WORDS * (CENTER + 1));
 
     [[unroll]] for (int j = 0; j < K; ++j) {
@@ -1137,6 +1174,9 @@ void main() {
             straight = subgroupOr(g_on ? uint(entry) | turns : 0u) == 0u;
             barrier();
         }
+#if defined(FOUND_ONLY)
+        if (straight && !ends) continue;
+#endif
         // All loads come before the first store, for up to four rows at a time: a lane
         // mostly waits for memory here.
         const int c = t0 + lane;
@@ -1169,6 +1209,16 @@ void main() {
             }
             [[unroll]] for (int k = 0; k < 4; ++k) {
                 const int r = first + q + k;
+#if defined(FOUND_ONLY)
+                const bool in_row = q + k < ROWS && r < pc.rows && c < WIDTH;
+                const bool keep = in_row && (dir[k] != 0 || r == 0 || r == pc.rows - 1);
+                if (keep) {
+                    dmap[pc.dmap_base + r * WIDTH + c] = int8_t(dir[k]);
+                    store_dst_val(r, c, v[k]);
+                }
+                const uint bits = subgroupOr(keep ? 1u << lane : 0u);
+                if (lane == 0 && bits != 0u) found[pc.vout_base + r * ((WIDTH + 31) / 32) + i] = bits;
+#else
                 if (q + k < ROWS && r < pc.rows && c < WIDTH) {
                     if (VCHECK_MODE > 0) dmap[pc.dmap_base + r * WIDTH + c] = int8_t(dir[k]);
                     store_dst_val(r, c, v[k]);
@@ -1185,12 +1235,15 @@ void main() {
                         }
                     }
                 }
+#endif
             }
         }
         if (!straight) barrier();
     }
+#if !defined(FOUND_ONLY)
     // Per-row empty flag for the serial vcheck's row skip.
     if (g_on && g_lane == 0) dmap[pc.rempty_base + g_row] = int8_t(start == WIDTH ? 1 : 0);
+#endif
 }
 #endif  // ENTRY_ROW
 
@@ -1224,6 +1277,7 @@ int g_cur, g_prev;
 void vc_store(int x, float q) { tlineSh[g_cur][x] = q; }
 #else
 int g_row;
+#if !defined(FOUND_ONLY)
 void vc_store(int x, float q) { vout_store(g_row, x, q); }
 // The stored (so already quantized) vout value of interp row r, column x: what
 // a serial walk reads back as its d2p term.
@@ -1235,15 +1289,33 @@ float vc_read_vout(int r, int x) {
 #endif
 }
 #endif
+#endif
 
 // The kept rows around the interp rows in work: entry i is the first source
 // element of dst row yf + 3 - 2 i, where yf is the row being written. Step L of
 // the parallel form is about the interp row L rows higher, whose neighbours are
 // the entries from L. Found once per row: the mirroring in every tap made the
 // kernel three times as large.
-int g_kept[max(VCHECK_PARA, 1) + 3];
-const int DN3 = 0, DN1 = 1, UP1 = 2, UP3 = 3;
+#if defined(FOUND_ONLY)
+// The values that were not stored take the kept rows around the row below and around
+// the row above the highest step as well.
+const int KEPT = VCHECK_PARA + 5, KEPT_FROM = 5, DN3 = 1;
+#else
+const int KEPT = max(VCHECK_PARA, 1) + 3, KEPT_FROM = 3, DN3 = 0;
+#endif
+const int DN1 = DN3 + 1, UP1 = DN3 + 2, UP3 = DN3 + 3;
+int g_kept[KEPT];
 float kept_at(int i, int x) { return src_at(g_kept[i] + tap_col(x)); }
+
+#if defined(FOUND_ONLY)
+// What the row kernel would have stored without a direction: the vertical cubic.
+float load_dst_val(int r, int x) {
+    if (is_found(r, x)) return load_dst(r, x);
+    const int step_ = g_row - r;
+    return vc_quant(cubic4(kept_at(step_ + UP3, x), kept_at(step_ + UP1, x),
+                           kept_at(step_ + DN1, x), kept_at(step_ + DN3, x)));
+}
+#endif
 
 // What a rejected direction falls back to: the caller's sclip, or the vertical
 // cubic quantized like a stored pixel.
@@ -1377,7 +1449,7 @@ float vc_blend(int step_, int r, int x, int dirc, float cint_s, float pr, float 
 // (see tap_col), but no value may lead a tap in the rows r - 1 .. r + 1 out of
 // the plane.
 int vc_dir(int r, int x) {
-    const int dir = int(dmap[pc.dmap_base + r * WIDTH + x]);
+    const int dir = DIR_OF(r, x);
     if (HPF == 1) return dir;
     const int room = min((r - 1) * WIDTH + x, (pc.rows - 1 - r) * WIDTH - 1 - x);
     return clamp(dir, -2 * max(room, 0), 2 * max(room, 0));
@@ -1399,8 +1471,8 @@ float NAME(int r, int x) {                                                \
         /* The row kernel stored the vertical cubic here. */              \
         return HAS_SCLIP != 0 ? load_sclip_val(r, x) : load_dst_val(r, x); \
     }                                                                     \
-    const int dirt = int(dmap[pc.dmap_base + (r - 1) * WIDTH + x]);       \
-    const int dirb = int(dmap[pc.dmap_base + (r + 1) * WIDTH + x]);       \
+    const int dirt = DIR_OF(r - 1, x);                                    \
+    const int dirb = DIR_OF(r + 1, x);                                    \
     const float cint_s = vc_cint_s(STEP, r, x);                           \
     if (max(dirc * dirt, dirc * dirb) < 0 || (dirt == dirb && dirt == 0)) { \
         return cint_s;                                                    \
@@ -1474,7 +1546,7 @@ float vc_pr(int r, int i) { return vc_read_vout(r - 1, i); }
 DEF_VC_EVAL(vc_eval, 0, vc_pr)
 #endif
 
-#if VCHECK_PARA >= 6
+#if VCHECK_PARA >= 6 && !defined(FOUND_ONLY)
 // hp's six steps. An odd direction needs two pixels of the row above, so evaluating
 // each pixel's own chain is a tree of up to 63 evaluations. Here the workgroup first
 // notes, from its row upwards, which pixels each step needs, and then evaluates every
@@ -1552,9 +1624,15 @@ bool vc_ladder(int r, int tid, int lsz) {
 void vc_row(int r) {
     const int tid = int(gl_LocalInvocationID.x);
     const int lsz = int(gl_WorkGroupSize.x);
-    for (int i = 0; i < max(VCHECK_PARA, 1) + 3; ++i) {
-        g_kept[i] = kept_base(pc.field + 2 * r + 3 - 2 * i);
+    for (int i = 0; i < KEPT; ++i) {
+        g_kept[i] = kept_base(pc.field + 2 * r + KEPT_FROM - 2 * i);
     }
+#if defined(FOUND_ONLY)
+    for (int i = 0; i < (WIDTH + 31) / 32; ++i) {
+        const uint bits = found[pc.vout_base + r * ((WIDTH + 31) / 32) + i];
+        if (((bits >> tid) & 1u) != 0u) emit(r, 32 * i + tid, vc_eval(r, 32 * i + tid));
+    }
+#else
 #if VCHECK_PARA >= 6
     if (LADDER != 0 && r > 0 && r < pc.rows - 1 && vc_ladder(r, tid, lsz)) return;
 #endif
@@ -1566,6 +1644,7 @@ void vc_row(int r) {
         vc_store(x, vc_quant(vc_eval(r, x)));
 #endif
     }
+#endif
 }
 
 #if VCHECK_PARA

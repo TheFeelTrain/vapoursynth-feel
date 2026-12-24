@@ -114,6 +114,8 @@ def build(name, params):
         return core.vsfeel.Unsharpen(clip, blur=clip)
     if name == "grainer":
         return core.vsfeel.Grainer(clip, 4)
+    if name == "basedaa":
+        return core.vsfeel.BasedAA(clip)
     raise SystemExit("unknown filter %r" % name)
 
 
@@ -863,10 +865,10 @@ def test_two_dimensional_grid_overflow_is_reported():
     """A 2D tiling kernel cannot fold an over-wide plane into Y.
 
     AWarp, AWarpSharp, Bilateral, GaussBlur, Box, DFTTest, Retinex, DeblockQED,
-    EdgeCleaner, HQDering, Hysteresis, FineSharp, Unsharpen, FineDehalo and Grainer
-    address their output as (ID.x, ID.y), so a width past the device's X group limit has
-    nowhere to go: it must fail with the grid and the limits rather than dispatch a
-    clamped grid that leaves the tail unwritten.
+    EdgeCleaner, HQDering, Hysteresis, FineSharp, Unsharpen, FineDehalo, Grainer and
+    BasedAA address their output as (ID.x, ID.y), so a width past the device's X group
+    limit has nowhere to go: it must fail with the grid and the limits rather than
+    dispatch a clamped grid that leaves the tail unwritten.
     """
     cases = [
         {"label": "bilateral", "filter": "bilateral"},
@@ -885,6 +887,7 @@ def test_two_dimensional_grid_overflow_is_reported():
         {"label": "unsharpen_given", "filter": "unsharpen_given"},
         {"label": "dehalo", "filter": "dehalo"},
         {"label": "grainer", "filter": "grainer"},
+        {"label": "basedaa", "filter": "basedaa"},
     ]
     res = _run_limits(cases, {"VSFEEL_LIMIT_GRID_X": "2"})
     for case in cases:
@@ -918,14 +921,14 @@ def test_subgroup_size_requests_require_compute_stage_support():
     Requesting requiredSubgroupSize for a stage outside
     requiredSubgroupSizeStages is invalid usage, so with the mask cleared the
     filters whose default width already fits (DFTTest, NLMeans, BM3D, NNEDI3)
-    must run unchanged. EEDI3 needs exactly 32 lanes: the resolver falls back to
+    must run unchanged. EEDI3 and BasedAA need exactly 32 lanes: the resolver falls back to
     the driver's default when it cannot request that size, so a 32-lane device
     runs it unchanged, and a device with another default must say "32-lane
     subgroups" instead of handing the driver an invalid required size.
     """
     labels = ["dfttest", "nlmeans", "nnedi3", "bm3d"]
     cases = [{"label": name, "filter": name} for name in labels]
-    # One NNEDI3 predictor throughout: NVIDIA's own needs the pinned size.
+    # One NNEDI3 predictor throughout, in BasedAA too: NVIDIA's own needs the pinned size.
     env = {"VSFEEL_NNEDI3_PER_NEURON": "0"}
     default = _run_limits(cases, env)
     env["VSFEEL_LIMIT_SUBGROUP_STAGES"] = "0"
@@ -942,12 +945,13 @@ def test_subgroup_size_requests_require_compute_stage_support():
     for label in ("dfttest", "nlmeans", "nnedi3"):
         assert cleared[label]["sha1"] == default[label]["sha1"], label
 
-    strict = [{"label": "eedi3", "filter": "eedi3"}]
-    strict_cleared = _run_limits(strict, {"VSFEEL_LIMIT_SUBGROUP_STAGES": "0"})
+    strict = [{"label": name, "filter": name} for name in ("eedi3", "basedaa")]
+    strict_cleared = _run_limits(strict, env)
     if _device_subgroup_size() == 32:
         # The driver's default is already the required width, which is the
         # documented fallback: nothing changes, pixels included.
-        strict_default = _run_limits(strict)
+        del env["VSFEEL_LIMIT_SUBGROUP_STAGES"]
+        strict_default = _run_limits(strict, env)
         for case in strict:
             label = case["label"]
             assert strict_cleared[label].get("finite") is True, strict_cleared[label]

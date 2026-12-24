@@ -1248,6 +1248,7 @@ VapourSynthPluginInit2(VSPlugin * plugin, const VSPLUGINAPI * vspapi) {
     vspapi->registerFunction("Version", "", "version:data;", versionReport,
                              nullptr, plugin);
 
+    vsfeel_register_basedaa(vspapi, plugin);
     vsfeel_register_bilateral(vspapi, plugin);
     vsfeel_register_bm3d(vspapi, plugin);
     vsfeel_register_box(vspapi, plugin);

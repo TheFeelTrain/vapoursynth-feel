@@ -26,6 +26,8 @@
  * rounds less than sums over the pixels themselves.
  *
  * Compile-time variants: -DIO_U16 / -DIO_F16 / -DIO_F32 select the element type.
+ * -DBASED_AA is the last pass of BasedAA: basedaa/last.glsl makes the clip that is
+ * filtered from its pictures, and takes the result further.
  */
 
 #if defined(IO_U16)
@@ -64,9 +66,17 @@ layout(constant_id = 16) const int RING_3 = 81;
 
 layout(local_size_x_id = 10, local_size_y_id = 11, local_size_z = 1) in;
 
+#if defined(BASED_AA)
+#extension GL_GOOGLE_include_directive : require
+#include "../basedaa/last.glsl"
+#else
 layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
 layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_TYPE dst[]; };
 layout(std430, binding = 2) restrict readonly buffer RefBuf { IO_TYPE ref[]; };
+
+float src_at(int i) { return TO_FLOAT(src[i]); }
+float ref_at(int i) { return TO_FLOAT(ref[i]); }
+#endif
 
 shared float buf[SHARED_FLOATS];
 
@@ -84,11 +94,11 @@ vec2 centre[2]; // source, guide
 float num[2], den[2];
 
 float load_src(int i) {
-    return TO_FLOAT(src[i]) * color_scale;
+    return src_at(i) * color_scale;
 }
 
 float load_ref(int i) {
-    return TO_FLOAT(ref[i]) * color_scale;
+    return ref_at(i) * color_scale;
 }
 
 // The source and the guide at (x, y) from the thread's pixel in column col.
@@ -148,6 +158,7 @@ int ring_of(int x, int y) {
     return d <= RING_3 && ((x | y) & 1) == 0 && ((x + y) & 2) == 0 ? 3 : -1;
 }
 
+#if !defined(BASED_AA)
 void store_value(int i, float v) {
 #if defined(IO_U16)
     // rounding can carry a mean of white samples past 65535
@@ -158,6 +169,7 @@ void store_value(int i, float v) {
     dst[i] = v;
 #endif
 }
+#endif
 
 void main() {
     const ivec2 local = ivec2(gl_LocalInvocationID.xy);
@@ -165,6 +177,11 @@ void main() {
     pixel.y = int(gl_GlobalInvocationID.y);
     tile_index = (RADIUS + local.y) * TILE_X + RADIUS + local.x;
     color_scale = sqrt(-SIGMA_COLOR_SCALED) / PEAK;
+#if defined(BASED_AA)
+    if (done_without(pixel, COLS, BLOCK_X)) {
+        return;
+    }
+#endif
 
     if (TILE_X > 0) {
         for (int y = local.y; y < TILE_Y; y += BLOCK_Y) {

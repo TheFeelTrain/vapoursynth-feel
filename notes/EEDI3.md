@@ -110,9 +110,9 @@ sub-frames) and reuses `ENTRY_COMPOSE` with a `comp_fuse` constant.
   no barrier between them. EEDI3's parallel vcheck writes the output
   plane itself, kept rows included (`fuse_out`: no vout, no blit). Output frames are
   batched (`d->batch_size`, `VSFEEL_EEDI3_BATCH`) and cached for sibling `getFrame`
-  calls (`eedi3_take_or_claim` takes-or-claims under one lock — the gap used to
+  calls (`FrameBatches` takes-or-claims under one lock — the gap used to
   return NULL with no error).
-- **Only sequential access is batched** (`eedi3_plan`). A frame is served alone,
+- **Only sequential access is batched** (`FrameBatches::plan`). A frame is served alone,
   pulling one input frame, until six of the last eight frames of its playback
   position were requested; from then on it gets its whole aligned block, so a
   linear run repeats almost no work. Four positions are tracked, and a step of
@@ -606,6 +606,16 @@ non-obvious traps are repeated here.)
 
 ## Do not retry
 
+- **A cheaper column in `ENTRY_ROW`** (2026-12-24, all bit-identical). The cost windows are two
+  thirds of the pass on an RTX 5070 Ti, and instructions count there, not loads. Two u16 rows
+  in one word, 26 loads instead of 66: 3-9% slower. u16 costs as whole numbers: 2-11% slower on
+  NVIDIA, 26-28% on a Radeon 860M. The midpoint computed when its samples enter the window:
+  1.05x without a mask, 0.94-1.01x with one, BasedAA 28% slower on an RTX 3060. s0, s1 and s2
+  are one series at three delays, but keeping it takes 14 KB per workgroup (not built).
+- **Longest groups first**: again nothing on an RTX 5070 Ti, 0-10% on an RTX 5090.
+- **A `return` in `ENTRY_ROW` before the search**, for groups without work: driver 580.126.09 (RTX
+  3060) then gets the paths wrong in f32 and f16, even if it is never taken. u16 and drivers 595,
+  615 and 620 are right. Only leaving it out or calling the rest as a function helped.
 - **`uniform_flag || lane == constant` as a condition in `ENTRY_ROW`**: Mesa 26.2 (ACO)
   sets the wrong register and drops a shared-memory load. Found by output comparison.
 - **Not writing `dst`/`dmap` where nothing is searched**: no gain with a real mask.
@@ -651,15 +661,6 @@ non-obvious traps are repeated here.)
   vcheck** is void: `cint_s` is both the `dirc == 0` result and the blend operand.
 - **`LDS ping-pong tlineSh`**: the verdict flipped twice (round 14 +3%, round 21
   +11% the other way), both real — workload-dependent on row-mask density.
-*(“(stale)” = verdict from the degenerate pre-round-14 config; mechanism kept.)*
-
-- **(stale) batch**: one contiguous blit vs per-row strided copies; plain
-  `memcpy` instead of the NT pair anywhere; skipping the pbt stores (`PROBE=1`);
-  a 2-subgroup × 2-row 64-lane `ENTRY_ROW` (regressed; NOT the untried
-  1-subgroup 64-lane/K=1); `subgroupcoherent` (now
-  there for correctness) or `restrict` on pbt; `[[unroll]]`
-  on the K loops; dropping `HOST_CACHED` from staging (43 fps — NT loads need
-  WB/WC).
 - **`core.max_cache_size` in the benchmark harness**: lowering it collapses
   *every* plugin by re-running the decode/mask chain.
 
