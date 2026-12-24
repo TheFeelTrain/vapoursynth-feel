@@ -34,8 +34,8 @@ aa = core.vsfeel.BasedAA(clip, mask_thr=120)
 ## Instead of vs-jetpack's based_aa
 
 ```python
-# vsaa.based_aa(clip, supersampler=NNEDI3)
+# vsaa.based_aa(clip, supersampler=NNEDI3(gpu=True))
 aa = core.vsfeel.BasedAA(clip)
 ```
 
-On a test clip, 1 in 10,000 pixels differed by more than one 8-bit step, and none by more than two. If you need a different upscaler, `pscale`, or a prefilter, use [`vsfeel.feel_aa`](../functions/feel_aa.md).
+On two test clips, fewer than 1 in 10,000 pixels differed by more than one 8-bit step, and none by more than five. If you need a different upscaler, `pscale`, or a prefilter, use [`vsfeel.feel_aa`](../functions/feel_aa.md).

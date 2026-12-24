@@ -54,4 +54,4 @@ from vskernels import Point
 aa = vsfeel.feel_aa(clip, supersampler=Point)
 ```
 
-On a test clip, 1 in 1,000 pixels differed by more than one 8-bit step.
+On a test clip, about 1 in 1,000 pixels differed by more than one 8-bit step, and none by more than seven.
