@@ -19,7 +19,6 @@ class TestGaussBlur(FilterTests):
     reference = "vszipcl"
     args = {"sigma": [1.2, 40.0]}  # one pass, and two
     skip_luma = {"sigma": [0.0, 3.0]}
-    switches = ("VSFEEL_GAUSS_STAGE", "VSFEEL_GAUSS_OSTAGE")
     half = HALF_TIES
 
     cases = [Case(fmt, {"sigma": s}) for fmt in ("GRAY16", "GRAYS") for s in NARROW + WIDE]
