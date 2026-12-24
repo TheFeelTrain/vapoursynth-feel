@@ -1,361 +1,450 @@
-"""Unit tests for ``vsfeel.feel_dehalo`` (the device-resident ``fine_dehalo``).
+"""Tests for ``core.vsfeel.DehaloAlpha`` and ``FineDehalo``, vsdehalo's on the GPU.
 
-The oracle is ``vsdehalo.fine_dehalo`` itself. For ``pre_ss`` both arms are
-given ``core.vsfeel.NNEDI3`` for the doubling, so the comparison grades the
-graph rather than the kernel. The bounds are the measured mean and interior figures; the full-frame
-maxima are the edge operator's border ring, which
-``test_feel_dehalo_deviation_is_the_border_ring`` pins separately.
+Integer clips have to match the reference but for a rounding here and there, 32-bit
+floats within rounding. For half floats the 32-bit result is the measure.
 
 Run from the repository root:  tools/test.sh tests/test_dehalo.py -q
 """
 
-import inspect
+# ruff: noqa: E402
 
 import numpy as np
 import pytest
 import vapoursynth as vs
 
 from conftest import (
+    F16_STEP,
     assert_preserves_frame_props,
     eval_parallel,
-    plane,
-    transfers as _transfers,
+    require_optional,
+    transfers,
 )
+from harness import make_clip, pixels
 
-from vskernels import Bilinear
-from vstools import Range, get_peak_value
+require_optional("vsdehalo")
 
-from vsfeel.dehalo import feel_dehalo
-from vsdehalo import fine_dehalo
+from vsdehalo import dehalo_alpha, fine_dehalo
+from vsmasktools import Robinson3
+from vsrgtools import gauss_blur
 
-# The ring the edge operator's border policy reaches (its own 1 pixel, grown by
-# rx and by the mask's own box blur).
-RING = 8
+core = vs.core
 
-# The interior bound shared by every case: measured 2.6e-4 at worst.
-INSIDE_MAX = 1e-3
+ALL = [0, 1, 2]
+SMALL = (200, 130)
 
+# The clip's colors are too soft for the default limits.
+SOFT = {"thmi": [80, 10], "thma": [128, 40], "thlimi": [50, 5], "thlima": [100, 30]}
 
-def _dtype(fmt):
-    """The numpy dtype of one sample (conftest's helper stops at 16-bit ints)."""
-    if fmt.sample_type == vs.FLOAT:
-        return np.float16 if fmt.bits_per_sample == 16 else np.float32
-    return np.uint8 if fmt.bits_per_sample == 8 else np.uint16
-
-
-def _read(node, n=0, p=0):
-    """One visible plane as float64, downloading a resident frame explicitly."""
-    if node.gpu_resident:
-        node = vs.core.std.GPUDownload(clip=node)
-    return plane(node.get_frame(n), p, dtype=_dtype(node.format)).astype(np.float64)
+# dehalo_alpha's sensitivity is an expression in floats that divides with the CPU's
+# estimate and is then rounded. In 1000 random calls that is one code at 0.04% of the
+# samples at most, two codes in three of them, and 6e-7 in floats.
+CODES, SHARE, FLOAT_TOL = 2, 1e-3, 2e-6
 
 
-def _diff(a_node, b_node, n=0, inset=0, p=0):
-    """Absolute difference normalised to the format's full range."""
-    a, b = _read(a_node, n, p), _read(b_node, n, p)
-    peak = float(get_peak_value(a_node, range_in=Range.FULL))
-    d = np.abs(a - b) / peak
-    if inset:
-        d = d[inset:-inset, inset:-inset]
-    return d
+def assert_close(got, want, floats, share=SHARE):
+    error = np.abs(got.astype(np.float64) - want)
+    assert error.max() <= (FLOAT_TOL if floats else CODES)
+    assert floats or np.mean(error > 0) <= share
+
+
+def assert_matches(clip, fine, n=3, planes=(0,), **kwargs):
+    ours, theirs = (
+        (core.vsfeel.FineDehalo, fine_dehalo) if fine else (core.vsfeel.DehaloAlpha, dehalo_alpha)
+    )
+    planes = list(planes)
+    source = pixels(clip, n)
+    got = pixels(ours(clip, planes=planes, **kwargs), n)
+    want = pixels(theirs(clip, planes=planes, **kwargs), n)
+    for p in range(clip.format.num_planes):
+        if p not in planes:
+            assert np.array_equal(got[p], source[p])
+            continue
+        assert not np.array_equal(want[p], source[p]), "the reference changes nothing"
+        assert_close(got[p], want[p], clip.format.sample_type is vs.FLOAT)
 
 
 @pytest.fixture
-def host_nnedi3(monkeypatch):
-    """Drive the reference's ``pre_ss`` doubling with ``core.vsfeel.NNEDI3``.
-
-    ``fine_dehalo`` builds ``SuperSamplerProcess[NNEDI3]`` itself, so patching
-    the class's function is the only way to give both arms the same doubling.
-    """
+def our_nnedi3(monkeypatch):
+    """The reference's ``pre_ss`` with ``core.vsfeel.NNEDI3``, to compare the rest."""
     import vsaa.deinterlacers as deinterlacers
 
     def doubling(clip, field, dh, **kwargs):
-        return vs.core.std.GPUDownload(clip=vs.core.vsfeel.NNEDI3(clip, field, dh, **kwargs))
+        return core.std.GPUDownload(core.vsfeel.NNEDI3(clip, field, dh, **kwargs))
 
     monkeypatch.setattr(
-        deinterlacers.NNEDI3,
-        "_deinterlacer_function",
-        property(lambda self: doubling),
+        deinterlacers.NNEDI3, "_deinterlacer_function", property(lambda self: doubling)
     )
 
 
-# (case, kwargs, mean_max) -- every case also holds the shared INSIDE_MAX.
-U16_CASES = [
-    ("default", {}, 1e-5),
-    ("ss=1", {"ss": 1}, 1e-5),
-    ("no-mask", {"lowsens": -1, "highsens": -1}, 3e-5),
-    ("strengths", {"darkstr": 0.4, "brightstr": 0.7}, 1.5e-5),
-    ("radii", {"rx": 3, "ry": 1}, 1e-5),
-    ("edgeproc", {"edgeproc": 0.5, "exclude": False}, 2e-5),
-    ("two-iters", {"blur": (1.2, 1.8), "brightstr": (0.9, 0.5)}, 2e-5),
-    ("thresholds", {"thmi": 60, "thma": 100, "thlimi": 30, "thlima": 80}, 1e-5),
-    ("prewitt", {"edgemask": "prewitt"}, 1.5e-5),
-    ("clamp-bilinear", {"supersampler": Bilinear(), "supersampler_ref": Bilinear()}, 1.5e-5),
-    ("kirsch", {"edgemask": "kirsch"}, 1e-6),
-    ("contra", {"contra": 0.5}, 1e-5),
+@pytest.mark.parametrize("fine", [False, True], ids=["alpha", "fine"])
+@pytest.mark.parametrize("fmt", ["GRAY16", "GRAYS"])
+def test_matches_reference(fmt, fine):
+    for n in (0, 23):
+        assert_matches(make_clip(fmt), fine, n)
+
+
+ALPHA_ARGS = [
+    {"ss": 1},
+    {"ss": 1.25},
+    {"ss": 1.3},
+    {"ss": 2},
+    {"ss": 3},
+    {"ss": 4},
+    {"blur": 0.3},
+    {"blur": 3},
+    {"blur": 7, "ss": 4},
+    {"lowsens": -1, "highsens": -1},
+    {"lowsens": 0, "highsens": 100},
+    {"darkstr": 0.4, "brightstr": 0.7},
+]
+FINE_ARGS = [
+    {"rx": 1},
+    {"rx": 3},
+    {"rx": 4, "ry": 2},
+    {"rx": 2, "ry": 5},
+    {"rx": 6},
+    {"rx": 0, "ry": 3},
+    {"rx": 5, "ry": 0},
+    {"exclude": 0},
+    {"thmi": 60, "thma": 100, "thlimi": 30, "thlima": 80},
 ]
 
-PRE_SS_CASES = [
-    ("pre_ss=2", {"pre_ss": 2}, 5e-6),
-    ("pre_ss=2+strengths", {"pre_ss": 2, "darkstr": 0.3, "rx": 1}, 5e-6),
-    ("pre_ss=4", {"pre_ss": 4}, 2e-6),
-]
 
-F32_CASES = [
-    ("default", {}, 1.5e-5),
-    ("pre_ss=2", {"pre_ss": 2}, 5e-6),
-]
+@pytest.mark.parametrize("fmt", ["GRAY16", "GRAYS"])
+@pytest.mark.parametrize("kwargs", ALPHA_ARGS + FINE_ARGS, ids=str)
+def test_arguments_match_reference(kwargs, fmt):
+    assert_matches(make_clip(fmt, size=SMALL), kwargs in FINE_ARGS, **kwargs)
 
 
-def test_feel_dehalo_is_resident(clip_gray16):
-    """The whole chain stays on the device, with and without pre_ss.
-
-    A single host stage (the edge mask, the box blur, one expression) would
-    show up as a transfer here, and would cost a 4K round trip in a real
-    script.
-    """
-    out, transfers = _transfers(lambda: feel_dehalo(clip_gray16, pre_ss=1))
-    assert out.gpu_resident
-    assert transfers == []
-
-    out, transfers = _transfers(lambda: feel_dehalo(clip_gray16, pre_ss=2))
-    assert out.gpu_resident
-    assert transfers == []
-
-
-@pytest.mark.parametrize("name,kwargs,mean_max", U16_CASES, ids=[c[0] for c in U16_CASES])
-def test_feel_dehalo_matches_fine_dehalo_u16(clip_gray16, name, kwargs, mean_max):
-    """Every parameter path matches the reference, away from the border ring."""
-    ref = fine_dehalo(clip_gray16, **kwargs)
-    out = feel_dehalo(clip_gray16, **kwargs)
-
-    assert out.gpu_resident, name
-    assert _diff(ref, out).mean() <= mean_max, name
-    assert _diff(ref, out, inset=RING).max() <= INSIDE_MAX, name
-
-
-@pytest.mark.parametrize("name,kwargs,mean_max", PRE_SS_CASES, ids=[c[0] for c in PRE_SS_CASES])
-def test_feel_dehalo_matches_fine_dehalo_pre_ss(clip_gray16, host_nnedi3, name, kwargs, mean_max):
-    """pre_ss reproduces the reference's supersample graph, not just its spirit.
-
-    The doubling order (height first, then the transposed height), the field of
-    each doubling and the final Point decimation all have to be the
-    reference's, or the chain processes a different image.
-    """
-    ref = fine_dehalo(clip_gray16, **kwargs)
-    out = feel_dehalo(clip_gray16, **kwargs)
-
-    assert out.gpu_resident, name
-    assert _diff(ref, out).mean() <= mean_max, name
-    assert _diff(ref, out, inset=RING).max() <= INSIDE_MAX, name
-
-
-@pytest.mark.parametrize("name,kwargs,mean_max", F32_CASES, ids=[c[0] for c in F32_CASES])
-def test_feel_dehalo_matches_fine_dehalo_f32(clip_grays, host_nnedi3, name, kwargs, mean_max):
-    """The float32 chain matches: the mask expressions are float there."""
-    ref = fine_dehalo(clip_grays, **kwargs)
-    out = feel_dehalo(clip_grays, **kwargs)
-
-    assert _diff(ref, out).mean() <= mean_max, name
-    assert _diff(ref, out, inset=RING).max() <= INSIDE_MAX, name
-
-
-def test_feel_dehalo_matches_fine_dehalo_f16(clip_grayh, host_nnedi3):
-    """Half is a first-class depth here, unlike the reference's default mask.
-
-    ``fine_dehalo`` cannot run its default Robinson3 on f16 at all (vsmasktools
-    probes ``core.std.Robinson3``, which does not exist, and the AttributeError
-    escapes its suppression), so both arms name Prewitt.
-    """
-    ref = fine_dehalo(clip_grayh, edgemask="prewitt")
-    out = feel_dehalo(clip_grayh, edgemask="prewitt")
-
-    assert out.gpu_resident
-    assert _diff(ref, out).mean() <= 2e-5
-    # The fused edgemasks kernel rounds the f16 mask a step differently from
-    # the reference's convolution path, which flips a handful of thresholded
-    # pixels by a few 1e-3 once in the interior (3 pixels measured, the rest
-    # within INSIDE_MAX); the mean still holds the old bound.
-    assert _diff(ref, out, inset=RING).max() <= 4e-3
-
-    # And the default detector, which the reference cannot run on f16.
-    default = feel_dehalo(clip_grayh)
-    assert default.gpu_resident
-    assert np.array_equal(_read(default), _read(feel_dehalo(clip_grayh)))
-
-
-def test_feel_dehalo_planes(clip_yuv420p16):
-    """Luma-only leaves chroma alone, chroma-only is exact, all planes match.
-
-    The chroma-only path is the one shape where every substituted stage agrees
-    bit for bit, so it is also the sharpest check that the masks are not
-    silently built on the wrong planes.
-    """
-    ref = fine_dehalo(clip_yuv420p16, planes=[1, 2], ss=1)
-    out = feel_dehalo(clip_yuv420p16, planes=[1, 2], ss=1)
-
-    assert _diff(ref, out, p=0).max() == 0.0, "luma is not selected, so it must not move"
-    for p in (1, 2):
-        assert _diff(ref, out, p=p).mean() <= 1e-5, p
-        assert _diff(ref, out, p=p, inset=RING).max() <= INSIDE_MAX, p
-
-    ref = fine_dehalo(clip_yuv420p16)
-    out = feel_dehalo(clip_yuv420p16)
-    assert out.gpu_resident
-    assert _diff(ref, out).mean() <= 1e-5
-    assert _diff(ref, out, inset=RING).max() <= INSIDE_MAX
-
-    # Luma only: chroma is the source's, bit for bit.
-    src = clip_yuv420p16
-    out = vs.core.std.GPUDownload(clip=feel_dehalo(src))
-    for p in (1, 2):
-        assert np.array_equal(plane(src.get_frame(0), p), plane(out.get_frame(0), p))
-
-
-@pytest.mark.parametrize("kwargs", [{"ss": 1}, {"pre_ss": 2}, {"pre_ss": 4}])
-def test_feel_dehalo_all_planes(clip_yuv420p16, host_nnedi3, kwargs):
-    """planes=[0,1,2] runs the mask on the whole clip, as the reference does."""
-    ref = fine_dehalo(clip_yuv420p16, planes=[0, 1, 2], **kwargs)
-    out = feel_dehalo(clip_yuv420p16, planes=[0, 1, 2], **kwargs)
-
-    for p in range(3):
-        assert _diff(ref, out, p=p).mean() <= 1e-5, p
-        assert _diff(ref, out, p=p, inset=RING).max() <= INSIDE_MAX, p
-
-
-@pytest.mark.parametrize("pre_ss", [2, 4])
+# The passes work on 16 or 32 rows and 76 to 122 columns.
 @pytest.mark.parametrize(
-    "fixture", ["clip_yuv420p16", "clip_yuv422p16", "clip_yuv444p16", "clip_yuv420ps"]
+    "size", [(8, 8), (17, 33), (64, 65), (33, 9), (107, 32), (129, 97), (90, 110)]
 )
-def test_feel_dehalo_pre_ss_does_not_move_the_picture(request, fixture, pre_ss):
-    """Strength 0 returns the source, so the downscale kept the source samples.
-
-    Selecting chroma flips the doubling field, which Gray clips never reach,
-    and subsampled planes need the same shift as full-size ones.
-    """
-    src = request.getfixturevalue(fixture)
-
-    for planes in ([0, 1, 2], [1, 2], [1]):
-        out = feel_dehalo(src, planes=planes, pre_ss=pre_ss, darkstr=0.0, brightstr=0.0)
-        for p in range(3):
-            assert np.array_equal(_read(src, p=p), _read(out, p=p)), (planes, p)
+def test_sizes_match_reference(size):
+    clip = core.std.CropAbs(make_clip("GRAY16"), *size, 40, 60)
+    # 110 * 1.15 is just below 126.5 as a double; the reference rounds it up.
+    for kwargs in ({}, {"ss": 1.7}, {"ss": 1.15}):
+        ours = pixels(core.vsfeel.DehaloAlpha(clip, **kwargs), 3)[0]
+        # So small a picture takes one more code of difference easily.
+        assert_close(ours, pixels(dehalo_alpha(clip, **kwargs), 3)[0], False, 0.02)
 
 
-def test_feel_dehalo_deviation_is_the_border_ring(clip_gray16):
-    """Every pixel beyond the ring is within the interior bound.
-
-    This is the test that keeps the loose full-frame bound honest: a real
-    regression anywhere in the picture cannot hide behind the border.
-    """
-    ref = fine_dehalo(clip_gray16)
-    d = _diff(ref, feel_dehalo(clip_gray16))
-
-    y, x = np.nonzero(d > INSIDE_MAX)
-    h, w = d.shape
-
-    assert y.size > 0, "the ring should be there: this is what makes the rest of it interesting"
-    assert np.all((y < RING) | (y >= h - RING) | (x < RING) | (x >= w - RING))
-
-
-def test_feel_dehalo_attach_masks(clip_gray16):
-    """attach_masks republishes the very masks the function exposes.
-
-    The property names are the reference's (scripts read them back), and the
-    stored frames must be the same graph nodes, not a re-derivation.
-    """
-    out = feel_dehalo(clip_gray16, attach_masks=True, pre_ss=1)
-    masks = feel_dehalo.masks
-    frame = vs.core.std.GPUDownload(clip=out).get_frame(0)
-
-    names = sorted(k for k in frame.props if k.startswith("FineDehaloMask"))
-    assert names == [
-        "FineDehaloMaskEdges",
-        "FineDehaloMaskIgnoreDetails",
-        "FineDehaloMaskLargeEdges",
-        "FineDehaloMaskMain",
-        "FineDehaloMaskSharpEdges",
-        "FineDehaloMaskShrink",
-    ]
-
-    for key in masks:
-        prop = "FineDehaloMask" + "".join(part.title() for part in key.split("_"))
-        stored = vs.core.std.PropToClip(out, prop)
-        assert np.array_equal(_read(stored), _read(masks[key])), prop
-
-    assert_preserves_frame_props(feel_dehalo, clip_gray16, attach_masks=True)
+@pytest.mark.parametrize("fmt", [vs.GRAY16, vs.GRAYS])
+@pytest.mark.parametrize("weak", [(50, 100), (40, 80), (40, 100), (12, 72)])
+@pytest.mark.parametrize("strong", [(80, 128), (80, 130), (20, 128)])
+def test_raised_from_8_bits(fmt, weak, strong):
+    """In full range many edges are then exactly as strong as a limit, or as the quarter
+    between two."""
+    clip = core.std.SetFrameProps(make_clip("GRAY8", size=(400, 300)), _Range=1)
+    clip = core.resize.Point(clip, format=fmt, range=1)
+    limits = dict(zip(("thlimi", "thlima", "thmi", "thma"), weak + strong, strict=True))
+    fine_dehalo(clip, **limits)
+    want = pixels(fine_dehalo.masks.MAIN, 3)[0]
+    got = pixels(core.vsfeel.FineDehalo(clip, show_mask=1, **limits), 3)[0]
+    error = np.abs(got.astype(np.float64) - want).max()
+    assert error <= (1e-5 if fmt == vs.GRAYS else 0)
+    assert_matches(clip, True, **limits)
 
 
-def test_feel_dehalo_mask_mapping(clip_gray16):
-    """``feel_dehalo.masks`` is the mapping the reference exposes, same keys."""
-    out = feel_dehalo(clip_gray16, pre_ss=1)
-    masks = feel_dehalo.masks
+def still(values, fmt):
+    blank = core.std.BlankClip(None, *values.shape[::-1], fmt, length=1, keep=True)
 
-    assert list(masks) == [
-        "EDGES",
-        "SHARP_EDGES",
-        "LARGE_EDGES",
-        "IGNORE_DETAILS",
-        "SHRINK",
-        "MAIN",
-    ]
-    assert masks["main"] is masks.MAIN
-    assert masks.MAIN is not None
-    assert out.gpu_resident
+    def fill(n, f):
+        f = f.copy()
+        np.asarray(f[0])[:] = values
+        return f
+
+    return core.std.ModifyFrame(blank, blank, fill)
 
 
-def test_feel_dehalo_default_blur_is_the_reference_sigma(clip_gray16):
-    """The default is ``Prefilter.GAUSS(sigma=1.4)``, which is 1.4.
-
-    ``fine_dehalo``'s native default is the partial; accepting it too keeps a
-    script that passes its own defaults identical to one that passes none.
-    """
-    from vsdenoise import Prefilter
-
-    default = feel_dehalo(clip_gray16)
-    named = feel_dehalo(clip_gray16, blur=Prefilter.GAUSS(sigma=1.4))
-
-    assert np.array_equal(_read(default), _read(named))
-    assert inspect.signature(feel_dehalo).parameters["blur"].default == 1.4
-
-
-def test_feel_dehalo_rejects_8bit(clip_gray8):
-    """8-bit is refused early, like every core filter and the other wrappers."""
-    with pytest.raises(Exception, match="input bitdepth"):
-        feel_dehalo(clip_gray8)
-
-
-def test_feel_dehalo_validation(clip_gray16):
-    """The reference's errors are kept, and the unsupported ones refuse early."""
-    with pytest.raises(Exception, match="power of 2"):
-        feel_dehalo(clip_gray16, pre_ss=3)
-
-    with pytest.raises(Exception, match="power of 2"):
-        feel_dehalo(clip_gray16, pre_ss=0)
-
-    with pytest.raises(Exception, match="Unsupported keyword"):
-        feel_dehalo(clip_gray16, nonsense=1)
-
-    with pytest.raises(Exception):
-        feel_dehalo(vs.core.std.BlankClip(width=64, height=64, format=vs.RGB24, length=1))
-
-    with pytest.raises(Exception, match="lowsens."):
-        feel_dehalo(clip_gray16, lowsens=-2)
+@pytest.mark.parametrize("fmt", [vs.GRAY16, vs.GRAYS])
+@pytest.mark.parametrize(
+    "limits", [(80, 128), (80, 130), (40, 100), (10, 11), (12.5, 77.3), (0, 255)]
+)
+def test_every_edge_rounds_like_the_reference(limits, fmt):
+    """All 65536 strengths of an edge, each alone on its own spot. For floats those that
+    8-bit pictures have, and the next ones to both sides."""
+    if fmt == vs.GRAY16:
+        strengths = np.arange(65536)
+    else:
+        levels = np.arange(256, dtype=np.float32) / np.float32(255)
+        sums = np.add.outer(np.subtract.outer(levels[::3], levels[::7]), levels[::11]).ravel()
+        levels = np.unique(np.abs(np.concatenate([levels, sums])))
+        both = [np.nextafter(levels, np.float32(v)) for v in (-1, 9)]
+        strengths = np.resize(np.concatenate([levels, *both]), 65536)
+    values = np.zeros((4 * 256, 4 * 256), np.uint16 if fmt == vs.GRAY16 else np.float32)
+    values[2::4, 2::4] = strengths.reshape(256, 256)
+    edges = still(values, fmt)
+    args = {"edgemask": edges, "rx": 0, "ry": 1}
+    args |= dict(zip(("thmi", "thma"), limits, strict=True))
+    args |= dict(zip(("thlimi", "thlima"), limits, strict=True))
+    for exclude in (0, 1):
+        fine_dehalo(edges, exclude=bool(exclude), **args)
+        got = pixels(core.vsfeel.FineDehalo(edges, show_mask=1, exclude=exclude, **args), 0)[0]
+        error = np.abs(got.astype(np.float64) - pixels(fine_dehalo.masks.MAIN, 0)[0]).max()
+        assert error <= (0 if fmt == vs.GRAY16 else 1e-4)
 
 
-def test_feel_dehalo_parallel_matches_serial(clip_gray16):
-    """Concurrent frames agree with a sequential pull (the exec ring is shared)."""
-    clip = clip_gray16.std.Trim(0, 3)
+@pytest.mark.parametrize("fine", [False, True], ids=["alpha", "fine"])
+@pytest.mark.parametrize("field", [None, 0, 1])
+@pytest.mark.parametrize(
+    "fmt,location", [("GRAY16", 0), ("GRAYS", 0), *[("YUV420P16", n) for n in range(6)]]
+)
+def test_fields_and_chroma_sites_match_reference(fmt, location, field, fine):
+    """zimg resizes the rows of a field, and chroma beside the middle, with a shift."""
+    clip = core.std.SetFrameProps(make_clip(fmt, size=SMALL), _ChromaLocation=location)
+    if field is not None:
+        clip = core.std.SetFrameProps(clip, _Field=field)
+    planes = ALL if fmt.startswith("YUV") else [0]
+    # A ratio whose rows repeat within a workgroup, and one whose do not.
+    for ss in (1.5, 1.65):
+        assert_matches(clip, fine, planes=planes, ss=ss, **(SOFT if fine else {}))
 
-    node = feel_dehalo(clip, pre_ss=2)
-    serial = np.stack([_read(node, n) for n in range(clip.num_frames)])
-    parallel = np.asarray(eval_parallel(feel_dehalo, clip, pre_ss=2), dtype=np.float64)
 
-    assert np.array_equal(serial, parallel)
+def test_the_ratios_of_width_and_height_differ():
+    """422 / 256 and 238 / 144: a group's lanes are then not those that the rows need."""
+    clip = make_clip("GRAY16", size=(256, 144))
+    edges = np.zeros((144, 256), np.uint16)
+    edges[40:44, 141] = 65535
+    args = {"edgemask": still(edges, vs.GRAY16).std.Loop(clip.num_frames), "ss": 1.65}
+    assert_matches(clip, True, **args)
 
 
-def test_feel_dehalo_determinism(clip_gray16):
-    """Two builds of the same graph produce the same frame."""
-    a = feel_dehalo(clip_gray16)
-    b = feel_dehalo(clip_gray16)
+def test_the_lower_limit_wins():
+    """Enlarged, it can end up above the other. Here it does beside three samples."""
+    clip = core.std.SetFrameProps(
+        core.std.CropAbs(make_clip("GRAY16"), 359, 186, 220, 32), _Field=0
+    )
+    assert_matches(clip, False, 0, ss=2)
 
-    assert np.array_equal(_read(a), _read(b))
+
+@pytest.mark.parametrize("height", [79, 80])
+def test_nothing_unwritten_is_read(height):
+    """White 16-bit frames of twice the width leave buffers that are full of NaNs."""
+    clip = make_clip("GRAYS", size=(200, height))
+    white = core.std.BlankClip(None, 400, height, vs.GRAY16, length=4, color=65535)
+    for name in ("DehaloAlpha", "FineDehalo"):
+        for n in range(4):
+            pixels(core.vsfeel.DehaloAlpha(white), n)
+        assert np.isfinite(pixels(getattr(core.vsfeel, name)(clip), 3)[0]).all()
+
+
+@pytest.mark.parametrize("seed", range(24))
+def test_random_calls_match_reference(seed):
+    rng = np.random.default_rng(seed)
+    fmt = str(rng.choice(["GRAY16", "GRAYS", "YUV420P16", "YUV411P16", "YUV444PS"]))
+    width, height = (int(v) * 4 for v in rng.integers(9, (100, 80)))
+    clip = core.std.CropAbs(make_clip(fmt), width, height, 40, 20)
+    if fmt.startswith("GRAY"):
+        clip = core.std.CropAbs(make_clip(fmt), width - seed % 3, height - seed % 5, 40, 20)
+    props = {"_ChromaLocation": int(rng.integers(0, 6))}
+    if rng.random() < 0.6:
+        props["_Field"] = int(rng.integers(0, 2))
+    args = {"ss": round(rng.uniform(1.02, 4), 2), "blur": round(rng.uniform(0.3, 4), 2)}
+    fine = bool(rng.random() < 0.6)
+    if fine:
+        args |= {"rx": int(rng.integers(1, 7)), "ry": int(rng.integers(0, 7))}
+        args |= zip(("thmi", "thma"), map(int, np.sort(rng.choice(60, 2, False))), strict=True)
+        args |= zip(("thlimi", "thlima"), map(int, np.sort(rng.choice(60, 2, False))), strict=True)
+    planes = ALL if fmt.startswith("YUV") else [0]
+    clip = core.std.SetFrameProps(clip, **props)
+    ours, theirs = ("FineDehalo", fine_dehalo) if fine else ("DehaloAlpha", dehalo_alpha)
+    got = pixels(getattr(core.vsfeel, ours)(clip, planes=planes, **args), 3)
+    for a, b in zip(got, pixels(theirs(clip, planes=planes, **args), 3), strict=True):
+        assert_close(a, b, clip.format.sample_type is vs.FLOAT)
+
+
+@pytest.mark.parametrize("fmt", ["RGB48", "RGBS"])
+@pytest.mark.parametrize("planes", [[0], ALL])
+def test_rgb_matches_reference(fmt, planes):
+    assert_matches(make_clip(fmt, size=SMALL), False, planes=planes)
+
+
+@pytest.mark.parametrize("fine", [False, True], ids=["alpha", "fine"])
+@pytest.mark.parametrize(
+    "fmt,location,planes",
+    [("YUV420P16", 0, ALL), ("YUV420P16", 1, [1, 2]), ("YUV422P16", 0, [1]), ("YUV444PS", 0, ALL)],
+)
+def test_planes_match_reference(fmt, location, planes, fine):
+    clip = make_clip(fmt, size=SMALL)
+    clip = core.std.SetFrameProps(clip, _ChromaLocation=location)
+    assert_matches(clip, fine, planes=planes, **(SOFT if fine else {}))
+
+
+def test_a_value_per_plane():
+    values = {"blur": [1, 2, 3], "lowsens": [20, 60], "darkstr": [0, 0.5, 1], "brightstr": [1, 0.6]}
+    assert_matches(make_clip("YUV444P16", size=SMALL), False, planes=ALL, **values)
+    values |= {**SOFT, "exclude": [1, 0]}
+    assert_matches(make_clip("YUV444P16", size=SMALL), True, planes=ALL, **values)
+
+
+@pytest.mark.parametrize(
+    "fmt,kwargs",
+    [
+        ("GRAY16", {"pre_ss": 2}),
+        ("GRAY16", {"pre_ss": 4}),
+        ("GRAY16", {"pre_ss": 2, "ss": 1}),
+        ("GRAYS", {"pre_ss": 2, "ss": 1.25, "rx": 1}),
+        ("YUV420P16", {"pre_ss": 2, "planes": ALL, **SOFT}),
+        ("YUV422P16", {"pre_ss": 2, "planes": [1, 2], **SOFT}),
+        ("YUV444P16", {"pre_ss": 4, "planes": [1], **SOFT}),
+    ],
+    ids=str,
+)
+def test_pre_ss_matches_reference(our_nnedi3, fmt, kwargs):
+    clip = core.std.SetFrameProps(make_clip(fmt, size=SMALL), _ChromaLocation=2)
+    assert_matches(clip, True, **kwargs)
+
+
+@pytest.mark.parametrize("planes", [[0], ALL, [1]])
+def test_pre_ss_keeps_the_source_samples(planes):
+    clip = make_clip("YUV420P16", size=SMALL)
+    for pre_ss in (2, 4):
+        out = core.vsfeel.FineDehalo(clip, pre_ss=pre_ss, planes=planes, brightstr=0)
+        for got, want in zip(pixels(out, 3), pixels(clip, 3), strict=True):
+            assert np.array_equal(got, want)
+
+
+@pytest.mark.parametrize("field", [0, 1])
+def test_pre_ss_keeps_the_source_samples_of_fields(field):
+    """NNEDI3 may not take the field from the frame then. The reference's does."""
+    clip = core.std.SetFrameProps(make_clip("GRAY16", size=SMALL), _Field=field)
+    source = pixels(clip, 3)[0]
+    for pre_ss in (2, 4):
+        mask = pixels(core.vsfeel.FineDehalo(clip, pre_ss=pre_ss, show_mask=1), 3)[0]
+        got = pixels(core.vsfeel.FineDehalo(clip, pre_ss=pre_ss), 3)[0]
+        assert np.array_equal(got[mask == 0], source[mask == 0])
+        assert not np.array_equal(got, source)
+
+
+def test_mask_matches_reference():
+    clip = make_clip("YUV420P16")
+    fine_dehalo(clip)
+    luma = fine_dehalo.masks.MAIN
+    out = core.vsfeel.FineDehalo(clip, show_mask=1)
+    assert out.format.id == vs.GRAY16
+    assert np.array_equal(pixels(out, 3)[0], pixels(luma, 3)[0])
+    fine_dehalo(clip, planes=ALL)
+    out = core.vsfeel.FineDehalo(clip, show_mask=1, planes=ALL)
+    for got, want in zip(pixels(out, 3), pixels(fine_dehalo.masks.MAIN, 3), strict=True):
+        assert np.array_equal(got, want)
+
+
+def test_clips_as_arguments():
+    """The clips that the filters make themselves give the same picture."""
+    clip = make_clip("YUV420P16")
+    luma = core.std.ShufflePlanes(clip, 0, vs.GRAY)
+    alpha, fine = core.vsfeel.DehaloAlpha, core.vsfeel.FineDehalo
+    blurred = gauss_blur(luma, 1.4)
+    for got, want in (
+        (alpha(clip, blurred=blurred), alpha(clip)),
+        (fine(clip, edgemask=Robinson3.edgemask(luma)), fine(clip)),
+        (fine(clip, dehaloed=alpha(clip)), fine(clip)),
+        # Two rounds, which the reference takes as tuples.
+        (
+            fine(clip, dehaloed=alpha(alpha(clip, blur=1.2, brightstr=0.9), blur=1.8)),
+            fine_dehalo(clip, blur=(1.2, 1.8), brightstr=(0.9, 1.0)),
+        ),
+    ):
+        for p, (a, b) in enumerate(zip(pixels(got, 3), pixels(want, 3), strict=True)):
+            assert_close(a, b, False, SHARE if p == 0 else 0)
+
+
+@pytest.mark.parametrize("fmt", [vs.GRAY16, vs.GRAYS])
+@pytest.mark.parametrize(
+    "dots,kwargs",
+    [
+        (2e-3, {"rx": 0, "ry": 1}),
+        (2e-3, {"rx": 0, "ry": 1, "ss": 1.03, "blur": 0.3}),
+        (5e-4, {}),
+        (5e-4, {"rx": 1, "ry": 0, "ss": 1}),
+        (5e-5, {"rx": 6, "ss": 3.7, "blur": 5}),
+    ],
+    ids=str,
+)
+def test_nothing_is_left_out_beside_the_mask(fmt, dots, kwargs):
+    """Where the mask is 0 the kernels stop early. Single dots leave most of it at 0."""
+    clip = core.resize.Bicubic(make_clip("GRAY16"), 1280, 720, format=fmt)
+    rng = np.random.default_rng(3)
+    dots = rng.random((clip.num_frames, 720, 1280)) < dots
+    peak = 65535 if fmt == vs.GRAY16 else 1
+
+    def fill(n, f):
+        f = f.copy()
+        np.asarray(f[0])[:] = dots[n] * peak
+        return f
+
+    edges = core.std.ModifyFrame(core.std.BlankClip(clip), clip, fill)
+    args = {"edgemask": edges, **kwargs}
+    mask = core.vsfeel.FineDehalo(clip, show_mask=1, **args)
+    alpha = core.vsfeel.DehaloAlpha(clip, **{k: kwargs[k] for k in kwargs if k in ("ss", "blur")})
+    want = core.std.MaskedMerge(core.std.GPUUpload(clip), alpha, mask)
+    got = core.vsfeel.FineDehalo(clip, **args)
+    for n in range(6):
+        assert np.array_equal(pixels(got, n)[0], pixels(want, n)[0])
+    assert 0 < np.mean(pixels(mask, 0)[0] > 0) < 0.3
+
+
+@pytest.mark.parametrize("fmt", ["GRAYH", "GRAY8"])
+@pytest.mark.parametrize("name", ["DehaloAlpha", "FineDehalo"])
+def test_half_floats(name, fmt):
+    """Limits and mask are rounded in between. Measured 2.1 steps."""
+    half = core.resize.Point(make_clip(fmt), format=vs.GRAYH)
+    full = core.resize.Point(half, format=vs.GRAYS)
+    (got,), (want,) = (pixels(getattr(core.vsfeel, name)(c), 3) for c in (half, full))
+    assert np.abs(got.astype(np.float32) - want).max() <= 3 * F16_STEP
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"planes": ALL}, {"pre_ss": 2}], ids=str)
+def test_stays_on_the_gpu(kwargs):
+    clip = make_clip("YUV420P16")
+    out, inserted = transfers(lambda: core.vsfeel.FineDehalo(core.std.GPUUpload(clip), **kwargs))
+    assert out.gpu_resident and not inserted, inserted
+    assert_preserves_frame_props(lambda c: core.vsfeel.FineDehalo(c, **kwargs), clip)
+
+
+def test_parallel_matches_serial():
+    clip = make_clip("GRAY16")
+    node = core.vsfeel.FineDehalo(clip)
+    parallel = eval_parallel(core.vsfeel.FineDehalo, clip)
+    for n in range(clip.num_frames):
+        assert np.array_equal(parallel[n], pixels(node, n)[0])
+
+
+@pytest.mark.parametrize(
+    "fmt,size,kwargs,message",
+    [
+        ("GRAY8", (64, 64), {}, "input bitdepth"),
+        ("RGB48", (64, 64), {}, "Gray/YUV\\."),
+        ("GRAY16", (64, 7), {}, "at least 8x8"),
+        ("GRAY16", (64, 64), {"ss": 0.9}, '"ss" must be'),
+        ("GRAY16", (64, 64), {"ss": 4.1}, '"ss" must be'),
+        ("GRAY16", (64, 64), {"blur": 0}, '"blur" must be'),
+        ("GRAY16", (64, 64), {"blur": 7.1}, '"blur" must be'),
+        ("GRAY16", (64, 64), {"lowsens": -1}, '"lowsens" and "highsens"'),
+        ("GRAY16", (64, 64), {"highsens": 101}, '"lowsens" and "highsens"'),
+        ("GRAY16", (64, 64), {"darkstr": float("nan")}, "finite"),
+        ("GRAY16", (64, 64), {"rx": 7}, '"rx" and "ry"'),
+        ("GRAY16", (64, 64), {"thmi": 128}, '"thmi" must be below'),
+        ("GRAY16", (64, 64), {"thlima": 1e9}, "0 to 255"),
+        ("GRAY16", (64, 64), {"pre_ss": 3}, '"pre_ss" must be'),
+        ("GRAY16", (64, 64), {"pre_ss": 2, "edgemask": "same"}, '"pre_ss" does not go'),
+        ("GRAY16", (64, 64), {"edgemask": "short"}, '"edgemask" must have'),
+        ("YUV420P16", (64, 64), {"planes": ALL, "dehaloed": "gray"}, '"dehaloed" must have'),
+        ("YUV420P16", (64, 64), {"planes": [0, 3]}, "out of range"),
+    ],
+    ids=str,
+)
+def test_rejects(fmt, size, kwargs, message):
+    clip = core.std.BlankClip(None, *size, getattr(vs, fmt), length=2)
+    clips = {"same": lambda: clip, "short": lambda: clip[:1]}
+    clips["gray"] = lambda: core.std.ShufflePlanes(clip, 0, vs.GRAY)
+    kwargs = {k: clips[v]() if isinstance(v, str) else v for k, v in kwargs.items()}
+    with pytest.raises(vs.Error, match=message):
+        core.vsfeel.FineDehalo(clip, **kwargs)
+
+
+def test_rejects_fields():
+    clip = core.std.SetFieldBased(make_clip("GRAY16"), 2)
+    with pytest.raises(vs.Error, match="interlaced"):
+        core.vsfeel.FineDehalo(clip).get_frame(0)

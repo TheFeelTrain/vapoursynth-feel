@@ -83,9 +83,8 @@ are inert (zsmooth rejects those; vsfeel does not copy that stricter validation)
 The border is zsmooth's single-fold mirror (`step_lo`/`step_hi`: `-i` past the
 low edge, `2*(n-1)-i` past the high one). A width that is not a whole number of
 groups gets its mirrored sample patched into the last one; other widths compile
-that out. `std.Convolution`, and the
-`std.Minimum`/`std.Maximum` shortcut `feel_dehalo` uses for mode 1, replicate
-there instead. A one-sample plane is where vsfeel leaves the reference:
+that out. `std.Convolution`, `std.Minimum` and `std.Maximum` replicate there
+instead. A one-sample plane is where vsfeel leaves the reference:
 zsmooth's `initFromCenterMirrored` reflects in an unsigned type and reads past
 the plane, while the selects clamp to its only sample. Deliberate; do not copy.
 

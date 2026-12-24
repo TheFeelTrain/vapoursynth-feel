@@ -5,9 +5,9 @@ automatically whenever you read or edit anything under `notes/`. The fixed
 shape, the budget and the rules that do not bend are requirements.
 
 One file per filter (`ANALYSE.md`, `AWARP.md`, `BILATERAL.md`, `BM3D.md`, `BOX.md`,
-`DEBAND.md`, `DEBLOCK.md`, `DEGRAIN.md`, `DERING.md`, `DFTTEST.md`, `EDGING.md`, `EEDI3.md`,
-`EEDI3AA.md`, `GAUSSBLUR.md`, `HYSTERESIS.md`, `NLMEANS.md`, `NNEDI3.md`, `REPAIR.md`,
-`RETINEX.md`, `SHARP.md`, `WNNM.md`), plus
+`DEBAND.md`, `DEBLOCK.md`, `DEGRAIN.md`, `DEHALO.md`, `DERING.md`, `DFTTEST.md`, `EDGING.md`,
+`EEDI3.md`, `EEDI3AA.md`, `GAUSSBLUR.md`, `HYSTERESIS.md`, `NLMEANS.md`, `NNEDI3.md`,
+`REPAIR.md`, `RETINEX.md`, `SHARP.md`, `WNNM.md`), plus
 one cross-cutting file (`METHOD.md`). They are **tracked** in git: the durable
 design record, not scratch memory.
 

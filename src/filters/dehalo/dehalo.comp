@@ -1,0 +1,873 @@
+/*
+ * DehaloAlpha and FineDehalo: vs-jetpack's dehalo_alpha and fine_dehalo
+ * (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack, MIT licence) with
+ * zimg's resizers, in three passes:
+ *
+ * MASK:  FineDehalo's mask, where halos are.
+ * HALO:  blurs the picture, puts back what the blur took away beside no edge, and
+ *        keeps the lowest and the highest of 3x3 of that.
+ * CLAMP: scales the picture and both limits up by `ss`, limits it, scales it down
+ *        again, and mixes the result with the source.
+ *
+ * An invocation works on one column of ROWS rows, so all steps along it stay in
+ * registers and only those across go through shared memory. The planes in between
+ * keep 16 bytes of a column together, and beside those of the next column.
+ *
+ * Where the mask is 0 the source comes out, which is a third to half of all groups in
+ * common pictures. MASK leaves a map of that, and the others skip those groups.
+ *
+ * With 16 bit integers each resize gives the very result of zimg, with its weights of
+ * 14 bits, horizontally first when it enlarges and vertically first otherwise.
+ */
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+
+#define LANES 128
+layout(local_size_x = LANES) in;
+
+// A word holds two rows of a column, or one of 32 bit floats. With half the rows
+// both kinds need the same number of words.
+#if defined(IO_F32)
+#define ROWS 16
+#define PER_WORD 1
+#else
+#define ROWS 32
+#define PER_WORD 2
+#endif
+#define BLOCK (4 * PER_WORD) // rows in 16 bytes
+#if defined(IO_U16)
+#define T int
+#define PEAK 65535
+#else
+#define T float
+#define PEAK 1.0
+#endif
+
+// 1: the source has columns where a picture has rows.
+layout(constant_id = 0) const int TURNED = 0;
+layout(constant_id = 1) const int RADIUS = 5;
+layout(constant_id = 2) const int USES_SENS = 1; // 0: no sensitivity mask
+layout(constant_id = 3) const int BLURRED = 0;   // 1: the blur is a clip
+layout(constant_id = 4) const int RX = 2;
+layout(constant_id = 5) const int RY = 2;
+layout(constant_id = 6) const int EXCLUDE = 1;
+layout(constant_id = 7) const int EDGES = 0; // 1: the edges are a clip
+// The resizers: SS_Q rows for every SS_P of the source, and how many rows each one
+// reads. 0: no resize.
+layout(constant_id = 8) const int SS_P = 2;
+layout(constant_id = 9) const int SS_Q = 3;
+layout(constant_id = 10) const int UP = 6;
+layout(constant_id = 11) const int UP_LIMITS = 4;
+layout(constant_id = 12) const int DOWN = 10;
+// The output has every STEP-th row and column, from SHIFT on.
+layout(constant_id = 13) const int STEP = 1;
+layout(constant_id = 14) const int SHIFT = 0;
+layout(constant_id = 15) const int COLS = 76; // output columns per group
+layout(constant_id = 16) const int FINE = 0;  // 1: with the mask, 2: only show it
+layout(constant_id = 17) const int DEHALOED = 0; // 1: the dehaloed clip is given
+// How far the ellipse reaches up and down, for 0 to 6 columns beside it.
+layout(constant_id = 18) const int REACH_0 = 2;
+layout(constant_id = 19) const int REACH_1 = 2;
+layout(constant_id = 20) const int REACH_2 = 1;
+layout(constant_id = 21) const int REACH_3 = -1;
+layout(constant_id = 22) const int REACH_4 = -1;
+layout(constant_id = 23) const int REACH_5 = -1;
+layout(constant_id = 24) const int REACH_6 = -1;
+// 1: the rows are shifted, or SS_P does not divide ROWS and each group starts at
+// another phase. Every window is a row wider then.
+layout(constant_id = 25) const int WIDE = 0;
+layout(constant_id = 26) const int READERS = 8; // output columns per large one, at most
+#define REACH(k)                                                                \
+    ((k) == 0   ? REACH_0                                                       \
+     : (k) == 1 ? REACH_1                                                       \
+     : (k) == 2 ? REACH_2                                                       \
+     : (k) == 3 ? REACH_3                                                       \
+     : (k) == 4 ? REACH_4                                                       \
+     : (k) == 5 ? REACH_5                                                       \
+                : REACH_6)
+
+layout(push_constant) uniform PushConstants {
+    int width, height;
+    int src_stride, dst_stride, clip_stride; // in samples
+    int column;                              // rows the planes in between have
+    int row;                                 // of the first group
+    int out_width, out_height;
+    int across;    // the weights of steps across, in `table`
+    int across_up; // and of the upscale
+    float low, high;       // sensitivity
+    float dark, bright;    // strength
+    float strong_scale, strong; // the ramp of strong edges, for floats
+    int ramp, ramp_from, ramp_size; // the same for integers: its values, in `table`
+    float light;                // an edge counts for the exclusion from here on
+    float least;                // of the plane's range, for floats
+} pc;
+
+#if defined(IO_F32)
+layout(std430, binding = 0) restrict readonly buffer SrcBuf { float src[]; };
+layout(std430, binding = 1) restrict readonly buffer ClipBuf { float clip[]; };
+layout(std430, binding = 6) restrict writeonly buffer DstBuf { float dst[]; };
+#elif defined(IO_F16)
+layout(std430, binding = 0) restrict readonly buffer SrcBuf { float16_t src[]; };
+layout(std430, binding = 1) restrict readonly buffer ClipBuf { float16_t clip[]; };
+layout(std430, binding = 6) restrict writeonly buffer DstBuf { uint16_t dst[]; };
+#else
+layout(std430, binding = 0) restrict readonly buffer SrcBuf { uint16_t src[]; };
+layout(std430, binding = 1) restrict readonly buffer ClipBuf { uint16_t clip[]; };
+layout(std430, binding = 6) restrict writeonly buffer DstBuf { uint16_t dst[]; };
+#endif
+layout(std430, binding = 0) restrict readonly buffer SrcBlocksBuf { uvec4 src_blocks[]; };
+// The source, the limits (lowest and highest of a row side by side) and the mask.
+layout(std430, binding = 2) restrict buffer PictureBuf { uvec4 picture[]; };
+layout(std430, binding = 3) restrict buffer LimitsBuf { uvec4 limits[]; };
+layout(std430, binding = 4) restrict buffer MaskBuf { uvec4 mask[]; };
+layout(std430, binding = 5) restrict readonly buffer TableBuf { uint table[]; };
+// Where the mask is above 0, a word per group of MASK: a byte for every 8 rows, with a
+// bit for every eighth of the columns.
+layout(std430, binding = 7) restrict buffer MapBuf { uint map[]; };
+// Weights of the steps along a column, for this row of groups.
+layout(std140, binding = 8) uniform AlongBuf { uvec4 along[1024]; };
+
+// ---------------------------------------------------------------------------
+// Numbers
+// ---------------------------------------------------------------------------
+
+#if defined(IO_U16)
+#define WEIGHT(w) int(w)
+// The Radeon multiplies faster if it can see that a number has 24 bits at most.
+#define POSITIVE_WEIGHT(w) int((w) & 0xFFFFu)
+// The end of a resize, with weights that add up to 2^14. Its sum starts at HALF: the
+// Radeon's compiler moves a constant to the front, and adding it at the end put all sums
+// behind the last load, with every sample in a register.
+#define HALF 8192
+T settle(T v) { return clamp(v >> 14, 0, 65535); }
+T of_float(float v) {
+    precise const float r = clamp(v, 0.0, 65535.0) + 12582912.0;
+    return floatBitsToInt(r) - 0x4B400000;
+}
+T third(T sum) { return int(uint(sum + 1) / 3u); }
+T mixed(T a, T b, T m) { // std.MaskedMerge
+    const uint v = uint(a) * uint(65535 - m) + uint(b) * uint(m) + 32767u;
+    return int(v + (v >> 16) + 1u >> 16);
+}
+uint pack(T a, T b) { return uint(a) | uint(b) << 16; }
+T first(uint w) { return int(w & 0xFFFFu); }
+T second(uint w) { return int(w >> 16); }
+#else
+#define WEIGHT(w) uintBitsToFloat(w)
+#define POSITIVE_WEIGHT(w) uintBitsToFloat(w)
+#define HALF T(0)
+T settle(T v) { return v; }
+T of_float(float v) { return v; }
+T third(T sum) { return sum / 3.0; }
+T mixed(T a, T b, T m) { return a + (b - a) * m; }
+#if defined(IO_F16)
+uint to_half(float v) {
+    // To the nearest half, ties to even: some drivers truncate.
+    const uint u = floatBitsToUint(v);
+    return packHalf2x16(vec2(uintBitsToFloat((u + 0xFFFu + (u >> 13 & 1u)) & ~0x1FFFu), 0.0));
+}
+uint pack(T a, T b) { return to_half(a) | to_half(b) << 16; }
+T first(uint w) { return unpackHalf2x16(w).x; }
+T second(uint w) { return unpackHalf2x16(w).y; }
+#endif
+#endif
+
+// Two values for shared memory.
+#if defined(IO_F32)
+#define PAIR vec2
+#define PACK(a, b) vec2(a, b)
+#define FIRST(p) (p).x
+#define SECOND(p) (p).y
+#else
+#define PAIR uint
+#define PACK(a, b) pack(a, b)
+#define FIRST(p) first(p)
+#define SECOND(p) second(p)
+#endif
+
+int lane = int(gl_LocalInvocationID.x);
+
+// Beyond an edge the picture continues mirrored, with the last sample twice.
+int mirror(int i, int n) {
+    return clamp(i < 0 ? -1 - i : i < n ? i : 2 * n - 1 - i, 0, n - 1);
+}
+// Or without repeating it, which only the edge detector does.
+int mirror_once(int i, int n) {
+    return clamp(i < 0 ? -i : i < n ? i : 2 * n - 2 - i, 0, n - 1);
+}
+
+// a / b rounded down, for a >= -64 * b.
+#define DOWN_DIV(a, b) (((a) + 64 * (b)) / (b) - 64)
+// Row r of a column from the block that starts at row `from`.
+#if defined(IO_F32)
+#define ROW_OF(words, r) uintBitsToFloat((words)[(r) & 3])
+#else
+#define ROW_OF(words, r) (((r) & 1) == 0 ? first((words)[((r) & 7) >> 1]) : second((words)[((r) & 7) >> 1]))
+#endif
+
+// Where 16 bytes of a column are: beside those of the next column, as neighbours read
+// them together.
+int cell(int x, int block) {
+    return block * pc.width + x;
+}
+
+int src_at(int x, int y) {
+    return TURNED != 0 ? x * pc.src_stride + y : y * pc.src_stride + x;
+}
+
+#define MASK_COLS (LANES - 2 * (3 + 2 * RX)) // columns a group of MASK writes
+#define MAP_BIT(column) ((column) % MASK_COLS / ((MASK_COLS + 7) / 8))
+
+// Whether any invocation of the group has something to do.
+shared uint busy;
+bool any_of_group(bool mine) {
+    if (lane == 0) busy = 0u;
+    barrier();
+    if (mine) atomicOr(busy, 1u);
+    barrier();
+    return busy != 0u;
+}
+
+int row_base() {
+    return pc.row + int(gl_WorkGroupID.y) * ROWS;
+}
+
+// ---------------------------------------------------------------------------
+#if defined(ENTRY_HALO)
+
+shared PAIR across[ROWS / 2 + 2][LANES];
+shared uint close[LANES / 4]; // whether the mask is above 0 near every 4th lane
+
+// Rows for the other lanes. Only those that need them, or give them, take part.
+#define SHARE(v, n)                                                                       \
+    barrier();                                                                            \
+    if (needed) {                                                                         \
+        [[unroll]] for (int r = 0; r < n; r += 2) across[r >> 1][lane] = PACK(v[r], v[r + 1]); \
+    }                                                                                     \
+    barrier();
+
+// The lowest and the highest of three columns and three rows of `v`, which was shared:
+// rows 1 to n of its n + 2.
+#define RANGE(v, n, centre, low, high)                                                    \
+    {                                                                                     \
+        T l[n + 2], h[n + 2];                                                             \
+        [[unroll]] for (int r = 0; r < n + 2; r += 2) {                                   \
+            const PAIR a = across[r >> 1][clamp(centre - 1, 0, LANES - 1)];               \
+            const PAIR b = across[r >> 1][clamp(centre + 1, 0, LANES - 1)];               \
+            l[r] = min(min(FIRST(a), v[r]), FIRST(b));                                    \
+            h[r] = max(max(FIRST(a), v[r]), FIRST(b));                                    \
+            l[r + 1] = min(min(SECOND(a), v[r + 1]), SECOND(b));                          \
+            h[r + 1] = max(max(SECOND(a), v[r + 1]), SECOND(b));                          \
+        }                                                                                 \
+        [[unroll]] for (int r = 0; r < n; ++r) {                                          \
+            low[r] = min(min(l[r], l[r + 1]), l[r + 2]);                                  \
+            high[r] = max(max(h[r], h[r + 1]), h[r + 2]);                                 \
+        }                                                                                 \
+    }
+
+// Whether the mask is above 0 near a column, up to 8 rows above and below the group.
+bool masked(int x) {
+    const int column = clamp(x, 0, pc.width - 1);
+    const int groups = (pc.width + MASK_COLS - 1) / MASK_COLS;
+    const int at = (pc.row / ROWS + int(gl_WorkGroupID.y)) * groups + column / MASK_COLS;
+    uint found = map[at];
+    if (row_base() > 0) found |= map[at - groups] >> (ROWS - 8);
+    if (row_base() + ROWS < pc.height) found |= map[at + groups] << (ROWS - 8);
+    return (found & 0x01010101u << MAP_BIT(column)) != 0u;
+}
+
+void main() {
+    const int halo = RADIUS + 1; // before the first column of the group
+    const int x = int(gl_WorkGroupID.x) * (LANES - 2 * RADIUS - 3) - halo + lane;
+    const int y0 = row_base();
+    const int column = mirror(x, pc.width);
+    // The columns beside the picture count as its outer ones.
+    const int centre = clamp(lane + clamp(x, 0, pc.width - 1) - x, 0, LANES - 1);
+
+    // Rows from -2 - (RADIUS - 1) on.
+    T raw[ROWS + 4 + 2 * 21];
+    const int before = RADIUS + 1, rows = ROWS + 3 + 2 * RADIUS;
+    if (TURNED != 0 && y0 >= before && y0 + rows - before <= pc.height) {
+        const int at = src_at(column, y0) / BLOCK;
+        [[unroll]] for (int b = DOWN_DIV(-before, BLOCK); b <= (rows - before - 1) / BLOCK; ++b) {
+            const uvec4 words = src_blocks[at + b];
+            [[unroll]] for (int i = 0; i < BLOCK; ++i) {
+                const int r = b * BLOCK + i + before;
+                if (r >= 0 && r < rows) raw[r] = ROW_OF(words, i);
+            }
+        }
+    } else {
+        [[unroll]] for (int r = 0; r < rows; ++r) {
+            raw[r] = T(src[src_at(column, mirror(y0 + r - before, pc.height))]);
+        }
+    }
+    const bool writes = lane >= halo && lane < LANES - RADIUS - 2 && x < pc.width;
+    const int base = y0 / BLOCK;
+    if (TURNED == 0 && writes) {
+        [[unroll]] for (int b = 0; b < ROWS / BLOCK; ++b) {
+            const int r = b * BLOCK + RADIUS + 1;
+#if defined(IO_F32)
+            picture[cell(x, base + b)] = floatBitsToUint(vec4(raw[r], raw[r + 1], raw[r + 2], raw[r + 3]));
+#else
+            picture[cell(x, base + b)] = uvec4(pack(raw[r], raw[r + 1]), pack(raw[r + 2], raw[r + 3]),
+                                    pack(raw[r + 4], raw[r + 5]), pack(raw[r + 6], raw[r + 7]));
+#endif
+        }
+    }
+    // CLAMP reaches 8 rows and 10 columns at most, and the steps here RADIUS + 2.
+    bool needed = true;
+    if (FINE != 0) {
+        bool mine = false;
+        if (lane % 4 == 0) {
+            // The map has strips of 7 columns or more.
+            mine = masked(x - 10) || masked(x - 3) || masked(x + 3) || masked(x + 10);
+            close[lane / 4] = mine ? 1u : 0u;
+        }
+        if (!any_of_group(mine)) {
+            return;
+        }
+        needed = false;
+        [[unroll]] for (int k = 0; k <= (RADIUS + 2) / 2 + 2; ++k) {
+            needed = needed || close[clamp((lane - RADIUS - 2) / 4 + k, 0, LANES / 4 - 1)] != 0u;
+        }
+    }
+
+#if defined(IO_U16)
+#define DIFFERENCE(a, b) (a) - (b)
+#else
+#define DIFFERENCE(a, b) clamp(a, pc.least, pc.least + 1.0) - clamp(b, pc.least, pc.least + 1.0)
+#endif
+    // Arrays of ROWS + 4 start at row -2, of ROWS + 2 at row -1.
+    T own[ROWS + 4], low[ROWS + 2], high[ROWS + 2], change[ROWS + 2];
+    [[unroll]] for (int r = 0; r < ROWS + 4; ++r) own[r] = raw[r + RADIUS - 1];
+    if (USES_SENS != 0) {
+        SHARE(own, ROWS + 4)
+        if (needed) {
+            RANGE(own, ROWS + 2, centre, low, high)
+            [[unroll]] for (int r = 0; r < ROWS + 2; ++r) change[r] = DIFFERENCE(high[r], low[r]);
+        }
+    }
+
+    T blur[ROWS + 4];
+    [[unroll]] for (int r = 0; r < ROWS + 4; ++r) blur[r] = T(0);
+    if (BLURRED != 0) {
+        if (needed) {
+            [[unroll]] for (int r = 0; r < ROWS + 4; ++r) {
+                blur[r] = T(clip[mirror(y0 + r - 2, pc.height) * pc.clip_stride + column]);
+            }
+        }
+    } else {
+        if (needed) {
+            [[unroll]] for (int r = 0; r < ROWS + 4; ++r) {
+                T sum = HALF;
+                [[unroll]] for (int k = 0; k < 2 * RADIUS; ++k) {
+                    const int i = r * 2 * RADIUS + k;
+                    sum += WEIGHT(along[i >> 2][i & 3]) * raw[r + k];
+                }
+                blur[r] = settle(sum);
+            }
+        }
+        SHARE(blur, ROWS + 4)
+        if (needed) {
+            [[unroll]] for (int r = 0; r < ROWS + 4; ++r) blur[r] = HALF;
+            const int weights = pc.across + clamp(x, 0, pc.width - 1) * 2 * RADIUS;
+            [[unroll]] for (int k = 0; k < 2 * RADIUS; ++k) {
+                const T w = POSITIVE_WEIGHT(table[weights + k]);
+                const int from = clamp(centre + k + 1 - RADIUS, 0, LANES - 1);
+                [[unroll]] for (int r = 0; r < ROWS + 4; r += 2) {
+                    const PAIR two = across[r >> 1][from];
+                    blur[r] += w * FIRST(two);
+                    blur[r + 1] += w * SECOND(two);
+                }
+            }
+            [[unroll]] for (int r = 0; r < ROWS + 4; ++r) blur[r] = settle(blur[r]);
+        }
+    }
+
+    // The rows beside the picture count as its outer ones, too.
+#define REPEAT_OUTER_ROWS                                                                  \
+    {                                                                                     \
+        blur[1] = y0 == 0 ? blur[2] : blur[1];                                            \
+        [[unroll]] for (int r = 3; r < ROWS + 4; ++r) {                                   \
+            blur[r] = y0 + r - 2 == pc.height ? blur[r - 1] : blur[r];                    \
+        }                                                                                 \
+    }
+    REPEAT_OUTER_ROWS
+    if (USES_SENS != 0) {
+        SHARE(blur, ROWS + 4)
+        if (needed) {
+            RANGE(blur, ROWS + 2, centre, low, high)
+            [[unroll]] for (int r = 0; r < ROWS + 2; ++r) {
+                const float before = float(change[r]), after = float(DIFFERENCE(high[r], low[r]));
+                // Multiplied first, as the reference does it. It divides with the CPU's
+                // estimate, so the last bit cannot be the same.
+                const float lost = before == 0.0 ? 0.0 : (before - after) * PEAK / before;
+                const float size = PEAK == 1 ? 1.0 : 65536.0;
+                const float m = (lost - pc.low) * ((before + size) / (2.0 * size) + pc.high);
+                blur[r + 1] = mixed(blur[r + 1], own[r + 1], of_float(clamp(m, 0.0, PEAK)));
+            }
+            REPEAT_OUTER_ROWS
+        }
+    }
+
+    T merged[ROWS + 2];
+    [[unroll]] for (int r = 0; r < ROWS + 2; ++r) merged[r] = blur[r + 1];
+    SHARE(merged, ROWS + 2)
+    if (writes && needed) {
+        RANGE(merged, ROWS, lane, low, high)
+        [[unroll]] for (int b = 0; b < 2 * ROWS / BLOCK; ++b) {
+#if defined(IO_F32)
+            limits[cell(x, 2 * base + b)] = floatBitsToUint(vec4(low[2 * b], high[2 * b], low[2 * b + 1], high[2 * b + 1]));
+#else
+            const int r = 4 * b;
+            limits[cell(x, 2 * base + b)] = uvec4(pack(low[r], high[r]), pack(low[r + 1], high[r + 1]),
+                                       pack(low[r + 2], high[r + 2]), pack(low[r + 3], high[r + 3]));
+#endif
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+#elif defined(ENTRY_MASK)
+
+shared uvec2 bits[LANES];
+shared PAIR across[(ROWS + 2) / 2][LANES];
+
+// A column of up to 64 rows, a bit each, and what is within `reach` of a set one.
+uvec2 later(uvec2 b, int n) {
+    return n == 0 ? b : uvec2(b.x << n, b.y << n | b.x >> (32 - n));
+}
+uvec2 earlier(uvec2 b, int n) {
+    return n == 0 ? b : uvec2(b.x >> n | b.y << (32 - n), b.y >> n);
+}
+uvec2 grown(uvec2 b, int reach) {
+    uvec2 o = b;
+    [[unroll]] for (int n = 1; n <= 6; ++n) {
+        if (n <= reach) o |= later(b, n) | earlier(b, n);
+    }
+    return o;
+}
+uvec2 spread(uvec2 b) {
+    barrier();
+    bits[lane] = b;
+    barrier();
+    uvec2 o = grown(b, REACH(0));
+    [[unroll]] for (int k = 1; k <= 6; ++k) {
+        if (k <= RX && REACH(k) >= 0) {
+            o |= grown(bits[max(lane - k, 0)] | bits[min(lane + k, LANES - 1)], REACH(k));
+        }
+    }
+    return o;
+}
+
+float edge(float v[3][3]) {
+    // Robinson's four matrices of 3x3, from the differences of opposite samples. Floats
+    // that were 8-bit often lie on the limit, so the order is that of EdgeMasks.
+    precise const float a = v[0][0] - v[2][2], b = v[0][1] - v[2][1];
+    precise const float c = v[1][0] - v[1][2], d = v[0][2] - v[2][0];
+    precise const float ab = a + b, cd = c - d;
+    precise const float n = ab + d, w = cd + a, nw = ab + c, sw = cd - b;
+    const float most = max(max(abs(n), abs(w)), max(abs(nw), abs(sw)));
+#if defined(IO_U16)
+    return min(most, 65535.0);
+#else
+    return most;
+#endif
+}
+
+void main() {
+    const int halo = 3 + 2 * RX;
+    const int x = int(gl_WorkGroupID.x) * (LANES - 2 * halo) - halo + lane;
+    const int y0 = row_base();
+    const int column = mirror(x, pc.width);
+    const int before = 3 + 2 * RY; // rows of edges above the group
+    const int rows = ROWS + 2 * before;
+
+    // Rows from -before - 1 on, three columns.
+    float raw[ROWS + 32][3];
+    if (TURNED != 0 && y0 > 0 && y0 + ROWS + before < pc.height) {
+        [[unroll]] for (int c = 0; c < 3; ++c) {
+            const int at = src_at(mirror_once(column + c - 1, pc.width), y0) / BLOCK;
+            [[unroll]] for (int b = DOWN_DIV(-before - 1, BLOCK); b <= (ROWS + before) / BLOCK; ++b) {
+                const uvec4 words = src_blocks[at + b];
+                [[unroll]] for (int i = 0; i < BLOCK; ++i) {
+                    const int r = b * BLOCK + i + before + 1;
+                    if (r >= 0 && r < rows + 2) raw[r][c] = float(ROW_OF(words, i));
+                }
+            }
+        }
+    } else [[unroll]] for (int r = 0; r < rows + 2; ++r) {
+        const int y = mirror(y0 + r - before - 1, pc.height);
+        [[unroll]] for (int c = 0; c < 3; ++c) {
+            if (EDGES != 0) {
+                raw[r][c] = c == 1 ? float(T(clip[y * pc.clip_stride + column])) : 0.0;
+            } else {
+                raw[r][c] = float(T(src[src_at(mirror_once(column + c - 1, pc.width), y)]));
+            }
+        }
+    }
+    uvec2 marks = uvec2(0u);
+    T strong[ROWS + 2 + 12]; // from row -1 - RY on
+    [[unroll]] for (int r = 0; r < rows; ++r) {
+        float e = raw[r + 1][1];
+        if (EDGES == 0) {
+            const int y = y0 + r - before;
+            // The outer rows see the one inside twice.
+            const bool first_ = y == 0 || y == pc.height, last_ = y == pc.height - 1 || y == -1;
+            float v[3][3];
+            [[unroll]] for (int c = 0; c < 3; ++c) {
+                v[0][c] = first_ ? raw[r + 2][c] : raw[r][c];
+                v[1][c] = raw[r + 1][c];
+                v[2][c] = last_ ? raw[r][c] : raw[r + 2][c];
+            }
+            e = edge(v);
+        }
+        marks[r >> 5] |= e >= pc.light ? 1u << (r & 31) : 0u;
+        const int s = r - (before - 1 - RY);
+        if (s >= 0 && s < ROWS + 2 + 2 * RY) {
+#if defined(IO_U16)
+            const int d = int(e) - pc.ramp_from;
+            strong[s] = d <= 0 ? 0 : 65535;
+            if (d > 0 && d < pc.ramp_size) {
+                const uint two = table[pc.ramp + (d >> 1)];
+                strong[s] = (d & 1) == 0 ? first(two) : second(two);
+            }
+#else
+            strong[s] = clamp(fma(e, pc.strong_scale, pc.strong), 0.0, 1.0);
+#endif
+        }
+    }
+
+    // Closing: grow the marks, then what is not marked.
+    marks = ~spread(marks);
+    marks = ~spread(marks);
+
+    barrier();
+    bits[lane] = marks;
+    // The strong edges grown by RX and RY.
+    T large[ROWS + 2];
+    [[unroll]] for (int r = 0; r < ROWS + 2; ++r) {
+        T most = strong[r];
+        [[unroll]] for (int k = 1; k <= 12; ++k) {
+            if (k <= 2 * RY) most = max(most, strong[r + k]);
+        }
+        large[r] = most;
+    }
+    [[unroll]] for (int r = 0; r < ROWS + 2; r += 2) across[r >> 1][lane] = PACK(large[r], large[r + 1]);
+    barrier();
+    [[unroll]] for (int k = 1; k <= 6; ++k) {
+        if (k <= RX) {
+            const int a = max(lane - k, 0), b = min(lane + k, LANES - 1);
+            [[unroll]] for (int r = 0; r < ROWS + 2; r += 2) {
+                const PAIR l = across[r >> 1][a], h = across[r >> 1][b];
+                large[r] = max(large[r], max(FIRST(l), FIRST(h)));
+                large[r + 1] = max(large[r + 1], max(SECOND(l), SECOND(h)));
+            }
+        }
+    }
+
+    // The exclusion, blurred twice with a box of 3x3, rows -1 - 2 to ROWS + 2.
+    const uvec2 b0 = bits[max(lane - 2, 0)], b1 = bits[max(lane - 1, 0)];
+    const uvec2 b3 = bits[min(lane + 1, LANES - 1)], b4 = bits[min(lane + 2, LANES - 1)];
+    T shrink[ROWS + 6];
+    [[unroll]] for (int r = 0; r < ROWS + 6; ++r) {
+        const int i = (r + 2 * RY) >> 5, n = (r + 2 * RY) & 31;
+        const uint count = (b0[i] >> n & 1u) + (b4[i] >> n & 1u) + ((b1[i] >> n & 1u) + (b3[i] >> n & 1u)) * 2u +
+                           (marks[i] >> n & 1u) * 3u;
+#if defined(IO_U16)
+        shrink[r] = int((count * 21845u + 1u) / 3u);
+#else
+        shrink[r] = float(count) / 9.0;
+#endif
+    }
+    [[unroll]] for (int r = 0; r < ROWS + 4; ++r) shrink[r] = third(shrink[r] + shrink[r + 1] + shrink[r + 2]);
+    [[unroll]] for (int r = 0; r < ROWS + 2; ++r) shrink[r] = third(shrink[r] + shrink[r + 1] + shrink[r + 2]);
+
+    T m[ROWS + 2];
+    [[unroll]] for (int r = 0; r < ROWS + 2; ++r) {
+        const T s = strong[r + RY];
+        m[r] = clamp((large[r] - (EXCLUDE != 0 ? max(s, shrink[r]) : s)) * 2, T(0), T(PEAK));
+    }
+    barrier();
+    [[unroll]] for (int r = 0; r < ROWS + 2; r += 2) across[r >> 1][lane] = PACK(m[r], m[r + 1]);
+    barrier();
+    int left = lane - 1, right = lane + 1;
+#if !defined(IO_U16)
+    // The reference blurs floats with a convolution, which mirrors the other way.
+    // (NVIDIA's driver 615 fails at `left = x == 0 ? right : left` and then the reverse.)
+    left = lane + mirror_once(x - 1, pc.width) - x;
+    right = lane + mirror_once(x + 1, pc.width) - x;
+#endif
+    left = clamp(left, 0, LANES - 1);
+    right = clamp(right, 0, LANES - 1);
+    [[unroll]] for (int r = 0; r < ROWS + 2; r += 2) {
+        const PAIR a = across[r >> 1][left], b = across[r >> 1][right];
+        m[r] = third(FIRST(a) + m[r] + FIRST(b));
+        m[r + 1] = third(SECOND(a) + m[r + 1] + SECOND(b));
+    }
+    const bool writes = lane >= halo && lane < LANES - halo && x < pc.width;
+    T o[ROWS];
+    uint found = 0u;
+    [[unroll]] for (int r = 0; r < ROWS; ++r) {
+        T a = m[r], b = m[r + 2];
+#if !defined(IO_U16)
+        a = y0 + r == 0 ? m[r + 2] : a;
+        b = y0 + r == pc.height - 1 ? m[r] : b;
+#endif
+        o[r] = min(third(a + m[r + 1] + b) * 2, T(PEAK));
+        found |= o[r] > T(0) ? 1u << (r / 8 * 8) : 0u;
+    }
+    if (lane == 0) busy = 0u;
+    barrier();
+    if (writes) atomicOr(busy, found << MAP_BIT(lane - halo));
+    barrier();
+    if (lane == 0) {
+        map[(y0 / ROWS) * ((pc.width + MASK_COLS - 1) / MASK_COLS) + int(gl_WorkGroupID.x)] = busy;
+    }
+    if (!writes) {
+        return;
+    }
+    const int base = y0 / BLOCK;
+    [[unroll]] for (int b = 0; b < ROWS / BLOCK; ++b) {
+#if defined(IO_F32)
+        mask[cell(x, base + b)] = floatBitsToUint(vec4(o[4 * b], o[4 * b + 1], o[4 * b + 2], o[4 * b + 3]));
+#else
+        uvec4 words;
+        [[unroll]] for (int w = 0; w < 4; ++w) words[w] = pack(o[8 * b + 2 * w], o[8 * b + 2 * w + 1]);
+        mask[cell(x, base + b)] = words;
+#endif
+    }
+}
+
+// ---------------------------------------------------------------------------
+#else
+
+shared PAIR across[ROWS / 2][LANES];
+shared uint wanted[LANES]; // whether an output column has some mask
+
+// The first source row that row j of the large picture needs, for the picture and for
+// its limits, and the first of the large one for row r of the output.
+#define UP_FROM(j) DOWN_DIV((2 * (j) + 1) * SS_P + (1 + WIDE - UP) * SS_Q, 2 * SS_Q)
+#define LIMITS_FROM(j) DOWN_DIV((2 * (j) + 1) * SS_P + (1 + WIDE - UP_LIMITS) * SS_Q, 2 * SS_Q)
+#define DOWN_FROM(r) (DOWN_DIV((2 * (r) + 1) * SS_Q + (1 + WIDE - DOWN) * SS_P, 2 * SS_P) - WIDE)
+
+#define MANY 160 // rows of the large picture at most
+
+// Records in `table`, with room for wide windows. Of a column of the large picture: the
+// first output column that reads it, its first columns of the source and of the limits,
+// and their weights. Of an output column: its first large column and the weights.
+#define UP_SIZE (UP + 1 - WIDE)
+#define UP_RECORD (3 + UP_SIZE + UP_LIMITS + 1 - WIDE)
+#define DOWN_RECORD (2 + DOWN - WIDE)
+
+uvec4 picture_at(int column, int block) {
+    const int x = clamp(column, 0, pc.width - 1);
+    if (TURNED != 0) {
+        const int blocks = pc.src_stride / BLOCK;
+        return src_blocks[x * blocks + clamp(block, 0, blocks - 1)];
+    }
+    return picture[cell(x, clamp(block, 0, pc.column / BLOCK - 1))];
+}
+uvec4 limits_at(int column, int half_block) {
+    return limits[cell(clamp(column, 0, pc.width - 1), clamp(half_block, 0, 2 * pc.column / BLOCK - 1))];
+}
+
+void main() {
+    const int y0 = row_base();
+    const int out_x = int(gl_WorkGroupID.x) * COLS + lane;
+    const int x = out_x * STEP + SHIFT;
+    const bool writes = lane < COLS && out_x < pc.out_width;
+    const int base = y0 / BLOCK; // rows of a group start at a block
+
+    // This lane's column of the large picture.
+    const int large_x = UP == 0 ? 0 : lane + int(table[pc.across + min(int(gl_WorkGroupID.x) * COLS, pc.out_width - 1) * DOWN_RECORD]);
+    const int record = pc.across_up + large_x * UP_RECORD;
+    const bool inside = large_x >= 0 && record < pc.across; // the next table
+    bool idle = false, mine = true, needed = inside;
+    if (FINE == 1 && DEHALOED == 0) {
+        mine = false;
+        if (writes) {
+            [[unroll]] for (int b = 0; b < ROWS / BLOCK; ++b) {
+                mine = mine || any(notEqual(mask[cell(x, base + b)], uvec4(0u)));
+            }
+        }
+        wanted[lane] = mine ? 1u : 0u;
+        idle = !any_of_group(mine);
+        // Subgroups without an output column to work for have nothing to do.
+        needed = false;
+        if (inside && UP != 0) {
+            const int reader = int(table[record]) - int(gl_WorkGroupID.x) * COLS;
+            [[unroll]] for (int k = 0; k < READERS; ++k) {
+                const int i = reader + k;
+                needed = needed || i >= 0 && i < LANES && wanted[clamp(i, 0, LANES - 1)] != 0u;
+            }
+        }
+    }
+
+    T result[ROWS];
+    if (idle || FINE == 2) {
+        [[unroll]] for (int r = 0; r < ROWS; ++r) result[r] = T(0);
+    } else if (DEHALOED != 0) {
+        [[unroll]] for (int r = 0; r < ROWS; ++r) {
+            const int y = min(y0 + r, pc.height - 1), column = min(x, pc.width - 1);
+            result[r] = T(clip[y * pc.clip_stride + column]);
+        }
+    } else if (UP == 0) {
+        [[unroll]] for (int b = 0; b < 2 * ROWS / BLOCK; ++b) {
+            const uvec4 p = picture_at(x, base + b / 2);
+            const uvec4 l = limits_at(x, 2 * base + b);
+            [[unroll]] for (int r = 0; r < BLOCK / 2; ++r) {
+                const int i = b * BLOCK / 2 + r;
+#if defined(IO_F32)
+                const vec2 two = uintBitsToFloat(r == 0 ? l.xy : l.zw);
+                result[i] = min(max(ROW_OF(p, i), two.x), two.y);
+#else
+                result[i] = min(max(ROW_OF(p, i), first(l[r])), second(l[r]));
+#endif
+            }
+        }
+    } else {
+        // Across, up: this lane's column of the large picture, from the source rows.
+        const int first_row = UP_FROM(DOWN_FROM(SHIFT));
+        const int large_from = DOWN_FROM(SHIFT);
+        const int large_rows = DOWN_FROM(ROWS - STEP + SHIFT) + DOWN - large_from;
+        const int source_rows = UP_FROM(large_from + large_rows - 1) + UP - first_row;
+
+        T small[ROWS + 1];
+        const int count = ROWS / STEP;
+        [[unroll]] for (int i = 0; i < count; ++i) small[i] = T(0);
+        if (needed) {
+            T up[MANY], low[MANY], high[MANY];
+            [[unroll]] for (int r = 0; r < source_rows; ++r) {
+                up[r] = HALF;
+                low[r] = HALF;
+                high[r] = HALF;
+            }
+            const int up_x = int(table[record + 1]), limits_x = int(table[record + 2]);
+            const int block0 = DOWN_DIV(first_row, BLOCK);
+            const int blocks = DOWN_DIV(first_row + source_rows - 1, BLOCK) - block0 + 1;
+            [[unroll]] for (int k = 0; k < UP; ++k) {
+                const T w = WEIGHT(table[record + 3 + k]);
+                [[unroll]] for (int b = 0; b < blocks; ++b) {
+                    const uvec4 p = picture_at(up_x + k, base + block0 + b);
+                    [[unroll]] for (int r = 0; r < BLOCK; ++r) {
+                        const int i = (block0 + b) * BLOCK + r - first_row;
+                        if (i >= 0 && i < source_rows) up[i] += w * ROW_OF(p, r);
+                    }
+                }
+            }
+            [[unroll]] for (int k = 0; k < UP_LIMITS; ++k) {
+                const T w = WEIGHT(table[record + 3 + UP_SIZE + k]);
+                [[unroll]] for (int b = 0; b < 2 * blocks; ++b) {
+                    const uvec4 l = limits_at(limits_x + k, 2 * (base + block0) + b);
+                    [[unroll]] for (int r = 0; r < BLOCK / 2; ++r) {
+                        const int i = block0 * BLOCK + b * BLOCK / 2 + r - first_row;
+                        if (i >= 0 && i < source_rows) {
+#if defined(IO_F32)
+                            const vec2 two = uintBitsToFloat(r == 0 ? l.xy : l.zw);
+                            low[i] += w * two.x;
+                            high[i] += w * two.y;
+#else
+                            low[i] += w * first(l[r]);
+                            high[i] += w * second(l[r]);
+#endif
+                        }
+                    }
+                }
+            }
+            [[unroll]] for (int r = 0; r < source_rows; ++r) {
+                // What is below a plane has no weight, but it can be a NaN: nothing wrote it.
+                const bool inside_plane = y0 + first_row + r < pc.height;
+                up[r] = inside_plane ? settle(up[r]) : T(0);
+                low[r] = inside_plane ? settle(low[r]) : T(0);
+                high[r] = inside_plane ? settle(high[r]) : T(0);
+            }
+
+            // Along, up, and the limits.
+            T large[MANY];
+            [[unroll]] for (int j = 0; j < large_rows; ++j) {
+                T a = HALF, l = HALF, h = HALF;
+                const int at = j * (UP + UP_LIMITS);
+                [[unroll]] for (int k = 0; k < UP; ++k) {
+                    const int i = at + k;
+                    a += WEIGHT(along[i >> 2][i & 3]) * up[UP_FROM(large_from + j) - first_row + k];
+                }
+                [[unroll]] for (int k = 0; k < UP_LIMITS; ++k) {
+                    const int i = at + UP + k, r = LIMITS_FROM(large_from + j) - first_row + k;
+                    const T w = WEIGHT(along[i >> 2][i & 3]);
+                    l += w * low[r];
+                    h += w * high[r];
+                }
+                // Beside strong edges the lower limit can end up above the other. It wins.
+                large[j] = max(min(settle(a), settle(h)), settle(l));
+            }
+
+            // Along, down.
+            [[unroll]] for (int i = 0; i < count; ++i) {
+                const int at = large_rows * (UP + UP_LIMITS) + i * DOWN;
+                T sum = HALF;
+                [[unroll]] for (int k = 0; k < DOWN; ++k) {
+                    sum += WEIGHT(along[at + k >> 2][at + k & 3]) * large[DOWN_FROM(i * STEP + SHIFT) - large_from + k];
+                }
+                small[i] = settle(sum);
+            }
+        }
+        small[count] = T(0);
+        [[unroll]] for (int i = 0; i < count; i += 2) across[i >> 1][lane] = PACK(small[i], small[i + 1]);
+        barrier();
+
+        // Across, down.
+        [[unroll]] for (int i = 0; i < count; ++i) small[i] = HALF;
+        if (writes && mine) {
+            const int down = pc.across + out_x * DOWN_RECORD;
+            const int first_lane = int(table[down]) - large_x + lane;
+            [[unroll]] for (int k = 0; k < DOWN; ++k) {
+                const T w = WEIGHT(table[down + 1 + k]);
+                [[unroll]] for (int i = 0; i < count; i += 2) {
+                    const PAIR two = across[i >> 1][min(first_lane + k, LANES - 1)];
+                    small[i] += w * FIRST(two);
+                    small[i + 1] += w * SECOND(two);
+                }
+            }
+        }
+        [[unroll]] for (int i = 0; i < count; ++i) result[i * STEP + SHIFT] = settle(small[i]);
+    }
+
+    if (!writes) {
+        return;
+    }
+    uvec4 p, k;
+    [[unroll]] for (int r = SHIFT; r < ROWS; r += STEP) {
+        if (r - SHIFT == r / BLOCK * BLOCK) {
+            p = DEHALOED != 0 || FINE == 2 ? uvec4(0u) : picture_at(x, base + r / BLOCK);
+            k = FINE != 0 ? mask[cell(x, base + r / BLOCK)] : uvec4(0u);
+        }
+        const T m = ROW_OF(k, r);
+        T v = m;
+        if (FINE != 2) {
+            v = result[r];
+            T own = ROW_OF(p, r);
+            if (DEHALOED != 0) {
+                own = T(src[min(y0 + r, pc.height - 1) * pc.src_stride + x]);
+            } else {
+                const float less = float(own - v);
+                v = of_float(float(own) - less * (less > 0.0 ? pc.bright : pc.dark));
+            }
+            // Beside the mask the limits can be missing.
+            v = FINE != 0 ? m > T(0) ? mixed(own, v, m) : own : v;
+        }
+        const int out_y = (y0 + r) / STEP;
+        if (out_y < pc.out_height) {
+#if defined(IO_F16)
+            dst[out_y * pc.dst_stride + out_x] = uint16_t(to_half(v));
+#elif defined(IO_U16)
+            dst[out_y * pc.dst_stride + out_x] = uint16_t(v);
+#else
+            dst[out_y * pc.dst_stride + out_x] = v;
+#endif
+        }
+    }
+}
+
+#endif
