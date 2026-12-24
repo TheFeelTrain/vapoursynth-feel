@@ -802,6 +802,7 @@ vsfeel_devices::Tuning vsfeel_tuning(const GPUDevice & gpu) {
         env_int("VSFEEL_GAUSS_THRESHOLD", t.gauss_large_threshold);
     t.nnedi3_per_neuron =
         env_flag_or("VSFEEL_NNEDI3_PER_NEURON", t.nnedi3_per_neuron);
+    t.nnedi3_coopvec = env_flag_or("VSFEEL_NNEDI3_COOPVEC", t.nnedi3_coopvec);
     t.wnnm_lane_window = env_int("VSFEEL_WNNM_LANE_WINDOW", t.wnnm_lane_window);
     t.deband_blocks = env_int("VSFEEL_DEBAND_BLOCKS", t.deband_blocks);
 

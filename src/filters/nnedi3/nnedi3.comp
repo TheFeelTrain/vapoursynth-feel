@@ -302,14 +302,24 @@ void main() {
 
 layout(local_size_x_id = 11) in;
 layout(constant_id = 11) const uint INVOCATIONS = 128u;
-// PER_NEURON: neurons of a lane. Else pairs of neurons a lane takes together.
+// PER_NEURON: neurons of a lane. COOPVEC: bytes per product. Else pairs of neurons
+// a lane takes together.
 layout(constant_id = 12) const int STEP = 2;
 // Subgroups that share a group's neurons (not PER_NEURON).
 layout(constant_id = 13) const int SLICES = 1;
 // Whether this is the predictor for short lists (not PER_NEURON).
 layout(constant_id = 17) const int SHORT = 0;
 
+#if defined(COOPVEC)
+#extension GL_NV_cooperative_vector : require
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+layout(std430, binding = 3) readonly restrict buffer Weights {
+    float16_t pdW[];
+};
+layout(std430, binding = 3) readonly restrict buffer Biases { vec4 bias[]; };
+#else
 layout(std430, binding = 3) readonly restrict buffer Weights { vec4 pdW[]; };
+#endif
 
 /*
  * The predictor comes in two forms, by how the device likes to read weights:
@@ -318,6 +328,7 @@ layout(std430, binding = 3) readonly restrict buffer Weights { vec4 pdW[]; };
  *              together. NVIDIA is slow at weights a whole subgroup shares.
  *   otherwise  a lane is one group of pixels and a subgroup reads one weight at a
  *              time, which RADV loads into scalar registers.
+ * An optional third, COOPVEC, is for tensor cores and only as exact as half is.
  */
 const int FS = XDIM * YDIM;
 // Four windows side by side.
@@ -414,7 +425,75 @@ void share() {
     barrier();
 }
 
-#if defined(PER_NEURON)
+#if defined(COOPVEC)
+
+// A lane is one pixel and evaluates the direct form in half: the driver gathers
+// the lanes' products with one matrix for the tensor cores. Of 32 to 512 sums per
+// product 64 are the fastest on Turing, and none are faster on the later cards.
+// They are unrolled, which costs seconds of compile time and a third of the speed
+// on Turing, but Ampere gains nothing without it.
+#define HALF gl_ComponentTypeFloat16NV
+const int SUMS = NNS < 32 ? 2 * NNS : 64;
+const int PRODUCTS = 2 * NNS / SUMS;
+
+void main() {
+    const uint i = workgroupIndex() * INVOCATIONS + gl_LocalInvocationIndex;
+    const int p = int(i % 4u);
+    if (i / 4u >= listed())
+        return;
+    const ivec3 at = openGroup(i / 4u);
+    if ((at.z & (1 << p)) == 0)
+        return;
+
+    float win[FS];
+    float mean = 0.0, var = 0.0;
+    [[unroll]] for (int y = 0; y < YDIM; ++y) {
+        const int row = fieldRow(row0 + y) * 4;
+        [[unroll]] for (int x = 0; x < XDIM; ++x) {
+            const int column = clamp(col0 * 4 + 1 + p + x, 0, WIDTH - 1);
+            const float v = WIDEN(float, int, keptBuf[row + column]) - origin;
+            win[y * XDIM + x] = v;
+            mean += v / float(FS);
+        }
+    }
+    [[unroll]] for (int k = 0; k < FS; ++k)
+        var += (win[k] - mean) * (win[k] - mean) / float(FS);
+    const float sd = var >= 1.1920929e-7 ? sqrt(var) : 0.0;
+    const float scale = sd > 0.0 ? 1.0 / sd : 0.0;
+    coopvecNV<float16_t, FS> window;
+    [[unroll]] for (int k = 0; k < FS; ++k)
+        window[k] = float16_t((win[k] - mean) * scale);
+
+    float result = 0.0;
+    [[unroll]] for (int q = 0; q < QUAL; ++q) {
+        float vsum = 0.0, wsum = 0.0;
+        [[unroll]] for (int n = 0; n < PRODUCTS; ++n) {
+            // The softmax sums of half as many neurons, then the elliott sums.
+            // Their biases, in f32, end the product's STEP bytes.
+            coopvecNV<float16_t, SUMS> y;
+            const int from = (q * PRODUCTS + n) * STEP;
+            coopVecMatMulNV(y, window, HALF, pdW, uint(from), HALF, SUMS, FS,
+                            gl_CooperativeVectorMatrixLayoutInferencingOptimalNV,
+                            false, 0u);
+            [[unroll]] for (int t = 0; t < SUMS / 2; t += 4) {
+                const int at_b = (from + STEP) / 16 - SUMS / 4 + t / 4;
+                const vec4 a = bias[at_b] +
+                    vec4(y[t], y[t + 1], y[t + 2], y[t + 3]);
+                const int u = SUMS / 2 + t;
+                const vec4 b = bias[at_b + SUMS / 8] +
+                    vec4(y[u], y[u + 1], y[u + 2], y[u + 3]);
+                SOFTMAX(vec4, a);
+                ELLIOTT(vec4, b);
+                vsum += dot(e, l);
+                wsum += dot(e, vec4(1.0));
+            }
+        }
+        result += blend(vsum, wsum, sd, origin + mean);
+    }
+    storePixel(at, p, result);
+}
+
+#elif defined(PER_NEURON)
 
 #extension GL_KHR_shader_subgroup_shuffle : require
 

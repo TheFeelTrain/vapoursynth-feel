@@ -69,6 +69,16 @@ Weights blob `nnedi3_weights.bin` (13,574,928 B, md5 `5c97e25c4a7277d06d3e385137
   transformed once per group (`transform`), the host transforms the weights, and
   the seven sums turn into the four pixels. The cells of integer input are exact in
   f32. The other form does without it, see "Open work".
+- **A third predictor for tensor cores, off by default** (`nnedi3_coopvec`,
+  `VSFEEL_NNEDI3_COOPVEC=1`): a lane is a pixel and evaluates the direct form with
+  `VK_NV_cooperative_vector`, whose sums are half. It runs only where the core
+  enabled the extension, asked by whether `vkGetDeviceProcAddr` knows
+  `vkConvertCooperativeVectorMatrixNV`; VapourSynth R83 does not enable it yet.
+  Windows above 128 samples and 32x4 with 256 neurons keep the f32 form: half does
+  not hold them, up to 4100 codes off on footage. The 48 other networks are at most
+  2.2 codes off on average there and 148 at a single pixel (RTX 2080 Ti; 1.8 and 106
+  on an RTX 5060). Written from the Khronos specification, not from nnedi3vk, which
+  is GPL.
 - **The loop over the points is rolled**, so that a third of the window's values
   is live at a time. Unrolled, NVIDIA loads all of them ahead: 190 registers
   instead of 100, half the threads, and slower than what it replaced.
@@ -143,6 +153,44 @@ second of standalone loops, as a share of the same loop with literal weights:
   folds an offset into the load only where it knows the index cannot wrap, hence
   the mask on `own`.
 
+### Tensor cores
+
+- 1080p luma, u16, whole filter, us per frame and speed against the shader form.
+  The frames are those with 2.8, 8.3 and 12.6% network pixels at the first
+  settings, 1.5, 3.5 and 4.7% with the defaults. Test build of VapourSynth R83.
+
+  | Settings | RTX 2080 Ti | RTX 3060 | RTX 5060 | RTX 5070 Ti |
+  |---|---|---|---|---|
+  | nsize=0, nns=4, qual=2, pscrn=4 | 148, 370, 553: 1.7x, 1.7x, 1.7x | 272, 541, 741: 1.6x, 2.0x, 2.2x | 173, 330, 455: 2.1x, 2.7x, 2.9x | 65, 134, 185: 2.1x, 2.4x, 2.5x |
+  | defaults | 60, 72, 82: 1.2x, 1.4x, 1.5x | 120, 144, 161: 1.2x, 1.2x, 1.3x | 83, 101, 116: 1.2x, 1.4x, 1.4x | 31, 37, 40: 1.3x, 1.6x, 1.8x |
+
+  Drivers 595.112.07, 580.126.09 (both 60s) and 620.73.04. Below 640x360 it gains
+  little, and the 2080 Ti loses up to 10% there.
+  This includes VapourSynth's automatic cache on the output, up to 50 us a frame
+  for every form. With `SetVideoCache(mode=0)` the RTX 5060 takes 124, 297 and
+  452 us: 2.6x, 2.9x, 2.9x, and 50, 66 and 74 us: 1.2x, 1.4x, 1.5x.
+- The products are unrolled because no counted loop serves every card: with one the
+  2080 Ti reaches 2.4x, but the 3060 falls to 0.97x. One product ahead of the loop,
+  `subgroupBroadcastFirst` on the offset and full subgroups do not help the 3060,
+  one loop instead of two only without the prescreener. Unrolled by four, it gets
+  2.0x and the 2080 Ti 1.7x. The price is the first creation, 1-6 s at the first
+  settings, cached afterwards.
+- Error on the public clip, pixels the network computes, 16-bit codes against f64,
+  RTX 5060 (the 5070 Ti gives the same, the older cards a fifth more). Inputs,
+  weights and sums each bring a third of it, so no single fix helps; biases added in
+  f32 after the product halve the lasting shift.
+
+  | Settings | Form | Mean | Signed | Over 1 code | Largest |
+  |---|---|---|---|---|---|
+  | nsize=0, nns=4, qual=2 | ours / nnedi3vk `coopvec=1` | 1.27 / 1.30 | -0.05 / +0.09 | 41% / 42% | 52 / 52 |
+  | defaults | ours / nnedi3vk `coopvec=1` | 1.98 / 2.01 | -0.02 / -0.12 | 58% / 59% | 42 / 56 |
+
+  The f32 predictors stay at 0.25 (the rounding to a code), 0% and 1.
+- Exact sums need `VK_KHR_cooperative_matrix` and gain little: five int8 products
+  per weight (at most 0.84 codes off in all 70 networks) or the transform in two
+  halves with f32 sums (1.6) reach 1.0-1.4x of the shader's speed, not counting the
+  window's reads; three int8 products reach 1.5-1.9x but are up to 113 codes off.
+
 ## Historical
 
 - **2026-12-23 — fast FIR with a lane per neuron on NVIDIA.** The direct form
@@ -213,6 +261,8 @@ second of standalone loops, as a share of the same loop with literal weights:
   one's subgroups a nearly flat clip is 1.3x slower at 360p and 1.1x at 1080p on a
   Radeon 860M, with the short one's 1080p footage is 1.1x slower.
 - **Counters reset by the host** to save the first barrier: no change.
+- **Cooperative vectors with more than 64 sums per product**: up to nine times
+  slower at 512 on Turing, three on Blackwell. Int8 ones are no faster than half.
 
 ## Debug env vars
 
@@ -225,3 +275,5 @@ Knobs in `nnedi3.cpp`; `VSFEEL_DEBUG`/`VSFEEL_TRACE` global.
 - `VSFEEL_NNEDI3_STAGE=1|0` (private copy of the source; default 0),
   `VSFEEL_NNEDI3_OSTAGE=1|0` (private publish copy; default 0).
 - `VSFEEL_NNEDI3_PER_NEURON=1|0` — the predictor (needs 32-wide subgroups).
+- `VSFEEL_NNEDI3_COOPVEC=1|0` (tensor cores, default 0; no effect without the
+  extension).
