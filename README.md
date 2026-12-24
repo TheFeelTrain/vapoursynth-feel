@@ -92,7 +92,7 @@ core.vsfeel.BM3D(clip clip[,
     float   th_mse,                 # matching threshold in 8-bit MSE units; default 400+80*sigma,
                                     #   200+10*sigma with a ref clip; 0 = reference block only
     bool    chroma=False,           # True = one joint 4:4:4 entry, whose groups come from luma
-    int     extractor_exp=0,        # aggregation weight bias, 0..127; 0 = off, >= 3 = reproducible output
+    int     extractor_exp=0,        # 8 = exactly the same output on every run (10 for block_step=1); 0 = off, tiny differences
     int     matrix=2])              # color matrix (VapourSynth enum): 2 = by resolution (SD/HDS/UHD),
                                     #   100 = opponent (forced for RGB input)
 ```

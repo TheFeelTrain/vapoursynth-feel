@@ -382,6 +382,7 @@ def test_benchmark_download_selects_vspipe_output(monkeypatch):
     assert "--progress" in default
     assert default[-1] == "--"
     assert download[-1] == os.devnull
+    assert bench._vspipe_cmd(Path("chain.vpy"), True, 16)[-4:-2] == ["--requests", "16"]
 
 
 def test_benchmark_scale_is_applied_once(monkeypatch):
@@ -446,6 +447,7 @@ def test_benchmark_readme_table(monkeypatch, capsys):
     def fake_bench(fname, ns, schedule):
         spec, reference = bench.FILTERS[fname], bench.README_ROWS[fname]
         assert ns.plugins == ["vsfeel", reference]
+        assert ns.requests == (8 if fname == "repair" else 16)
         bench._apply_filter_args(ns, fname, spec)
         calls = spec.build(ns, "clip", spec)
         assert reference in calls
@@ -456,10 +458,42 @@ def test_benchmark_readme_table(monkeypatch, capsys):
     monkeypatch.setattr(bench, "bench_filter", fake_bench)
     bench.main()
     rows = capsys.readouterr().out.splitlines()
-    assert rows[0] == "| Filter     | Reference | u16 | f16 | f32 |"
-    assert len(rows) == 2 + len(bench.README_ROWS)
-    full, none = "`12346 / 988 (12.50x)`", "`12346 / ---  (0.00x)`"
-    assert f"| DFTTest    | vszip     | {full} | {none} | {full} |" in rows
+    assert rows[0] == "| Filter | Reference | u16 | f16 | f32 |"
+    assert rows[2 + len(bench.README_ROWS) :] == ["", bench.README_NOTE]
+    full, none = "`12346 / 988 (12.50x)`", "`12346 / ---         `"
+    # the hover text is the call the row runs, without its default arguments
+    dfttest = (
+        '<span title="core.vsfeel.DFTTest(clip)">DFTTest</span>',
+        '<span title="core.vszip.DFTTest(clip)">vszip</span>',
+    )
+    assert f"| {dfttest[0]} | {dfttest[1]} | {full} | {none} | {full} |" in rows
+    table = "\n".join(rows)
+    assert 'title="core.vsfeel.Bilateral(clip, fast=1)"' in table
+    assert '<span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth*</span>' in table
+    assert 'title="core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)"' in table
+
+
+def test_benchmark_chains_tables(monkeypatch, capsys):
+    """Both tables, with every row vsfeel has and a note for the one it doesn't."""
+    chains = _load_module("benchmark_chains", BENCHMARK.with_name("benchmark_chains.py"))
+    monkeypatch.setattr(sys, "argv", ["benchmark_chains.py", "--clip", str(BENCHMARK)])
+    monkeypatch.setattr(chains, "_probe", lambda *a: (1080, {"HQDering": "no such function"}))
+    monkeypatch.setattr(chains, "bench_copy", lambda *a: 1782.6)
+    monkeypatch.setattr(chains, "bench_row", lambda *a: (1000.4, 250.0))
+    monkeypatch.setenv("PYTHONPATH", "")
+    chains.main()
+    out, err = capsys.readouterr()
+    rows = [line for line in out.splitlines() if line.startswith("| <span")]
+    assert len(rows) == len(chains.REPLACEMENTS) + len(chains.FUNCTIONS) - 1
+    cell = "`1000 / 250 (4.00x)`"
+    assert rows[0] == (
+        '| <span title="core.vsfeel.DebandMask(clip)">DebandMask</span> '
+        '| <span title="vsdeband.deband_detail_mask(clip)">deband_detail_mask</span> '
+        f"| {cell} | {cell} |"
+    )
+    assert out.index("#### vs-jetpack replacements") < out.index("#### Functions")
+    assert out.count("to about 1,800 fps at 1080p in 16 bit") == 2
+    assert "HQDering" not in out and "HQDering is skipped: no such function" in err
 
 
 def test_plugin_library_name_follows_the_platform(monkeypatch):

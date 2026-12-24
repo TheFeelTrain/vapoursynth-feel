@@ -1311,7 +1311,7 @@ def _repair_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
     ref = f"(core.std.Trim({clip}, 1) + core.std.Trim({clip}, 0, 0))"
     return {
         "vsfeel": f"core.vsfeel.Repair({clip}, {ref}, mode={ns.repair_mode})",
-        "zsmooth": f"core.zsmooth.Repair({clip}, {ref}, [{ns.repair_mode}])",
+        "zsmooth": f"core.zsmooth.Repair({clip}, {ref}, mode=[{ns.repair_mode}])",
     }
 
 
@@ -1657,6 +1657,28 @@ README_ROWS = {
 }
 # vsfeel arguments that make a row the same work (see _bilateral_build).
 README_ARGS = {"bilateral": "fast=1"}
+# Frames vspipe asks for at once, instead of its default, the thread count, which differs
+# between machines. zsmooth's Repair gets slower with more than 8.
+README_REQUESTS = {**dict.fromkeys(README_ROWS, 16), "repair": 8}
+README_CACHE_FRAMES = 100  # more only fill the VRAM, which slows some filters down
+README_NOTE = (
+    "<sub>Output of `tools/benchmark.py --readme`: the clip stays in the GPU's memory, 16 frames "
+    "in flight (Repair 8). Bilateral runs with `fast=1`, the counterpart of vszip's. * runs on "
+    "the CPU. Hover filter names for parameters.</sub>"
+)
+# Arguments the rows pass that are the plugins' defaults anyway, so the table's hover
+# text leaves them out.
+README_DEFAULTS = {
+    "bilateral": "sigma_spatial=3.0, sigma_color=0.02",
+    "bm3d": "bm_range=9, ps_range=4, block_step=8",
+    "deband": "threshold=3.0, radius=16.0",
+    "dfttest": "ftype=0, sigma=8.0, sigma2=8.0, pmin=0.0, pmax=500.0, sbsize=16, sosize=12, "
+    "tbsize=3, swin=0, twin=7, sbeta=2.5, tbeta=2.5, zmean=1, f0beta=1.0",
+    "eedi3": "mdis=20, nrad=2, beta=0.25, vcheck=2, vthresh2=4.0",
+    "nlmeans": "a=2, s=4, wmode=0, wref=1.0",
+    "nnedi3": "dh=0, etype=0",
+    "wnnm": "block_size=8, block_step=8, group_size=8, bm_range=7, ps_num=2, ps_range=4",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -1769,10 +1791,15 @@ def _available_plugins() -> frozenset[str]:
     return _AVAILABLE_PLUGINS
 
 
-def _vspipe_cmd(vpy_path: Path, no_download: bool) -> list[str]:
-    """The vspipe command line; ``--progress`` supplies the timing window."""
+def _vspipe_cmd(vpy_path: Path, no_download: bool, requests: int = 0) -> list[str]:
+    """The vspipe command line; ``--progress`` supplies the timing window.
+
+    ``requests`` is the number of frames asked for at once, 0 for vspipe's default, the
+    core's thread count.
+    """
     outfile = "--" if no_download else os.devnull
-    return [vspipe_binary(), "--progress", str(vpy_path), outfile]
+    count = ["--requests", str(requests)]
+    return [vspipe_binary(), "--progress", *count, str(vpy_path), outfile]
 
 
 def _timing_from_reports(reports: list[tuple[float, int]], seconds: float) -> Timing | None:
@@ -1859,7 +1886,11 @@ def _stop_vspipe(proc: subprocess.Popen, force: bool = False) -> None:
 
 
 def run_vspipe(
-    vpy_path: Path, seconds: float, timeout: float = DEFAULT_TIMEOUT, no_download: bool = True
+    vpy_path: Path,
+    seconds: float,
+    timeout: float = DEFAULT_TIMEOUT,
+    no_download: bool = True,
+    requests: int = 0,
 ) -> Timing | None:
     """Time one vspipe run for ``seconds`` of output and return its throughput.
 
@@ -1879,7 +1910,7 @@ def run_vspipe(
     /dev/null and time the download as part of the chain.
     """
     try:
-        proc = _start_vspipe(_vspipe_cmd(vpy_path, no_download))
+        proc = _start_vspipe(_vspipe_cmd(vpy_path, no_download, requests))
     except OSError as exc:
         print(f"  [vspipe failed to start: {exc}] {vpy_path.name}", file=sys.stderr)
         return None
@@ -1997,6 +2028,7 @@ def bench(
     gpu_limit_mb: int | None = None,
     threads: int = 0,
     synth_pin: int = 64,
+    requests: int = 0,
 ) -> Timing | None:
     vpy = make_vpy(
         clip=clip,
@@ -2017,7 +2049,7 @@ def bench(
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / f"bench_{plugin}.vpy"
         path.write_text(vpy)
-        return run_vspipe(path, seconds, timeout, no_download)
+        return run_vspipe(path, seconds, timeout, no_download, requests)
 
 
 def bench_aa(
@@ -2039,6 +2071,7 @@ def bench_aa(
     vs_cache_mb: int = DEFAULT_HOST_CACHE_MB,
     gpu_limit_mb: int | None = None,
     threads: int = 0,
+    requests: int = 0,
 ) -> Timing | None:
     """Run an EEDI3 mask benchmark (see make_aa_vpy)."""
     vpy = make_aa_vpy(
@@ -2061,7 +2094,7 @@ def bench_aa(
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / f"bench_{plugin}.vpy"
         path.write_text(vpy)
-        return run_vspipe(path, seconds, timeout, no_download)
+        return run_vspipe(path, seconds, timeout, no_download, requests)
 
 
 def _stats(values: list[Timing]) -> tuple[float, float, float]:
@@ -2271,6 +2304,7 @@ def _run_once(
             vs_cache_mb=ns.vs_cache_mb,
             gpu_limit_mb=ns.gpu_limit_mb,
             threads=getattr(ns, "threads", 0),
+            requests=getattr(ns, "requests", 0),
         )
     return bench(
         plugin,
@@ -2289,6 +2323,7 @@ def _run_once(
         vs_cache_mb=ns.vs_cache_mb,
         gpu_limit_mb=ns.gpu_limit_mb,
         threads=getattr(ns, "threads", 0),
+        requests=getattr(ns, "requests", 0),
     )
 
 
@@ -2525,6 +2560,36 @@ def _measure_rounds(
                 runs[plugin].append(timing)
 
 
+def measure_arms(
+    arms: list[str],
+    unavailable: list[str],
+    schedule: RunSchedule,
+    interleave: bool,
+    run_one: Callable[[str, float], Timing | None],
+) -> dict[str, float]:
+    """Time every arm, print its line, and return the medians of those with a timing."""
+    runs: dict[str, list[Timing]] = {arm: [] for arm in arms}
+    available = [arm for arm in arms if arm not in unavailable]
+    _measure_rounds(available, schedule.initial, interleave, 0, runs, run_one)
+    noisy = [arm for arm in available if _needs_escalation(schedule, runs[arm])]
+    if noisy:
+        print(
+            f"  spread over {schedule.spread_pct:g}% for {', '.join(noisy)}; "
+            f"adding {_windows_desc(schedule.escalate)}"
+        )
+        _measure_rounds(noisy, schedule.escalate, interleave, len(schedule.initial), runs, run_one)
+    for arm in arms:
+        if arm in unavailable:
+            print(f"  {arm:10s}  {_UNAVAILABLE_TAG}")
+        elif runs[arm]:
+            escalated = "  [escalated]" if len(runs[arm]) > len(schedule.initial) else ""
+            print(f"  {arm:10s}  {_fmt_stats(runs[arm])}  ({_window_desc(runs[arm])}){escalated}")
+        else:
+            print(f"  {arm:10s}  unavailable / failed")
+    print()
+    return {arm: statistics.median(x.fps for x in v) for arm, v in runs.items() if v}
+
+
 def bench_filter(fname: str, ns: argparse.Namespace, schedule: RunSchedule) -> dict[str, float]:
     """Benchmark one filter; the median fps of every arm that produced a timing."""
     spec = FILTERS[fname]
@@ -2561,40 +2626,11 @@ def bench_filter(fname: str, ns: argparse.Namespace, schedule: RunSchedule) -> d
         )
     print()
 
-    runs: dict[str, list[Timing]] = {p: [] for p in plan.plugins}
-    available = [p for p in plan.plugins if p not in plan.unavailable]
-
     def run_one(plugin: str, seconds: float) -> Timing | None:
         return _run_plan_once(spec, ns, plan, plugin, seconds)
 
-    _measure_rounds(available, schedule.initial, ns.interleave, 0, runs, run_one)
-    noisy = [p for p in available if _needs_escalation(schedule, runs[p])]
-    if noisy:
-        print(
-            f"  spread over {schedule.spread_pct:g}% for {', '.join(noisy)}; "
-            f"adding {_windows_desc(schedule.escalate)}"
-        )
-        _measure_rounds(
-            noisy, schedule.escalate, ns.interleave, len(schedule.initial), runs, run_one
-        )
-    for plugin in plan.plugins:
-        if plugin in plan.unavailable:
-            print(f"  {plugin:10s}  {_UNAVAILABLE_TAG}")
-        elif runs[plugin]:
-            escalated = "  [escalated]" if len(runs[plugin]) > len(schedule.initial) else ""
-            print(
-                f"  {plugin:10s}  {_fmt_stats(runs[plugin])}  "
-                f"({_window_desc(runs[plugin])}){escalated}"
-            )
-        else:
-            print(f"  {plugin:10s}  unavailable / failed")
-    print()
-
-    valid = sorted(
-        ((p, statistics.median(x.fps for x in v)) for p, v in runs.items() if v),
-        key=lambda x: x[1],
-        reverse=True,
-    )
+    fps = measure_arms(plan.plugins, plan.unavailable, schedule, ns.interleave, run_one)
+    valid = sorted(fps.items(), key=lambda x: x[1], reverse=True)
     if len(valid) > 1:
         # The grading question is vsfeel against the fastest reference, so the
         # ratio lives on vsfeel's own line, direction named (1.530x ahead reads
@@ -2606,37 +2642,69 @@ def bench_filter(fname: str, ns: argparse.Namespace, schedule: RunSchedule) -> d
         else:
             fastest, best = valid[0]
             targets = {p: (best, fastest) for p, _ in valid if p != fastest}
-        for rank, (plugin, fps) in enumerate(valid, 1):
+        for rank, (plugin, speed) in enumerate(valid, 1):
             ratio = ""
             if plugin in targets:
                 base, base_name = targets[plugin]
-                ratio = f"  ({fps / base:.3f}x vs {base_name})"
-            print(f"  {rank}. {plugin:10s} {fps:9.2f} fps{ratio}")
+                ratio = f"  ({speed / base:.3f}x vs {base_name})"
+            print(f"  {rank}. {plugin:10s} {speed:9.2f} fps{ratio}")
         print()
     return dict(valid)
+
+
+def readme_name(name: str, call: str, defaults: str = "") -> str:
+    """``name`` with the call behind it as hover text, without ``defaults``."""
+    call = re.sub(r"\(core\.std\.Trim.*\)\)", "ref", call)  # Repair's second clip
+    call = re.sub(r"\[(\w+)\]", r"\1", call)  # one value for all planes
+    first, *rest = re.split(r", (?=\w+=)", call.removesuffix(")"))
+    shown = [arg for arg in rest if arg not in defaults.split(", ")]
+    return f'<span title="{", ".join([first, *shown])})">{name}</span>'
+
+
+def print_readme_table(
+    head: str, names: list[list[str]], columns: dict[str, list[tuple[float, float]]], note: str
+) -> None:
+    """Print one of the README's tables: per format, a (vsfeel, reference) fps pair a row."""
+    printed = []
+    for pairs in columns.values():
+        cells = [
+            (f"{feel:.0f}", f"{ref:.0f}", f"({feel / ref:.2f}x)")
+            if ref
+            else (f"{feel:.0f}", "---", "")  # the reference doesn't take this format
+            for feel, ref in pairs
+        ]
+        a, b, c = (max(map(len, part)) for part in zip(*cells))
+        printed.append([f"`{x:>{a}} / {y:<{b}} {z:>{c}}`" for x, y, z in cells])
+    print(head + "".join(f" {fmt} |" for fmt in columns))
+    print("|---|---|" + "---:|" * len(columns))
+    for (name, reference), cells in zip(names, zip(*printed)):
+        print(f"| {name} | {reference} | " + " | ".join(cells) + " |")
+    print(f"\n{note}")
 
 
 def bench_readme(ns: argparse.Namespace, schedule: RunSchedule) -> None:
     """Run README_ROWS in every format (or the one --format names) and print the table."""
     formats = [ns.format] if ns.format else list(FORMAT_TYPES)
     ns.adaptive_cache = True  # no arm pays a transfer, zsmooth on the CPU included
-    columns = []
+    ns.cache_frames = README_CACHE_FRAMES
+    columns: dict[str, list[tuple[float, float]]] = {fmt: [] for fmt in formats}
+    names = {}
     for ns.format in formats:
-        cells = []
         for fname, reference in README_ROWS.items():
             ns.plugins = ["vsfeel", reference]
+            ns.requests = README_REQUESTS[fname]
             if fname in README_ARGS:
                 setattr(ns, f"{fname}_args", README_ARGS[fname])
             fps = bench_filter(fname, ns, schedule)
-            feel, ref = fps.get("vsfeel", 0.0), fps.get(reference, 0.0)
-            ratio = feel / ref if ref else 0.0
-            cells.append((f"{feel:.0f}", f"{ref:.0f}" if ref else "---", f"({ratio:.2f}x)"))
-        a, b, c = (max(map(len, part)) for part in zip(*cells))
-        columns.append([f"`{x:>{a}} / {y:<{b}} {z:>{c}}`" for x, y, z in cells])
-    print("| Filter     | Reference |" + "".join(f" {f} |" for f in formats))
-    print("|------------|-----------|" + "---:|" * len(formats))
-    for (fname, reference), cells in zip(README_ROWS.items(), zip(*columns)):
-        print(f"| {FILTERS[fname].title:10} | {reference:9} | " + " | ".join(cells) + " |")
+            spec, defaults = FILTERS[fname], README_DEFAULTS.get(fname, "")
+            calls = spec.build(ns, "clip", spec)
+            shown = "zsmooth*" if reference == "zsmooth" else reference  # * = runs on the CPU
+            names[fname] = [
+                readme_name(name, calls[plugin], defaults)
+                for name, plugin in ((spec.title, "vsfeel"), (shown, reference))
+            ]
+            columns[ns.format].append((fps.get("vsfeel", 0.0), fps.get(reference, 0.0)))
+    print_readme_table("| Filter | Reference |", list(names.values()), columns, README_NOTE)
 
 
 # ---------------------------------------------------------------------------
@@ -3281,7 +3349,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="run the rows of the README's filter table, vsfeel against one "
         "reference each, in every format or the one --format names, and print "
-        "the table",
+        "the table. Sets --cache-frames and the number of requests itself",
     )
     parser.add_argument(
         "--verbose",
