@@ -36,12 +36,13 @@
  *             HPF > 1)
  *
  * ENTRY_HPFILL grid (rows + 3): one workgroup per half-pel row (hp only).
- * ENTRY_ROW grid (1, rows): one workgroup per interpolated row.
+ * ENTRY_ROW grid (1, rows / ROWS): one workgroup per ROWS interpolated rows.
  * ENTRY_VCHECK grid (1, 1): one workgroup per plane; serial row walk. With
  * VCHECK_PARA the grid is (1, rows): one workgroup per row.
  *
  * Spec constants: 0 WIDTH, 1 NRAD, 2 MDIS, 3 HAS_MCLIP, 4 HAS_SCLIP,
- * 5 VCHECK_MODE, 6 local_size_row, 7 local_size_vcheck, 8 HPF.
+ * 5 VCHECK_MODE, 6 local_size_row, 7 local_size_vcheck, 8 HPF, 9 SUB_W,
+ * 10 SUB_H, 11 LADDER.
  *
  * hp (HPF == 2) doubles the direction set (u in half-pel units) and takes the
  * s0 window of odd directions from the precomputed half-pel rows; s1/s2 keep
@@ -134,10 +135,14 @@ float half_rne(float x) {
 #extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
 #extension GL_EXT_shader_8bit_storage : require
 #extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
+#if defined(ENTRY_MASKDILATE)
+#extension GL_KHR_shader_subgroup_ballot : require
+#endif
 #if defined(ENTRY_ROW)
 #extension GL_KHR_shader_subgroup_basic : require
-#extension GL_KHR_shader_subgroup_shuffle : require
 #extension GL_KHR_shader_subgroup_shuffle_relative : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
 #pragma use_vulkan_memory_model
 #endif
 #if defined(ENTRY_ROW) || defined(ENTRY_VCHECK) || defined(ENTRY_VCOPY)
@@ -456,6 +461,59 @@ float cubic4(float o0, float i0, float i1, float o1) {
     return t;
 }
 
+// Quantized vcheck output as an integer-valued float (u16 rounds half-up and
+// clamps; f32 passes through). 16-bit types cannot be a function return type
+// here, so every store converts at the assignment instead.
+float vc_quant(float v) {
+#if defined(IO_U16)
+    return clamp(floor(v + 0.5f), 0.0f, PEAK);
+#else
+    return v;
+#endif
+}
+
+// Store one quantized value into the global vout row.
+void vout_store(int r, int x, float q) {
+#if defined(IO_U16)
+    vout[pc.vout_base + r * WIDTH + x] = IO_TYPE(uint(q));
+#else
+    vout[pc.vout_base + r * WIDTH + x] = q;
+#endif
+}
+
+// Write a finished pixel of interp row r where the host wants it (pc.vout2_base): 0
+// is vout; 1 and 2 are EEDI3AA's vertical merge, where rows of one parity belong to
+// one sub-pass, so every output row is written by exactly one of the two; 3 is the
+// output plane. The row kernel does the pixels without a direction, which nothing
+// checks, and the parallel vcheck the others.
+void emit(int r, int x, float v) {
+    const int amode = pc.vout2_base;
+    const int yf = pc.field + 2 * r;
+    if (amode == 0) {
+        vout_store(r, x, vc_quant(v));
+        return;
+    }
+    if (amode == 3) {
+#if defined(IO_U16)
+        avout[yf * pc.dst_stride + x] = IO_TYPE(uint(vc_quant(v)));
+#else
+        avout[yf * pc.dst_stride + x] = IO_TYPE(v);
+#endif
+        return;
+    }
+    const float s = src_at(pc.raw_base + yf * pc.src_stride + x);
+#if defined(IO_U16)
+    avout[pc.out_base + yf * WIDTH + x] = IO_TYPE((int(s) + int(vc_quant(v)) + 1) >> 1);
+#elif defined(IO_F16)
+    const float vv = half_rne(v);
+    const float res = (amode == 1) ? vv + (s - vv) * 0.5f : s + (vv - s) * 0.5f;
+    avout[pc.out_base + yf * WIDTH + x] = IO_TYPE(half_rne(res));
+#else
+    const float res = (amode == 1) ? v + (s - v) * 0.5f : s + (v - s) * 0.5f;
+    avout[pc.out_base + yf * WIDTH + x] = IO_TYPE(res);
+#endif
+}
+
 // ---------------------------------------------------------------------------
 // hp (half-pel) mode.
 //
@@ -527,19 +585,24 @@ float interp_dir(ivec4 row, int x, int dir) {
 
 #if defined(ENTRY_ROW)
 
-// One interpolated row per workgroup, which is one 32-lane subgroup. The host
-// requests requiredSubgroupSize = 32 for this pipeline.
+// ROWS neighbouring interpolated rows per workgroup, which is one 32-lane subgroup
+// (the host requests requiredSubgroupSize = 32). A lane mostly waits for its own
+// results, so what counts is how many rows are under way: a few directions per lane
+// and four rows per subgroup keep far more of them going than a row per subgroup.
+// The rows go through the columns together, and what one of them needs is done for
+// all.
 //
-// Control flow: every loop has a constant count, and no shuffle or barrier is
-// under a condition of a lane's own; what does branch around them (the mask) is
-// the same word in all of them. So a wrong value costs a wrong pixel and never a
-// longer run. It does rely on the lanes rejoining after the stores that not all
-// of them make (table words, output pixels), which Vulkan does not promise.
+// Control flow: every loop has a constant limit, and no shuffle, reduction or
+// barrier is under a condition of a lane's own; what does branch around them (the
+// mask, a tile without a turn) is the same in all of them. So a wrong value costs a
+// wrong pixel and never a hang. It does rely on the lanes rejoining after the walk's
+// loop and after the stores that not all of them make (table words, output pixels),
+// which Vulkan does not promise.
 //
-// Lane layout: a lane owns K direction pairs p = lane * K + j and works on +p
-// (.x) and -p (.y) together, because the two read the same samples. p runs from
-// 0 to CENTER; the lanes past it follow the control flow as p = 0, store nothing
-// and never win a minimum. -0 is computed as a copy of +0.
+// Lane layout: a row has LANES lanes. Each owns K direction pairs p = g_lane * K + j
+// and works on +p (.x) and -p (.y) together, because the two read the same samples.
+// p runs from 0 to CENTER; the lanes past it follow the control flow as p = 0, store
+// nothing and never win a minimum. -0 is computed as a copy of +0.
 //
 // Costs: with A(i, j) = |p3(i)-p1(j)| + |p1(i)-n1(j)| + |n1(i)-n3(j)| over the
 // kept rows around this one, and o the pair's s1/s2 offset (2p, or p with hp):
@@ -550,9 +613,11 @@ float interp_dir(ivec4 row, int x, int dir) {
 // terms: every sum has the reference's order, which keeps f32 bit-exact.
 
 const int SGSIZE = 32;                        // == row workgroup size
-const int K = (CENTER + SGSIZE) / SGSIZE;     // direction pairs per lane
+const int K = 3;                              // direction pairs per lane
+const int LANES = CENTER < K ? 2 : (CENTER + K) / K;   // lanes per row
+const int ROWS = SGSIZE / LANES;              // rows per subgroup
 const int S12 = 2 / HPF;                      // o = S12 * p
-const int REACH = 2 * MDIS;                   // the largest o
+const int REACH = S12 * (LANES * K - 1);      // the largest o
 const int NQ = 2 * NRAD;                      // windows open at a time
 
 // Tile i is the columns 32 i + 1 .. 32 i + 32, whose table entries are 32 i ..
@@ -565,60 +630,97 @@ const int LEAD = NQ + 1;
 // column reaches from x - REACH + NRAD to x + REACH + NRAD. NC is a multiple of
 // the 32 lanes that fill it.
 const int NC = (2 * REACH + NRAD + LEAD + 32 + SGSIZE - 1) / SGSIZE * SGSIZE;
-// The rows dy-3, dy-1, dy+1 and dy+3 at one column; hp's half-pel rows follow.
-shared vec4 cols[NC * HPF];
+// One buffer for both halves of the kernel. While the paths are searched it holds the
+// kept rows around the workgroup's rows, one after the other, then hp's half-pel
+// ones. The 11 columns more per row put the lanes on different banks of the memory,
+// which is worth 20% on a Radeon 8060S.
+const int PITCH = NC + 11;
+const int HALF = (ROWS + 3) * PITCH;   // from a column to its half-pel samples
+// While they are walked, for each row: four table words per pair (STEPS), the columns
+// where -p and +p stay as they are (STAYS), and what the walk found in the tile (PATH):
+// the direction right of it, those from each turn on, the turns and the mask.
+const int STEPS = 0;
+const int STAYS = ROWS * 4 * (CENTER + 1);
+const int PATH = STAYS + ROWS * 2 * (CENTER + 1);
+const int PATH_WORDS = 35;
+const int WALK = PATH + ROWS * PATH_WORDS;
+shared uint pool[HALF * HPF > WALK ? HALF * HPF : WALK];
+
+// The four kept rows around an interpolated row at one column.
+vec4 samples(int i) {
+    return uintBitsToFloat(uvec4(pool[i], pool[i + PITCH], pool[i + 2 * PITCH], pool[i + 3 * PITCH]));
+}
 
 layout(local_size_x_id = 6) in;
+
+int g_slot, g_lane;   // the row this lane works on and its place there
+int g_row;            // the interpolated row
+bool g_on;            // false for spare lanes and past the last row
 
 // The packed dilated mask words i and i + 1 of this row; a set bit is a column to
 // process.
 uvec2 mask_words(int i) {
     if (HAS_MCLIP == 0) return uvec2(0xFFFFFFFFu);
     const int n = (WIDTH + 31) / 32;
-    const int base = pc.bmask_base + int(gl_WorkGroupID.y) * n;
-    return uvec2(bmask[base + i], i + 1 < n ? bmask[base + i + 1] : 0u);
+    const int base = pc.bmask_base + g_row * n;
+    return g_on ? uvec2(bmask[base + i], i + 1 < n ? bmask[base + i + 1] : 0u) : uvec2(0u);
 }
+
+// The same for all rows of the workgroup together.
+uvec2 any_row(uvec2 words) { return HAS_MCLIP == 0 ? words : subgroupOr(words); }
 
 bool column_in(uint bits, int c) { return HAS_MCLIP == 0 || ((bits >> (c & 31)) & 1u) != 0u; }
 
-// Path table. Entry t = x - 1 holds, for column x, each direction's step to its
-// predecessor. A lane packs its pairs' steps for PB_COLS columns into one word.
-// hp's masked columns take steps beyond +-2 and use 8 bits.
-const int PB_BITS = (HPF == 1) ? 2 : 8;
-const int PB_COLS = 16 / PB_BITS;
+// Path table. Entry t = x - 1 holds, for an active column x, which predecessor each
+// direction took: one bit per candidate after the first, set if it was cheaper than
+// all before it, for +p and -p in turn. A lane packs a pair's bits for PB_COLS
+// columns into one word, the first column on top. A masked column repeats the bits of
+// the one before it.
+const int PB_BITS = 4 * HPF;
+const int PB_COLS = 32 / PB_BITS;
 // Words per pair and row: whole tiles of 32 columns, which is what the walk loads.
 const int PB_WORDS = (WIDTH + 31) / 32 * (32 / PB_COLS);
 
-uint pb_pack(ivec2 step_) {
-    if (HPF == 1) step_ += 1;
-    return (uint(step_.x) & ((1u << PB_BITS) - 1u)) |
-           ((uint(step_.y) & ((1u << PB_BITS) - 1u)) << PB_BITS);
+// The step direction f took to column t + 1, whose word is w.
+int pb_step(uint w, int t, int f) {
+    const uint v = (w >> ((PB_COLS - 1 - (t & (PB_COLS - 1))) * PB_BITS + (f < 0 ? 0 : 1))) & (HPF == 1 ? 0x5u : 0x55u);
+    return HPF - (v == 0u ? 2 * HPF : findLSB(v) >> 1);
 }
 
-int pb_unpack(uint w, int t, int f) {
-    const int v = bitfieldExtract(int(w), (t & (PB_COLS - 1)) * 2 * PB_BITS + (f < 0 ? PB_BITS : 0),
-                                  PB_BITS);
-    return HPF == 1 ? (v & 3) - 1 : v;
+// The columns of a word that leave direction -p (s = 0) or +p (s = 1) as it is, the
+// first one in bit 0.
+uint pb_stays(uint w, int s) {
+    w >>= s;
+    const uint z = HPF == 1 ? (w >> 2) & ~w & 0x11111111u : (w >> 4) & ~(w | (w >> 2)) & 0x01010101u;
+    uint v = bitfieldReverse(z) >> (PB_BITS - 1);   // column k in bit PB_BITS * k
+    if (HPF == 2) {
+        v = (v | (v >> 7)) & 0x00030003u;
+        return (v | (v >> 14)) & 0xFu;
+    }
+    v = (v | (v >> 3)) & 0x03030303u;
+    v = (v | (v >> 6)) & 0x000F000Fu;
+    return (v | (v >> 12)) & 0xFFu;
 }
 
-// A tile's entries are not stored when its columns and the one before them are
-// all masked and too far from the edges to need a fixup: the steps only repeat
-// the ones to their left, and no pixel reads a direction there. The walk asks
-// the same question.
-bool pb_skipped(int t0, uvec2 words) {
-    return HAS_MCLIP != 0 && t0 >= MDIS && t0 + 32 <= WIDTH - MDIS &&
-           (words.x | (words.y & 1u)) == 0u;
-}
+// Bits 0 to n, and bits n to 31, for any n.
+uint bits_to(int n) { return n < 0 ? 0u : 0xFFFFFFFFu >> (31 - min(n, 31)); }
+uint bits_from(int n) { return ~bits_to(n - 1); }
 
-// Per-pair state. p is the pair, or 0 where !live.
-int g_pair[K];
-bool g_live[K];
+// Per-pair state.
 vec2 g_pp[K];        // path cost at the previous column
-uint g_steps[K];     // the last column's packed steps, which masked columns copy
+uint g_word[K];      // the table word being filled
+vec2 g_v[K];         // the blend term at this column, found with the samples
 float g_beta[K];
-vec2 g_s0[K], g_s1[K], g_s2[K];   // the windows closed last
-// The open windows of s0, s1 and s2, six per pair, oldest first.
-vec2 g_open[3 * K * 6];
+// The windows closed last and the ones still open, six per pair, oldest first. u16
+// costs are exact in any order, so one window holds s0 + s1 + s2; float keeps the
+// reference's three.
+#if defined(IO_U16)
+const int SETS = 1;
+#else
+const int SETS = 3;
+#endif
+vec2 g_sum[SETS * K];
+vec2 g_open[SETS * K * 6];
 
 // A(i, j) for the columns i and j.
 float edge(vec4 i, vec4 j) {
@@ -627,316 +729,468 @@ float edge(vec4 i, vec4 j) {
 
 // Add the newest term to every open window and return the one it completes.
 vec2 push(int s, int j, vec2 term) {
-    if (NRAD == 0) return term;
     const int q = (s * K + j) * 6;
-    const vec2 full = g_open[q] + term;
-    for (int k = 0; k < 5; ++k) {
-        if (k < NQ - 1) g_open[q + k] = g_open[q + k + 1] + term;
+    const vec2 full = NRAD == 0 ? term : g_open[q] + term;
+    [[unroll]] for (int k = 0; k < 5; ++k) {
+        g_open[q + k] = k < NQ - 1 ? g_open[q + k + 1] + term : term;
     }
-    g_open[q + NQ - 1] = term;
+    g_open[q + 5] = term;
     return full;
 }
 
 // hp takes the odd directions' s0 and midpoint from the half-pel rows.
-int half_col(int p) { return (HPF == 2 && (p & 1) != 0) ? NC : 0; }
+int half_col(int p) { return (HPF == 2 && (p & 1) != 0) ? HALF : 0; }
 
-// Advance the windows to the column at cols[cx].
-void advance_windows(int cx) {
-    const vec4 a = cols[cx + NRAD];
-    for (int j = 0; j < K; ++j) {
-        const int p = g_pair[j];
-        const vec4 up = cols[cx + NRAD + S12 * p];
-        const vec4 dn = cols[cx + NRAD - S12 * p];
-        g_s1[j] = push(1, j, vec2(edge(a, dn), edge(a, up)));
-        g_s2[j] = push(2, j, vec2(edge(up, a), edge(dn, a)));
-        const int hc = half_col(p) + cx + NRAD;
-        const vec4 hi = cols[hc + ((HPF == 1) ? p : p >> 1)];
-        const vec4 lo = cols[hc - ((HPF == 1) ? p : (p + 1) >> 1)];
-        g_s0[j] = push(0, j, vec2(edge(hi, lo), edge(lo, hi)));
+// What s1 and s2 become where their window would leave the plane at column x.
+void gate(int x, int o, vec2 s0, inout vec2 s1, inout vec2 s2) {
+    const bool near = x >= o, far = x + o <= WIDTH - 1;
+    const bvec2 ok1 = bvec2(near, far), ok2 = bvec2(far, near);
+    s1 = mix(mix(s0, s2, ok2), s1, ok1);
+    s2 = mix(s1, s2, ok2);
+}
+
+// The blend term of +p and -p. Integer formats round the midpoint half up, like
+// eedi3m's integer average: a plain mean differs by 0.5 on odd sums and flips near
+// ties.
+vec2 midpoint(vec2 centre, vec2 hi, vec2 lo) {
+    vec2 ip = vec2(hi.x + lo.y, lo.x + hi.y);
+#if defined(IO_U16)
+    ip = floor((ip + 1.0f) * 0.5f);
+#else
+    ip *= 0.5f;
+#endif
+    return abs(centre.x - ip) + abs(centre.y - ip);
+}
+
+#if defined(IO_U16)
+// Pair j's terms near the plane's edges: a window that closes at column x + k takes
+// the offsets that fit there.
+void push_gated(int j, int x, vec2 t0, vec2 t1, vec2 t2) {
+    [[unroll]] for (int k = 0; k < 7; ++k) {
+        vec2 u1 = t1, u2 = t2;
+        gate(x + k, S12 * (g_lane * K + j), t0, u1, u2);
+        const vec2 t = t0 + u1 + u2;
+        if (k == 0) g_sum[j] = NQ == 0 ? t : g_open[j * 6] + t;
+        else if (k < 6) g_open[j * 6 + k - 1] = k < NQ ? g_open[j * 6 + k] + t : t;
+        else g_open[j * 6 + 5] = t;
+    }
+}
+#endif
+
+// Advance the windows to column x, whose samples are at cx. `deep`, a constant at
+// every call, says that no limit of the plane's edges applies.
+void advance_windows(int x, int cx, bool deep) {
+    const vec4 a = samples(cx + NRAD), mid = samples(cx);
+    vec2 t0[K], t1[K], t2[K];
+    [[unroll]] for (int j = 0; j < K; ++j) {
+        const int p = g_lane * K + j;
+        const vec4 up = samples(cx + NRAD + S12 * g_lane * K + S12 * j);
+        const vec4 dn = samples(cx + NRAD - S12 * g_lane * K - S12 * j);
+        t1[j] = vec2(edge(a, dn), edge(a, up));
+        t2[j] = vec2(edge(up, a), edge(dn, a));
+        const int hi = half_col(p) + cx + ((HPF == 1) ? p : p >> 1);
+        const int lo = half_col(p) + cx - ((HPF == 1) ? p : (p + 1) >> 1);
+        const vec4 h = samples(hi + NRAD), l = samples(lo + NRAD);
+        t0[j] = vec2(edge(h, l), edge(l, h));
+        g_v[j] = midpoint(mid.yz, samples(hi).yz, samples(lo).yz);
+    }
+#if defined(IO_U16)
+    if (deep) {
+        [[unroll]] for (int j = 0; j < K; ++j) g_sum[j] = push(0, j, t0[j] + t1[j] + t2[j]);
+    } else {
+        // Calls and not a loop, which glslc would not unroll.
+        push_gated(0, x, t0[0], t1[0], t2[0]);
+        push_gated(1, x, t0[1], t1[1], t2[1]);
+        push_gated(2, x, t0[2], t1[2], t2[2]);
+    }
+#else
+    [[unroll]] for (int j = 0; j < K; ++j) {
+        g_sum[j] = push(0, j, t0[j]);
+        g_sum[K + j] = push(1, j, t1[j]);
+        g_sum[2 * K + j] = push(2, j, t2[j]);
+    }
+#endif
+}
+
+// Take the candidate where it is cheaper, and note that in the table word. The sign
+// of the difference is the comparison.
+void choose(int j, inout vec2 best, vec2 cand) {
+    precise const vec2 d = cand - best;
+    g_word[j] = (g_word[j] << 1) | (floatBitsToUint(d.x) >> 31);
+    g_word[j] = (g_word[j] << 1) | (floatBitsToUint(d.y) >> 31);
+    best = min(best, cand);
+}
+
+// A masked column takes the steps of the column before it.
+void repeat_steps() {
+    [[unroll]] for (int j = 0; j < K; ++j) {
+        g_word[j] = (g_word[j] << PB_BITS) | bitfieldExtract(g_word[j], 0, PB_BITS);
     }
 }
 
-// The path costs and steps of column x, which is cols[cx].
-void relax_column(int lane, int x, int cx) {
+// Column x for the rows that have it (`mine`): the path costs, and the choices into
+// the table words.
+void relax_column(int x, bool mine, bool deep) {
     const int umax = min(min(x, WIDTH - 1 - x), MDIS) * HPF;
-    const int umax2 = min(min(x - 1, WIDTH - x), MDIS) * HPF;
-    // Every gate below holds for all directions here.
-    const bool deep = x >= REACH && x <= WIDTH - 1 - REACH;
+    const int umax2 = x == 0 ? CENTER : min(min(x - 1, WIDTH - x), MDIS) * HPF;
 
-    // The neighbours' path costs. Full-pel adds gamma before the exchange, once
-    // per direction instead of once per use.
-    vec2 own[K], ext[K + 2 * HPF];
-    for (int j = 0; j < K; ++j) own[j] = (HPF == 1) ? g_pp[j] + pc.gamma : g_pp[j];
-    for (int e = 0; e < K + 2 * HPF; ++e) {
-        const int i = e - HPF;   // relative to this lane's first pair
-        if (i < 0) {
-            const int n = (-i + K - 1) / K;
-            ext[e] = subgroupShuffleUp(own[i + n * K], n);
-        } else if (i >= K) {
-            const int n = i / K;
-            ext[e] = subgroupShuffleDown(own[i - n * K], n);
-        } else {
-            ext[e] = own[i];
+    // The path costs a step comes from: gamma is added before the exchange, once per
+    // direction instead of once per use. near is one direction away and far, for hp,
+    // two; both start two pairs below this lane's first.
+    vec2 stay[K], near[K + 4], far[K + 4];
+    [[unroll]] for (int j = 0; j < K; ++j) {
+        stay[j] = g_pp[j];
+        near[j + 2] = g_pp[j] + pc.gamma;
+        far[j + 2] = g_pp[j] + pc.gamma * 2.0f;
+    }
+    // Below pair 0 the two signs trade places, and above the last there is nothing.
+    const bvec2 low = bvec2(g_lane == 0), top = bvec2(g_lane == LANES - 1);
+    near[1] = mix(subgroupShuffleUp(near[K + 1], 1), near[3].yx, low);
+    near[K + 2] = mix(subgroupShuffleDown(near[2], 1), vec2(FLT_MAX_V), top);
+    if (HPF == 2) {
+        far[0] = mix(subgroupShuffleUp(far[K], 1), far[4].yx, low);
+        far[1] = mix(subgroupShuffleUp(far[K + 1], 1), far[3].yx, low);
+        far[K + 2] = mix(subgroupShuffleDown(far[2], 1), vec2(FLT_MAX_V), top);
+        far[K + 3] = mix(subgroupShuffleDown(far[3], 1), vec2(FLT_MAX_V), top);
+    }
+    if (HAS_MCLIP != 0 && !mine) {
+        repeat_steps();
+        return;
+    }
+    // Directions the previous column could not reach.
+    if (!deep) {
+        [[unroll]] for (int e = 0; e < K + 4; ++e) {
+            const bvec2 out_ = bvec2(abs(g_lane * K + e - 2) > umax2);
+            near[e] = mix(near[e], vec2(FLT_MAX_V), out_);
+            far[e] = mix(far[e], vec2(FLT_MAX_V), out_);
+            if (e >= 2 && e < K + 2) stay[e - 2] = mix(stay[e - 2], vec2(FLT_MAX_V), out_);
         }
     }
-    // Below pair 0 the two signs trade places.
-    for (int e = 0; e < HPF; ++e) ext[e] = mix(ext[e], ext[2 * HPF - e].yx, bvec2(lane == 0));
-    if (HPF == 2 && K == 1) ext[0] = mix(ext[0], ext[2].yx, bvec2(lane == 1));
-    // Directions the previous column could not reach. The top lane's outer
-    // neighbour does not exist when the pairs fill the subgroup.
-    if (!deep || (CENTER + HPF) / K >= SGSIZE) {
-        for (int e = 0; e < K + 2 * HPF; ++e) {
-            ext[e] = mix(ext[e], vec2(FLT_MAX_V), bvec2(abs(lane * K + e - HPF) > umax2));
-        }
-    }
 
-    const vec2 centre = cols[cx].yz;
-    for (int j = 0; j < K; ++j) {
-        const int p = g_pair[j];
-        vec2 s0 = g_s0[j], s1 = g_s1[j], s2 = g_s2[j];
-        if (!deep) {
-            const bool near = x >= S12 * p;
-            const bool far = x + S12 * p <= WIDTH - 1;
-            const bvec2 ok1 = bvec2(near, far);
-            const bvec2 ok2 = bvec2(far, near);
-            s1 = mix(mix(s0, s2, ok2), s1, ok1);
-            s2 = mix(s1, s2, ok2);
-        }
-
-        // The blend term. Integer formats round the midpoint half up, like
-        // eedi3m's integer average: a plain mean differs by 0.5 on odd sums and
-        // flips near ties.
-        const int hc = half_col(p) + cx;
-        const vec2 hi = cols[hc + ((HPF == 1) ? p : p >> 1)].yz;
-        const vec2 lo = cols[hc - ((HPF == 1) ? p : (p + 1) >> 1)].yz;
-        vec2 ip = vec2(hi.x + lo.y, lo.x + hi.y);
+    vec2 sum[K], next[K];
 #if defined(IO_U16)
-        ip = floor((ip + 1.0f) * 0.5f);
+    [[unroll]] for (int j = 0; j < K; ++j) sum[j] = g_sum[j];
 #else
-        ip *= 0.5f;
+    vec2 s1[K], s2[K];
+    [[unroll]] for (int j = 0; j < K; ++j) {
+        s1[j] = g_sum[K + j];
+        s2[j] = g_sum[2 * K + j];
+    }
+    if (!deep) {
+        [[unroll]] for (int j = 0; j < K; ++j) gate(x, S12 * (g_lane * K + j), g_sum[j], s1[j], s2[j]);
+    }
+    [[unroll]] for (int j = 0; j < K; ++j) sum[j] = g_sum[j] + s1[j] + s2[j];
 #endif
-        const vec2 v = abs(centre.x - ip) + abs(centre.y - ip);
+    [[unroll]] for (int j = 0; j < K; ++j) {
         // `precise` and the order as in eedi3vk2's combineCost: an FMA is an ulp
         // off and flips near ties.
-        precise vec2 cost = pc.alpha * (s0 + s1 + s2);
+        precise vec2 cost = pc.alpha * sum[j];
         cost += g_beta[j];
-        cost += pc.rw * v;
+        cost += pc.rw * g_v[j];
 
         // The relax takes the lowest predecessor on a tie, so +p scans inwards
         // to outwards and -p the other way round.
-        precise vec2 best = vec2(ext[j].x, ext[j + 2 * HPF].y);
-        if (HPF == 2) best += pc.gamma * 2.0f;
-        ivec2 from = ivec2(-HPF);
-        for (int dd = 1 - HPF; dd <= HPF; ++dd) {
-            precise vec2 cand = vec2(ext[j + HPF + dd].x, ext[j + HPF - dd].y);
-            if (HPF == 2) cand += pc.gamma * float(abs(dd));
-            if (HPF == 1 && dd == 0) {
-                cand = mix(vec2(FLT_MAX_V), g_pp[j], bvec2(deep || p <= umax2));
-            }
-            from = mix(from, ivec2(dd), lessThan(cand, best));
-            best = min(best, cand);
-        }
-        if (x == 0) best = vec2(0.0f);
+        const int e = j + 2;
+        precise vec2 best = HPF == 1 ? vec2(near[e - 1].x, near[e + 1].y) : vec2(far[e - 2].x, far[e + 2].y);
+        if (HPF == 2) choose(j, best, vec2(near[e - 1].x, near[e + 1].y));
+        choose(j, best, stay[j]);
+        choose(j, best, vec2(near[e + 1].x, near[e - 1].y));
+        if (HPF == 2) choose(j, best, vec2(far[e + 2].x, far[e - 2].y));
         precise const vec2 total = min(best + cost, vec2(FLT_MAX_09));
-        const bool reached = g_live[j] && p <= umax;
-        g_pp[j] = mix(g_pp[j], total, bvec2(reached));
-        g_steps[j] = reached ? pb_pack(from) : g_steps[j];
+        next[j] = total;
     }
-}
-
-// Masked column x: the cost row carries over, and so do the steps, except that
-// the outermost directions turn inwards where the reachable set is narrower than
-// MDIS (eedi3m's fixups).
-void carry_column(int x) {
-    const int pumax = min(x - 1, WIDTH - x);
-    if (pumax >= MDIS) return;
-    for (int j = 0; j < K; ++j) {
-        const int p = g_pair[j];
-        if (x == 1) {
-            // Too long for 2 bits, but never walked: the mask is widened by
-            // MDIS, so every direction gets a real step before the next masked
-            // column.
-            g_steps[j] = pb_pack(ivec2(-p, p));
-        } else if (HPF == 1) {
-            // -pumax and +pumax step to the next direction inwards.
-            g_steps[j] = p == pumax ? pb_pack(ivec2(-1, 1)) : g_steps[j];
-        } else {
-            // Verbatim from the reference, whose lane index counts from MDIS
-            // although hp's centre is 2 * MDIS.
-            for (int s = 0; s < 2; ++s) {
-                const int u = s == 0 ? p : -p;
-                const int i = u + CENTER;
-                const bool lo = i == MDIS - pumax * 2 || i == MDIS - pumax * 2 + 1;
-                const bool hi = i == MDIS + pumax * 2 - 1 || i == MDIS + pumax * 2;
-                const int v = (lo ? 1 - pumax : pumax - 1) * 2;
-                const uint set = bitfieldInsert(g_steps[j], uint(v - u), s * PB_BITS, PB_BITS);
-                g_steps[j] = (lo || hi) ? set : g_steps[j];
-            }
+    if (!deep || LANES * K != CENTER + 1) {
+        [[unroll]] for (int j = 0; j < K; ++j) {
+            const int p = g_lane * K + j;
+            next[j] = mix(g_pp[j], next[j], bvec2(p <= CENTER && p <= umax));
         }
     }
+    [[unroll]] for (int j = 0; j < K; ++j) g_pp[j] = next[j];
 }
 
-// v[i]. Never index it directly: for a[j][i], a variable index into a vector inside
-// an array, NVIDIA's 615.78.08 compiler reads the wrong word here, and nearly every
-// direction comes out wrong.
-uint word_of(uvec4 v, int i) { return i == 3 ? v.w : i == 2 ? v.z : i == 1 ? v.y : v.x; }
+int umax_at(int x) { return min(min(x, WIDTH - 1 - x), MDIS) * HPF; }
 
-// One step of the walk from direction f across table entry t, whose words are w.
-int walk_step(uint w[K], int t, int f) {
+bool column_active(int x) {
+    return HAS_MCLIP == 0 || ((bmask[pc.bmask_base + g_row * ((WIDTH + 31) / 32) + (x >> 5)] >> (x & 31)) & 1u) != 0u;
+}
+
+// The step from column x where direction f was not computed: x is masked, or f does
+// not fit there. The reference keeps the step an earlier column left behind, which
+// is one of these, the last one in the row: a computed one; one of its fixups for
+// the outermost directions, where the reachable set is narrower than MDIS; column
+// 1's, which leads to direction 0; or none.
+int old_step(int table, int x, int f) {
     const int p = abs(f);
-    uint mine = w[0];
-    for (int j = 1; j < K; ++j) mine = p % K == j ? w[j] : mine;
-    return clamp(f + pb_unpack(subgroupShuffle(mine, uint(p / K)), t, f), -CENTER, CENTER);
+    const int r = (p + HPF - 1) / HPF;   // f fits from column r to WIDTH - 1 - r
+    int at = min(x, WIDTH - 1 - r);
+    const int base = pc.bmask_base + g_row * ((WIDTH + 31) / 32);
+    int i = at >> 5;
+    uint w = at < 0 ? 0u : bmask[base + i] & (0xFFFFFFFFu >> (31 - (at & 31)));
+    for (int n = 0; n < (WIDTH + 31) / 32 && w == 0u && i > 0; ++n) w = bmask[base + --i];
+    at = w == 0u ? -1 : i * 32 + findMSB(w);
+    if (at < max(r, 1)) at = 0;
+
+    // hp's fixups are verbatim from the reference, whose lane index counts from MDIS
+    // although hp's centre is 2 * MDIS, and which keeps 8 bits of the step.
+    const int off = f + CENTER - MDIS;
+    const int q = HPF == 1 ? p : (abs(off) + 1) / 2;   // the reach it applies at
+    const int right = WIDTH - q, left = q + 1;
+    const bool fits = q > 0 && q < MDIS && WIDTH - 1 - q >= q;
+    const int fix = !fits ? 0 : right <= x && !column_active(right) ? right
+                              : left <= x && !column_active(left) ? left : 0;
+    if (at > fix) {
+        const int t = at - 1;
+        return pb_step(pbt[table + (t / PB_COLS) * (CENTER + 1) + p], t, f);
+    }
+    if (fix > 0) {
+        return HPF == 1 ? -sign(f) : bitfieldExtract((off < 0 ? 1 - q : q - 1) * 2 - f, 0, 8);
+    }
+    return column_active(1) ? 0 : -f;
 }
 
 void main() {
     const int lane = int(gl_SubgroupInvocationID);
-    const int r = int(gl_WorkGroupID.y);
-    const int dy = pc.field + 2 * r;
-    const ivec4 row = ivec4(kept_base(dy - 3), kept_base(dy - 1), kept_base(dy + 1),
-                            kept_base(dy + 3));
-    const int table = pc.pbt_base + r * (PB_WORDS * (CENTER + 1));
+    const int first = int(gl_WorkGroupID.y) * ROWS;
+    const bool spare = lane >= ROWS * LANES;
+    g_slot = spare ? 0 : lane / LANES;
+    g_lane = spare ? 0 : lane - g_slot * LANES;
+    g_on = !spare && first + g_slot < pc.rows;
+    g_row = min(first + g_slot, pc.rows - 1);
+    const int top = pc.field + 2 * first;   // the first row's place in the output
+    const int table = pc.pbt_base + g_row * (PB_WORDS * (CENTER + 1));
 
-    uint word[K];   // table word being filled
-    for (int j = 0; j < K; ++j) {
-        g_live[j] = lane * K + j <= CENTER;
-        const int p = g_live[j] ? lane * K + j : 0;
-        g_pair[j] = p;
-        g_pp[j] = vec2(g_live[j] ? 0.0f : FLT_MAX_V);
-        g_steps[j] = pb_pack(ivec2(0));
+    [[unroll]] for (int j = 0; j < K; ++j) {
+        const int p = g_lane * K + j;
+        g_pp[j] = vec2(p <= CENTER ? 0.0f : FLT_MAX_V);
         precise const float b = pc.beta * float(p);
         g_beta[j] = (HPF == 1) ? b : b * 0.5f;
-        g_s0[j] = g_s1[j] = g_s2[j] = vec2(0.0f);
-        word[j] = 0u;
+        [[unroll]] for (int s = 0; s < SETS; ++s) g_sum[s * K + j] = vec2(0.0f);
+        g_word[j] = 0u;
+        g_v[j] = vec2(0.0f);
     }
-
-    for (int i = 0; i < 3 * K * 6; ++i) g_open[i] = vec2(0.0f);
+    [[unroll]] for (int i = 0; i < SETS * K * 6; ++i) g_open[i] = vec2(0.0f);
 
     const bool column0 = (mask_words(0).x & 1u) != 0u;
-    uint used = 0u;
+    const bool any0 = (any_row(mask_words(0)).x & 1u) != 0u;
+    int start = column0 ? 0 : WIDTH;   // this row's first active column
     bool open = false;   // the windows are up to date at the tile's start
     for (int i = 0; i < TILES; ++i) {
         const int t0 = 32 * i;
         const int count = WIDTH - 1 - t0;   // columns left; the tile has 32
         const uvec2 words = mask_words(i);
-        uint act = (words.x >> 1) | (words.y << 31);
+        const uint own = (words.x >> 1) | (words.y << 31);
+        if (own != 0u) start = min(start, t0 + 1 + findLSB(own));
+        // The rows go through the columns together, so what any of them needs is done.
+        const uvec2 all = any_row(words);
+        uint act = (all.x >> 1) | (all.y << 31);
         if (HAS_MCLIP != 0 && count < 32) act &= (1u << (count & 31)) - 1u;
-        used |= act;
         // The windows need NQ columns before every active one.
         uint feed = act;
-        for (int k = 0; k < 6; ++k) {
-            if (k < NQ) feed |= feed >> 1;
-        }
+        [[unroll]] for (int k = 0; k < 6; ++k) feed |= k < NQ ? feed >> 1 : 0u;
         const bool ahead = i == 0 || (!open && (act & ((1u << NQ) - 1u)) != 0u);
 
-        subgroupMemoryBarrierShared();
-        subgroupBarrier();
-        if (act != 0u) {
-            for (int n = 0; n < NC / SGSIZE; ++n) {
-                const int s = n * SGSIZE + lane;
-                const int c = t0 - NQ - REACH + s;
-                const int m = mirror_col(c);
-                cols[s] = vec4(src_at(row.x + m), src_at(row.y + m), src_at(row.z + m),
-                               src_at(row.w + m));
-                if (HPF == 2) {
-                    cols[NC + s] = vec4(hp_get(dy - 3, c), hp_get(dy - 1, c), hp_get(dy + 1, c),
-                                        hp_get(dy + 3, c));
-                }
-            }
-        }
-        subgroupMemoryBarrierShared();
-        subgroupBarrier();
-
-        if (pb_skipped(t0, words)) {
+        if (act == 0u && (i > 0 || !any0)) {
             open = false;
             continue;
         }
-        for (int c = -LEAD; c < 32; ++c) {
-            const int x = t0 + 1 + c;
-            const int cx = c + LEAD + REACH;
-            if (x >= WIDTH) continue;
-            const bool processed = c < 0 ? (x == 0 && column0) : column_in(act, c);
-            if (act != 0u && (c < 0 ? ahead : column_in(feed, c))) advance_windows(cx);
-            if (act != 0u && processed) {
-                relax_column(lane, x, cx);
-            } else if (c >= 0) {
-                carry_column(x);
+        barrier();
+        for (int n = 0; n < NC / SGSIZE; ++n) {
+            const int s = n * SGSIZE + lane;
+            const int c = t0 - NQ - REACH + s;
+            const int m = mirror_col(c);
+            for (int k = 0; k < ROWS + 3; ++k) {
+                const int y = top - 3 + 2 * k;
+                pool[k * PITCH + s] = floatBitsToUint(src_at(kept_base(y) + m));
+                if (HPF == 2) {
+                    const float h = hp_get(min(y, pc.field + 2 * pc.rows + 1), c);
+                    pool[HALF + k * PITCH + s] = floatBitsToUint(h);
+                }
             }
-            if (c < 0) continue;
-            const int at = c & (PB_COLS - 1);
-            const bool flush = at == PB_COLS - 1 || x == WIDTH - 1;
-            for (int j = 0; j < K; ++j) {
-                word[j] |= g_steps[j] << (at * 2 * PB_BITS);
-                if (flush) {
-                    if (g_live[j]) {
-                        pbt[table + ((x - 1) / PB_COLS) * (CENTER + 1) + g_pair[j]] = word[j];
+        }
+        barrier();
+
+        const int cx = g_slot * PITCH + LEAD + REACH - t0 - 1;   // from a column to its samples
+        if (ahead) {
+            for (int x = t0 + 1 - LEAD; x <= t0; ++x) {
+                advance_windows(x, cx + x, false);
+                if (x == 0 && any0) relax_column(0, column0, false);
+            }
+        }
+        for (int b = 0; b < 32 / PB_COLS; ++b) {
+            for (int k = 0; k < PB_COLS; ++k) {
+                const int c = b * PB_COLS + k;
+                const int x = t0 + 1 + c;
+                const bool fed = x < WIDTH && column_in(feed, c);
+                const bool searched = x < WIDTH && column_in(act, c);
+                // Away from the edges, and with every window that is open now closing
+                // there too, a column is one block without a branch (two with a
+                // mask). That lets the compiler overlap its parts: on NVIDIA a lane
+                // mostly waits for its own results.
+                if (x >= REACH && x + NQ <= WIDTH - 1 - REACH) {
+                    if (HAS_MCLIP == 0 || fed) advance_windows(x, cx + x, true);
+                    if (HAS_MCLIP == 0 || searched) relax_column(x, column_in(own, c), true);
+                } else {
+                    if (fed) advance_windows(x, cx + x, false);
+                    if (searched) relax_column(x, column_in(own, c), false);
+                }
+                if (!searched) repeat_steps();
+            }
+            if (g_on && t0 + b * PB_COLS < WIDTH) {
+                [[unroll]] for (int j = 0; j < K; ++j) {
+                    if (g_lane * K + j <= CENTER) {
+                        pbt[table + (t0 / PB_COLS + b) * (CENTER + 1) + g_lane * K + j] = g_word[j];
                     }
-                    word[j] = 0u;
                 }
             }
         }
         open = (act >> 31) != 0u;
     }
-    subgroupMemoryBarrier();
-    subgroupBarrier();
+    subgroupMemoryBarrier();   // the table is a buffer, which barrier() does not order
+    barrier();
 
     // Walk the table from the right edge, where the direction is 0, and
-    // interpolate 32 columns at a time. The lane that owns direction f hands its
-    // word to all. Masked columns take the vertical cubic, which is direction 0.
+    // interpolate 32 columns at a time. A path of real footage turns a dozen times in
+    // 1920 columns, so the walk goes from turn to turn. Masked columns take the vertical
+    // cubic, which is direction 0.
     int f = 0;
-    int repeats = 0;   // columns of the skipped tiles still to be walked
+    // No step changes f before the next active column. A computed step of 0 stays the
+    // last one until there; only one of hp's fixups can be 0 as well, at mdis <= 2.
+    bool still = !g_on;
     for (int i = (WIDTH - 1) / 32; i >= 0; --i) {
         const int t0 = 32 * i;
         const uvec2 words = mask_words(i);
-        int dir = 0;
-        if (pb_skipped(t0, words)) {
-            repeats += 32;
-        } else {
+        const uint own = (words.x >> 1) | (words.y << 31);
+        const uvec2 all = HAS_MCLIP == 0 ? uvec2(1u) : subgroupOr(uvec2(own, own | words.x | (still ? 0u : 1u)));
+        bool straight = all.y == 0u;
+        if (!straight) {
+            const int path = PATH + g_slot * PATH_WORDS;
+            const int entry = f;
+            uint turns = 0u;
             for (int g = 32 / PB_COLS - 4; g >= 0; g -= 4) {
-                // Four words per pair, loaded together.
-                uvec4 four[K];
-                for (int j = 0; j < K; ++j) {
-                    const int at = table + (t0 / PB_COLS + g) * (CENTER + 1) + g_pair[j];
-                    four[j] = uvec4(pbt[at], pbt[at + CENTER + 1], pbt[at + 2 * (CENTER + 1)],
-                                    pbt[at + 3 * (CENTER + 1)]);
-                }
-                for (int b = 3; b >= 0; --b) {
-                    uint w[K];
-                    for (int j = 0; j < K; ++j) w[j] = word_of(four[j], b);
-                    if (repeats > 0) {
-                        // The steps lead to a cheaper path every time and never
-                        // back, so 2 * CENTER of them reach the end.
-                        for (int k = 0; k < 2 * CENTER; ++k) {
-                            const int next = walk_step(w, t0 + 31, f);
-                            f = k < repeats ? next : f;
+                // Four words per pair, loaded together. The lanes of a row read them
+                // from shared memory, wherever the path leads.
+                if (HPF == 2) barrier();   // the tile's second half replaces the first
+                [[unroll]] for (int j = 0; j < K; ++j) {
+                    const int p = g_lane * K + j;
+                    if (g_on && p <= CENTER) {
+                        uvec2 stays = uvec2(0u);
+                        [[unroll]] for (int b = 0; b < 4; ++b) {
+                            const uint w = pbt[table + (t0 / PB_COLS + g + b) * (CENTER + 1) + p];
+                            pool[STEPS + (g_slot * 4 + b) * (CENTER + 1) + p] = w;
+                            stays |= uvec2(pb_stays(w, 0), pb_stays(w, 1)) << (b * PB_COLS);
                         }
-                        repeats = 0;
+                        pool[STAYS + (g_slot * (CENTER + 1) + p) * 2] = stays.x;
+                        pool[STAYS + (g_slot * (CENTER + 1) + p) * 2 + 1] = stays.y;
                     }
-                    for (int k = PB_COLS - 1; k >= 0; --k) {
-                        const int t = t0 + (g + b) * PB_COLS + k;
-                        if (t > WIDTH - 2) continue;
-                        f = walk_step(w, t, f);
-                        dir = t - t0 == lane ? f : dir;
+                }
+                barrier();
+                const int first_col = g * PB_COLS;       // of the 4 * PB_COLS in work
+                const int x0 = t0 + first_col + 1;       // whose steps are column x0's on
+                int t = min(4 * PB_COLS - 1, WIDTH - 1 - x0);
+                for (int n = 0; n < 4 * PB_COLS && t >= 0; ++n) {
+                    const int p = abs(f);
+                    uint stay = pool[STAYS + (g_slot * (CENTER + 1) + p) * 2 + (f < 0 ? 0 : 1)];
+                    uint on = 0xFFFFFFFFu, known = on;
+                    if (HAS_MCLIP != 0) {
+                        // The table knows the active columns that f fits in, and the
+                        // gaps of a tile that was searched for any of the rows. Not
+                        // next to the plane's edges, where a gap has steps of its own.
+                        const int r = (p + HPF - 1) / HPF;
+                        on = own >> first_col;
+                        known = on & bits_from(r - x0) & bits_to(WIDTH - 1 - r - x0);
+                        if (all.x != 0u && start > MDIS) {
+                            known |= bits_from(start - x0) & bits_to(WIDTH - 1 - MDIS - x0);
+                        }
+                        stay &= known;
+                        if (still) {
+                            const int next = findMSB(on & bits_to(t));
+                            stay |= ~bits_to(next);
+                            if (next >= 0) stay |= ~known & (1u << next);
+                        }
+                        stay |= bits_to(start - 1 - x0);   // nothing left of it is read
+                    }
+                    const int c = findMSB(~stay & bits_to(t));
+                    if ((on & bits_to(t) & ~bits_to(c)) != 0u) still = false;
+                    if (c >= 0) {
+                        int step_;
+                        if (((known >> c) & 1u) != 0u) {
+                            step_ = pb_step(pool[STEPS + (g_slot * 4 + c / PB_COLS) * (CENTER + 1) + p], c, f);
+                            still = false;
+                        } else {
+                            step_ = old_step(table, x0 + c, f);
+                            still = ((on >> c) & 1u) == 0u && step_ == 0 && (HPF == 1 || MDIS > 2);
+                        }
+                        f = clamp(f + step_, -CENTER, CENTER);
+                        turns |= 1u << (first_col + c);
+                        if (g_on && g_lane == 0) pool[path + 1 + first_col + c] = uint(f);
+                    } else if ((stay & ~on & 1u) != 0u) {
+                        still = HPF == 1 || MDIS > 2 || x0 < start;
+                    }
+                    t = c - 1;
+                }
+            }
+            if (g_on && g_lane == 0) {
+                pool[path] = uint(entry);
+                pool[path + 33] = turns;
+                pool[path + 34] = words.x;
+            }
+            straight = subgroupOr(g_on ? uint(entry) | turns : 0u) == 0u;
+            barrier();
+        }
+        // All loads come before the first store, for up to four rows at a time: a lane
+        // mostly waits for memory here.
+        const int c = t0 + lane;
+        const int at = min(c, WIDTH - 1);
+        for (int q = 0; q < ROWS; q += 4) {
+            int base[7], dir[4];
+            float kept[7], v[4];
+            [[unroll]] for (int k = 0; k < 7; ++k) {
+                base[k] = kept_base(top - 3 + 2 * (q + k));
+                kept[k] = q + k < ROWS + 3 ? src_at(base[k] + at) : 0.0f;
+            }
+            [[unroll]] for (int k = 0; k < 4; ++k) {
+                v[k] = cubic4(kept[k], kept[k + 1], kept[k + 2], kept[k + 3]);
+                dir[k] = 0;
+            }
+            if (!straight) {
+                [[unroll]] for (int k = 0; k < 4; ++k) {
+                    if (q + k < ROWS && first + q + k < pc.rows) {
+                        // The direction from the last turn right of here. A full-pel path
+                        // never leaves the columns' reach; hp's may, by a little (see
+                        // tap_col).
+                        const int path = PATH + (q + k) * PATH_WORDS;
+                        const uint turns = pool[path + 33] & bits_from(lane);
+                        const int d = int(pool[path + (turns == 0u ? 0 : 1 + findLSB(turns))]);
+                        const int reach = min(at, WIDTH - 1 - at);
+                        if (((pool[path + 34] >> lane) & 1u) != 0u) dir[k] = HPF == 1 ? clamp(d, -reach, reach) : d;
+                        v[k] = interp_dir(ivec4(base[k], base[k + 1], base[k + 2], base[k + 3]), at, dir[k]);
+                    }
+                }
+            }
+            [[unroll]] for (int k = 0; k < 4; ++k) {
+                const int r = first + q + k;
+                if (q + k < ROWS && r < pc.rows && c < WIDTH) {
+                    if (VCHECK_MODE > 0) dmap[pc.dmap_base + r * WIDTH + c] = int8_t(dir[k]);
+                    store_dst_val(r, c, v[k]);
+                    if (VCHECK_MODE > 0 && pc.vout2_base >= 0) {
+                        const bool checked = r > 0 && r < pc.rows - 1;
+                        if (dir[k] == 0 || !checked) emit(r, c, HAS_SCLIP != 0 && checked ? load_sclip_val(r, c) : v[k]);
+                        if (pc.vout2_base == 3) {
+                            const float other = pc.field == 1 ? kept[k + 1] : kept[k + 2];
+#if defined(IO_U16)
+                            avout[(2 * r + 1 - pc.field) * pc.dst_stride + c] = IO_TYPE(uint(other));
+#else
+                            avout[(2 * r + 1 - pc.field) * pc.dst_stride + c] = IO_TYPE(other);
+#endif
+                        }
                     }
                 }
             }
         }
-
-        // A full-pel path never leaves the columns' reach; hp's may, by a little
-        // (see tap_col).
-        const int c = min(t0 + lane, WIDTH - 1);
-        const int reach = min(c, WIDTH - 1 - c);
-        dir = (words.x & (1u << lane)) == 0u ? 0 : dir;
-        if (HPF == 1) dir = clamp(dir, -reach, reach);
-        const float value = interp_dir(row, c, dir);
-        if (t0 + lane < WIDTH) {
-            if (VCHECK_MODE > 0) dmap[pc.dmap_base + r * WIDTH + c] = int8_t(dir);
-            store_dst_val(r, c, value);
-        }
-        subgroupBarrier();
+        if (!straight) barrier();
     }
     // Per-row empty flag for the serial vcheck's row skip.
-    if (lane == 0) dmap[pc.rempty_base + r] = int8_t(used == 0u && !column0 ? 1 : 0);
+    if (g_on && g_lane == 0) dmap[pc.rempty_base + g_row] = int8_t(start == WIDTH ? 1 : 0);
 }
 #endif  // ENTRY_ROW
 
@@ -963,26 +1217,6 @@ void main() {
 // it when width <= MAXW and the device's shared-memory limit fits 2*MAXW
 // floats, otherwise the global form runs unchanged.
 layout(local_size_x_id = 7) in;
-
-// Quantized vcheck output as an integer-valued float (u16 rounds half-up and
-// clamps; f32 passes through). 16-bit types cannot be a function return type
-// here, so every store converts at the assignment instead.
-float vc_quant(float v) {
-#if defined(IO_U16)
-    return clamp(floor(v + 0.5f), 0.0f, PEAK);
-#else
-    return v;
-#endif
-}
-
-// Store one quantized value into the global vout row.
-void vout_store(int r, int x, float q) {
-#if defined(IO_U16)
-    vout[pc.vout_base + r * WIDTH + x] = IO_TYPE(uint(q));
-#else
-    vout[pc.vout_base + r * WIDTH + x] = q;
-#endif
-}
 
 #if VCHECK_LDS
 shared float tlineSh[2][MAXW];
@@ -1151,8 +1385,9 @@ int vc_dir(int r, int x) {
 
 // One pixel: the early-out decisions live here, the blend math in vc_blend.
 // PR_FN(r, i) is the d2p term at column i, evaluated only where it is used;
-// the blend needs it at one column full-pel and at up to two in hp mode
-// (the direction's two half offsets). The rows checked have both neighbours.
+// the blend needs it at one column, or at two for an odd direction in hp mode
+// (its two half offsets). That is a loop, because every PR_FN holds the whole
+// chain above it. The rows checked have both neighbours.
 #define DEF_VC_EVAL(NAME, STEP, PR_FN)                                    \
 float NAME(int r, int x) {                                                \
     const int y = pc.field + 2 * r;                                       \
@@ -1170,8 +1405,11 @@ float NAME(int r, int x) {                                                \
     if (max(dirc * dirt, dirc * dirb) < 0 || (dirt == dirb && dirt == 0)) { \
         return cint_s;                                                    \
     }                                                                     \
-    const float pr = PR_FN(r, x + ((HPF == 1) ? dirc : (dirc >> 1)));     \
-    const float pr2 = (HPF == 1) ? pr : PR_FN(r, x + ((dirc + 1) >> 1));  \
+    float pr = 0.0f, pr2 = 0.0f;                                          \
+    for (int k = 0; k < ((HPF == 1) ? 1 : 1 + (dirc & 1)); ++k) {         \
+        pr2 = PR_FN(r, x + ((HPF == 1) ? dirc : ((dirc + k) >> 1)));      \
+        if (k == 0) pr = pr2;                                             \
+    }                                                                     \
     return vc_blend(STEP, r, x, dirc, cint_s, pr, pr2);                   \
 }
 
@@ -1236,53 +1474,96 @@ float vc_pr(int r, int i) { return vc_read_vout(r - 1, i); }
 DEF_VC_EVAL(vc_eval, 0, vc_pr)
 #endif
 
+#if VCHECK_PARA >= 6
+// hp's six steps. An odd direction needs two pixels of the row above, so evaluating
+// each pixel's own chain is a tree of up to 63 evaluations. Here the workgroup first
+// notes, from its row upwards, which pixels each step needs, and then evaluates every
+// one of them once. Step L is about row r - (5 - L).
+layout(constant_id = 11) const int LADDER = 0;   // set where the row fits
+const int PAD = 2;   // hp's directions may lead this far out of the row (see tap_col)
+const int SPAN = WIDTH + 2 * PAD;
+shared uint vc_need[LADDER != 0 ? SPAN : 1];   // bit L: step L needs this column
+shared float vc_prev[LADDER != 0 ? 2 * SPAN : 1];
+shared uint vc_far;   // a chain leads further out: this row takes the tree
+
+// Note the pixels of the row above that pixel x of row r blends with.
+void vc_mark(int r, int x, uint bit) {
+    const int dirc = r > 0 && r < pc.rows - 1 ? vc_dir(r, x) : 0;
+    if (dirc != 0) {
+        const int dirt = int(dmap[pc.dmap_base + (r - 1) * WIDTH + x]);
+        const int dirb = int(dmap[pc.dmap_base + (r + 1) * WIDTH + x]);
+        if (max(dirc * dirt, dirc * dirb) >= 0 && (dirt != 0 || dirb != 0)) {
+            for (int k = 0; k <= (dirc & 1); ++k) {
+                const int i = x + ((dirc + k) >> 1) + PAD;
+                if (i >= 0 && i < SPAN) atomicOr(vc_need[i], bit);
+                else atomicOr(vc_far, 1u);
+            }
+        }
+    }
+}
+
+int g_step;
+float vc_pr_prev(int r, int i) { return vc_prev[((g_step - 1) & 1) * SPAN + i + PAD]; }
+DEF_VC_EVAL(vc_step_1, 4, vc_pr_prev)
+DEF_VC_EVAL(vc_step_2, 3, vc_pr_prev)
+DEF_VC_EVAL(vc_step_3, 2, vc_pr_prev)
+DEF_VC_EVAL(vc_step_4, 1, vc_pr_prev)
+DEF_VC_EVAL(vc_step_5, 0, vc_pr_prev)
+
+// False where the row has to take the tree.
+bool vc_ladder(int r, int tid, int lsz) {
+    for (int i = tid; i < SPAN; i += lsz) vc_need[i] = 0u;
+    if (tid == 0) vc_far = 0u;
+    barrier();
+    for (int x = tid; x < WIDTH; x += lsz) vc_mark(r, x, 1u << 4);
+    for (int l = 4; l > 0; --l) {
+        barrier();
+        for (int i = tid; i < SPAN; i += lsz) {
+            // Atomic, as other lanes add their bits for the next step meanwhile.
+            const uint need = atomicLoad(vc_need[i], gl_ScopeWorkgroup, gl_StorageSemanticsNone, gl_SemanticsRelaxed);
+            if (((need >> l) & 1u) != 0u) vc_mark(r - (5 - l), i - PAD, 1u << (l - 1));
+        }
+    }
+    barrier();
+    if (vc_far != 0u) return false;
+#define VC_STEP(L, EVAL)                                                               \
+    g_step = L;                                                                        \
+    for (int i = tid; i < SPAN; i += lsz) {                                            \
+        if (((vc_need[i] >> L) & 1u) != 0u) {                                          \
+            vc_prev[(L & 1) * SPAN + i] = vc_para_quant(EVAL(r - (5 - L), i - PAD));   \
+        }                                                                              \
+    }                                                                                  \
+    barrier();
+    VC_STEP(0, vc_eval_0)
+    VC_STEP(1, vc_step_1)
+    VC_STEP(2, vc_step_2)
+    VC_STEP(3, vc_step_3)
+    VC_STEP(4, vc_step_4)
+    g_step = 5;
+    for (int x = tid; x < WIDTH; x += lsz) {
+        if (int(dmap[pc.dmap_base + r * WIDTH + x]) != 0) emit(r, x, vc_step_5(r, x));
+    }
+    return true;
+}
+#endif
+
 // One interp row. The serial form calls this once per row from a top-down walk;
 // VCHECK_PARA calls it once per workgroup, so nothing here may assume ordering.
 void vc_row(int r) {
     const int tid = int(gl_LocalInvocationID.x);
     const int lsz = int(gl_WorkGroupSize.x);
-    // The tail fused in (para form only; the host sets the asm mode): 1 and 2
-    // are EEDI3AA's vertical merge, where rows of one parity belong to one
-    // sub-pass, so every output row is written by exactly one of the two
-    // vchecks; 3 writes this row and the kept row next to it to the output.
-    const int amode = pc.vout2_base;
-    const int outbase = pc.out_base;
     for (int i = 0; i < max(VCHECK_PARA, 1) + 3; ++i) {
         g_kept[i] = kept_base(pc.field + 2 * r + 3 - 2 * i);
     }
-    for (int x = tid; x < WIDTH; x += lsz) {
-        const float qe = vc_eval(r, x);
-        if (amode == 0) {
-            vc_store(x, vc_quant(qe));
-            continue;
-        }
-        const int yf = pc.field + 2 * r;
-        if (amode == 3) {
-            const int yk = 2 * r + 1 - pc.field;
-#if defined(IO_U16)
-            avout[yf * pc.dst_stride + x] = IO_TYPE(uint(vc_quant(qe)));
-#else
-            avout[yf * pc.dst_stride + x] = IO_TYPE(qe);
+#if VCHECK_PARA >= 6
+    if (LADDER != 0 && r > 0 && r < pc.rows - 1 && vc_ladder(r, tid, lsz)) return;
 #endif
-            avout[yk * pc.dst_stride + x] = src[g_kept[pc.field == 1 ? UP1 : DN1] + x];
-            continue;
-        }
-        const int si = pc.raw_base + yf * pc.src_stride + x;
-#if defined(IO_U16)
-        const float s = src_at(si);
-        const int vi = int(vc_quant(qe));
-        avout[outbase + yf * WIDTH + x] = IO_TYPE((int(s) + vi + 1) >> 1);
-#elif defined(IO_F16)
-        const float s = src_at(si);
-        const float vv = half_rne(qe);
-        const float res = (amode == 1) ? vv + (s - vv) * 0.5f
-                                       : s + (vv - s) * 0.5f;
-        avout[outbase + yf * WIDTH + x] = IO_TYPE(half_rne(res));
+    for (int x = tid; x < WIDTH; x += lsz) {
+#if VCHECK_PARA
+        // The rows checked, and the pixels the row kernel left.
+        if (r > 0 && r < pc.rows - 1 && int(dmap[pc.dmap_base + r * WIDTH + x]) != 0) emit(r, x, vc_eval(r, x));
 #else
-        const float s = src_at(si);
-        const float res = (amode == 1) ? qe + (s - qe) * 0.5f
-                                       : s + (qe - s) * 0.5f;
-        avout[outbase + yf * WIDTH + x] = IO_TYPE(res);
+        vc_store(x, vc_quant(vc_eval(r, x)));
 #endif
     }
 }
@@ -1445,51 +1726,21 @@ uint mask_bit(int x, int y) {
 
 // Horizontal mask preparation: the row kernel needs the mask dilated along the
 // TRANSPOSED row (i.e. along the source column), so build the transposed
-// predicate bit matrix here in one tiled pass. Each 32x32 workgroup reads the
-// mask rows coalesced (lane = column) into shared, and each thread emits one
-// transposed word (bit ty = source row y0+ty). Only the columns of the interp
-// parity `src_first + src_step*k` map to output rows; the other columns'
-// threads do not store.
+// predicate bit matrix first. A lane is one column of the interp parity, i.e. one
+// output row; the 32 samples below each other there are one word of it, and the
+// lanes next to it read the same mask rows.
 layout(local_size_x = 32) in;
 
-shared uint tile[32];
-
 void main() {
-    const int tx = int(gl_LocalInvocationID.x);
-    const int x0 = int(gl_WorkGroupID.x) * 32;
-    const int y0 = int(gl_WorkGroupID.y) * 32;
-    const int mask_w = pc.rows * pc.src_step;   // == the plane's width
-    const int x = x0 + tx;
-
-    if (tx == 0) {
-        for (int i = 0; i < 32; ++i) tile[i] = 0u;
+    const int k = int(gl_GlobalInvocationID.x);
+    const int i = int(gl_WorkGroupID.y);
+    if (k >= pc.rows) return;
+    uint v = 0u;
+    [[unroll]] for (int b = 0; b < 32; ++b) {
+        const int y = i * 32 + b;
+        v |= y < WIDTH ? mask_bit(pc.src_first + k * pc.src_step, min(y, WIDTH - 1)) << b : 0u;
     }
-    barrier();
-
-    // Coalesced load: the 32 lanes cover 32 consecutive columns of one row.
-    for (int ty = 0; ty < 32; ++ty) {
-        const int y = y0 + ty;
-        uint bit = 0u;
-        if (x < mask_w && y < WIDTH) {
-            bit = mask_bit(x, y);
-        }
-        if (bit != 0u) atomicOr(tile[ty], 1u << tx);
-    }
-    barrier();
-
-    // Transpose: thread tx extracts bit tx from every row and packs the 32
-    // bits into the output word for the row that column x maps to.
-    if (x < mask_w && x >= pc.src_first &&
-        ((x - pc.src_first) % pc.src_step) == 0) {
-        const int k = (x - pc.src_first) / pc.src_step;
-        if (k < pc.rows) {
-            uint v = 0u;
-            for (int ty = 0; ty < 32; ++ty) {
-                v |= ((tile[ty] >> tx) & 1u) << ty;
-            }
-            predout[pc.raw_base + k * ((WIDTH + 31) / 32) + (y0 >> 5)] = v;
-        }
-    }
+    predout[pc.raw_base + k * ((WIDTH + 31) / 32) + i] = v;
 }
 
 #endif  // ENTRY_MASKPACK
@@ -1502,45 +1753,41 @@ void main() {
 // with MASK_TRANS == 1 it is the packed transposed predicate matrix that
 // ENTRY_MASKPACK produced (row r of (WIDTH+31)/32 u32 words).
 //
-// One workgroup per row, one u32 word per thread. The row's predicate words go
-// through shared memory, so each mask sample is read once. The five words around
-// the output word hold the whole MDIS window (+-40 columns = +-2 words), and the
-// doubling composition (radius 1,2,4,8,16,rest; every shift is <= 16 so 32-bit
-// words are enough) runs in registers.
-layout(local_size_x = 64) in;
+// One workgroup per row, which is one 32-lane subgroup: next to each other the lanes
+// read 32 samples, whose predicates a ballot makes one word. The words go through
+// shared memory. The five around the output word hold the whole MDIS window (+-40
+// columns = +-2 words), and the doubling composition (radius 1,2,4,8,16,rest; every
+// shift is <= 16 so 32-bit words are enough) runs in registers.
+layout(local_size_x = 32) in;
 
 // Two empty words on either side of the row.
 shared uint row_words[(WIDTH + 31) / 32 + 4];
 
-// Source predicate bits for word i of row r (32 columns starting at 32*i).
-uint row_word(int r, int i) {
-#if MASK_TRANS == 1
-    return dilsrc_bits[pc.raw_base + r * ((WIDTH + 31) / 32) + i];
-#else
-    uint w = 0u;
-    const int y = pc.src_first + pc.src_step * r;
-    for (int b = 0; b < 32; ++b) {
-        const int x = i * 32 + b;
-        if (x >= WIDTH) break;
-        w |= mask_bit(x, y) << b;
-    }
-    return w;
-#endif
-}
-
 void main() {
+    const int lane = int(gl_SubgroupInvocationID);
     const int r = int(gl_WorkGroupID.x);
-    const int tid = int(gl_LocalInvocationID.x);
-    const int lsz = int(gl_WorkGroupSize.x);
     const int nwords = (WIDTH + 31) / 32;
     const int base = pc.bmask_base + r * nwords;
 
-    for (int i = tid; i < nwords + 4; i += lsz) {
-        row_words[i] = (i >= 2 && i < nwords + 2) ? row_word(r, i - 2) : 0u;
+    if (lane < 4) row_words[lane < 2 ? lane : nwords + lane] = 0u;
+#if MASK_TRANS == 1
+    for (int i = lane; i < nwords; i += 32) row_words[i + 2] = dilsrc_bits[pc.raw_base + r * nwords + i];
+#else
+    for (int i = 0; i < nwords; i += 8) {
+        uint bits[8];
+        [[unroll]] for (int b = 0; b < 8; ++b) {
+            const int x = (i + b) * 32 + lane;
+            bits[b] = mask_bit(min(x, WIDTH - 1), pc.src_first + pc.src_step * r) & uint(x < WIDTH);
+        }
+        [[unroll]] for (int b = 0; b < 8; ++b) {
+            const uint word = subgroupBallot(bits[b] != 0u).x;
+            if (lane == b && i + b < nwords) row_words[i + b + 2] = word;
+        }
     }
+#endif
     barrier();
 
-    for (int i = tid; i < nwords; i += lsz) {
+    for (int i = lane; i < nwords; i += 32) {
         // L[0..4] cover words i-2..i+2; the output word is L[2].
         uint p[5], s[5];
         for (int j = 0; j < 5; ++j) {

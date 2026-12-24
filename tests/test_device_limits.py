@@ -205,8 +205,8 @@ def _trace(which, env=None):
 
 
 def _planned_batch(cap, scratch):
-    """The plan from the trace's own numbers: what the cap holds, up to eight."""
-    return max(1, min(8, int(cap // scratch)))
+    """The plan from the trace's own numbers: what the cap holds, up to 16."""
+    return max(1, min(16, int(cap // scratch)))
 
 
 def _eedi3_batch(stderr):
@@ -287,14 +287,13 @@ def test_eedi3_batch_is_capped_by_the_vram_budget():
     """The batch is what the VRAM cap holds, never more, and one when nothing fits.
 
     The plan used to be a byte target (256 MiB) floored at two frames, which
-    planned two frames at 2160p and six at 1080p f32; both are slower than eight
-    (46% and 6%, measured on this build). A cap that cannot host two frames must
-    still run one frame per submission rather than overshoot.
+    planned two frames at 2160p and six at 1080p f32; both are slower than what
+    the cap holds. A cap that cannot host two frames must still run one frame per
+    submission rather than overshoot.
     """
     cap, scratch, batch, source = _eedi3_batch(_trace("eedi3"))
     assert source == "vram/12", source
     assert batch == _planned_batch(cap, scratch), (batch, cap, scratch)
-    assert batch == 8, (batch, cap, scratch)
 
     # Half a frame of cap: one frame per submission, not two.
     tiny = _eedi3_batch(_trace("eedi3", {"VSFEEL_EEDI3_SCRATCH_MB": str(int(scratch * 1.5))}))
@@ -304,7 +303,7 @@ def test_eedi3_batch_is_capped_by_the_vram_budget():
 
 @pytest.mark.parametrize("which", ["eedi3_4k", "eedi3aa_4k"], ids=["eedi3", "eedi3aa"])
 def test_batch_plan_follows_a_small_allowance(which):
-    """A small allowance plans the frames its cap holds, not the eight clamp.
+    """A small allowance plans the frames its cap holds, not the clamp.
 
     The cap is at most a twelfth of the allowance, so 5 GiB hold eight 2160p
     EEDI3 frames less one (53.4 MiB each) but only three 2160p EEDI3AA ones
@@ -347,7 +346,7 @@ def test_eedi3_scratch_budget_knob_moves_the_plan():
     is how a sweep asks what a smaller device would choose.
     """
     cap, scratch, batch, _ = _eedi3_batch(_trace("eedi3"))
-    assert batch == 8, (batch, cap, scratch)
+    assert batch == _planned_batch(cap, scratch), (batch, cap, scratch)
 
     cap, scratch, batch, source = _eedi3_batch(_trace("eedi3", {"VSFEEL_EEDI3_SCRATCH_MB": "40"}))
     assert source == "knob", source

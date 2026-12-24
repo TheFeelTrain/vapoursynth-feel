@@ -16,7 +16,7 @@ Benchmark (`--filter eedi3`, the README's config; field=3, mdis=20, vcheck=2):
 | f16 | 2167 | 242 | 8.96x |
 | f32 | 2019 | 345 | 5.86x |
 
-- **Batch size (`VSFEEL_EEDI3_BATCH`): as many frames as `vram/12` holds, up to 8**
+- **Batch size (`VSFEEL_EEDI3_BATCH`): as many frames as `vram/12` holds, up to 16**
   — a third of the core's quarter-limit in-flight budget (EEDI3AA plans fewer from
   the same cap). The 2026-10 byte targets planned 2 frames at 2160p and cost 45%
   there and 5.7% at 1080p f32; those knees are stale on this build.
@@ -69,33 +69,36 @@ sub-frames) and reuses `ENTRY_COMPOSE` with a `comp_fuse` constant.
   rows into region `hp` (binding 8). The reference's hp fixups on masked columns
   take steps beyond ±2, so hp's table keeps 8 bits per step, and they can leave a
   direction whose tap lies a column or two outside the plane: `tap_col` mirrors it.
-- **`ENTRY_ROW` is a subgroup-register DP**: one 32-lane workgroup per interp row.
-  A lane owns `K = ceil((CENTER+1)/32)` pairs of opposite directions ±p, which read
-  the same samples; the relax reads its neighbours' path costs with
-  `subgroupShuffleUp/Down`, so the column loop has no barrier. It needs exactly
-  32-lane subgroups plus shuffle/shuffle-relative at creation (`eedi3.cpp` checks).
-- **No wrong value makes `ENTRY_ROW` run longer.** Every loop has a constant count
-  (tiles of 32 columns, `2*CENTER` steps for a skipped stretch), and the barriers sit
-  between tiles. A lane's own condition selects values and never skips a shuffle or
-  barrier; only the mask branches around shuffles, on words that are the same
-  in all. As main did, the kernel still relies on the lanes rejoining after the stores
-  that not all of them make (table word, output pixel): Vulkan promises that only
-  with maximal reconvergence or subgroup-uniform control flow, which are not
-  requested. The walk clamps the direction after every step, before it picks a lane, and
-  full-pel to the columns in reach before the taps: noise in the table and the mask
-  costs wrong pixels only (checked with GPU-assisted validation).
-- **Costs**: each source sample is staged once per tile of columns in shared memory
-  (`cols`, the four kept rows as a vec4), mirrored there, so there is no padded
-  plane. A column adds one term to each of the three windows. A lane keeps the
-  partial sums of the `2*NRAD` windows still open rather than their terms: the
-  same additions in the same order as the reference's k-order sum, without a ring
-  to shift. A run of unmasked columns starts `2*NRAD` columns early.
-- **`pbt`** holds each direction's step to its predecessor, 2 bits (8 with hp), in
-  one u32 per pair and 8 columns (2), and a row holds whole tiles of 32 columns
-  because the walk loads those. The lane that wrote a word loads it back and hands
-  it to the others with a shuffle when the walk is at its direction. 32 columns that are masked, together with
-  the one at their lower end, are not stored: their steps repeat the ones to their
-  left (`pb_skipped`, asked by the DP and the walk alike).
+- **`ENTRY_ROW` is a subgroup-register DP**: a workgroup is one 32-lane subgroup that
+  takes `ROWS` neighbouring rows through the columns together (4 at mdis=20, 2 at 40).
+  A row has `LANES = ceil((CENTER+1)/3)` lanes, each with `K = 3` pairs of opposite
+  directions ±p, which read the same samples; the relax reads its neighbours' path
+  costs with `subgroupShuffleUp/Down`, so the column loop has no barrier. A column is
+  one block without a branch away from the plane's edges. It needs exactly 32-lane
+  subgroups with arithmetic, ballot (mask kernel) and shuffle-relative at creation.
+- **No wrong value makes `ENTRY_ROW` run longer.** Every loop has a constant limit, and
+  a lane's own condition never skips a shuffle, reduction or barrier; only the mask and
+  "no turn in this tile" branch around them, reduced to the same value in all lanes. The
+  kernel relies on the lanes rejoining after the walk's loop and after the stores that
+  not all of them make: Vulkan promises that only with maximal reconvergence or
+  subgroup-uniform control flow, which are not requested. The walk clamps the direction
+  after every step, and full-pel to the columns in reach before the taps: noise in the
+  table and the mask costs wrong pixels only (checked with GPU-assisted validation).
+- **Costs**: `pool`, the kernel's shared memory, holds each kept row once per tile of 32
+  columns, mirrored there. A pitch of 11 columns more than needed spreads the lanes over
+  the memory's banks (+20% on a Radeon 8060S). A lane keeps the partial sums of the
+  `2*NRAD` windows still open rather than their terms. u16 costs are exact, so one window
+  holds s0+s1+s2; float keeps three, in the reference's order. A run of unmasked columns
+  starts `2*NRAD` columns early.
+- **`pbt`** holds which predecessor each direction took, one bit per candidate after the
+  first: 4 bits per pair and column (8 with hp). A masked column repeats the bits before it.
+- **The walk goes from turn to turn.** On real footage a path turns 6 to 16 times in 1920
+  columns. Per tile, each lane makes its words into a mask of the columns that leave a
+  direction as it is, and the walk jumps to the next one that does not. `old_step` has the
+  reference's rules for gaps next to the plane's edges. Tiles without a direction in any
+  row skip the taps along it; all loads of a tile come before its first store.
+- **Who writes a pixel**: the row kernel all without a direction, and the kept rows; the
+  parallel vcheck only the rest (`emit`). The serial forms still write every pixel.
 - **Memory path (R80)**: every input plane is read at its own pitch from the core's
   GPU frame and every kernel writes into the output frame's own memory; the mask
   predicate/dilation and the horizontal transpose are GPU kernels too. The per-frame
@@ -103,8 +106,8 @@ sub-frames) and reuses `ENTRY_COMPOSE` with a `comp_fuse` constant.
   `createGPUBuffer` per frame handed to the exec context with `gpuExecUsesBuffer`,
   so the pool reclaims it when the submission completes. One `Eedi3Job` per frame
   per sub-pass feeds `record_pass`, split into
-  `kPrep`/`kHp`/`kRow`/`kVcheck`/`kTail` so a batch's frames are recorded with no
-  barrier between their row dispatches. EEDI3's parallel vcheck writes the output
+  `kPack`/`kPrep`/`kHp`/`kRow`/`kVcheck`/`kTail` so a batch's frames are recorded with
+  no barrier between them. EEDI3's parallel vcheck writes the output
   plane itself, kept rows included (`fuse_out`: no vout, no blit). Output frames are
   batched (`d->batch_size`, `VSFEEL_EEDI3_BATCH`) and cached for sibling `getFrame`
   calls (`eedi3_take_or_claim` takes-or-claims under one lock — the gap used to
@@ -113,7 +116,7 @@ sub-frames) and reuses `ENTRY_COMPOSE` with a `comp_fuse` constant.
   pulling one input frame, until six of the last eight frames of its playback
   position were requested; from then on it gets its whole aligned block, so a
   linear run repeats almost no work. Four positions are tracked, and a step of
-  more than one batch starts a new one: the clip may be cut there, and the block
+  more than eight frames starts a new one: the clip may be cut there, and the block
   must not ask for an input the cut skips. Reversed and
   random access stay unbatched. The invariants are in the code comment above it.
   Inside a run a request still asks for inputs a full batch past its own frame:
@@ -150,6 +153,9 @@ unclamped, then memcpy to dst. Tap expressions are `ENTRY_VCHECK` in
 `src/filters/eedi3/eedi3.comp`. The kept rows (`g_kept`) are
 found once per row: mirrored in every tap, they made the kernel three times as large
 on NVIDIA (24 to 77 KB, 1.2 MB with hp).
+hp's odd directions need two pixels of the row above, so its six steps were a tree of up
+to 63 evaluations per pixel. `vc_ladder` first notes which pixels each step needs, then
+evaluates each once, through shared memory; a row that does not fit takes the tree.
 
 **Serial vs parallel.** The contract above is the serial walk
 (`VSFEEL_EEDI3_VPARA=0`), where `dst2p` is the already-vchecked previous row.
@@ -213,17 +219,16 @@ family-gap sanity bound only (`eedi3h_vszipcl_loose`).
 `VSFEEL_EEDI3_GPUTRACE=1` timestamps the phases inside the submission (it waits
 each submission out: a diagnostic, never a benchmark config).
 
-- **Memory traffic, not arithmetic, decided f32 against u16.** The old row kernel
-  took the same GPU time in both on a Radeon 8060S, but f32 lost 34% once its
-  scratch no longer fitted the 4 GiB of real VRAM, and vszip lost nothing. It read
-  14 pad samples per direction and column. Now f32 loses under 3% there.
-- **Shared memory limits the rows in flight.** A row takes 2 KB at mdis=20. A delay
-  ring that computes one window per direction (`s0/s1/s2` are one window at delays
-  0, u and 2u) saves about 20% of the arithmetic but took 5 KB and a 44-column
-  warm-up per run. Three windows are 12-15% faster than the ring with a mask, 56% at
-  mdis=40, and 4% slower without a mask (Radeon 8060S, 1080p).
-- The mask dilation reads each mask sample once, through shared memory (it was five
-  times, 1.0 ms of an 8-frame f32 batch).
+- **NVIDIA waits, it does not compute.** A lane waits for its own results, so speed is
+  the number of rows under way: 512 registers per scheduler, so 4 workgroups at up to 128
+  registers, 3 at 170, 2 above. The kernel takes 128 on Turing and Ampere and 163-168 on
+  Blackwell. 7 pairs per lane spill on a Radeon 8060S and are slower.
+- **Under a mask the pass waits for its longest rows** (up to 730 of 1920 columns where 7%
+  are searched), however many frames share it: hence batches of 16. Longest rows first
+  gained nothing, and a row cannot be split at a gap, which passes on its path costs.
+- **AMD computes** (about IPC 1): there the gain is less arithmetic per column.
+- **Mask dilation**: 32 lanes read 32 neighbouring samples and a ballot packs them. One
+  lane per word read 32 cache lines at a time (Radeon 8060S, 8 frames: f32 500 -> 290 us).
 - `eedi3h_vszipcl_loose` is a family-gap sanity bound, not a tolerance: 0.06 /
   16384 on this clip (3.9-4.0% differ, p99.9 ≤ 294 LSB). Only gross errors
   (wrong axis, broken composition) blow the fraction toward ~1.0.
@@ -246,7 +251,7 @@ survive. Superseded detail is deleted, not archived.
   driver compiles a variable index into a vector inside an array wrongly (`four[j][b]`
   in the walk): a 60-line shader with only the walk is wrong there and right on
   580.105.08 and 620.85.02. The wrong step led far outside the plane, which NVIDIA
-  reports as a timeout and nothing else. `word_of` picks the word by comparisons.
+  reports as a timeout and nothing else.
   **Compare the output on NVIDIA; a kernel that finishes proves nothing.**
 - **2026-12-23 — the barrier before the row kernel drains the GPU (NVIDIA 620.85.02).**
   There a workgroup of at most 64 threads that uses shared memory runs far below its
@@ -306,8 +311,7 @@ survive. Superseded detail is deleted, not archived.
   was stored during the per-direction loop and read the not-yet-initialized
   second delta. No perf change.
 - **The row kernel's subgroup requirements are checked, not assumed** (see
-  Implementation): exactly 32 lanes plus shuffle/shuffle-relative, else a
-  creation error instead of a pipeline the driver may mis-execute.
+  Implementation), else a pipeline the driver may mis-execute.
 
 ### Pre-round-14 — the benchmark's mask was broken
 
@@ -556,8 +560,7 @@ non-obvious traps are repeated here.)
 
 ## Open work
 
-- **Lane use**: mdis=20 has 21 pairs for 32 lanes. Three rows on two subgroups
-  would fill 63 of 64, at the price of masks that differ between the rows.
+- **Lane use**: mdis=20 leaves 4 of 32 lanes idle.
 - **f16's remaining levers**: half `dst`/`vout` and packed `f16vec2`
   cost windows both lose exactness; the non-limiter side.
 - **Fuse the vcheck across planes** (one launch, `gl_WorkGroupID.y = plane`, as
@@ -603,6 +606,9 @@ non-obvious traps are repeated here.)
 
 ## Do not retry
 
+- **`uniform_flag || lane == constant` as a condition in `ENTRY_ROW`**: Mesa 26.2 (ACO)
+  sets the wrong register and drops a shared-memory load. Found by output comparison.
+- **Not writing `dst`/`dmap` where nothing is searched**: no gain with a real mask.
 - **Rotating the open windows' slots instead of moving them** (the 2026-12-23
   kernel, loop unrolled by `2*NRAD`): 17-22% slower at mdis=20 on a Radeon 8060S.
   RADV keeps the loop and indexes the registers.
@@ -625,10 +631,6 @@ non-obvious traps are repeated here.)
 - **SGSIZE 64 / K=1.** +2% on EEDI3AA only, neutral on EEDI3; not shipped (a
   second row module plus device-limit handling for ~2% on one workload), and
   the kernel is issue-bound anyway (round 29).
-- **Breaking the walk's serial load chain** (lookahead, ±1 windows, an
-  f-independent address): identical fps, and PROBE=6 ties real; 4x-unrolling
-  with merged `tileF` stores is a wash (8 order-reversed pairs, ratio 0.99).
-  Issue bound, not latency bound.
 - **Ablating the row kernel with `PROBE=2`/`5`/`4`/`6`**: 2 and 5 leave `dmap`
   stale (the vcheck takes its `dirc == 0` branch, overstating the row kernel by
   ~9 points on EEDI3AA — use `PROBE=12`); round-15's 4/5/6 numbers are void (a

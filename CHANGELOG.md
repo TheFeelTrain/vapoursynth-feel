@@ -25,7 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Most filters are much faster at 1080p, depending on the GPU and the settings:
   - WNNM 2.5x to 7x, most with `group_size` above 8
   - NLMeans 2x to 3x on NVIDIA GPUs and 4x to 9x on AMD GPUs
-  - EEDI3, EEDI3H, and EEDI3AA 2x to 3.5x, and more on Turing
+  - EEDI3, EEDI3H, and EEDI3AA 3x to 7x, and more on Turing
   - NNEDI3 1.6x to 3x
   - DFTTest 2x to 5x, most with `sosize` above 8
   - GaussBlur 1.6x to 2.3x
