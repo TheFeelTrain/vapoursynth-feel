@@ -480,7 +480,7 @@ def test_benchmark_readme_table(monkeypatch, capsys):
     bench.main()
     rows = capsys.readouterr().out.splitlines()
     assert rows[0] == "| Filter | Reference | u16 | f16 | f32 |"
-    assert rows[2 + len(bench.README_ROWS) :] == ["", bench.README_NOTE]
+    assert rows[2 + len(bench.README_ROWS) :] == ["", f"<sub>{bench.README_NOTE}</sub>"]
     full, none = "`12346 / 988 (12.50x)`", "`12346 / ---         `"
     # the name links to its page, and the hover text is the call without default arguments
     dfttest = (
@@ -492,6 +492,19 @@ def test_benchmark_readme_table(monkeypatch, capsys):
     assert '"core.vsfeel.Bilateral(clip, fast=1)")' in table
     assert '<span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth*</span>' in table
     assert '"core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)")' in table
+
+
+@pytest.mark.parametrize("name,args", [("benchmark", ["--readme"]), ("benchmark_chains", [])])
+def test_benchmark_results_need_the_clip(monkeypatch, tmp_path, name, args):
+    """Without the clip there is only a stand-in, which must not get into the results."""
+    tool = _load_module(name, BENCHMARK.with_name(f"{name}.py"))
+    bench = getattr(tool, "B", tool)
+    monkeypatch.setattr(bench, "DEFAULT_CLIP", str(tmp_path / "clip.mkv"))
+    results = tmp_path / "card.json"
+    monkeypatch.setattr(sys, "argv", [name, *args, "--json", str(results)])
+    with pytest.raises(SystemExit, match="needs the clip"):
+        tool.main()
+    assert not results.exists()
 
 
 def test_benchmark_chains_tables(monkeypatch, capsys):
@@ -514,7 +527,7 @@ def test_benchmark_chains_tables(monkeypatch, capsys):
         f"| {cell} | {cell} |"
     )
     assert out.index("#### vs-jetpack replacements") < out.index("#### Functions")
-    assert out.count("to about 1,800 fps at 1080p in 16 bit") == 2
+    assert out.count("at about 1,800 fps for 1080p 16-bit video") == 2
     assert "HQDering" not in out and "HQDering is skipped: no such function" in err
 
 
@@ -608,9 +621,9 @@ def test_vspipe_plugin_path_matches_the_install():
 
 
 def test_benchmark_time_window_counts_frames(monkeypatch):
-    """The window is the first report span at least --seconds long."""
+    """The window is the first report span at least --seconds long after the warm-up."""
     bench = _load_module("benchmark", BENCHMARK)
-    reports = [(0.0, 1), (0.5, 501), (1.0, 1001), (1.5, 1501)]
+    reports = [(0.0, 1), (0.5, 100), (1.0, 400), (1.5, 900), (2.0, 1400), (2.5, 1900)]
     timing = bench._timing_from_reports(reports, 1.0)
     assert timing is not None
     assert timing.frames == 1000

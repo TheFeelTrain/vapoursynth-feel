@@ -162,9 +162,9 @@ Lessons from porting DFTTest and NLMeans that go beyond the method above:
   Constant/BlankClip input hides bugs (the references themselves deviate at
   borders on such input).
 - **Trust only end-to-end benchmark fps medians over full windows.**
-  Each run lasts until vspipe's progress reports span its window (5 s pinned,
-  3 s adaptive, escalating to 2x5 s when the first pair spreads over 3%), so
-  the clock ramp is inside it; never shrink `--seconds` to iterate faster.
+  Three 2 s runs, three more when they spread over 3% (5 s runs when pinned). The
+  first second, up to 15% slower, is not counted. No longer runs: at the power limit,
+  NVIDIA drivers 615 and 620 stall 4 s after the first frame, which took 10% off 3 s runs.
   GPU traces swing run-to-run, and a deep pipeline's per-kernel timings include
   other frames' work: attribute kernels only in serialized traces. A change
   that does not move the fps median did not happen. Identical binaries swing
@@ -174,7 +174,7 @@ Lessons from porting DFTTest and NLMeans that go beyond the method above:
   5x, interleave alone-vs-pair, poll `pp_dpm_sclk` / `gpu_busy_percent`
   *during* the run (a single read afterwards only sees idle), then thermals and
   host load, then **harness memory** (the bimodal rule below). Same-session
-  pairs stay fair through all of it; grade on those, and lengthen the run before
+  pairs stay fair through all of it; grade on those, and repeat the run before
   trusting an absolute number.
 - **Do not let frames of one filter share a submission.** It gains 1.4x to 2.1x on
   a single light filter (RTX 5090, 16 requests), but a frame that queues at every

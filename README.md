@@ -16,7 +16,7 @@ pip install vapoursynth-feel[jetpack]
 
 ## Performance
 
-Measured on a Ryzen 9 7950X + RX 7900 XTX system with 1080p input.
+Measured with 1080p input. Other GPUs are on the [benchmark page](https://thefeeltrain.github.io/vapoursynth-feel/benchmarks/).
 
 #### Filters
 

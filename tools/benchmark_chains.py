@@ -6,8 +6,9 @@ by themselves, and FUNCTIONS, vsfeel's Python functions. A new filter is one lin
 REPLACEMENTS.
 
 No row pays for copying frames: vsfeel gets them in video memory and leaves the result there,
-vs-jetpack, which runs on the CPU, gets them in RAM. The copy to the GPU and back is timed by
-itself, and the line below each table says how fast a filter can get with it.
+vs-jetpack, which runs on the CPU unless a call says otherwise, gets them in RAM. The copy to
+the GPU and back is timed by itself, and the line below each table says how fast a filter can
+get with it.
 
 Usage:
     uv run tools/benchmark_chains.py
@@ -15,7 +16,7 @@ Usage:
     uv run tools/benchmark_chains.py --chain DeblockQED EdgeCleaner
     uv run tools/benchmark_chains.py --clip /path/to/input.mkv
 
-The runs are laid out as in tools/benchmark.py: two short ones each, and two longer ones
+The runs are laid out as in tools/benchmark.py: three short ones each, and three more
 when those disagree.
 """
 
@@ -27,6 +28,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,7 +51,7 @@ class Row:
 
 REPLACEMENTS = (
     Row("core.vsfeel.AWarpSharp(clip)", "vsrgtools.awarpsharp(clip)"),
-    Row("core.vsfeel.BasedAA(clip)", "vsaa.based_aa(clip, supersampler=NNEDI3)"),
+    Row("core.vsfeel.BasedAA(clip)", "vsaa.based_aa(clip, supersampler=NNEDI3(gpu=True))"),
     Row(
         "core.vsfeel.ContraSharp(denoised, clip, fine=True)",
         "vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)",
@@ -58,7 +60,7 @@ REPLACEMENTS = (
     Row("core.vsfeel.DeblockQED(clip)", "vsdenoise.deblock_qed(clip)"),
     Row("core.vsfeel.DehaloAlpha(clip)", "vsdehalo.dehalo_alpha(clip)"),
     Row("core.vsfeel.EdgeCleaner(clip)", "vsdehalo.edge_cleaner(clip)"),
-    Row("core.vsfeel.FineDehalo(clip, pre_ss=2)", "vsdehalo.fine_dehalo(clip, pre_ss=2)"),
+    Row("core.vsfeel.FineDehalo(clip)", "vsdehalo.fine_dehalo(clip)"),
     Row("core.vsfeel.FineSharp(clip)", "vsrgtools.fine_sharp(clip)"),
     Row("core.vsfeel.Grainer(clip, 2)", "vsdeband.Grainer.GAUSS(clip, 2)"),
     Row("core.vsfeel.HQDering(clip)", "vsdehalo.hq_dering(clip)"),
@@ -205,15 +207,26 @@ def bench_row(
     return feel, jetpack
 
 
-def _note(rows: list[Row], copy_fps: float, height: int) -> str:
-    fewer = ", ".join(f"{_name(row.vsfeel)} {row.requests}" for row in rows if row.requests != 16)
+def print_table(rows: Sequence[Row], fps: dict, note: str) -> None:
+    """Print one of the README's tables from the results in ``fps``."""
+    names = {
+        _name(row.vsfeel): [B.readme_name(_name(call), call) for call in (row.vsfeel, row.jetpack)]
+        for row in rows
+    }
+    B.print_readme_table("| vsfeel | vs-jetpack |", names, fps, note)
+
+
+def _note(rows: Sequence[Row], data: dict, height: int) -> str:
+    fewer = " and ".join(f"{r.requests} for {_name(r.vsfeel)}" for r in rows if r.requests != 16)
+    cpu = ", which runs on the CPU"
+    if any("gpu=True" in row.jetpack for row in rows):
+        cpu += " except for based_aa's NNEDI3"
     return (
-        "<sub>Output of `tools/benchmark_chains.py`, 16 frames in flight"
-        f"{f' ({fewer})' if fewer else ''}. Frames stay where each version works: in video memory "
-        "for vsfeel, in RAM for vs-jetpack, which runs on the CPU. In a script that otherwise runs "
-        "on the CPU, copying every frame to the GPU and back limits any of them to about "
-        f"{float(f'{copy_fps:.2g}'):,.0f} fps at {height}p in 16 bit. Hover names for "
-        "parameters.</sub>"
+        "<sub>Output of `tools/benchmark_chains.py` with 16 frames in flight"
+        f"{f' ({fewer})' if fewer else ''}. Frames stay in VRAM for vsfeel and in RAM for "
+        f"vs-jetpack{cpu}. In an otherwise CPU script, copying every frame to the GPU and back "
+        f"caps throughput at about {float(f'{data["copy"]:.2g}'):,.0f} fps for {height}p 16-bit "
+        f"video. Hover names for parameters.{B.system_note(data)}</sub>"
     )
 
 
@@ -254,12 +267,15 @@ def parse_args() -> argparse.Namespace:
         default=B.DEFAULT_TIMEOUT,
         help="kill a vspipe run after this many seconds (default: %(default)g)",
     )
+    B.add_json_args(parser)
     return parser.parse_args()
 
 
 def main() -> None:
     ns = parse_args()
     if ns.clip == B.DEFAULT_CLIP and not Path(ns.clip).exists():
+        if ns.json:
+            sys.exit(B.NO_CLIP)
         print(
             f"note: {ns.clip} not found; using {FALLBACK_CLIP.name}. Its frames are 640x360, so "
             "the numbers don't compare with the README's.",
@@ -290,24 +306,25 @@ def main() -> None:
     wanted = [row for row in wanted if _name(row.vsfeel) not in missing]
     if not wanted:
         sys.exit("nothing to run")
-    copy_fps = bench_copy(ns, schedule)
-    if not copy_fps:
+    data = B.add_results(ns, {})
+    if "copy" not in data:
+        data = B.add_results(ns, {"copy": round(bench_copy(ns, schedule), 1)})
+    if not data["copy"]:
         sys.exit("copying frames to the GPU and back failed")
     formats = [ns.format] if ns.format else list(FORMATS)
-    fps = {(row, fmt): bench_row(row, fmt, ns, schedule) for fmt in formats for row in wanted}
+    fps: dict[str, dict[str, list[float]]] = {}
+    for fmt in formats:
+        for row in wanted:
+            pair = [round(x, 1) for x in bench_row(row, fmt, ns, schedule)]
+            fps.setdefault(_name(row.vsfeel), {})[fmt] = pair
+            data = B.add_results(ns, {"copy": data["copy"], "fps": fps})
     for title, table in TABLES.items():
-        rows = [row for row in table if row in wanted]
+        rows = [row for row in table if _name(row.vsfeel) in data["fps"]]
         if rows:
-            names = [
-                [B.readme_name(_name(call), call) for call in (row.vsfeel, row.jetpack)]
-                for row in rows
-            ]
-            columns = {fmt: [fps[row, fmt] for row in rows] for fmt in formats}
             print(f"#### {title}\n")
-            note = _note(rows, copy_fps, height)
-            B.print_readme_table("| vsfeel | vs-jetpack |", names, columns, note)
+            print_table(rows, data["fps"], _note(rows, data, height))
             print()
-    failed = [f"{_name(row.vsfeel)} ({fmt})" for (row, fmt), pair in fps.items() if not all(pair)]
+    failed = [f"{row} ({fmt})" for row in fps for fmt, pair in fps[row].items() if not all(pair)]
     if failed:
         sys.exit(f"a call failed in: {', '.join(failed)}")
 

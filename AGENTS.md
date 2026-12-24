@@ -360,8 +360,8 @@ runs it. Plugins are described separately in `PLUGINS`.
   - `uv run tools/benchmark.py --filter <name>` — one filter
   - `uv run tools/benchmark.py --filter <name> vsfeel vszipcl` — a subset of
     plugins, to compare against references
-  - Timing is adaptive by default: each plugin gets two 3 s runs, and two more
-    5 s runs only when their spread exceeds `--spread` (default 3%), so a
+  - Timing is adaptive by default: each plugin gets three 2 s runs, and three
+    more only when their spread exceeds `--spread` (default 3%), so a
     stable plugin costs 6 s and a noisy one about the old 15 s. `--repeat` and
     `--seconds` pin the classic fixed schedule (3 x 5 s by default) on every
     plugin for runs that must be directly comparable; `--clip PATH` and
@@ -399,12 +399,12 @@ runs it. Plugins are described separately in `PLUGINS`.
   and a cross-machine pair needs the same mode on both sides. Check the reference
   arm's numerics class too: `nnedi3vk` defaults to NVIDIA's fp16
   cooperative-vector path there, and `vszipcu` is a CUDA build.
-- **Every run is timed by wall clock** (3 s per run under the adaptive default,
-  5 s when an arm escalates or `--seconds` pins it): the harness stops vspipe
+- **Every run is timed by wall clock** (2 s per run under the adaptive default,
+  5 s when `--repeat` pins it): the harness stops vspipe
   once its progress reports span the window and reports the frames counted over
-  it, so a slow reference costs no more than a fast filter. The clock ramp is
-  inside the window; do not shrink `--seconds` to iterate faster (the harness
-  warns below 2 s).
+  it, so a slow reference costs no more than a fast filter. The first second is
+  not counted; do not shrink `--seconds` to iterate faster (the harness warns
+  below 2 s).
 
 To benchmark a single filter against the references:
 
