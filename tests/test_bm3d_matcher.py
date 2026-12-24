@@ -78,6 +78,16 @@ def make_clip(kind, seed=11, nframes=NFRAMES):
     rng = np.random.default_rng(seed)
     if kind == "noise":
         return rng.normal(0.5, 0.08, (nframes, H, W)).astype(np.float32)
+    if kind == "flat":
+        # Nothing but equal distances, zero left of the step and larger ones across
+        # it: only the order of the origins decides.
+        out = np.full((nframes, H, W), 0.5, dtype=np.float32)
+        out[:, :, 20:] = 0.6
+        return out
+    if kind == "levels":
+        # Many distances are equal, but not all: which of them seeds the next frame
+        # decides what is found there. Few blocks show it, the cases below do.
+        return (rng.integers(0, 2, (nframes, H, W)) * 0.1 + 0.4).astype(np.float32)
     if kind == "grad":
         # Stronger noise and a faster drift than "motion": the block distances
         # spread over the threshold, so group sizes of one, two, three and
@@ -111,8 +121,8 @@ _FRAME = re.compile(
 _MISSING = "no group matched"
 
 
-def _run_batch(npy, jobs):
-    env = {**os.environ, "MANGOHUD": "0"}
+def _run_batch(npy, jobs, **knobs):
+    env = {**os.environ, "MANGOHUD": "0", **knobs}
     env.pop("VSFEEL_BM3D_MATCHTRACE", None)
     proc = subprocess.run(
         [sys.executable, "-c", _BATCH, str(npy), json.dumps(jobs)],
@@ -224,6 +234,13 @@ CASES = [
     ("gradover", "grad", 2, 8, 8, {"th_mse": 550.0}),
     ("grad3r3", "grad", 2, 8, 8, {"th_mse": 350.0, "radius": 3}),
     ("grad3ps1", "grad", 2, 8, 8, {"th_mse": 350.0, "ps_num": 1}),
+    ("flat", "flat", 3, 8, 16, {}),
+    ("flatstep", "flat", 3, 16, 16, {}),
+    ("flatr0", "flat", 3, 16, 16, {"radius": 0}),
+    ("flatps1", "flat", 3, 16, 16, {"ps_num": 1}),
+    ("flatps8", "flat", 3, 16, 16, {"ps_num": 8}),
+    ("levels", "levels", 0, 16, 16, {}),
+    ("levelsr3", "levels", 6, 8, 16, {"radius": 3}),
 ]
 
 
@@ -231,7 +248,7 @@ CASES = [
 def traces(tmp_path_factory):
     """Every case's trace, from one subprocess per clip."""
     out = {}
-    for kind in ("noise", "motion", "grad"):
+    for kind in ("noise", "motion", "grad", "flat", "levels"):
         jobs = [
             dict(id=cid, frame=frame, x=x, y=y, kwargs=base_kwargs(**extra))
             for (cid, ckind, frame, x, y, extra) in CASES
@@ -239,7 +256,10 @@ def traces(tmp_path_factory):
         ]
         path = tmp_path_factory.mktemp(kind) / "clip.npy"
         np.save(path, make_clip(kind))
-        out.update(zip([j["id"] for j in jobs], _run_batch(path, jobs)))
+        # These clips are for the split's own tie rule, which AMD's default kernel
+        # does not run.
+        knobs = {"VSFEEL_BM3D_SPLIT_KERNEL": "1"} if kind in ("flat", "levels") else {}
+        out.update(zip([j["id"] for j in jobs], _run_batch(path, jobs, **knobs)))
     return out
 
 

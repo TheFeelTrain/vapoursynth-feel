@@ -232,14 +232,21 @@ float pick(const float err[TILE], int c) {
 void offer(const float err[TILE], uint valid, int x, int y) {
     const float worst = min(tail_err[TAIL - 1], bound);
     float limit = worst;
+    const int first = frame_key + y * STRIDE + x;
+    int last = tail_key[TAIL - 1];
     [[unroll]] for (int k = 0; k < MAX_SEEDS; ++k) {
         limit = RADIUS > 0 && k == PS_NUM - 1 ? max(worst, best_err[k]) : limit;
+        last = RADIUS > 0 && k == PS_NUM - 1 ? max(last, best_key[k]) : last;
     }
+    // At an equal error the smaller key wins, so a tile behind the last of either
+    // list has to be better: one step less, and errors order like their bits. In a
+    // flat area all are equal and would go through the lists, one by one.
+    const int most = floatBitsToInt(limit) - (first > last ? 1 : 0);
     uint pass = 0u;
     uint todo = 0u;
     [[unroll]] for (int c = 0; c < TILE; ++c) {
         pass |= err[c] <= TH_SSE ? 1u << c : 0u;
-        todo |= err[c] <= limit ? 1u << c : 0u;
+        todo |= floatBitsToInt(err[c]) <= most ? 1u << c : 0u;
     }
     pass &= valid;
     todo &= pass;
@@ -248,9 +255,8 @@ void offer(const float err[TILE], uint valid, int x, int y) {
         const int c = findLSB(todo);
         todo &= todo - 1u;
         const float e = pick(err, c);
-        const int key = frame_key + y * STRIDE + x + c;
-        keep_best(RADIUS > 0, e, key);
-        keep_tail(e, key);
+        keep_best(RADIUS > 0, e, first + c);
+        keep_tail(e, first + c);
     }
 }
 
