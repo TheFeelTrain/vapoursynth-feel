@@ -96,10 +96,9 @@ struct ListHead {
 // The shader's Block.
 constexpr VkDeviceSize kBlockBytes = 24 * sizeof(uint32_t);
 constexpr int kSeen = 32; // SEEN, 4 words each
-// analyse_small.comp's RECORD, if PACKED and if not, and MARGIN, in words, and a
-// thread's turns in a round.
+// analyse_small.comp's RECORD if PACKED, and MARGIN, in words, and a thread's turns in a
+// round.
 constexpr int kWindowWords = 103;
-constexpr int kLargeWindowWords = 141;
 constexpr int kWindowMargin = 64;
 constexpr int kTurns = 32;
 // The blocks its groups start with, more in a first round that has enough of them for
@@ -479,7 +478,7 @@ static const Kernel kWindow {
     { { { motion_u16_window_spv, motion_u16_window_spv_size },
         { motion_f16_window_spv, motion_f16_window_spv_size },
         { motion_f32_window_spv, motion_f32_window_spv_size } } },
-    { .x = kThreads, .shared_bytes = 8960 }
+    { .x = kThreads, .shared_bytes = 13056 }
 };
 static const Kernel kSettle {
     { { { motion_u16_settle_spv, motion_u16_settle_spv_size },
@@ -492,7 +491,7 @@ static const Kernel kRows {
     { { { motion_u16_rows_spv, motion_u16_rows_spv_size },
         { motion_f16_rows_spv, motion_f16_rows_spv_size },
         { motion_f32_rows_spv, motion_f32_rows_spv_size } } },
-    { .x = 32, .shared_bytes = 17300 },
+    { .x = 32, .shared_bytes = 21396 },
     32
 };
 static const Kernel kFinish {
@@ -615,9 +614,8 @@ static std::string plan_recalculate(SearchData * d, const Grid & old,
 // with less padding a coarse chroma plane can be a pixel short of half of that.
 static bool is_small(const MvVectorGeometry & g, const SearchArgs & args) {
     return g.blk_x >= 16 && g.blk_x <= 64 && g.overlap_x * 2 == g.blk_x &&
-           g.overlap_y * 2 == g.blk_y &&
-           (!g.chroma || (g.ss_w == 1 && g.ss_h == 1)) && g.pad_x >= 4 &&
-           g.pad_y >= 4 && args.searchparam == 2 && args.pelsearch == 2;
+           g.overlap_y * 2 == g.blk_y && g.pad_x >= 4 && g.pad_y >= 4 &&
+           args.searchparam == 2 && args.pelsearch == 2;
 }
 
 // Rounds over lists where no rows follow. A change travels along the scan and down, one
@@ -702,9 +700,9 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
     if (small) {
         const int64_t cells =
             int64_t { to.nbx + 1 } * (to.nby + 1) * directions;
-        const int words = d->sample_type == 0 && to.blk_x <= 16
-                              ? kWindowWords
-                              : kLargeWindowWords;
+        const int chroma = (to.ss_w ? 6 : 10) * (to.ss_h ? 6 : 10) + 2;
+        const int words =
+            kWindowWords + (d->sample_type == 0 && to.blk_x <= 16 ? 0 : chroma);
         d->scratch_bytes[kSeenVectors] =
             sizeof(uint32_t) * (words * cells + 2 * kWindowMargin);
     } else if (layout.lanes() >= kSeen) {

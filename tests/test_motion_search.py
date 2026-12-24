@@ -109,11 +109,17 @@ def flash(clip):
         ("YUV420P16", 16, {"levels": -1, "super_blk": 32}),
         ("YUV420P16", 16, {"levels": -2, "searchparam": 1, "pelsearch": 5, "plevel": 2}),
         ("YUV420P16", 8, {"satd": 1, "mvlambda": 100}),
+        ("YUV422P16", 16, {"satd": 1, "mvlambda": 100, "refine": 1}),
         ("YUV422P16", 32, {}),
+        ("YUV440P16", 64, {"satd": 1, "mvlambda": 100}),
         ("YUV444P16", 16, {}),
+        ("YUV444P16", 16, {"pel": 1, "pelsearch": 2, "satd": 1}),
+        ("YUV444P16", 64, {"satd": 1, "mvlambda": 100, "refine": 3}),
+        ("YUV444P16", 32, {"searchparam": 3}),
         ("GRAY16", 16, {"levels": 1, "pel": 1}),
         ("YUV420PS", 64, {"satd": 1, "mvlambda": 100, "refine": 3}),
         ("YUV420PS", 16, {}),
+        ("YUV444PS", 32, {"satd": 1, "mvlambda": 100}),
     ],
 )
 def test_analyse(fmt, blk, args):
@@ -220,12 +226,12 @@ def test_noise_in_pieces():
 
 
 def test_directions_in_batches():
-    """So many directions at this size are searched in two batches, each its own submissions."""
+    """So many directions at this size are searched in batches of 15, 15 and 14."""
     mvu, vsfeel = reference_or_skip("mvu"), vs.core.vsfeel
     clip = make_clip("YUV420P16")
-    clip = clip.resize.Bicubic(1920, 1080).std.Loop(5)[:26]
+    clip = clip.resize.Bicubic(1920, 1080).std.Loop(5)[:24]
     old, new = {"blksize": 64, "overlap": 32}, {"blksize": 32, "overlap": 16}
-    args = {"radius": 12, "satd": 1, "mvlambda": 100}
+    args = {"radius": 22, "satd": 1, "mvlambda": 100}
     supers = [mvu.Super(clip, **size) for size in (old, new)]
     expected = mvu.AnalyseMany(supers[0], **args, **old)
     expected = mvu.Recalculate(supers[1], expected, satd=1, mvlambda=100, **new)
@@ -236,7 +242,7 @@ def test_directions_in_batches():
             second, vsfeel.AnalyseMany(first, **args, **old), satd=1, mvlambda=100, **new
         ),
     ):
-        for n in (5, 13):  # the first one lacks most of the frames before it
+        for n in (0, 12):  # the frames before and behind the clip are missing
             got = mv.vectors(cpu_node(actual).get_frame(n))
             assert_equal(got, dict(zip(got, (mv.mvu_vectors(c.get_frame(n)) for c in expected))))
 
