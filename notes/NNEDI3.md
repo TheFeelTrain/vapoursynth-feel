@@ -27,9 +27,9 @@ with a number**: it moves the frame time 25x.
 | | 12.6% | 123 us, 1.66x, 2.29x | 218 us, 1.33x, 2.43x | 71 us, 1.37x, 2.23x |
 
 Drivers 595.112.07, 580.126.09 and 620.73.04. f32 gains as much (1.1-1.7x vszip,
-1.3-2.6x the last release). Radeon 860M (RADV 26.2.5): 3705 us, 1.8x and 1.7x at
-12.6% with the first settings; 612 us, 1.9x and 2.5x at 12.6%, 159 us, 1.7x and
-1.7x at 0.06% with the defaults. Its clock moves with the CPU's load, so take
+1.3-2.6x the last release). Radeon 860M (RADV 26.2.5): 3380 us, 1.9x and 1.9x at
+12.6% with the first settings; 604 us, 2.0x and 2.8x at 12.6%, 149 us, 1.8x and
+1.8x at 0.06% with the defaults. Its clock moves with the CPU's load, so take
 those for +-5%.
 
 `coopvec=0` nnedi3vk is the reference. u16 agrees within 1 code (2 at nsize=3
@@ -60,7 +60,9 @@ Weights blob `nnedi3_weights.bin` (13,574,928 B, md5 `5c97e25c4a7277d06d3e385137
     registers (`HELD`); larger ones are read again for every pass, one row at a
     time. `SLICES` subgroups share the neurons of a large network. A second
     pipeline with more of them serves short lists, which take as long as one
-    invocation; `SHORT_LIST` decides, and at most one of the two has work.
+    invocation; `SHORT_LIST` decides, and at most one of the two has work. Count
+    its registers after a change (`RADV_DEBUG=shaderstats`): 129 instead of 125 at
+    the first settings above cost two of eight waves per SIMD and 4%.
 - **On NVIDIA the four pixels are four outputs of one filter, which takes 7
   products per run of four taps instead of 16** (Toom-Cook at 0, +-1/2, +-1, +-2;
   Winograd's F(4,4)). It is the same network, not an approximation: the window is
@@ -106,6 +108,10 @@ Weights blob `nnedi3_weights.bin` (13,574,928 B, md5 `5c97e25c4a7277d06d3e385137
   `gpu_stage_field`, `gpu_out_stage_begin`; device table). `field` is registered
   **required** (`:opt` with a null error killed the process); `field>1` doubling
   is guarded by `numFrames > 0`. `dh` needs every plane processed.
+- **Planes run side by side**: all prescreeners, one barrier, all predictors. A
+  barrier per plane lets one plane's few long invocations hold up the next. 4:2:0
+  gains 1.1-1.8x at 360p and up to 1.2x at 1080p on an RTX 5070 Ti, 3060 and 2080
+  Ti, and as much on a Radeon 860M; luma clips are level.
 - Per frame: one scratch, two indirect structs per plane with the count behind the
   first, then one word per group. Creation caps it by `maxStorageBufferRange` and
   VRAM/8. Grids fold into Y past the X limit, in both kernels.
@@ -162,6 +168,11 @@ second of standalone loops, as a share of the same loop with literal weights:
 
 ## Open work
 
+- On an RTX 5070 Ti the first settings above are slower on small luma frames than
+  uniform weights were: 41 us against 34 at 360p, 75 against 68 at 540p, level from
+  720p. A lane runs the whole network by itself, so a short frame probably waits
+  for a few long invocations. Two subgroups sharing the neurons gain there and lose
+  on Turing and Ampere (below).
 - The fast FIR in the lane-per-group form, the transformed window in shared memory,
   is 1.05-1.4x faster than the direct form on a Radeon 860M at 8, 16 and 32x4
   windows, but up to 4x slower at 32x6 and 48x6, where it does not fit. Having both
@@ -204,7 +215,8 @@ second of standalone loops, as a share of the same loop with literal weights:
 Knobs in `nnedi3.cpp`; `VSFEEL_DEBUG`/`VSFEEL_TRACE` global.
 
 - `VSFEEL_NNEDI3_GPUTRACE=<frame>` — stamps (stage/pre/pred/publish; default 100;
-  gated on `timestampValidBits`; `VSFEEL_NNEDI3_TSTAMP` alias works).
+  gated on `timestampValidBits`; `VSFEEL_NNEDI3_TSTAMP` alias works). Use a gray
+  clip: the planes of others overlap.
   `VSFEEL_NNEDI3_TIMING=1` — host split.
 - `VSFEEL_NNEDI3_STAGE=1|0` (default 0), `VSFEEL_NNEDI3_STAGE_FIELD=1|0` (compact
   field; needs STAGE), `VSFEEL_NNEDI3_OSTAGE=1|0` (private publish copy; default 0).
