@@ -39,7 +39,7 @@ Measured on a Ryzen 9 7950X + RX 7900 XTX system with 1080p input.
 |-----------------------------------|----------------------|----------------------:|----------------------:|
 | <span title="vsfeel.feel_aa(clip, supersampler=Point)">feel_aa</span> | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | ` 196 / 33   (5.88x)` | ` 138 / 25   (5.46x)` |
 | <span title="vsfeel.feel_contrasharp(denoised, clip, sharp=fine_sharp)">feel_contrasharp</span> | <span title="vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)">contrasharpening</span> | `1400 / 209  (6.69x)` | ` 749 / 104  (7.18x)` |
-| <span title="vsfeel.feel_deblock(clip)">feel_deblock</span> | <span title="vsdenoise.deblock_qed(clip)">deblock_qed</span> | `1966 / 365  (5.39x)` | ` 998 / 181  (5.52x)` |
+| <span title="core.vsfeel.DeblockQED(clip)">DeblockQED</span> | <span title="vsdenoise.deblock_qed(clip)">deblock_qed</span> | `1966 / 365  (5.39x)` | ` 998 / 181  (5.52x)` |
 | <span title="vsfeel.feel_dehalo(clip, pre_ss=2)">feel_dehalo</span> | <span title="vsdehalo.fine_dehalo(clip, pre_ss=2)">fine_dehalo</span> | ` 257 / 29   (8.83x)` | ` 183 / 16  (11.39x)` |
 | <span title="vsfeel.feel_sharp(clip)">feel_sharp</span> | <span title="vsrgtools.fine_sharp(clip)">fine_sharp</span> | `1949 / 275  (7.09x)` | `1008 / 138  (7.32x)` |
 
@@ -49,7 +49,7 @@ Measured on a Ryzen 9 7950X + RX 7900 XTX system with 1080p input.
 
 ## Filters
 
-Every filter takes 16-bit integer, 16-bit float, or 32-bit float clips and rejects any other depth. Convert other clips first, for example 8-bit 4:2:0:
+Unless its section says otherwise, a filter takes 16-bit integer, 16-bit float, or 32-bit float clips and rejects any other depth. Convert other clips first, for example 8-bit 4:2:0:
 
 ```python
 clip = core.resize.Point(clip, format=vs.YUV420P16)
@@ -130,6 +130,23 @@ core.vsfeel.Deband(clip clip[,
 Each setting can be set once for all planes, or separately for each plane.
 
 When porting from vs-placebo, check `planes`. There it is a bit mask that defaults to luma only, so `planes=1` means luma. Here it is a list of plane numbers that defaults to all planes, so on a YUV clip `planes=1` means U and luma only is `planes=0`.
+
+### DebandMask
+
+Vulkan version of `deband_detail_mask` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy.
+
+Debanding smooths soft gradients, but it takes fine texture for banding, too. This mask shows where to leave the picture alone: it is white on edges and on detail, also in dark areas where detail is faint, and black everywhere else. Use it to put the original picture back over the debanded one, as in the [example below](#replacing-vs-jetpack-calls).
+
+```python
+core.vsfeel.DebandMask(clip clip[,
+    float   sigma=1.0,              # size of the detail to find, above 0 and up to 12
+    float[] rxsigma=[50, 200, 350], # blur sizes of the Retinex that brightens faint detail first, see there
+    float   pf_sigma=1.0,           # blur against noise before that, up to 12; 0 = none
+    float[] brz=[0.038, 0.068],     # how strong detail and edges have to be, 0 to 1; lower = more white
+    int     rg_mode=17])            # RemoveGrain mode that cleans up the mask, 0..28
+```
+
+It works on the luma only, also accepts 8 to 15-bit clips, and gives a Gray clip of the same bit depth.
 
 ### DeblockQED
 
@@ -393,7 +410,25 @@ with vsfeel.Backend():
     based = based_aa(clip, supersampler=vsfeel.NNEDI3(), antialiaser=vsfeel.EEDI3())
 ```
 
-There are also GPU versions of vs-jetpack functions. Output matches within rounding.
+### Replacing vs-jetpack calls
+
+Some filters do all that a vs-jetpack function does, with the same arguments and defaults. Output matches within rounding.
+
+```python
+# Upload once. The filters below also do that on their own, but MaskedMerge does not.
+clip = core.std.GPUUpload(clip)
+
+# deblocked = vsdenoise.deblock_qed(clip, quant=(24, 26))
+deblocked = core.vsfeel.DeblockQED(clip, quant=[24, 26])
+
+# mask = vsdeband.deband_detail_mask(clip)  (its pf_sigma=None is pf_sigma=0 here)
+# debanded = core.std.MaskedMerge(vsdeband.placebo_deband(clip), clip, mask, first_plane=True)
+mask = core.vsfeel.DebandMask(clip)
+debanded = core.vsfeel.Deband(clip, iterations=4, grain=0)
+debanded = core.std.MaskedMerge(debanded, clip, mask, first_plane=True)
+```
+
+Others have a Python function that keeps every step on the GPU:
 
 ```python
 from vsrgtools import fine_sharp
@@ -403,13 +438,6 @@ aa = vsfeel.feel_aa(clip, supersampler=vsfeel.NNEDI3())
 
 # fine_dehalo with the mask, blurs, and resizes on the GPU
 dehaloed = vsfeel.feel_dehalo(clip, pre_ss=2)
-
-# deblock_qed, all of it in core.vsfeel.DeblockQED
-deblocked = vsfeel.feel_deblock(clip)
-
-# deband_detail_mask, so a GPU deband can be merged without leaving the GPU
-mask = vsfeel.feel_deband_mask(src)
-debanded = core.std.MaskedMerge(core.vsfeel.Deband(src), src, mask, first_plane=True)
 
 # contrasharpening and fine_sharp; passing vsrgtools.fine_sharp keeps the call on the GPU
 contra = vsfeel.feel_contrasharp(denoised, src, sharp=fine_sharp)

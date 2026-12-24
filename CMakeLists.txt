@@ -391,6 +391,7 @@ add_library(vsfeel SHARED
     src/filters/eedi3/eedi3.cpp
     src/filters/nnedi3/nnedi3.cpp
     src/filters/repair/repair.cpp
+    src/filters/retinex/deband_mask.cpp
     src/filters/retinex/retinex.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/spirv_binaries.h"
     "${CMAKE_CURRENT_BINARY_DIR}/spirv_hash.h"

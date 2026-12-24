@@ -1,8 +1,7 @@
 # Deblock — notes
 
 **Shipped.** `core.vsfeel.DeblockQED(clip, quant, alpha, beta, chroma_mode, interlaced,
-planes)` is `vsdenoise.deblock_qed` in one dispatch per plane, for
-`vsfeel.feel_deblock`: two strengths of Deblock, the borders of the 8x8 blocks from the
+planes)` is `vsdenoise.deblock_qed` in one dispatch per plane: two strengths of Deblock, the borders of the 8x8 blocks from the
 normal one, and on their insides a lowpass of what the strong one changed on the
 borders. u16, f16 or f32. The borders are the reference's bit for bit, the insides are
 within 1 code at u16 and 1.5e-7 at f32.

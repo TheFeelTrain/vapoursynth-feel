@@ -8,8 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- DeblockQED and `vsfeel.feel_deblock`, a GPU version of `vsdenoise.deblock_qed`
-- Retinex, a GPU version of `vsmasktools.retinex`, and `vsfeel.feel_deband_mask`, a GPU version of `vsdeband.deband_detail_mask` that uses it
+- DeblockQED, a GPU version of `vsdenoise.deblock_qed`
+- Retinex and DebandMask, GPU versions of `vsmasktools.retinex` and `vsdeband.deband_detail_mask`
 - Bilateral: `fast=1` is about twice as fast and slightly less exact, like vszip's Bilateral
 - Repair supports all of zsmooth's modes, `0-24`, and accepts `repairclip`, zsmooth's name for its reference clip
 
@@ -24,7 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- The license is now the GPL, version 3 or later, because `feel_deblock` and the coming `feel_degrain` are based on GPL filters. Versions up to 1.5.1 stay under the MIT license.
+- The license is now the GPL, version 3 or later, because DeblockQED and the coming `feel_degrain` are based on GPL filters. Versions up to 1.5.1 stay under the MIT license.
 - Most filters are much faster at 1080p, depending on the GPU and the settings:
   - WNNM 2.5x to 7x, most with `group_size` above 8
   - NLMeans 2x to 3x on NVIDIA GPUs and 4x to 9x on AMD GPUs

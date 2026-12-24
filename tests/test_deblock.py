@@ -1,4 +1,4 @@
-"""Tests for ``core.vsfeel.DeblockQED`` and ``vsfeel.feel_deblock``.
+"""Tests for ``core.vsfeel.DeblockQED``.
 
 The oracle is ``vsdenoise.deblock_qed``, with Deblock and zsmooth's DCTFilter on
 the CPU. Block borders are Deblock's own output and have to be the same. Inside,
@@ -26,7 +26,7 @@ require_optional("vsdenoise")
 
 from vsdenoise import deblock_qed
 
-from vsfeel import feel_deblock
+deblock = vs.core.vsfeel.DeblockQED
 
 FLOAT_TOL = 1.5e-7
 
@@ -44,7 +44,7 @@ def _read(node, n=0, p=0):
 
 
 def _assert_same(clip, frames=(0,), **kwargs):
-    ref, out = deblock_qed(clip, **kwargs), feel_deblock(clip, **kwargs)
+    ref, out = deblock_qed(clip, **kwargs), deblock(clip, **kwargs)
     assert out.gpu_resident
     assert (out.width, out.height) == (clip.width, clip.height)
     is_float = clip.format.sample_type is vs.FLOAT
@@ -72,39 +72,26 @@ CASES = [
     ("strengths", {"quant": (20, 30), "alpha": (2, 1), "beta": (3, 4)}),
     ("strongest", {"quant": (60, 60)}),
     ("off", {"quant": (10, 10)}),
-    ("no-strengths", {"quant": (None, 30), "alpha": (None, None), "beta": (4, None)}),
     ("offsets-out-of-range", {"quant": (26, 50), "alpha": (-3, 20), "beta": (30, -60)}),
     ("interlaced", {"interlaced": True}),
     ("interlaced-chroma-mode-2", {"interlaced": True, "chroma_mode": 2}),
 ]
 
 
-def test_feel_deblock_is_resident(clip_yuv420p16):
-    """The only transfer is the upload."""
-    out, transfers = _transfers(lambda: feel_deblock(clip_yuv420p16))
-    assert out.gpu_resident
-    assert transfers == []
-
-    out, transfers = _transfers(lambda: feel_deblock(clip_yuv420p16, interlaced=True))
-    assert out.gpu_resident
-    assert transfers == []
-
-
-def test_feel_deblock_accepts_a_resident_clip(clip_yuv420p16):
-    """A clip that is already on the GPU stays there without a round trip."""
+def test_deblock_stays_on_the_gpu(clip_yuv420p16):
     gpu = vs.core.std.GPUUpload(clip=clip_yuv420p16)
-    out, transfers = _transfers(lambda: feel_deblock(gpu))
+    out, transfers = _transfers(lambda: deblock(gpu))
     assert out.gpu_resident
     assert transfers == []
 
 
 @pytest.mark.parametrize("kwargs", [c[1] for c in CASES], ids=[c[0] for c in CASES])
-def test_feel_deblock_matches_reference(clip_yuv420p16, kwargs):
+def test_deblock_matches_reference(clip_yuv420p16, kwargs):
     _assert_same(clip_yuv420p16, frames=(0, 1), **kwargs)
 
 
 @pytest.mark.parametrize("kwargs", [{}, {"chroma_mode": 1}, {"interlaced": True}])
-def test_feel_deblock_matches_reference_float(clip_yuv420ps, kwargs):
+def test_deblock_matches_reference_float(clip_yuv420ps, kwargs):
     _assert_same(clip_yuv420ps, **kwargs)
 
 
@@ -125,7 +112,7 @@ def test_feel_deblock_matches_reference_float(clip_yuv420ps, kwargs):
         (4, 4),
     ],
 )
-def test_feel_deblock_sizes(clip_yuv420p16, fmt, width, height):
+def test_deblock_sizes(clip_yuv420p16, fmt, width, height):
     clip = clip_yuv420p16[0].resize.Point(
         width,
         height,
@@ -138,25 +125,25 @@ def test_feel_deblock_sizes(clip_yuv420p16, fmt, width, height):
     _assert_same(clip)
 
 
-def test_feel_deblock_rejects_8bit():
+def test_deblock_rejects_8bit():
     """8-bit is refused, like in every other filter."""
     clip = source_clip()
     with pytest.raises(Exception, match="input bitdepth"):
-        feel_deblock(clip)
+        deblock(clip)
     with pytest.raises(Exception, match="input bitdepth"):
-        feel_deblock(clip, interlaced=True)
+        deblock(clip, interlaced=True)
 
 
 @pytest.mark.parametrize("interlaced", [False, True])
-def test_feel_deblock_half_float(clip_yuv420ps, interlaced):
+def test_deblock_half_float(clip_yuv420ps, interlaced):
     """Deblock has no half float on the CPU, so this compares with 32 bit.
 
     Rounding can move a sample over a threshold, which few may do.
     """
     half = vs.core.resize.Point(clip_yuv420ps, format=vs.YUV420PH)
     wide = vs.core.resize.Point(half, format=vs.YUV420PS)
-    out = feel_deblock(half, interlaced=interlaced)
-    ref = feel_deblock(wide, interlaced=interlaced)
+    out = deblock(half, interlaced=interlaced)
+    ref = deblock(wide, interlaced=interlaced)
     assert out.gpu_resident
     assert out.format == half.format
 
@@ -178,9 +165,9 @@ def test_deblock_qed_rejects(clip_gray16, kwargs, match):
         vs.core.vsfeel.DeblockQED(clip_gray16, **kwargs)
 
 
-def test_feel_deblock_chroma_passthrough(clip_yuv420p16):
+def test_deblock_chroma_passthrough(clip_yuv420p16):
     """Planes outside the selection stay the source's, bit for bit."""
-    out = feel_deblock(clip_yuv420p16, planes=0)
+    out = deblock(clip_yuv420p16, planes=0)
     assert out.gpu_resident
     downloaded = vs.core.std.GPUDownload(clip=out)
     for p in (1, 2):
@@ -190,24 +177,24 @@ def test_feel_deblock_chroma_passthrough(clip_yuv420p16):
         )
 
 
-def test_feel_deblock_frame_props(clip_gray16):
+def test_deblock_frame_props(clip_gray16):
     """Frame properties carry through to the output."""
-    assert_preserves_frame_props(feel_deblock, clip_gray16)
+    assert_preserves_frame_props(deblock, clip_gray16)
 
 
-def test_feel_deblock_parallel_matches_serial(clip_gray16):
+def test_deblock_parallel_matches_serial(clip_gray16):
     """Concurrent frames agree with a sequential pull (the exec ring is shared)."""
     clip = clip_gray16.std.Trim(0, 3)
-    node = feel_deblock(clip)
+    node = deblock(clip)
     serial = np.stack([_read(node, n) for n in range(clip.num_frames)])
-    parallel = np.asarray(eval_parallel(feel_deblock, clip), dtype=np.float64)
+    parallel = np.asarray(eval_parallel(deblock, clip), dtype=np.float64)
 
     assert np.array_equal(serial, parallel)
 
 
-def test_feel_deblock_determinism(clip_yuv420p16):
+def test_deblock_determinism(clip_yuv420p16):
     """Two builds of the same graph produce the same frame."""
-    a = feel_deblock(clip_yuv420p16)
-    b = feel_deblock(clip_yuv420p16)
+    a = deblock(clip_yuv420p16)
+    b = deblock(clip_yuv420p16)
 
     assert np.array_equal(_read(a), _read(b))

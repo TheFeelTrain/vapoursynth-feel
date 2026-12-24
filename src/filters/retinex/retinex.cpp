@@ -14,6 +14,7 @@
 #include <VSHelper4.h>
 
 #include "vsfeel.h"
+#include "deband_mask.h"
 #include "spirv_binaries.h"
 
 using namespace std::string_literals;
@@ -31,9 +32,8 @@ constexpr int kTile = 64;
 // StatBuf in retinex.comp: 12 words, then the coarse and the fine counters.
 constexpr VkDeviceSize kStatBytes = 4 * (12 + 2048 + 2 * 640);
 constexpr uint32_t kBindings = 8;
-// Lanes per group of DebandMask's passes, and its widest blur to each side.
+// Lanes per group of DebandMask's passes.
 constexpr int kMaskLanes = 128;
-constexpr int kMaxRadius = 36;
 
 struct RetinexSpec {
     int32_t width, height, src_stride, dst_stride;
@@ -422,17 +422,24 @@ static void VS_CC RetinexCreate(const VSMap * in, VSMap * out, void * userData,
 
     int error = 0;
     std::vector<double> sigma { 25.0, 80.0, 250.0 };
-    if (const int count = vsapi->mapNumElements(in, "sigma"); count > 0) {
+    if (d->mask) {
+        sigma = { 50.0, 200.0, 350.0 };
+    }
+    const std::string sigma_name = d->mask ? "rxsigma" : "sigma";
+    if (const int count = vsapi->mapNumElements(in, sigma_name.c_str());
+        count > 0) {
         sigma.resize(count);
         for (int i = 0; i < count; ++i) {
-            sigma[i] = vsapi->mapGetFloat(in, "sigma", i, nullptr);
+            sigma[i] = vsapi->mapGetFloat(in, sigma_name.c_str(), i, nullptr);
             if (!std::isfinite(sigma[i]) || sigma[i] < 1.0) {
-                return set_error("\"sigma\" must be a finite value >= 1.");
+                return set_error("\"" + sigma_name +
+                                 "\" must be a finite value >= 1.");
             }
         }
     }
     if (sigma.size() < 2) {
-        return set_error("\"sigma\" must have two values or more.");
+        return set_error("\"" + sigma_name +
+                         "\" must have two values or more.");
     }
     // The reference takes the plane's mean in place of the widest blur.
     std::ranges::sort(sigma);
@@ -444,7 +451,7 @@ static void VS_CC RetinexCreate(const VSMap * in, VSMap * out, void * userData,
         const char * name = i == 0 ? "lower_thr" : "upper_thr";
         float thr = static_cast<float>(vsapi->mapGetFloat(in, name, 0, &error));
         if (error) {
-            thr = 0.001f;
+            thr = d->mask && i == 1 ? 0.005f : 0.001f;
         }
         if (!(thr >= 0.0f && thr < 1.0f)) {
             return set_error("\""s + name +
@@ -463,66 +470,70 @@ static void VS_CC RetinexCreate(const VSMap * in, VSMap * out, void * userData,
     std::vector<uint32_t> values;  // all weights, then the results
     int32_t results = 0;
     int32_t cases = 0;
-    int mode = 0;
+    int mode = 17;
     if (d->mask) {
-        constexpr std::array names { "pf_weights", "weights", "table" };
-        std::array<int, 3> count {};
-        for (int i = 0; i < 3; ++i) {
-            count[i] = std::max(vsapi->mapNumElements(in, names[i]), 0);
+        const auto add = [&](const std::vector<double> & numbers, bool whole) {
+            const size_t first = values.size();
+            for (const double v : numbers) {
+                values.push_back(
+                    whole ? static_cast<uint32_t>(v)
+                          : std::bit_cast<uint32_t>(static_cast<float>(v)));
+            }
+            return static_cast<int32_t>(first);
+        };
+        constexpr std::array names { "pf_sigma", "sigma" };
+        constexpr std::array brz_default { 0.038, 0.068 };
+        const double peak = is_float ? 1.0 : (1 << bits) - 1;
+        if (const int count = vsapi->mapNumElements(in, "brz");
+            count > 0 && count != 2) {
+            return set_error("\"brz\" must have two values.");
         }
         for (int i = 0; i < 2; ++i) {
             Pass & pass = passes[i];
-            pass.radius = count[i] / 2;
-            if (count[i] % 2 != 0 || pass.radius > kMaxRadius) {
-                return set_error(
-                    "\""s + names[i] +
-                    "\" must be an even number of weights, up to " +
-                    std::to_string(2 * kMaxRadius) + " (a sigma of 12).");
+            double thr = vsapi->mapGetFloat(in, "brz", 1 - i, &error);
+            thr = error ? brz_default[1 - i] : thr;
+            if (!(thr >= 0.0 && thr <= 1.0)) {
+                return set_error("\"brz\" must be 0 to 1.");
             }
-            if (std::min(w, h) < pass.radius + 12) {
-                return set_error("the frame is too small for the blur.");
+            pass.threshold =
+                static_cast<float>(is_float ? thr : std::nearbyint(thr * peak));
+
+            double blur = vsapi->mapGetFloat(in, names[i], 0, &error);
+            blur = error ? 1.0 : blur;
+            if (i == 0 && blur == 0.0) {
+                continue;
             }
-        }
-        cases = count[2] / 2;
-        if (count[2] != 2 << 9 && count[2] != 2 << 18) {
-            return set_error("\"table\" must have 2 * 2^9 or 2 * 2^18 values.");
-        }
-        if (vsapi->mapNumElements(in, "thr") != 2) {
-            return set_error("\"thr\" must have two values.");
-        }
-        for (int i = 0; i < 3; ++i) {
-            // 8 bit clips are blurred in floats.
-            const bool whole = !is_float && (bits > 8 || i == 2);
-            float sum = 0.0f;
-            (i == 2 ? results : passes[i].weights) =
-                static_cast<int32_t>(values.size());
-            for (int k = 0; k < count[i]; ++k) {
-                const float v = static_cast<float>(
-                    vsapi->mapGetFloat(in, names[i], k, nullptr));
-                if (!std::isfinite(v) || (whole && (v < 0.0f || v > 65535.0f ||
-                                                    v != std::floor(v)))) {
-                    return set_error("\""s + names[i] + "\" must have " +
-                                     (whole ? "whole numbers from 0 to 65535."
-                                            : "finite values."));
-                }
-                sum += v;
-                values.push_back(whole ? static_cast<uint32_t>(v)
-                                       : std::bit_cast<uint32_t>(v));
-            }
-            if (i == 2) {
-                break;
-            }
-            // A sum of 16 bit samples has to fit in 31 bits.
-            if (count[i] > 0 && (!(sum > 0.0f) || (whole && sum > 32768.0f))) {
+            if (!(blur > 0.0 && blur <= 12.0)) {
                 return set_error("\""s + names[i] +
-                                 "\" must have a positive sum, up to 32768 for "
-                                 "integer clips.");
+                                 "\" must be above 0 and at "
+                                 "most 12" +
+                                 (i == 0 ? ", or 0 for no blur." : "."));
             }
-            passes[i].scale = 1.0f / sum;
-            passes[i].threshold = static_cast<float>(
-                vsapi->mapGetFloat(in, "thr", 1 - i, nullptr));
+            pass.radius = mask_blur_radius(blur);
+            if (std::min(w, h) < pass.radius + 12) {
+                return set_error("the frame is too small for this \""s +
+                                 names[i] + "\".");
+            }
+            // 8 bit clips are blurred in floats.
+            const bool whole = !is_float && bits > 8;
+            const auto weights = mask_blur_weights(blur, whole);
+            pass.weights = add(weights, whole);
+            float sum = 0.0f;
+            for (const double v : weights) {
+                sum += static_cast<float>(v);
+            }
+            pass.scale = 1.0f / sum;
         }
-        mode = vsapi->mapGetIntSaturated(in, "rg_mode", 0, nullptr);
+        if (vsapi->mapNumElements(in, "rg_mode") > 0) {
+            mode = vsapi->mapGetIntSaturated(in, "rg_mode", 0, nullptr);
+        }
+        if (mode < 0 || mode > kRemoveGrainModes) {
+            return set_error("\"rg_mode\" must be 0.." +
+                             std::to_string(kRemoveGrainModes) + ".");
+        }
+        const auto table = remove_grain_table(mode, bits, is_float);
+        cases = static_cast<int32_t>(table.size() / 2);
+        results = add(table, !is_float);
     }
 
     {
@@ -930,17 +941,13 @@ void vsfeel_register_retinex(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "lower_thr:float:opt;"
                              "upper_thr:float:opt;",
                              "clip:vnode:gpu;", RetinexCreate, nullptr, plugin);
-    // What vsfeel.feel_deband_mask calls, which computes the last five.
     static bool mask = true;
     vspapi->registerFunction("DebandMask",
                              "clip:vnode:gpu;"
-                             "sigma:float[]:opt;"
-                             "lower_thr:float:opt;"
-                             "upper_thr:float:opt;"
-                             "weights:float[];"
-                             "thr:float[];"
-                             "rg_mode:int;"
-                             "table:float[];"
-                             "pf_weights:float[]:opt:empty;",
+                             "sigma:float:opt;"
+                             "rxsigma:float[]:opt;"
+                             "pf_sigma:float:opt;"
+                             "brz:float[]:opt;"
+                             "rg_mode:int[]:opt;",
                              "clip:vnode:gpu;", RetinexCreate, &mask, plugin);
 }
