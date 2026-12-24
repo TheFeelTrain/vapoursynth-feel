@@ -40,7 +40,7 @@ PROBES: dict[str, dict[str, str]] = {
     "bilateral": {"VSFEEL_BILAT_TIMING": "1"},
     "bm3d": {"VSFEEL_BM3D_TIMING": "1", "VSFEEL_BM3D_PROFILE": "1"},
     "dfttest": {"VSFEEL_DFTTEST_TIMING": "1", "VSFEEL_DFTTEST_GPUTRACE": "{first}"},
-    "nlmeans": {"VSFEEL_NLMEANS_TIMING": "1", "VSFEEL_NLMEANS_GPUTRACE": "{first}"},
+    "nlmeans": {"VSFEEL_NLMEANS_TIMING": "1"},
     "wnnm": {"VSFEEL_WNNM_TIMING": "1", "VSFEEL_WNNM_GPUTRACE": "{first}"},
     "eedi3": {"VSFEEL_EEDI3_TIMING": "1", "VSFEEL_EEDI3_GPUTRACE": "1"},
     "eedi3h": {"VSFEEL_EEDI3_TIMING": "1", "VSFEEL_EEDI3_GPUTRACE": "1"},

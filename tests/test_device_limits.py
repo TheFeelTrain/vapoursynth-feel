@@ -8,7 +8,7 @@ Every pipeline is therefore measured against the device before it is created,
 and a device that cannot host one gets an error naming the kernel rather than a
 failure out of vkCreateComputePipelines.
 
-The allocation targets that *are* tuning (EEDI3's batch, NLMeans' u4a ring) are
+The allocation targets that *are* tuning (EEDI3's batch, DFTTest's ring) are
 the values measured on the RX 7900 XTX, each capped by the core's VRAM eviction
 limit, so a device with a smaller allowance gets smaller allocations instead of
 the tuned ones.
@@ -52,8 +52,6 @@ clip = core.fmtc.bitdepth(core.std.ShufflePlanes(src, 0, vs.GRAY),
                           bits=32, fulls=True, fulld=True)
 clip_large = core.resize.Bicubic(clip, width=1920, height=1080,
                                  format=vs.GRAYS)
-clip_4k = core.resize.Bicubic(clip, width=3840, height=2160,
-                              format=vs.GRAYS)
 clip16 = core.fmtc.bitdepth(core.std.ShufflePlanes(src, 0, vs.GRAY),
                             bits=16, fulls=True, fulld=True)
 
@@ -77,8 +75,6 @@ def build(name, params):
         return core.vsfeel.DFTTest(clip, **params)
     if name == "nlmeans":
         return core.vsfeel.NLMeans(clip, **params)
-    if name == "nlmeans_4k":
-        return core.vsfeel.NLMeans(clip_4k, **params)
     if name == "bilateral":
         kwargs = {"sigma_spatial": 6.0, "sigma_color": 0.1}
         kwargs.update(params)
@@ -155,7 +151,7 @@ def test_default_shapes_are_used_when_the_device_allows_them():
 # Tuned allocation targets vs the VRAM budget
 # ---------------------------------------------------------------------------
 #
-# EEDI3's batch and NLMeans' u4a ring are sized from targets measured on the
+# EEDI3's batch and DFTTest's ring are sized from targets measured on the
 # RX 7900 XTX, and each is capped by the core's VRAM eviction limit. Both print
 # what they chose under their own trace flag, so the cap is checked by running
 # the same creation twice: once on the device's real budget, once with the knob
@@ -187,9 +183,6 @@ elif sys.argv[1] == "dfttest":
     # so the plan can only change if the budget does.
     clip = core.std.BlankClip(width=1920, height=1080, format=vs.GRAYS, length=3)
     core.vsfeel.DFTTest(clip)
-else:
-    clip = core.std.BlankClip(width=640, height=360, format=vs.GRAYS, length=3)
-    core.vsfeel.NLMeans(clip, d=3)
 """
 
 
@@ -197,10 +190,8 @@ def _trace(which, env=None):
     """stderr of a creation run, with that filter's trace flag turned on."""
     if which in ("eedi3", "eedi3_4k", "eedi3aa", "eedi3aa_4k"):
         trace_flag = "VSFEEL_EEDI3_TRACE"
-    elif which == "dfttest":
-        trace_flag = "VSFEEL_DFTTEST_TRACE"
     else:
-        trace_flag = "VSFEEL_NLMEANS_VRAM"
+        trace_flag = "VSFEEL_DFTTEST_TRACE"
     run_env = {**os.environ, "MANGOHUD": "0", trace_flag: "1", **(env or {})}
     proc = subprocess.run(
         [sys.executable, "-c", _BUDGET_SCRIPT, which],
@@ -231,21 +222,6 @@ def _eedi3_batch(stderr):
         int(plan.group(4)),
         plan.group(2),
     )
-
-
-def _nlmeans_ring(stderr):
-    """(ring MiB, ring target MiB, batch) from the VRAM banner."""
-    m = re.search(r"ring ([\d.]+) MiB of ([\d.]+) MiB target, \d+ slots, batch (\d+)", stderr)
-    assert m, stderr[-2000:]
-    return float(m.group(1)), float(m.group(2)), int(m.group(3))
-
-
-def _nlmeans_llc(stderr):
-    """(ring MiB, last-level cache MiB) from the VRAM banner."""
-    ring = re.search(r"ring ([\d.]+) MiB", stderr)
-    llc = re.search(r"cache ([\d.]+) MiB", stderr)
-    assert ring and llc, stderr[-2000:]
-    return float(ring.group(1)), float(llc.group(1))
 
 
 def _dft_plan(stderr):
@@ -381,119 +357,6 @@ def test_eedi3_scratch_budget_knob_moves_the_plan():
 
     _, _, lowered, _ = _eedi3_batch(_trace("eedi3", {"VSFEEL_EEDI3_SCRATCH_MB": "20"}))
     assert lowered == 1, lowered
-
-
-def test_nlmeans_round_target_follows_the_cache():
-    """NLMeans' per-round live set is sized from the part's cache.
-
-    Known parts get the tuned 96 MiB round capped by the table entry; a part
-    the table does not know gets the tuned plan as well, because a 32 MiB
-    floor plan cannot fit even one round's live set (window + accumulators)
-    at 1080p and degenerated to batch 1. The knob overrides the tuned value
-    in MiB and the VRAM allowance still caps the result.
-    """
-    trace = _trace("nlmeans")
-    ring, target, batch = _nlmeans_ring(trace)
-    _, llc = _nlmeans_llc(trace)
-    # vsfeel_gpu_llc_bytes: an unknown part gets the tuned plan.
-    want = 96.0 if llc == 0 else min(96.0, llc)
-    assert target == want, (llc, target)
-    assert batch >= 1, batch
-    # The banner names every per-frame buffer and the cache it used.
-    for field in ("u2", "u5", "addr", "tables", "cache"):
-        assert field in trace, trace[-2000:]
-    # The knob is the override, and the VRAM cap still applies after it.
-    _, forced, _ = _nlmeans_ring(_trace("nlmeans", {"VSFEEL_NLMEANS_RING_TARGET": "48"}))
-    assert forced == 48.0, forced
-    _, capped, _ = _nlmeans_ring(_trace("nlmeans", {"VSFEEL_LIMIT_VRAM_BUDGET": str(256 << 20)}))
-    assert capped == 16.0, capped
-    # The identity seam can pin the known-part side: a 64 MiB table row
-    # (0x2c18); decimal because env_int parses base 10.
-    _, forced64, _ = _nlmeans_ring(
-        _trace("nlmeans", {"VSFEEL_LIMIT_VENDOR_ID": "4318", "VSFEEL_LIMIT_DEVICE_ID": "11288"})
-    )
-    assert forced64 == 64.0, forced64
-    # ...and the unknown side: an id absent from the table plans 96 MiB.
-    _, unknown, _ = _nlmeans_ring(
-        _trace("nlmeans", {"VSFEEL_LIMIT_VENDOR_ID": "4318", "VSFEEL_LIMIT_DEVICE_ID": "11609"})
-    )
-    assert unknown == 96.0, unknown
-
-
-def test_nlmeans_live_set_is_bounded_at_creation():
-    """One round must fit the per-frame allowance, and a supported case still runs.
-
-    4K f32 `d=2` is the case the check must not reject: its window alone is
-    159 MiB of a 317 MiB live set, far past the 96 MiB cache target, so the
-    comparison is against an eighth of the VRAM allowance. A 64 MiB allowance
-    cannot host even one round of the 360p case and has to say so at creation.
-    """
-    large = {"label": "nlmeans4k", "filter": "nlmeans_4k", "params": {"d": 2}}
-    supported = _run_limits([large])
-    assert supported["nlmeans4k"].get("finite") is True, supported["nlmeans4k"]
-
-    case = {"label": "live", "filter": "nlmeans", "params": {"d": 3}}
-    res = _run_limits([case], {"VSFEEL_LIMIT_VRAM_BUDGET": str(64 << 20)})
-    err = res["live"].get("error", "")
-    assert "one weight+acc round needs" in err and "eighth" in err, res["live"]
-
-
-def test_nlmeans_sweep_tables_are_budgeted():
-    """The m=0..d sweep tables are budgeted, not allocated at any size.
-
-    At `a=64, d=16` they are 215.8 MiB (142.4 wq + 73.4 aq) while one variant is
-    read per frame; the budget is a thirty-second of the VRAM allowance capped
-    at 64 MiB. `a=64` with a small `d` still creates (the suite renders it).
-    """
-    created = _run_limits([{"label": "small", "filter": "nlmeans", "params": {"a": 64}}])
-    assert created["small"].get("finite") is True, created["small"]
-
-    case = {"label": "wide", "filter": "nlmeans", "params": {"a": 64, "d": 16}}
-    res = _run_limits([case], {"VSFEEL_LIMIT_VRAM_BUDGET": str(1 << 30)})
-    err = res["wide"].get("error", "")
-    assert "sweep tables need" in err and "215.8" in err and "32.0 MiB" in err, res["wide"]
-
-
-def test_nlmeans_ring_is_capped_by_the_vram_budget():
-    """The 96 MiB live-set target is a target, not a claim on the device."""
-    ring, target_mib, batch = _nlmeans_ring(_trace("nlmeans"))
-    if batch == 1:
-        pytest.skip("device budget is already at the one-entry ring floor")
-    assert ring <= target_mib + 1e-6
-
-    # A quarter of the target must plan a smaller round.
-    ring2, target2, batch2 = _nlmeans_ring(
-        _trace("nlmeans", {"VSFEEL_LIMIT_VRAM_BUDGET": str(int(target_mib / 4 * 16) << 20)})
-    )
-    assert batch2 < batch, (batch, batch2, ring, target_mib)
-    # One entry per round is the floor, so a target smaller than one entry's
-    # ring is not expressible; above it the ring never exceeds the target.
-    assert ring2 <= max(target2, ring2 / batch2) + 1e-6
-
-
-def test_nlmeans_pack_is_capped_by_the_grid_z_limit():
-    """The weight dispatch's Z is a round's row count: one or two per entry.
-
-    A round of ``batch`` sweep entries dispatches one workgroup per table row
-    and every entry with a non-zero temporal offset emits two, so ``batch`` has
-    to yield to ``maxComputeWorkGroupCount[2]`` rather than dispatch an invalid
-    grid. The default already fits the guaranteed 65535; the forced limit here
-    (640x360, d=3) is well below it, so the banner must show the clamp and the
-    frame must still evaluate.
-    """
-    rows_per_entry = 2  # d=3: every kk != 0 entry emits a +q and a -q row
-    z_limit = 16
-
-    _, _, batch = _nlmeans_ring(_trace("nlmeans"))
-    assert batch * rows_per_entry <= 65535, batch
-
-    force = {"VSFEEL_LIMIT_GRID_Z": str(z_limit), "VSFEEL_NLMEANS_PACK": "16384"}
-    _, _, capped = _nlmeans_ring(_trace("nlmeans", force))
-    assert capped == z_limit // rows_per_entry, capped
-
-    # Creation alone cannot see an over-limit dispatch; the frame run must.
-    res = _run_limits([{"label": "nlmeans", "filter": "nlmeans"}], force)
-    assert res["nlmeans"].get("finite") is True, res["nlmeans"]
 
 
 def test_bilateral_auto_lds_gate_falls_back_to_the_plain_kernel():
@@ -970,31 +833,6 @@ def test_box_scratch_range_is_a_creation_error():
     assert str(1 << 20) in err, res["box"]
 
 
-def test_nlmeans_scratch_range_is_a_creation_error():
-    """The weight ring is refused at creation, with the ring size named.
-
-    A 60 MB range passes the 921 600-byte plane and fails the 92 160 000-byte
-    ring; the pack knob pins the ring so the case does not depend on the
-    device's VRAM allowance.
-    """
-    res = _scratch_range(
-        [
-            {
-                "label": "nlmeans",
-                "filter": "nlmeans",
-                "w": 640,
-                "h": 360,
-                "format": "GRAYS",
-                "kwargs": {"d": 2},
-            }
-        ],
-        {"VSFEEL_LIMIT_STORAGE_RANGE": "60000000", "VSFEEL_NLMEANS_PACK": "50"},
-    )
-    err = res["nlmeans"].get("error", "")
-    assert "weight ring" in err and "92160000" in err, res["nlmeans"]
-    assert "60000000" in err, res["nlmeans"]
-
-
 def test_nlmeans_plane_range_error_names_the_uv_plane():
     """channels="UV" checks plane 1, so the error must say so."""
     res = _scratch_range(
@@ -1031,10 +869,10 @@ def test_wnnm_estimate_grid_overflow_is_reported():
 def test_push_descriptor_limit_is_reported():
     """The binding count is bounded by maxPushDescriptors, checked explicitly."""
     res = _run_limits(
-        [{"label": "nlmeans", "filter": "nlmeans"}], {"VSFEEL_LIMIT_PUSH_DESCRIPTORS": "4"}
+        [{"label": "dfttest", "filter": "dfttest"}], {"VSFEEL_LIMIT_PUSH_DESCRIPTORS": "4"}
     )
-    err = res["nlmeans"].get("error", "")
-    assert "push descriptors" in err and "4" in err, res["nlmeans"]
+    err = res["dfttest"].get("error", "")
+    assert "push descriptors" in err and "4" in err, res["dfttest"]
 
 
 def test_bilateral_clamps_an_oversized_explicit_block():

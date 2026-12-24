@@ -25,7 +25,6 @@ struct Tuning {
     // Largest radius GaussBlur serves in one pass; above it two passes run.
     int gauss_large_threshold = 80;
 
-    bool nlmeans_weight_preload = false;
     bool nnedi3_stage_field = false;
 
     bool bm3d_split_kernel = true;
@@ -46,7 +45,6 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver) {
         t.name = "NVIDIA";
         // Two passes overtake one near a radius of 40 (RTX 5070 Ti Laptop).
         t.gauss_large_threshold = 40;
-        t.nlmeans_weight_preload = true;
         t.nnedi3_stage_field = true;
         // From Turing to Blackwell (notes/WNNM.md).
         t.wnnm_lane_window = 4096;

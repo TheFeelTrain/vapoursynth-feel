@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - EEDI3, EEDI3H, and EEDI3AA are 2x to 4x faster on a Radeon 8060S and 2.2x to 3.6x on an RTX 5090, and use less VRAM, with the same output
 - EEDI3, EEDI3H, and EEDI3AA compute one frame instead of up to eight for a seek, so scrubbing is faster and uses less VRAM
 - GaussBlur is up to 1.7x faster on the RTX 5070 Ti Laptop and 5090, and 1.6x to 3.9x on a Radeon 8060S. It uses less VRAM up to a sigma of 27, or 13 on NVIDIA. The output is the same, except that a few 16-bit float samples round the other way.
+- NLMeans is about 3x to 8x faster on an RTX 5070 Ti Laptop and 4x to 14x on a Radeon 8060S, and 1.2x to 5x for 4:2:0 chroma. It uses much less VRAM. The output differs only by rounding.
 - NNEDI3 is 1.5-2x faster at 1080p on NVIDIA GPUs and 1.3-1.9x on AMD GPUs, and 1.8-2.7x with its default network. The output differs only by rounding.
 - NNEDI3 is more exact in 16-bit float: samples move by up to 0.0024 on real footage
 - NNEDI3 works on GPU drivers without 32-wide subgroups

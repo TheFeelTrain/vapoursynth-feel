@@ -1,159 +1,122 @@
 # NLMeans — notes
 
-Status: **shipped on the R80 GPU API.** One submission per output frame; no
-slot pool/frame cache/host staging/fences (window planes read in place or from
-per-frame private copies on NVIDIA; Historical). Per frame: request `2d+1`
-clamped sources, build a tiny address table, **compose** once into one
-zero-padded device-local window, barrier, interleaved weight/acc sweep rounds.
-Padded-tile 32-bit offsets (direct per-layer reads cost 64-bit addressing, ~10%
-on chroma). `wq`/`aq` tables, f32 weight ring, `first`-flag init and
-finish-in-last-round unchanged from pre-R80; budgeted at VRAM/32 (cap 64 MiB),
-one round's live set ≤ VRAM/8. u16/f16/f32 by format (half = storage width:
-window holds 2-byte samples, weights/accumulators/LDS stay f32, finish narrows
-once RNE). 16-bit UV packs into one 32-bit pair tile (`VSFEEL_NLMEANS_PAIR=0`
-for scalar). Accuracy vs vszipcl: ≤1 LSB u16 (≤2 joint YUV444), ≤4.4e-6 f32,
-≤1 half step f16, whole surface.
+Status: **shipped as one fused dispatch per frame.** The whole search runs inside
+the workgroup: no window copy, no weight ring, no accumulator buffers, no sweep
+tables, and no state between frames. One kernel per sample type (u16, f16, f32);
+everything else is a specialization constant.
 
-Scoreboard — jpbd 1080p YUV420P16, `d=2 a=2 s=4 h=0.2`, medians of 3:
-UV 1270.7 vs vszipcl 456.8 / knlmvk 599.6 (2.78x/2.12x); Y 329.7 vs 175.1/239.5
-(1.88x/1.38x — luma pays a whole weight plane per channel, chroma buys two).
-Transfer modes agree within 1% (sweep-bound). IO: f16 +3.0% over u16, f32
--10.4% (window bytes only; same kernel shapes).
+1080p, `a=2 s=4`, fps of the split kernels before / this one / vszip 25, medians of 3
+(RTX 5070 Ti Laptop, driver 615.78.08; Radeon 8060S, Mesa 26.2.4):
+
+| | RTX 5070 Ti Laptop | Radeon 8060S |
+|---|---|---|
+| Y u16 `d=1` | 206 / 1182 / 527 | 86 / 1057 / 516 |
+| Y f32 `d=1` | 153 / 1095 / 440 | 87 / 1002 / 483 |
+| UV 4:2:0 u16 `d=1` | 1184 / 2314 / 1055 | 517 / 2098 / 782 |
+| 4:4:4 u16 `d=1` | 61 / 480 / 161 | 29 / 410 / 125 |
+
+Against an exact double-precision NLMeans on real footage (dark gradient, flat
+area, line art, grain; `wmode=0`, `a<=4`) u16 rounds to the exact code or, within
+0.002 codes of a tie, its neighbour, f32 stays within 6e-8 and f16 within half a
+step. The split kernels were off by up to 0.04 codes and 9e-7.
 
 ## Implementation
 
-Frame path (`nlmeans.cpp`): `arInitial` requests `clamp(n-d+l)` layers;
-compose (ring misses only) → barrier → rounds → submit. Window is a persistent
-frame-slot ring (`win_slots` pow2 ≥ `2d+1` + exec depth; slot `(n-d+l)&mask`,
-tags published after good submit, record-to-submit lock + buffer barrier —
-DFTTest/WNNM protocol; clamped layers get own slots, no shader clamp).
-`VSFEEL_NLMEANS_WINCACHE=0` = full compose (A/B arm and fallback). Address
-table may land in the write-combining BAR: `store_fence()` before submit
-(same at creation for sweep tables; comments in `nlmeans.cpp`). Geometry
-`PAD=a`, `PSTRIDE=(width+2a+7)&~7` (zero border = reference's, no bounds
-checks). Element counts past 2^31 or buffers past `maxStorageBufferRange`
-fail cleanly at creation. Kernels: `ENTRY_COMPOSE` (margins 0, interior copy),
-`ENTRY_WEIGHT` (BX=32, BY=8, VRT_RESULT=6, exact per-instance LDS), `ENTRY_ACC`
-(`+q/-q`, first-flag, finish in last round). **u16 load is one `precise`
-multiply by 1/65535** — without it the batched path folds the scale into the
-difference and a pixel's weight depends on its tile (shader comment in
-`nlmeans.comp`; ≤0.5% cost). Spec constants carry geometry; io type is `-D`
-(three variants/entry). `--target-env=vulkan1.4`: buffer references accept
-`float16_t` under `StorageBuffer16BitAccess` without the explicit-arithmetic
-extension (one more reason full-fp16 is not free).
+`nlmeans.comp` explains the kernel; `nlmeans_tile()` in `nlmeans.cpp` picks its
+geometry.
 
-Tests (`test_nlmeans.py`): u16/f32 surface mirrored for f16 vs vszipcl+knlmvk
-(UV/joint/rclip/stride, determinism, parallel, request order, `wref=0`
-finiteness + bit-exact centre fallback), half-vs-f32-narrowed oracle, plus
-`test_geometry.py` cropped-width and `test_validation.py` `NLMeans_f16` rows.
+- A workgroup of 128 threads owns a tile of 32x32 output pixels or less and keeps
+  its accumulators in registers from the first offset to the last.
+- Per far frame it stages the samples the offsets can reach in shared memory,
+  zeros outside the picture (the reference's border), so no later step needs a
+  bounds check on a load.
+- Per offset: a row pass (squared differences and the horizontal box sum, 16
+  columns per thread), a barrier, a column pass (vertical box sum, weight, far
+  samples, 8 rows per thread), a barrier.
+- Box sums split each window at a block edge, a suffix plus a prefix (van Herk):
+  about 3 additions per output instead of `2s`, and no subtraction, so a bright
+  patch leaves no error behind.
+- At `d=0` and `a<=3` q and -q share one field (`SHARE`): the row pass covers the
+  tile plus the shift and half the offsets run. Elsewhere each side has its own.
+- A wide search is walked in blocks of `(2*REACH+1)^2` offsets with one staged
+  tile per block, so shared memory stays under 32 KiB at any `a`. Sizes that do
+  not fit shrink the tile first, then the block.
+- Planes are reached through a small table of buffer addresses, which has no limit
+  on `d`, channels or a guide clip. Only the staging, the centre pixels and the
+  final store go through it, so 64-bit addressing costs nothing measurable.
+- u16 stays in code units. `c | 0x4B000000` read as a float is `c + 2^23`, so a
+  difference is exact and needs no conversion; the factor 1/65535 is part of
+  `NORM`. RGB's red weight adds two such samples, which must stay `precise`: the
+  NVIDIA compiler added them before taking 2^23 off, and with `wmode=2` some
+  samples came out 6 codes wrong (RTX 5070 Ti Laptop).
+- The average sums `w * (sample - centre)` and adds the centre at the end. Summing
+  `w * sample` one offset at a time drifted on flat areas (15 codes at `a=64`).
+- The first `d` frames search only the layers that exist before them, on both
+  sides, and past the last frame the last one repeats. Both follow the reference.
+
+### Tests
+
+`tests/test_nlmeans.py` compares u16/f16/f32 with vszipcl and knlmvk over every
+parameter, a guide clip, odd sizes, request orders and short clips, and pins f16
+to f32 rounded once.
 
 ## Performance
 
-- **Round sizing is cache residency.** Round live set sized to 96 MiB (Infinity
-  Cache): batch 3 luma / 19 chroma at 1080p (old 128 MiB gave 8/2 rounds and
-  re-read 133 MiB weights from DRAM): Y 249 → 330, UV 1042 → 1271 fps. Target
-  derived per part via `vsfeel_gpu_llc_bytes` (capped by cache table, tuned plan
-  on miss — the 32 MiB floor is superseded), `VSFEEL_NLMEANS_RING_TARGET` + VRAM/16 on top.
-- **Weight tile 32x48 (`VRT_RESULT=6`)**: halo overfetch falls (ladder 294 →
-  322 fps at 6; 7+ loses occupancy). `s>=2` horizontal box sum shares four
-  outputs' taps (+5.6-7.7%, bit-identical, straight-line middles; looped form
-  lost 4.4%).
-- **Half io**: only the window halves (f16 +3.5% over u16, +12.2% over f32).
-  Residual vs vszipcl is one half step (4.88e-4); vs same-input f32 narrowed,
-  half a step. RGB joint measures one step in [1,2) (Bicubic overshoot to 1.11
-  doubles the ulp; bound 2e-3). `wref=0` has no usable oracle (reference
-  degenerates: 0 total weight, denormal divisions) — pinned by finiteness +
-  bit-exact fallback at `h<=0.1`/wmode 1-3. knlmvk is spatial-only second
-  oracle (bit-exact f32, ≤1 LSB u16 at d=0). `d=16,a=64` stays out of the
-  sweep (hard-recovers a shared GPU; Do not retry).
-- **Compose exists for codegen**: direct buffer-reference reads cost 64-bit
-  addressing per guide load (+44% instructions, -10% chroma); one composed
-  window restores 32-bit offsets. Copy is ~2% of frame; ratio independent of d.
-- Window ring: full compose costs 1.7-7.8% (ablated); ring captures ~a third
-  (+1.0-3.1% default) plus 2.5x smaller steady-state window and saved NVIDIA
-  staging copies. Transfers at parity with SDMA (`notes/BILATERAL.md`).
+- **Memory traffic was the old limit.** The split kernels wrote every weight to a
+  f32 ring and read it back, about 2 GB per frame for 1080p luma at `d=2`. Rounds
+  sized to the last-level cache hid that for 4:2:0 chroma and not for luma.
+- **Far samples come from shared memory because a tile's rows waste cache lines.**
+  Read in place, a 28-pixel row over three frames touches several times its size
+  in lines, and the resident workgroups evict each other: staging took the kernel
+  from 0.81 to 1.31 thousand fps (Y u16 `d=1`, RTX 5070 Ti Laptop, kernel alone).
+- **Registers decide on NVIDIA.** 8 rows per column thread: 16 took 168 registers
+  instead of 123 and were 27% slower, 4 lose to the halo. A driver may keep a
+  register array in memory when a loop over it survives compilation, so every
+  such loop unrolls in the front end: `spirv-dis` must show six `OpLoopMerge`.
+- **128 threads and two row segments** match 256 threads and four within 3% on
+  luma, win 20% on chroma, and need half the shared memory.
+- **The shared field is for one frame and a small radius.** It gains 14% (RTX 5070
+  Ti Laptop) and 7% (Radeon 8060S) at `d=0 a=2` and nothing from `a=4`. At `d=1`
+  its margin taxes 50 fields to save 12, and separate fields win by 9% and 34%.
 
 ## Historical
 
-- **2026-11-18 — full-fp16 internals are a dead end (+10.4%)**: scalar half ops
-  still take a load slot, every tap adds a widening convert, ACO never packs
-  `v_pk_*` (mechanism shared with `notes/BILATERAL.md`/`notes/GAUSSBLUR.md`);
-  2^-11 ring also fails accuracy. f16 ships mixed precision.
-- **2026-10-02 — weight ring went f32** (accuracy, −7.2% under old budget):
-  2^-11 quantisation drifted averages ~2e-3 f32 / ~180 codes u16 at `a=64`;
-  f32 holds ≤1 LSB / ≤4.4e-6, absorbed by round sizing.
-- **2026-11-18 — two pixels per thread in ACC (+5.5% UV, +7.9% Y)** (RTX 5060
-  Laptop; +4.1%/+2.7% XTX, not NVIDIA-specific): vec2 loads, packed stores,
-  unchanged tap order; host-gated on even lattice/pitch/stride;
-  `VSFEEL_NLMEANS_PAIR_X2=0` restores scalar. Bit-identity pinned by `test_nlmeans_two_thread_path_matches_the_scalar_path`.
-- **2026-11-18 — vertical box-sum preload (+10-13% NVIDIA, −18-21% XTX)**:
-  consecutive-row threads preload 14 `hsum` values once instead of reloading
-  54/output (bit-identical). NVIDIA-gated (`VSFEEL_NLMEANS_WEIGHT_PRELOAD`); RDNA3 keeps reload (pinned bit-identical by `test_nlmeans_weight_preload_matches_the_scalar_reload`).
-- **2026-11-18 — 32 MiB floor planned batch 1 on small-cache parts** (no
-  solution at 32 MiB — batch-1 live set is ~62 MiB): unknown parts now plan the
-  tuned 96 MiB round; known parts capped as before (+15.5% Y, +2.0% UV).
-- **2026-11-17 — UV pair tiles (+8.7%)**: packed {U,V} halves loads, bit-identical;
-  +0.4% XTX, ships everywhere.
-- **2026-11-16 — window planes staged per frame (+135%)**: in-place reads
-  dominated on the RTX 5060; per-frame device-local copies fixed it (1.7% cost
-  XTX, NVIDIA-only default, `notes/BILATERAL.md`).
-- **2026-11-07 — live set and sweep tables bounded at creation** (round ≤
-  VRAM/8 fails naming components; tables ≤ VRAM/32 cap 64 MiB; banner names
-  every buffer). Round target follows part cache via `vsfeel_gpu_llc_bytes`
-  (32 MiB part planned 96 MiB and streamed — the failure sizing exists to fix).
-- **2026-11-07 — 24-row tile measured and rejected** (extra halo outweighs
-  occupancy; design floor is now 32 KiB; its A/B surfaced the `precise` fix).
-- **Pre-R80 (mechanisms kept):** round sizing past Infinity Cache (Implementation);
-  R80 scoreboard void (pre-fix harness), deltas stand; slot pool/host compose/
-  ReBAR staging deleted by the port. **Speculative OOB loads**: `?:`-selected
-  indices if-converted to unconditional loads, and buffer references get no
-  robust clamp — nondeterministic garbage/device recovery at `a=64,d=16`;
-  fixed by clamping, then compose's zero margin removed the class. Address
-  table `store_fence()` (Implementation). Kernel levers still shipped: exact
-  LDS sizing (+13%), native u16 io (+14%), interior/border split (+32%).
-  fp16 ring ×4096 superseded by f32 ring; `finish_sample` centre fallback on
-  zero weight stays. GPU-trace labels once consumed 2 of 3 stamps per round (labels rotated; counts 1.5×) — now consumes 3 and reports the gap. Validation: `h` finite >0 (`+Inf` silently became box
-  mean); `PACK` clamped so dispatch Z fits `maxComputeWorkGroupCount[2]`
-  (host comment in `nlmeans.cpp`).
+- **2026-12-23 — the fused dispatch replaced compose, weight and accumulation
+  kernels** (20 modules became 3). Gone with them: the window ring and its lock,
+  round sizing by cache size, the UV pair tiles, the two-pixel accumulation and
+  the register-preload switch.
+- **2026-11-07 — `h` must be finite and above 0** (`+Inf` silently became a box
+  mean).
+- **Pre-R80 — a zero total weight returns the centre sample** (`wref=0` at a low
+  `h`), where the reference divides 0 by 0.
 
 ## Open work
 
-- Packed two-pixels-per-lane `half2` sweep (only untried f16 form): needs
-  accumulator/ring scaling + u2/u5 repack; a rewrite, not a tweak.
-- Subgroup-shuffle box sums trade LDS for LDS on AMD (`ds_bpermute`); vectorising
-  `s=0/1` (union head/tail overlap) and incremental window cache (large-`d`
-  only) remain niche. Residual gap vs vszipcl: WMMA box sums + launch structure.
+- **Share distances between output frames.** The forward field of frame n is the
+  backward field of frame n+k, shifted, so a frame could take it from its
+  neighbour. The row pass is under half the time and only its temporal half would
+  go; the estimate is 1.2x at `d>=1`, for per-frame partial sums in video memory
+  and state that a seek has to rebuild.
+- A frame is one submission. `a=64` at 1080p with `d>0` takes seconds on small
+  GPUs, as it always did; the dispatch can now be cut by tile rows without extra
+  state.
+- Creation refuses the searches whose sweep tables outgrew their 64 MiB budget
+  before the fused kernel (`a=64` from `d=9` on), because of that submission. With
+  the dispatch cut up, the refusal can go.
 
 ## Do not retry
 
-- **Output staging** (1.00x: coalesced finish stores).
-- **64-wide weight tile** (−6.5% UV, −7.0% Y: 30,464 B drops resident groups
-  4 → 2, costing more than the 5.5% cells saved; wider needs fewer rows too).
-- **Boundary-only compose** (flat/-2.3%: saved copy < extra dispatch).
-- **Full-half internals** (Historical). **Buffer-reference sweep reads** (−10%).
-- **`-DNLM_S=4`, wave32 pNext, manual distance unroll**: all within noise.
-- **Ranked-intermediate cut**: no top-k here. **All-weights-first grouping broke
-  correctness** (ring reused per batch; interleaved W→A order is load-bearing).
-- **Run-merging**: neutral (warm kernel is ALU/LDS/barrier-bound).
-- **Narrower ring (unorm16 +2%)**: accumulation is per-entry-pixel bound, not
-  ring bytes; accuracy cost not worth it. **Bigger-than-cache round** re-reads
-  from DRAM (batch 5/6/8 lose to 3-4); unknown-part fallback stays 96 (plateau
-  128-224 inside spread).
-- **Input staging off for f16 widen** (340.8 vs 334.2, inside ±9% spread).
-- **`a=64,d=16` beside another GPU client**: hard-recovers the GPU (trigger is
-  a co-scheduled sweep, not OOB/timeout); `-n 8 --dist loadfile` keeps it serial.
+- **Reading far samples from the planes in place**: see Performance; 2.4x slower
+  at `a=8`.
+- **A staged tile of floats for 16-bit clips**: no unpacking or realigning, but
+  144 registers instead of 110, and 21-37% slower (RTX 5070 Ti Laptop, u16).
+- **Centre rows packed two to a register**: fewer registers, but 5-15% slower for
+  two and three channels (unpacking costs more than it frees).
+- **Rows-per-thread or columns-per-thread of 4 and 8/8**: 20-30% slower.
+- **f16 weights or sums**: 2^-11 per weight drifts the average by up to 180 codes
+  at `a=64`, and RADV packs no half arithmetic (`notes/GAUSSBLUR.md`).
 
 ## Debug env vars
 
-Flags are `VSFEEL_NLMEANS_<FLAG>`.
-
-- `VSFEEL_NLMEANS_TIMING=1` — host stage split. `VSFEEL_NLMEANS_GPUTRACE=<frame>` —
-  per-batch GPU timestamps (default 100).
-- `VSFEEL_NLMEANS_PACK=N` — entries per round (default largest fitting target;
-  clamped 1..16384 and device Z). `VSFEEL_NLMEANS_VRAM=1` — creation banner (all buffers).
-  `VSFEEL_NLMEANS_RING_TARGET=<MiB>` — round target override (tuned 96 capped by cache table).
-- `VSFEEL_NLMEANS_STAGE=1|0` — stage window planes or read in place (default).
-  `..._WINCACHE=1|0` — ring misses only vs full compose (A/B + fallback).
-  `..._PAIR=1|0` — UV pair tiles vs scalar. `VSFEEL_NLMEANS_PAIR_X2=1|0` — two pixels/thread.
-  `VSFEEL_NLMEANS_WEIGHT_PRELOAD=1|0` — register preload vs reload (default NVIDIA).
-- `VSFEEL_DEBUG`/`VSFEEL_TRACE`, `RADV_DEBUG=asm|shaderstats` as elsewhere.
+- `VSFEEL_NLMEANS_TIMING=1` — host stage split per frame.
+- `VSFEEL_LIMIT_SHARED_MEMORY=<bytes>` — a smaller device; the tile shrinks to fit.

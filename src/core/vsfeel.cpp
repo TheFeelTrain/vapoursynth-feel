@@ -797,8 +797,6 @@ vsfeel_devices::Tuning vsfeel_tuning(const GPUDevice & gpu) {
         env_flag_or("VSFEEL_OSTAGE", env_flag_or("VSFEEL_STAGE", t.ostage));
     t.gauss_large_threshold =
         env_int("VSFEEL_GAUSS_THRESHOLD", t.gauss_large_threshold);
-    t.nlmeans_weight_preload =
-        env_flag_or("VSFEEL_NLMEANS_WEIGHT_PRELOAD", t.nlmeans_weight_preload);
     t.nnedi3_stage_field =
         env_flag_or("VSFEEL_NNEDI3_STAGE_FIELD", t.nnedi3_stage_field);
     t.wnnm_lane_window = env_int("VSFEEL_WNNM_LANE_WINDOW", t.wnnm_lane_window);
@@ -883,7 +881,7 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
     dev->limits = props.properties.limits;
     dev->api_version = props.properties.apiVersion;
     // PCI IDs: stable per part, unlike the driver's device-name string, so a
-    // table of device facts keys off these (see vsfeel_gpu_llc_mib).
+    // table of device facts keys off these (vsfeel_devices.h).
     dev->vendor_id = props.properties.vendorID;
     dev->device_id = props.properties.deviceID;
     dev->driver_id = driver.driverID;
@@ -926,11 +924,6 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
         cap > 0 &&
         static_cast<uint32_t>(cap) < dev->limits.maxComputeWorkGroupCount[1]) {
         dev->limits.maxComputeWorkGroupCount[1] = static_cast<uint32_t>(cap);
-    }
-    if (const int cap = env_int("VSFEEL_LIMIT_GRID_Z", 0);
-        cap > 0 &&
-        static_cast<uint32_t>(cap) < dev->limits.maxComputeWorkGroupCount[2]) {
-        dev->limits.maxComputeWorkGroupCount[2] = static_cast<uint32_t>(cap);
     }
     if (const int cap = env_int("VSFEEL_LIMIT_STORAGE_RANGE", 0);
         cap > 0 &&

@@ -34,7 +34,6 @@
 #include <VSHelper4.h>
 #include <VSVulkan4.h>
 
-#include "vsfeel_cache_sizes.h"
 #include "vsfeel_devices.h"
 
 using namespace std::string_literals;
@@ -1045,17 +1044,6 @@ inline CacheClaim::~CacheClaim() {
 inline uint32_t vsfeel_limit_u32(const char * env, uint32_t value) {
     const int forced = env_int(env, static_cast<int>(value));
     return forced < 0 ? value : static_cast<uint32_t>(forced);
-}
-
-// A part's last-level cache size in bytes, or 0 when the PCI ids are not in
-// the catalogue (vsfeel_cache_sizes.h). The identity seam is applied here,
-// so the unknown-part path can be pinned on any one machine. Creation-time
-// only.
-inline VkDeviceSize vsfeel_gpu_llc_bytes(uint32_t vendor_id,
-                                         uint32_t device_id) {
-    vendor_id = vsfeel_limit_u32("VSFEEL_LIMIT_VENDOR_ID", vendor_id);
-    device_id = vsfeel_limit_u32("VSFEEL_LIMIT_DEVICE_ID", device_id);
-    return vsfeel_cache_sizes::bytes(vendor_id, device_id);
 }
 
 // This part's tuning from vsfeel_devices.h, with the identity seam and every
