@@ -2,7 +2,7 @@
 
 Neural-network interpolator for missing lines, used for deinterlacing and upscaling.
 
-Vulkan version of [vapoursynth-nnedi3](https://github.com/dubhater/vapoursynth-nnedi3) by dubhater. Original Avisynth version by tritical.
+Vulkan version of [vapoursynth-nnedi3](https://github.com/dubhater/vapoursynth-nnedi3) by dubhater, with parts of [VapourSynth-nnedi3vk](https://github.com/HolyWu/VapourSynth-nnedi3vk) by HolyWu and [vapoursynth-zipcu](https://github.com/dnjulek/vapoursynth-zipcu) by dnjulek. Original Avisynth version by tritical.
 
 ```python
 core.vsfeel.NNEDI3(clip clip, int field[,
