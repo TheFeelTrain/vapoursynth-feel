@@ -38,6 +38,10 @@ frames.
   another dispatch. A frame whose worst case exceeds `kMostCost` goes out in several
   submissions, under a lock, because they share the scratch buffers. At blocks 16 that is every
   1080p frame, and costs 1 to 2% of `feel_degrain`.
+- **Many directions go in batches** (`kMostArea`), each searched like a frame with fewer of them
+  and in submissions of its own: 21 at a time at 1080p, 5 at 2160p. That bounds every pass, and
+  the scratch buffers hold one batch only. A batch has its own `GridInfo`s and table of frames;
+  no kernel knows of it.
 - **Rounds are indirect dispatches** over a list that the round before wrote. An empty one
   costs 2 to 3 us.
 - **Rules that depend on the scan have closed forms** in `motion.glsl`: the global vector,
@@ -138,9 +142,15 @@ The same runs by step, all levels together, on the RTX 5070:
 | tr=2, blocks 64 | 0.87 | 1.31 | 0.23 | 0.01 | 0.55 | 3.0 |
 | the same, sigma 3 | 0.88 | 2.15 | 2.08 | 0.01 | 1.77 | 6.9 |
 
-The longest single dispatch of rows at 2160p with sigma 10 takes 0.09 s on the Radeon and
-0.15 s on the RTX 3060 at tr=1, 0.25 and 0.43 s at tr=3: it is limited in turns, not in time, and
-grows with the directions.
+The longest submissions with white noise of sigma 10, which leaves the most to the late passes:
+
+| ms | RTX 3060 | RTX 5070 |
+|---|---:|---:|
+| 2160p, blocks 16, tr=1 | 186 | 83 |
+| 2160p, blocks 16, tr=3 | 322 | 125 |
+| 2160p, blocks 16, tr=6 | 278 | 128 |
+| 2160p 4:4:4, blocks 16, tr=1 | 461 | 266 |
+| 2160p, blocks 8, tr=1 | 485 | 317 |
 
 - **Loads and arithmetic cost about the same on NVIDIA.** One 64x64 luma candidate takes an
   RTX 3060 7 ns with the arithmetic alone, 10 ns with the loads alone and 10 ns with both,

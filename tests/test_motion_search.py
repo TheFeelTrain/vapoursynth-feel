@@ -219,6 +219,28 @@ def test_noise_in_pieces():
         assert_equal(got, dict(zip(got, (mv.mvu_vectors(c.get_frame(n)) for c in expected))))
 
 
+def test_directions_in_batches():
+    """So many directions at this size are searched in two batches, each its own submissions."""
+    mvu, vsfeel = reference_or_skip("mvu"), vs.core.vsfeel
+    clip = make_clip("YUV420P16")
+    clip = clip.resize.Bicubic(1920, 1080).std.Loop(5)[:26]
+    old, new = {"blksize": 64, "overlap": 32}, {"blksize": 32, "overlap": 16}
+    args = {"radius": 12, "satd": 1, "mvlambda": 100}
+    supers = [mvu.Super(clip, **size) for size in (old, new)]
+    expected = mvu.AnalyseMany(supers[0], **args, **old)
+    expected = mvu.Recalculate(supers[1], expected, satd=1, mvlambda=100, **new)
+    first, second = map(mv.super_from_mvu, supers)
+    for actual in (
+        vsfeel.AnalyseMany(first, refine=1, **args, **old),
+        vsfeel.Recalculate(
+            second, vsfeel.AnalyseMany(first, **args, **old), satd=1, mvlambda=100, **new
+        ),
+    ):
+        for n in (5, 13):  # the first one lacks most of the frames before it
+            got = mv.vectors(cpu_node(actual).get_frame(n))
+            assert_equal(got, dict(zip(got, (mv.mvu_vectors(c.get_frame(n)) for c in expected))))
+
+
 @pytest.mark.parametrize(
     "args,message",
     [
