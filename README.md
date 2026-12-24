@@ -38,10 +38,8 @@ Measured on a Ryzen 9 7950X + RX 7900 XTX system with 1080p input.
 | vsfeel                            | vs-jetpack           | u16                   | f32                   |
 |-----------------------------------|----------------------|----------------------:|----------------------:|
 | <span title="vsfeel.feel_aa(clip, supersampler=Point)">feel_aa</span> | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | ` 196 / 33   (5.88x)` | ` 138 / 25   (5.46x)` |
-| <span title="vsfeel.feel_contrasharp(denoised, clip, sharp=fine_sharp)">feel_contrasharp</span> | <span title="vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)">contrasharpening</span> | `1400 / 209  (6.69x)` | ` 749 / 104  (7.18x)` |
 | <span title="core.vsfeel.DeblockQED(clip)">DeblockQED</span> | <span title="vsdenoise.deblock_qed(clip)">deblock_qed</span> | `1966 / 365  (5.39x)` | ` 998 / 181  (5.52x)` |
 | <span title="vsfeel.feel_dehalo(clip, pre_ss=2)">feel_dehalo</span> | <span title="vsdehalo.fine_dehalo(clip, pre_ss=2)">fine_dehalo</span> | ` 257 / 29   (8.83x)` | ` 183 / 16  (11.39x)` |
-| <span title="vsfeel.feel_sharp(clip)">feel_sharp</span> | <span title="vsrgtools.fine_sharp(clip)">fine_sharp</span> | `1949 / 275  (7.09x)` | `1008 / 138  (7.32x)` |
 
 <sub>Output of `tools/benchmark_chains.py --format <u16|f32>`. All vs-jetpack functions run on CPU. Hover function names for parameters.</sub>
 
@@ -152,6 +150,23 @@ core.vsfeel.Box(clip clip[,
 ```
 
 Omitting one dimension leaves that axis unchanged.
+
+### ContraSharp
+
+Vulkan version of `contrasharpening` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
+
+Makes a denoised clip sharper, but gives no pixel more than the denoiser took away around it. So it brings back sharpness without adding halos or noise.
+
+```python
+core.vsfeel.ContraSharp(clip flt, clip src[,
+    int     radius=1,               # only 1 is supported
+    clip    sharp,                  # flt, sharpened by a filter of your choice; default: a mild sharpening of its own
+    int[]   mode=3,                 # per-plane, mode of Repair that sets the limit, 0 to 24 or 26 to 28
+    int[]   planes=0,               # planes to process; default: only the brightness, [0, 1, 2] for all
+    int     fine=0])                # 1 = sharpen flt with FineSharp, faster than as a filter of its own
+```
+
+`flt` is the denoised clip and `src` the one it was made from. All clips need the same format, size, and length: integer clips with 8 to 16 bits or float clips with 16 or 32. For integers the result is the same as `contrasharpening`'s, floats differ by rounding only.
 
 ### Deband
 
@@ -313,6 +328,27 @@ core.vsfeel.EEDI3AA(clip clip, int field[, ...,  # same args, order, and default
     clip    mclip])                 # Gray edge mask; same size and frame count as clip
 ```
 `field` must be 2 or 3, and `dh` is not supported. Both values give the same picture (within float rounding) unless the two `sclip` frames of a pair differ. Processed planes need an even width and height.
+
+### FineSharp
+
+Vulkan version of `fine_sharp` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
+
+Sharpens fine detail in a clean source. Small differences and hard edges get less of it than the detail in between, and the wide part of what it added is taken away again, so that edges do not get halos. It sharpens noise and grain as well.
+
+```python
+core.vsfeel.FineSharp(clip clip[,
+    int     mode=0,                 # 0 or 1; 1 sharpens more
+    float   sstr=2.0,               # strength
+    float   cstr,                   # how much of the wide part is taken away again; default: fits sstr
+    float   xstr=0.19,              # strength of a last, very fine sharpening, 0 to 1
+    float   lstr=1.49,              # lower values sharpen everything more
+    float   pstr=1.272,             # higher values treat small and large differences more alike
+    float   ldmp,                   # protects very small differences; default: sstr + 0.1
+    float   hdmp=0.01,              # the same, but milder
+    int[]   planes])                # planes to process; default: all
+```
+
+It takes integer clips with 8 to 16 bits and float clips with 16 or 32. For integers the result is the same as `fine_sharp`'s, floats differ by rounding only. With a few unusual settings, such as `pstr=0.5`, some 16-bit pixels can be a step or two off. Planes that are not selected are copied, while `fine_sharp` changes them. The filter follows the `_Range` of every frame, `fine_sharp` uses that of the first one for the whole clip.
 
 ### GaussBlur
 
@@ -553,22 +589,29 @@ deringed = core.vsfeel.HQDering(clip, mthr=40)
 
 # deringed = vsdehalo.hq_dering(clip, Prefilter.GAUSS)  (the filter takes the finished clip)
 deringed = core.vsfeel.HQDering(clip, Prefilter.GAUSS(clip))
+
+# sharpened = vsrgtools.fine_sharp(clip, sstr=3)
+sharpened = core.vsfeel.FineSharp(clip, sstr=3)
+
+# contra = vsrgtools.contrasharpening(denoised, clip)
+contra = core.vsfeel.ContraSharp(denoised, clip)
+
+# contra = vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)
+contra = core.vsfeel.ContraSharp(denoised, clip, fine=True)
+
+# contra = vsrgtools.contrasharpening(denoised, clip, sharp=partial(fine_sharp, sstr=3))
+denoised = core.std.GPUUpload(denoised)  # else it goes to the GPU twice
+contra = core.vsfeel.ContraSharp(denoised, clip, sharp=core.vsfeel.FineSharp(denoised, sstr=3))
 ```
 
 Others have a Python function that keeps every step on the GPU:
 
 ```python
-from vsrgtools import fine_sharp
-
 # based_aa with the upscale, mask, antialiasing, and downscale on the GPU
 aa = vsfeel.feel_aa(clip, supersampler=vsfeel.NNEDI3())
 
 # fine_dehalo with the mask, blurs, and resizes on the GPU
 dehaloed = vsfeel.feel_dehalo(clip, pre_ss=2)
-
-# contrasharpening and fine_sharp; passing vsrgtools.fine_sharp keeps the call on the GPU
-contra = vsfeel.feel_contrasharp(denoised, src, sharp=fine_sharp)
-sharpened = vsfeel.feel_sharp(clip)
 ```
 
 ## License

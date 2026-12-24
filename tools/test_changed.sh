@@ -108,7 +108,8 @@ for path in "${paths[@]}"; do
             add_test tests/test_edging.py
             add_test tests/test_dering.py
             add_test tests/test_hysteresis.py
-            add_test tests/test_awarp.py ;;
+            add_test tests/test_awarp.py
+            add_test tests/test_sharp.py ;;
         tests/composed_deband_mask.py)
             add_test tests/test_deband_mask.py ;;
         tests/bm3d_oracle.py)
@@ -141,7 +142,8 @@ for path in "${paths[@]}"; do
                     add_test tests/test_repair.py
                     add_test tests/test_edging.py
                     add_test tests/test_awarp.py
-                    add_test tests/test_dering.py ;;
+                    add_test tests/test_dering.py
+                    add_test tests/test_sharp.py ;;
                 edging)
                     add_test tests/test_edging.py
                     add_test tests/test_awarp.py ;;

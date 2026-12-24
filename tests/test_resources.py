@@ -61,6 +61,8 @@ FILTERS = [
     "EdgeCleaner",
     "HQDering",
     "Hysteresis",
+    "FineSharp",
+    "ContraSharp",
 ]
 
 CYCLES = 200
@@ -92,7 +94,7 @@ CORE.max_cache_size = 64
 NAMES = ["AWarp", "AWarpSharp", "Bilateral", "GaussBlur", "DFTTest", "NLMeans", "BM3D",
          "EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Box", "Deband",
          "Retinex", "DebandDetailMask", "DeblockQED", "EdgeCleaner", "HQDering",
-         "Hysteresis"]
+         "Hysteresis", "FineSharp", "ContraSharp"]
 
 # u16-input predictors; the rest take gs
 _WIDE = ("EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Deband")
@@ -120,6 +122,8 @@ _KWARGS = {
     "EdgeCleaner": {"smode": 1},
     "HQDering": {},
     "Hysteresis": {},
+    "FineSharp": {},
+    "ContraSharp": {"fine": 1},
 }
 
 
@@ -138,6 +142,8 @@ def build(name, gs, g16):
         kwargs["mask"] = clip
     if name == "Hysteresis":
         kwargs["clipb"] = clip
+    if name == "ContraSharp":
+        kwargs["src"] = clip
     return getattr(CORE.vsfeel, name)(clip, **kwargs)
 
 

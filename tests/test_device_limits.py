@@ -104,6 +104,8 @@ def build(name, params):
         return core.vsfeel.HQDering(clip)
     if name == "hysteresis":
         return core.vsfeel.Hysteresis(clip, clip)
+    if name == "sharp":
+        return core.vsfeel.FineSharp(clip)
     raise SystemExit("unknown filter %r" % name)
 
 
@@ -853,9 +855,10 @@ def test_two_dimensional_grid_overflow_is_reported():
     """A 2D tiling kernel cannot fold an over-wide plane into Y.
 
     AWarp, AWarpSharp, Bilateral, GaussBlur, Box, DFTTest, Retinex, DeblockQED,
-    EdgeCleaner, HQDering and Hysteresis address their output as (ID.x, ID.y), so a
-    width past the device's X group limit has nowhere to go: it must fail with the grid
-    and the limits rather than dispatch a clamped grid that leaves the tail unwritten.
+    EdgeCleaner, HQDering, Hysteresis and FineSharp address their output as (ID.x, ID.y),
+    so a width past the device's X group limit has nowhere to go: it must fail with the
+    grid and the limits rather than dispatch a clamped grid that leaves the tail
+    unwritten.
     """
     cases = [
         {"label": "bilateral", "filter": "bilateral"},
@@ -869,6 +872,7 @@ def test_two_dimensional_grid_overflow_is_reported():
         {"label": "edging", "filter": "edging"},
         {"label": "dering", "filter": "dering"},
         {"label": "hysteresis", "filter": "hysteresis"},
+        {"label": "sharp", "filter": "sharp"},
     ]
     res = _run_limits(cases, {"VSFEEL_LIMIT_GRID_X": "2"})
     for case in cases:

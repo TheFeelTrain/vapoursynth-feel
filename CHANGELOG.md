@@ -16,6 +16,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - AWarpSharp, a GPU version of `vsrgtools.awarpsharp`
 - HQDering, a GPU version of `vsdehalo.hq_dering`
 - Hysteresis, a GPU version of the vapoursynth-hysteresis plugin
+- FineSharp, a GPU version of `vsrgtools.fine_sharp`
+- ContraSharp, a GPU version of `vsrgtools.contrasharpening`
 - Bilateral: `fast=1` is about twice as fast and slightly less exact, like vszip's Bilateral
 - Repair supports all of zsmooth's modes, `0-24`, and accepts `repairclip`, zsmooth's name for its reference clip
 
@@ -25,7 +27,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - EEDI3, EEDI3H, and EEDI3AA: `opt`, `ucubic`, and `cost3`, which did nothing. `vcheck` and everything after it move up three places for positional calls.
 - `feel_dehalo` no longer accepts 8-bit clips
 - GaussBlur no longer accepts a blur radius above 8191 (a `sigma` of about 2700)
-- `vsfeel.feel_contrasharpening`, use `vsfeel.feel_contrasharp`
+- `vsfeel.feel_sharp`, use `core.vsfeel.FineSharp`
+- `vsfeel.feel_contrasharp` and its older name `vsfeel.feel_contrasharpening`, use `core.vsfeel.ContraSharp`
 - macOS x86_64 wheels, because VapourSynth R83 drops GPU API support there
 
 ### Changed
