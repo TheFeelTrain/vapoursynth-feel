@@ -94,6 +94,13 @@ CHAINS: dict[str, ChainSpec] = {
         ref_extra="import vsdenoise",
         ref_chain="vsdenoise.deblock_qed(clip)",
     ),
+    "edge_cleaner": ChainSpec(
+        title="edge_cleaner",
+        feel_extra="",
+        feel_chain="core.vsfeel.EdgeCleaner(clip)",
+        ref_extra="import vsdehalo",
+        ref_chain="vsdehalo.edge_cleaner(clip)",
+    ),
     "deband_detail_mask": ChainSpec(
         title="deband_detail_mask",
         feel_extra="",

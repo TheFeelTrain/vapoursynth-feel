@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - DeblockQED, a GPU version of `vsdenoise.deblock_qed`
 - Retinex and DebandMask, GPU versions of `vsmasktools.retinex` and `vsdeband.deband_detail_mask`
+- EdgeCleaner, a GPU version of `vsdehalo.edge_cleaner`
 - Bilateral: `fast=1` is about twice as fast and slightly less exact, like vszip's Bilateral
 - Repair supports all of zsmooth's modes, `0-24`, and accepts `repairclip`, zsmooth's name for its reference clip
 
