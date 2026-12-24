@@ -285,15 +285,15 @@ def pytest_addoption(parser):
     )
 
 
-# Set by the session fixture below.  A missing reference silently deletes the
-# correctness net, so the default is to skip but this switch makes it loud.
+# Set below, before the test files are imported, as some ask for their reference at
+# the top.  A missing reference silently deletes the correctness net, so the default
+# is to skip but this switch makes it loud.
 _REQUIRE_REFERENCES = False
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _configure_references(request):
+def pytest_configure(config):
     global _REQUIRE_REFERENCES
-    _REQUIRE_REFERENCES = bool(request.config.getoption("--require-references"))
+    _REQUIRE_REFERENCES = config.getoption("--require-references")
 
 
 class ReferenceUnavailable(RuntimeError):
@@ -306,7 +306,7 @@ def skip_or_fail_reference(reason):
     silently deleting the correctness net)."""
     if _REQUIRE_REFERENCES:
         pytest.fail(f"reference required but unavailable (--require-references): {reason}")
-    pytest.skip(reason)
+    pytest.skip(reason, allow_module_level=True)
 
 
 def require_optional(module):
