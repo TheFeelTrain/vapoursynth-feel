@@ -140,12 +140,12 @@ for path in "${paths[@]}"; do
                     add_test tests/test_eedi3aa.py
                     add_test tests/test_eedi3h.py
                     add_test tests/test_basedaa.py ;;
-                gaussblur)
-                    add_test tests/test_gaussblur.py
-                    add_test tests/test_unsharpen.py ;;
                 bilateral|box|dering|nnedi3)
                     add_test "tests/test_${filter}.py"
                     add_test tests/test_basedaa.py ;;
+                gaussblur)
+                    add_test tests/test_gaussblur.py
+                    add_test tests/test_unsharpen.py ;;
                 retinex)
                     add_test tests/test_retinex.py
                     add_test tests/test_deband_mask.py ;;

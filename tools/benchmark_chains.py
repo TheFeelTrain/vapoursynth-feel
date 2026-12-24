@@ -49,6 +49,7 @@ class Row:
 
 REPLACEMENTS = (
     Row("core.vsfeel.AWarpSharp(clip)", "vsrgtools.awarpsharp(clip)"),
+    Row("core.vsfeel.BasedAA(clip)", "vsaa.based_aa(clip, supersampler=NNEDI3)"),
     Row(
         "core.vsfeel.ContraSharp(denoised, clip, fine=True)",
         "vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)",
@@ -57,11 +58,11 @@ REPLACEMENTS = (
     Row("core.vsfeel.DeblockQED(clip)", "vsdenoise.deblock_qed(clip)"),
     Row("core.vsfeel.DehaloAlpha(clip)", "vsdehalo.dehalo_alpha(clip)"),
     Row("core.vsfeel.EdgeCleaner(clip)", "vsdehalo.edge_cleaner(clip)"),
-    Row("core.vsfeel.FineSharp(clip)", "vsrgtools.fine_sharp(clip)"),
     Row("core.vsfeel.FineDehalo(clip, pre_ss=2)", "vsdehalo.fine_dehalo(clip, pre_ss=2)"),
+    Row("core.vsfeel.FineSharp(clip)", "vsrgtools.fine_sharp(clip)"),
+    Row("core.vsfeel.Grainer(clip, 2)", "vsdeband.Grainer.GAUSS(clip, 2)"),
     Row("core.vsfeel.HQDering(clip)", "vsdehalo.hq_dering(clip)"),
     Row("core.vsfeel.Unsharpen(clip)", "vsrgtools.unsharpen(clip)"),
-    Row("core.vsfeel.Grainer(clip, 2)", "vsdeband.Grainer.GAUSS(clip, 2)"),
 )
 FUNCTIONS = (
     Row("vsfeel.feel_aa(clip, supersampler=Point)", "vsaa.based_aa(clip, supersampler=Point)"),
@@ -73,7 +74,11 @@ FUNCTIONS = (
 TABLES = {"vs-jetpack replacements": REPLACEMENTS, "Functions": FUNCTIONS}
 
 # The names the calls use beside `clip` and the modules.
-IMPORTS = "from vskernels import Point\nfrom vsrgtools import fine_sharp\n"
+IMPORTS = """\
+from vsaa import NNEDI3
+from vskernels import Point
+from vsrgtools import fine_sharp
+"""
 # contrasharpening's first clip, made before the timing starts and kept where `clip` is
 DENOISED = """\
 _denoised = core.std.BoxBlur(_served, hradius=1, hpasses=2, vradius=1, vpasses=2)
@@ -97,8 +102,8 @@ vsaa.based_aa = functools.partial(vsaa.based_aa, postfilter=_postfilter)
 
 
 def _name(call: str) -> str:
-    """The bare filter or function name of a call."""
-    return call.partition("(")[0].rpartition(".")[2]
+    """The name of a call without its module."""
+    return re.sub(r"^(core\.)?vs\w+\.", "", call.partition("(")[0])
 
 
 def _setup(call: str) -> str:

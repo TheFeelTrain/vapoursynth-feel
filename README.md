@@ -26,6 +26,7 @@ Measured on a Ryzen 9 7950X + RX 7900 XTX system with 1080p input.
 | DFTTest    | vszipcl   | `2011 / 854  (2.36x)` | `2019 / ---   (0.00x)` | `1876 / 514   (3.65x)` |
 | EEDI3      | eedi3vk2  | `2223 / 339  (6.56x)` | `2182 / 236   (9.25x)` | `2140 / 323   (6.62x)` |
 | GaussBlur  | vszipcl   | `2368 / 896  (2.64x)` | `2369 / 878   (2.70x)` | `1967 / 666   (2.95x)` |
+| Hysteresis | hysteresis* | TODO | TODO | TODO |
 | NLMeans    | knlmvk    | `1197 / 570  (2.10x)` | `1236 / 570   (2.17x)` | `1076 / 561   (1.92x)` |
 | NNEDI3     | nnedi3vk  | `4666 / 2218 (2.10x)` | `4862 / 2269  (2.14x)` | `3967 / 1207  (3.29x)` |
 | Repair     | zsmooth*  | `4027 / 1387 (2.90x)` | `3869 / 131  (29.47x)` | `1924 / 664   (2.90x)` |
@@ -33,16 +34,33 @@ Measured on a Ryzen 9 7950X + RX 7900 XTX system with 1080p input.
 
 <sub>Output of `tools/benchmark.py --format <u16|f16|f32> --download`. zsmooth runs on CPU.</sub>
 
+#### vs-jetpack replacements
+
+| vsfeel | vs-jetpack | u16 | f32 |
+|---|---|---:|---:|
+| <span title="core.vsfeel.AWarpSharp(clip)">AWarpSharp</span> | <span title="vsrgtools.awarpsharp(clip)">awarpsharp</span> | TODO | TODO |
+| <span title="core.vsfeel.BasedAA(clip)">BasedAA</span> | <span title="vsaa.based_aa(clip, supersampler=NNEDI3)">based_aa</span> | TODO | TODO |
+| <span title="core.vsfeel.ContraSharp(denoised, clip, fine=True)">ContraSharp</span> | <span title="vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)">contrasharpening</span> | TODO | TODO |
+| <span title="core.vsfeel.DebandDetailMask(clip)">DebandDetailMask</span> | <span title="vsdeband.deband_detail_mask(clip)">deband_detail_mask</span> | TODO | TODO |
+| <span title="core.vsfeel.DeblockQED(clip)">DeblockQED</span> | <span title="vsdenoise.deblock_qed(clip)">deblock_qed</span> | TODO | TODO |
+| <span title="core.vsfeel.DehaloAlpha(clip)">DehaloAlpha</span> | <span title="vsdehalo.dehalo_alpha(clip)">dehalo_alpha</span> | TODO | TODO |
+| <span title="core.vsfeel.EdgeCleaner(clip)">EdgeCleaner</span> | <span title="vsdehalo.edge_cleaner(clip)">edge_cleaner</span> | TODO | TODO |
+| <span title="core.vsfeel.FineDehalo(clip, pre_ss=2)">FineDehalo</span> | <span title="vsdehalo.fine_dehalo(clip, pre_ss=2)">fine_dehalo</span> | TODO | TODO |
+| <span title="core.vsfeel.FineSharp(clip)">FineSharp</span> | <span title="vsrgtools.fine_sharp(clip)">fine_sharp</span> | TODO | TODO |
+| <span title="core.vsfeel.Grainer(clip, 2)">Grainer</span> | <span title="vsdeband.Grainer.GAUSS(clip, 2)">Grainer.GAUSS</span> | TODO | TODO |
+| <span title="core.vsfeel.HQDering(clip)">HQDering</span> | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | TODO | TODO |
+| <span title="core.vsfeel.Unsharpen(clip)">Unsharpen</span> | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | TODO | TODO |
+
+<sub>Output of `tools/benchmark_chains.py`, 16 frames in flight (DebandDetailMask 24). Frames stay where each version works: in video memory for vsfeel, in RAM for vs-jetpack, which runs on the CPU. In a script that otherwise runs on the CPU, copying every frame to the GPU and back limits any of them to about TODO fps at 1080p in 16 bit. Hover names for parameters.</sub>
+
 #### Functions
 
-| vsfeel                            | vs-jetpack           | u16                   | f32                   |
-|-----------------------------------|----------------------|----------------------:|----------------------:|
-| <span title="vsfeel.feel_aa(clip, supersampler=Point)">feel_aa</span> | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | ` 196 / 33   (5.88x)` | ` 138 / 25   (5.46x)` |
-| <span title="core.vsfeel.DeblockQED(clip)">DeblockQED</span> | <span title="vsdenoise.deblock_qed(clip)">deblock_qed</span> | `1966 / 365  (5.39x)` | ` 998 / 181  (5.52x)` |
+| vsfeel | vs-jetpack | u16 | f32 |
+|---|---|---:|---:|
+| <span title="vsfeel.feel_aa(clip, supersampler=Point)">feel_aa</span> | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | TODO | TODO |
+| <span title="vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)">feel_degrain</span> | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | TODO | TODO |
 
-<sub>Output of `tools/benchmark_chains.py --format <u16|f32>`. All vs-jetpack functions run on CPU. Hover function names for parameters.</sub>
-
-<sub>f16 omitted as only some vs-jetpack functions support f16, and vsfeel f16 speed is the same as u16. Also the full table doesn't fit on GitHub.</sub>
+<sub>Output of `tools/benchmark_chains.py`, 16 frames in flight. Frames stay where each version works: in video memory for vsfeel, in RAM for vs-jetpack, which runs on the CPU. In a script that otherwise runs on the CPU, copying every frame to the GPU and back limits any of them to about TODO fps at 1080p in 16 bit. Hover names for parameters.</sub>
 
 ## Filters
 
