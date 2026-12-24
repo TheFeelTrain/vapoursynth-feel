@@ -11,10 +11,10 @@ overlap, `pel` 1 or 2, `search=2`, `trymany=0`; anything else is refused.
 
 | GPU ms per frame, vectors only, 1080p 4:2:0 u16 | Radeon 8060S | RTX 5090 | RTX 5070 Ti | RTX 5070 | RTX 3060 | RTX 2080 Ti |
 |---|---:|---:|---:|---:|---:|---:|
-| tr=1, blocks 16 refined to 8 | 3.7 | 2.1 | 2.4 | 2.7 | 5.7 | 5.1 |
-| the same, white noise of sigma 3 | 11.2 | 6.2 | 6.8 | 7.5 | 18.4 | 16.2 |
-| tr=2, blocks 64 refined to 8 | 10.9 | 6.1 | 6.5 | 6.6 | 11.6 | 10.4 |
-| the same, white noise of sigma 3 | 12.3 | 8.7 | 9.3 | 10.0 | 19.5 | 16.6 |
+| tr=1, blocks 16 refined to 8 | 3.9 | 1.7 | 2.2 | 2.4 | 5.4 | 4.7 |
+| the same, white noise of sigma 3 | 11.6 | 6.5 | 7.5 | 8.3 | 21.8 | 16.3 |
+| tr=2, blocks 64 refined to 8 | 4.7 | 2.0 | 2.6 | 3.0 | 8.6 | 6.3 |
+| the same, white noise of sigma 3 | 10.3 | 4.7 | 5.9 | 6.9 | 23.7 | 14.7 |
 
 Public clip of 32 frames, 18 of them behind a scene cut, `satd=True, mvlambda=100`, one
 request, from timestamps over 28 frames. `DEGRAIN.md` has the whole chain beside a CPU and
@@ -76,19 +76,25 @@ them only find out that nothing changes, and far too much with grain.
   changes nobody has looked at. Who raises it from 0 has to see to the block, and it goes
   back to 0 only if it did not rise meanwhile, so no change is lost.
 - **Vectors outside the windows** are measured by all threads of the group together, 36,000 per
-  frame on the public clip at 16x16.
-- **After a scene cut nearly all are outside**, and a few groups had most of the work: 3,282
-  measuring steps against 274 on average. A group that passes `BUDGET` leaves its blocks to
-  the next round, which starts with 8 per group instead of 64.
+  frame on the public clip at 16x16. From 32x32 up the 6 or 8 vectors of a step are one job
+  (`measure_pattern()`): they lie on the same rows, each read and transformed once.
+- **After a scene cut a few groups have most of the work**, because one search in ten needs 14
+  vectors from the pictures. At 64x64 the busiest of 122 groups measured 900 times in a row
+  while most of the GPU had nothing to do. So groups on small levels start with 8 blocks
+  instead of 64, those for blocks from 32x32 up have 128 threads, and one that passes `BUDGET`
+  leaves its blocks to the next round.
 - **Rows, for grain** (`ENTRY_ROWS`). With white noise of sigma 10 a change goes on for up to
   475 blocks. All at once, dozens of changes chase each other through the same blocks: 120
-  searches per block. So a group of `ENTRY_SETTLE` that still has more than 21 of 64 threads
-  busy after 8 turns gives up, and each row of blocks gets a group of its own, which works from
+  searches per block. So a group of `ENTRY_SETTLE` that still has more than 8 blocks at work
+  after 8 turns gives up, and each row of blocks gets a group of its own, which works from
   the first block that is due. A change only goes along a row and down, so a row is done soon
   after the one above.
 - **A row's turn takes about 5 us.** It makes one trip to memory, for the row above and the
   tables of up to 4 blocks, loaded as `uvec4`; single words came one after another and took
   5.0 instead of 1.8 us. All else is in shared memory, and 8 threads try one candidate each.
+- **Helpers for large blocks.** 32 threads own a row. With blocks of 64 there are 96 more, with
+  32 another 32, that only measure: a level has 130 rows, the GPU room for thousands of
+  groups. Sigma 3 at 64x64 on the RTX 5090: 5.1 to 2.2 ms. At 16x16 one subgroup is faster.
 - **Rows leave no marks for each other.** A block remembers which vectors of its neighbours it
   used (`used`) and is due when they are others now. Fences between marks and vectors had
   cost more than reading the whole row above.
@@ -127,10 +133,10 @@ The same runs by step, all levels together, on the RTX 5070:
 
 | ms | tables | settling | rows | serial step | refining to 8 | sum |
 |---|---:|---:|---:|---:|---:|---:|
-| tr=1, blocks 16 | 0.45 | 1.64 | 0.37 | 0.05 | 0.10 | 2.7 |
-| the same, sigma 3 | 0.45 | 1.43 | 5.13 | 0.06 | 0.36 | 7.5 |
-| tr=2, blocks 64 | 0.88 | 4.74 | 0.35 | 0.01 | 0.55 | 6.6 |
-| the same, sigma 3 | 0.86 | 1.98 | 5.37 | 0.01 | 1.78 | 10.0 |
+| tr=1, blocks 16 | 0.45 | 1.30 | 0.47 | 0.05 | 0.10 | 2.4 |
+| the same, sigma 3 | 0.46 | 2.43 | 4.87 | 0.06 | 0.37 | 8.3 |
+| tr=2, blocks 64 | 0.87 | 1.31 | 0.23 | 0.01 | 0.55 | 3.0 |
+| the same, sigma 3 | 0.88 | 2.15 | 2.08 | 0.01 | 1.77 | 6.9 |
 
 The longest single dispatch of rows at 2160p with sigma 10 takes 0.09 s on the Radeon and
 0.15 s on the RTX 3060 at tr=1, 0.25 and 0.43 s at tr=3: it is limited in turns, not in time, and
@@ -148,19 +154,31 @@ grows with the directions.
   kernel its driver takes 128 instead of 96 registers. `kNoneTogether` in both `kSearch`
   rows of `plan_levels()` turns them off.
 - **Settling and rows are waiting, too.** One turn follows the other, each with its trips to
-  memory, and a faster GPU does not make them shorter: with strong noise the RTX 5090 is as
-  fast as the RTX 5070.
-- **Creation compiles 1.0 to 2.7 s on NVIDIA** at blocks 64 refined to 8, once per setting;
-  from the cache on disk it takes 0.1 s. Every copy of the comparison adds to it, so one
-  loop runs all steps of a search.
+  memory, and a faster GPU does not make them much shorter: at 16x16 with noise the RTX 5090 is
+  hardly faster than the RTX 5070.
+- **Code that never runs costs the RTX 3060 registers.** `measure_pattern()` behind a condition
+  the driver could not resolve made settling at 16x16 30% slower there; `PATTERNS` is a
+  constant for that reason.
+- **Order on a list matters.** Recalculate's blocks once put themselves on it one by one, so
+  neighbours ended up far apart and shared no reads: 0.75 instead of 0.33 ms to 8x8 on the RTX
+  5090. Now a group puts its blocks there together, a list per direction.
+- **Creation compiles 3.2 s beside the RTX 5090 and 9.4 s beside the RTX 3060**, whose CPU is slow,
+  at blocks 64 refined to 8, and 1.6 and 3.6 s at the defaults; once per driver and setting,
+  from the cache on disk it takes 0.1 s. Every copy of the comparison adds to it.
 
 ## Historical
 
 - **2026-12-24 — first version.** From one candidate after the other in a loop per step to
   shared rows in one loop: 5.0 to 4.2 ms on the Radeon, 2.8 to 2.5 ms on the RTX 5070.
 
+- **2026-12-24 — frames after a cut, and noise at large blocks.** Vectors measured 8 at a time,
+  small starting groups, more threads: `feel_degrain` at blocks 64 from 7.3 to 3.7 ms clean and
+  16.1 to 7.5 ms with sigma 3 on the RTX 5070, 8.8 to 5.3 and 18.7 to 10.8 on the Radeon. The first
+  round took 1.3 ms at 64x64 on the RTX 5090, most of it one group.
+
 ## Open work
 
+- **Compile time.** The patterns doubled it; settling and rows each hold five of them.
 - **Search several output frames in one pass.** They would share the waiting of the late
   rounds. A larger radius does the same to the GPU and shows what to expect: the RTX 5090
   takes 1.48 ms for 4 directions and 2.27 for 8, so pairs of frames would run 1.3 times as
@@ -200,7 +218,13 @@ grows with the directions.
 - **16x16: windows in shared memory:** 31 KB, 18,600 instructions, slower.
 - **16x16: the 8 positions around an outside vector from shared rows:** 13,400 instructions,
   settling 1.16 against 0.90 ms on the RTX 5070.
-- **16x16: fewer starting blocks per group in the first round:** 15% slower on the RTX 5070.
+- **16x16: fewer starting blocks per group in the finest level's first round:** 15% slower on the
+  RTX 5070.
+- **64x64: 256 threads per group for settling:** 16.8 against 9.7 ms on the RTX 3060, no faster on
+  the RTX 5090.
+- **Recalculate: 16 bytes per load, two tiles beside each other to a thread:** 2.5 times slower on
+  the RTX 3060. **Rows kept for the tile below:** within 3%. **Samples unpacked without a
+  branch:** nothing.
 - **16x16: a first round without measuring, measuring while lookups are in flight, one patch
   after the other to save registers:** no change in total.
 

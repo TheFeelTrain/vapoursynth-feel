@@ -648,7 +648,10 @@ uint pattern_around(int step, ivec2 middle, ivec2 lo, ivec2 hi) {
                          : step == 2     ? SECOND_OF_8
                                          : LAST_OF_8;
     const int reach = pattern == FIRST_OF_8 ? 1 : 2;
-    return all(greaterThanEqual(middle - reach, lo)) && all(lessThan(middle + reach, hi))
+    // measure_pattern() has the hexagon at half a pixel's distance only.
+    const bool there = pattern != HEXAGON_OF_6 || g.pel_shift != 0;
+    return there && all(greaterThanEqual(middle - reach, lo)) &&
+                   all(lessThan(middle + reach, hi))
                ? pattern
                : SINGLE;
 }
