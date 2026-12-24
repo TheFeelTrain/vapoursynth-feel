@@ -13,7 +13,7 @@ differs from any CUDA-matcher build in tie order only. Oracle is `bm3dvk2`
   ~1/3 of candidates differ by 1 ulp; that is deliberate, see `precise` below.
   Both matchers spell the `fma` out. Written as `g + d * d`, an RTX 3060 rounded 4 of
   42 distances differently from Blackwell, which swapped near-ties: up to 93 codes, on
-  Turing and Ada too.
+  Turing and Ada too. RADV still rounds the first row its own way (Historical).
 - The matcher is graded coordinate-for-coordinate against a scalar CPU model
   (`tests/bm3d_oracle.py` + `VSFEEL_BM3D_MATCHTRACE`), 26 configs.
 - Every plane of a color clip is denoised: one entry per plane, or one joint
@@ -316,6 +316,12 @@ Dead ends and superseded mechanisms only. One or two bullets each; the replaceme
 is named. Correctness-only rounds with no surviving mechanism are omitted — their
 fixes are visible in `src/` and pinned by tests.
 
+- **2026-12-24 — a Radeon and an RTX pick different blocks where two are practically
+  equal; left as it is.** Mesa turns the first row's `fma(d1, d1, fma(d0, d0, 0))` into
+  `fma(d0, d0, d1 * d1)`, which SPIR-V allows, so 3% of the distances are an ulp off. An
+  RTX computes the formula as written. With 8 bit material at 360p this moves up to 20 of
+  3600 runs of 64 samples in luma, by 44 codes on average at most. Neither is wrong, the
+  CPU rounds a third way, and a fix would add work to the matcher that RTX cards run.
 - **2026-12-24 — lost on the way to filter beside matcher**, all with the same groups:
   - Four lanes a block, for warps half as long: 0.96-0.97 of the fps at r=1 and r=2 on an
     RTX 5090, 0.75-0.87 on an RTX 2080 Ti.

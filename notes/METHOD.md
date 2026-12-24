@@ -151,6 +151,9 @@ Lessons from porting DFTTest and NLMeans that go beyond the method above:
   and new implementations side by side across distributions that target every
   threshold, rounding and tie-break. Comparing both against a reference is
   weaker: the reference may itself be permissive.
+- **Test every threshold with 8 bit material raised to 16.** Its differences sit exactly
+  on thresholds, where a rounding that a driver merges decides (`notes/DEBAND.md`). To find
+  such places, compare with a build with `NoContraction` on all float operations.
 - **Compose variants from shipped filters before writing new code.** A
   geometric or parametric transform of an existing filter is often a few
   invokes with zero new state: correct by construction, with a free

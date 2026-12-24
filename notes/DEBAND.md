@@ -77,6 +77,12 @@ download; the device-resident figure grades the kernel.
 - The plain product of the other pipelines is `precise`. The NVIDIA compiler merges
   it into the sums otherwise, and flat areas come out up to 0.004 codes darker on
   average (code 65000, defaults).
+- **So are the sum of the taps and `diff`.** Drivers 615 and 620 merge a `precise`
+  product into a sum that is not. With 8 bit material and the threshold on one of its
+  steps, `diff > bound` then went the other way in up to 1.3% of the samples (360p
+  4:2:0, four rounds, RTX 5070, 5070 Ti and 5090; 580 and 595 were right). Against
+  vs-placebo that was 0.23% of the samples and is 0.017% now, as on an RTX 3060 (8 bit
+  shifted left by 8, differences above 40 codes). It costs 0 to 2.4% at 2160p.
 - The 16-bit stores reproduce the render-target conversions: u16 rounds to
   nearest, a true midpoint to even (every grain-off tie had an odd floor and
   the reference stored the even value). One `fma(x, 65535, 1.5 * 2^23)` does that:
