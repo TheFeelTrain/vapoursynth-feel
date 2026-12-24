@@ -93,6 +93,28 @@ In 4:4:4 the chroma stays as it is by default, which `awarpsharp` does as well: 
 
 For integers the result is the same as the original's, floats differ by rounding only. The exception is `blur=1` with 32-bit float, where the original treats the outermost rows and columns differently.
 
+### BasedAA
+
+Vulkan version of `based_aa` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, with NNEDI3 as the upscaler.
+
+BasedAA removes [aliasing](https://en.wikipedia.org/wiki/Jaggies), the stair steps on lines and edges. It finds the edges, enlarges the picture to twice its size with [NNEDI3](#nnedi3), redraws the edges along their direction with [EEDI3](#eedi3), and shrinks the picture again. Everything away from the edges stays exactly as it is.
+
+```python
+core.vsfeel.BasedAA(clip clip[,
+    clip    mask,                   # your own mask of where to work; default: made from the edges in clip
+    int     mask_thr=60,            # how strong an edge has to be to be worked on, 0..255
+    float   alpha=0.125,            # these four are EEDI3's: how readily it connects similar places,
+    float   beta=0.25,              #   how much it avoids changing the picture,
+    float   gamma=40,               #   how straight the lines have to be,
+    float[] vthresh=[12, 24, 4],    #   and vthresh0 to vthresh2, how soon it gives up on a direction
+    int     postfilter=1,           # 0 = keep the full effect instead of limiting it with a bilateral filter
+    int     show_mask=0])           # 1 = return the mask of where it works
+```
+
+Only the brightness is processed, the colors stay as they are. All values from 0 to 255 mean the same at every bit depth. `mask` needs the size, length, and bit depth of `clip` and can be gray. It is used as it is, without `mask_thr`. Interlaced clips have to be separated into fields first.
+
+The result is the same as `based_aa(clip, supersampler=NNEDI3)`'s within rounding. On the frames I compared, no pixel differed by a full step of 8-bit video. For another upscaler, `pscale`, or a prefilter, use [`vsfeel.feel_aa`](#replacing-vs-jetpack-calls).
+
 ### Bilateral
 
 Vulkan version of [VapourSynth-BilateralGPU](https://github.com/WolframRhodium/VapourSynth-BilateralGPU) by WolframRhodium.
@@ -750,6 +772,9 @@ Some filters do all that a vs-jetpack function does, with the same arguments and
 # Upload once. The filters below also do that on their own, but MaskedMerge does not.
 clip = core.std.GPUUpload(clip)
 
+# aa = vsaa.based_aa(clip, supersampler=NNEDI3)
+aa = core.vsfeel.BasedAA(clip)
+
 # deblocked = vsdenoise.deblock_qed(clip, quant=(24, 26))
 deblocked = core.vsfeel.DeblockQED(clip, quant=[24, 26])
 
@@ -817,8 +842,9 @@ grained = core.vsfeel.Grainer(clip, [1.65, 0.65], type="perlin", size=3.0, seed=
 Others have a Python function that keeps every step on the GPU:
 
 ```python
-# based_aa with the upscale, mask, antialiasing, and downscale on the GPU
-aa = vsfeel.feel_aa(clip, supersampler=vsfeel.NNEDI3())
+# based_aa with another upscaler than NNEDI3, here its default, ArtCNN. It needs a model that
+# `vsscale onnx download` gets.
+aa = vsfeel.feel_aa(clip)
 
 # mc_degrain, with the same picture for 16-bit clips; see Degrain above
 denoised = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)

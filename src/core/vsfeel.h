@@ -5,8 +5,10 @@
 #include <atomic>
 #include <cassert>
 #include <cerrno>
+#include <cfloat>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -1075,6 +1077,19 @@ inline bool vsfeel_gate_override(const char * env) {
     return v && *v;
 }
 
+// The least square of a gradient whose length, as EdgeMasks stores it, reaches
+// `threshold`. So the kernel needs no root and no rounding of its own. A length
+// rounds up to `limit` from halfway between it and the float before it.
+inline float vsfeel_least_square(float threshold, bool whole) {
+    const float limit = whole ? std::ceil(threshold) - 0.5f : threshold;
+    const double halfway =
+        (static_cast<double>(std::nextafter(limit, 0.0f)) + limit) / 2.0;
+    const double square = halfway * halfway;
+    const float nearest = static_cast<float>(square);
+    return std::max(
+        nearest < square ? std::nextafter(nearest, FLT_MAX) : nearest, FLT_MIN);
+}
+
 // Whether the part is NVIDIA, where the 16-byte half store packs with the same
 // rounding as the scalar store (RADV rounds toward zero). Correction, not
 // tuning, so it is not in vsfeel_devices.h.
@@ -1903,6 +1918,7 @@ class GpuPipelines {
 // Filter registration
 // ---------------------------------------------------------------------------
 
+void vsfeel_register_basedaa(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_bilateral(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_bm3d(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_box(const VSPLUGINAPI * vspapi, VSPlugin * plugin);

@@ -99,19 +99,6 @@ struct DeringData {
     }
 };
 
-// The least square of a gradient whose length, as EdgeMasks stores it, reaches
-// `threshold`. So the kernel needs no root and no rounding of its own. A length
-// rounds up to `limit` from halfway between it and the float before it.
-static float least_square(float threshold, bool whole) {
-    const float limit = whole ? std::ceil(threshold) - 0.5f : threshold;
-    const double halfway =
-        (static_cast<double>(std::nextafter(limit, 0.0f)) + limit) / 2.0;
-    const double square = halfway * halfway;
-    const float nearest = static_cast<float>(square);
-    return std::max(
-        nearest < square ? std::nextafter(nearest, FLT_MAX) : nearest, FLT_MIN);
-}
-
 // LimitFilter's two limits in the clip's scale, and 1 over their difference. It
 // scales a threshold in single precision, by a factor that it works out first, and
 // rounds it to a whole code. At 8 bits it takes it as it is.
@@ -587,7 +574,7 @@ static void VS_CC DeringCreate(const VSMap * in, VSMap * out,
             .ref = d->nodes[kRef] != nullptr,
             // Expr multiplies its two constants first.
             .gain = 2.49f * contra,
-            .edge = least_square(static_cast<float>(edge), whole),
+            .edge = vsfeel_least_square(static_cast<float>(edge), whole),
             .expand = expand,
             .inflate = inflate,
             .soft = shrink % 2 != 0,
