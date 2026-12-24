@@ -32,6 +32,9 @@ struct Tuning {
     // Largest spatial search window, in samples, that WNNM stages once per
     // 32-lane subgroup; 128 threads share a larger one.
     int wnnm_lane_window = 1024;
+
+    // Blocks of 32x8 samples a Deband workgroup covers at one and two rounds.
+    int deband_blocks = 1;
 };
 
 constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver) {
@@ -48,6 +51,9 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver) {
         t.nnedi3_stage_field = true;
         // From Turing to Blackwell (notes/WNNM.md).
         t.wnnm_lane_window = 4096;
+        // 10-15% faster than one block (RTX 5070 Ti Laptop); on a Radeon 8060S
+        // four are 4% slower.
+        t.deband_blocks = 4;
     }
     return t;
 }

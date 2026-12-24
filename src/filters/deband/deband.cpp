@@ -33,7 +33,8 @@ using namespace std::string_literals;
 // deduplicated over (iterations, grain on) rather than built per plane. This is
 // what the measured reference does, and what notes/DEBAND.md records.
 
-// One sample per thread, 32x8 = the 256-invocation floor Vulkan 1.4 guarantees.
+// One thread per sample of a 32x8 block, the 256-invocation floor Vulkan 1.4
+// guarantees.
 constexpr int kBlkX = 32;
 constexpr int kBlkY = 8;
 
@@ -45,6 +46,7 @@ struct DebandPlane {
     uint32_t grid_x {}, grid_y {};
     int iterations {};
     bool grain_on {};
+    int blocks {}; // BLOCKS in deband.comp
     float threshold {}, radius {}, grain {};
     VkPipeline pipeline {};
 };
@@ -104,7 +106,7 @@ struct DebandPush {
     float radius;
     float grain;
     // The rounded 1/65535 the u16 load multiplies by (the grain-off and 8+ round
-    // pipelines then fix its 512 one-ulp-low codes).
+    // pipelines add the rest of the quotient).
     float unorm_rcp;
 };
 static_assert(sizeof(DebandPush) == 36u,
@@ -117,11 +119,13 @@ static_assert(sizeof(DebandPush) == 36u,
 struct DebandSpec {
     int32_t iterations;
     int32_t grain_on;
+    int32_t blocks;
 };
 
-static constexpr std::array<VkSpecializationMapEntry, 2> spec_entries { {
+static constexpr std::array<VkSpecializationMapEntry, 3> spec_entries { {
     { 0, 0, sizeof(int32_t) },
     { 1, 4, sizeof(int32_t) },
+    { 2, 8, sizeof(int32_t) },
 } };
 
 static std::variant<VkPipeline, std::string>
@@ -529,7 +533,12 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
                 "addressing.");
         }
         const int64_t gx = (static_cast<int64_t>(cfg.w) + kBlkX - 1) / kBlkX;
-        const int64_t gy = (static_cast<int64_t>(cfg.h) + kBlkY - 1) / kBlkY;
+        // With more rounds the taps of several blocks no longer fit the cache.
+        cfg.blocks = cfg.iterations <= 2
+                         ? std::max(1, vsfeel_tuning(*d->gpu).deband_blocks)
+                         : 1;
+        const int64_t rows = static_cast<int64_t>(kBlkY) * cfg.blocks;
+        const int64_t gy = (cfg.h + rows - 1) / rows;
         if (gx > d->gpu->limits.maxComputeWorkGroupCount[0] ||
             gy > d->gpu->limits.maxComputeWorkGroupCount[1]) {
             return set_error(
@@ -600,7 +609,8 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
             continue;
         }
         const DebandSpec spec { .iterations = cfg.iterations,
-                                .grain_on = cfg.grain_on ? 1 : 0 };
+                                .grain_on = cfg.grain_on ? 1 : 0,
+                                .blocks = cfg.blocks };
         const auto result =
             create_pipeline(*d->gpu, d->pipeline_layout, code, code_size, spec);
         if (std::holds_alternative<std::string>(result)) {

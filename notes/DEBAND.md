@@ -2,7 +2,8 @@
 
 Status: **shipped on the R80 GPU API**. Port of libplacebo's `pl_shader_deband`
 as `vs-placebo` applies it. Target GPU: RX 7900 XTX (RDNA3), RADV. The kernel
-is gather-bound (see Performance).
+is bound by arithmetic at one round and by its reads from about four (see
+Performance).
 
 `core.vsfeel.Deband(clip, iterations, threshold, radius, grain, planes)` takes
 `vnode:gpu` and returns `ffGPUOutput`. The parameter surface is vszipcu's:
@@ -30,13 +31,12 @@ by the reference goes through its rasterizer, whose interpolated position
 jitters slightly below the exact texel coordinate, so a tap lands on a
 neighbouring texel on a fraction of rounds that grows with `iterations`. And
 the reference's UNORM16 render target converts with one more bit of precision
-than the shader has: the store reproduces that exactly (`unorm_tie_up`,
-including round-to-even for a true midpoint). The u16 load is a third, smaller
-source: the reciprocal multiply is 1 ulp low for 512 of 65536 codes; with grain
-off nothing masks it, and at 8+ rounds it compounds through the feedback, so
-those pipelines pay for an exact integer fix-up (their rows above are tap flips
-only). Low-round grain-on pipelines keep the reciprocal — the grain hides the
-error and the fix-up costs 16-44% of fps there (Performance).
+than the shader has: the store reproduces that exactly, including round-to-even
+for a true midpoint. The u16 load is a third, smaller source: the reciprocal
+multiply is 1 ulp low for 512 of 65536 codes. With grain off nothing masks it,
+and at 8+ rounds it compounds through the feedback, so those pipelines use an
+exact load (their rows above are tap flips only). Low-round grain-on pipelines
+keep the reciprocal, because the grain hides the error.
 
 Scoreboard, `benchmark.py --filter deband` (1080p, u16, 4 rounds no grain,
 vs-jetpack's wrapper defaults; vsfeel device-fed in place, references pay the
@@ -47,12 +47,13 @@ download; the device-resident figure grades the kernel.
 
 ## Implementation
 
-- One dispatch per processed plane, one thread per sample, 32x8 workgroups (the
-  Vulkan 1.4 256-invocation floor). Planes outside `planes`, and planes whose
-  configuration is the sample itself (no rounds with no grain, or no radius
-  with no grain), are copied by the core (`newVideoFrame2` sharing the source
-  plane) — no dispatch, no copy, no pipeline. A copied plane keeps its slot in
-  the reference's seed count.
+- One dispatch per processed plane, 32x8 workgroups (the Vulkan 1.4 256-invocation
+  floor). A thread computes one sample, or four 8 rows apart where `BLOCKS` is 4:
+  on NVIDIA at one and two rounds (`deband_blocks` in the device table). Planes
+  outside `planes`, and planes whose configuration is the sample itself (no rounds
+  with no grain, or no radius with no grain), are copied by the core
+  (`newVideoFrame2` sharing the source plane) — no dispatch, no copy, no pipeline.
+  A copied plane keeps its slot in the reference's seed count.
 - Per plane, the kernel is the reference's formula for formula: `pcg3d` seeded
   with `(frame * planes + rank) & 0xFF`, `dist = rand.x * (i * radius)`,
   `theta = rand.y * 6.283185` (the reference's printed 2π literal), four taps
@@ -60,43 +61,47 @@ download; the device-resident figure grades the kernel.
   (+d,-d)` and scaled by 0.25, then `diff > bound ? res : avg` (a select, never
   a `mix`). `threshold`/`grain` are divided by 1000 in f32 on the host; the
   grain step is `fma(min(|res|, grain), rand.x - 0.5, res)`.
-- `iterations` and "grain on" are **specialization constants**, everything else
-  a push constant (36 B) including each frame's own row pitch. The reference
-  bakes both into its generated GLSL, so a compile-time trip count keeps the
-  loop unrolled; one module per element type serves every per-plane set, and
+- `iterations`, "grain on" and `BLOCKS` are **specialization constants**, everything
+  else a push constant (36 B) including each frame's own row pitch. The reference
+  bakes the first two into its generated GLSL, so a compile-time trip count keeps
+  the loop unrolled; one module per element type serves every per-plane set, and
   pipelines dedup over (rounds, grain) — at most three.
 - The u16 load is `float(c) * (1/65535)` with the reciprocal as a **uniform**:
   correctly rounded for 65024 of 65536 codes, 1 ulp low for the rest. The
-  grain-off specialization adds a branchless exact fix-up: the bad codes are
-  those whose significand, shifted so its leading 1 reaches bit 31, has exactly
-  bit 23 of the low 25 set — one fixed mask, integer-exact, no memory. Grain-on
-  pipelines compile it out below 8 rounds (the grain hides the 1-code error;
-  the fix-up costs 16-44% there); at 8+ rounds the error compounds, so
-  `ITERATIONS >= 8` selects it too. A hardware division is also inexact, and
-  the exact quotient needs the residual of the product, which every float
-  spelling loses to ACO (Historical).
+  grain-off and 8+-round specializations take the exact quotient instead:
+  `fma(c, hi, c * lo)` with `hi + lo` = 1/65535 to 48 bits is correctly rounded
+  for all 65536 codes. RADV merged that `fma` into the sums that use it, which
+  moved 1.7% of the samples by a code; a free `clamp(.., 0, 1)` prevents it. Above
+  16 rounds the same value comes from integer code, whose time keeps the reads
+  apart: the RTX 5070 Ti Laptop is 10-15% slower there without it.
+- The plain product of the other pipelines is `precise`. The NVIDIA compiler merges
+  it into the sums otherwise, and flat areas come out up to 0.004 codes darker on
+  average (code 65000, defaults).
 - The 16-bit stores reproduce the render-target conversions: u16 rounds to
   nearest, a true midpoint to even (every grain-off tie had an odd floor and
-  the reference stored the even value), a non-tie decided by the exact product's
-  residual; f16 truncates and saturates at 65504 (`f16_rtz`). Both are RADV
-  behaviour measured here; the u16 target at least converts differently on
+  the reference stored the even value). One `fma(x, 65535, 1.5 * 2^23)` does that:
+  an f32 has no fraction bits there, so the exact product is rounded once and the
+  code sits in the low bits. f16 truncates and saturates at 65504 (`f16_rtz`). Both
+  are RADV behaviour measured here; the u16 target at least converts differently on
   another vendor (Historical), so u16 pixels are vendor-local by construction.
 - `fetch` truncates the tap coordinate straight to int and clamps the index;
   truncation equals floor after that clamp, so no floor is emitted. The host
   bounds `radius` so reach plus the larger dimension stays in int range, which
   is what makes the conversion defined without a per-tap float clamp.
-- **Seed rule (load-bearing for tests):** the reference's seed is a dispatch
-  counter, not the frame (`pl_dispatch_reset_frame` is never called), so frame
-  `n` gets `(n * planes + rank) & 0xFF` only when frames are requested
-  consecutively from 0. Every comparison follows that pattern; the defaults
-  are pinned by empty-kwargs rows in `tests/test_deband.py`, not
-  `test_defaults.py` (its `frames=(0, 11)` cannot survive the counter).
+- **Seed rule (load-bearing for tests):** frame `n` gets
+  `(n * planes + rank) & 0xFF`. vs-placebo computes the same from 2.0.5 on. Up to
+  2.0.4, the version in `uv.lock`, its seed counts dispatches, so it agrees only
+  when frames are requested consecutively from 0 (checked: a frame asked for out of
+  order has the seed of its place in the request order). Every comparison follows
+  that pattern; the defaults are pinned by empty-kwargs rows in
+  `tests/test_deband.py`, not `test_defaults.py` (its `frames=(0, 11)` cannot
+  survive the counter).
 
 ### Tests
 
 `tests/test_deband.py` grades the placebo comparison per depth and colour
 family (Gray/YUV420/RGB at u16/f16/f32), per parameter range (including
-`grain=0`, whose row pins both the integer fix-up and the even tie rule), on
+`grain=0`, whose row pins both the exact load and the even tie rule), on
 cropped frames, on a large finite radius, and on a processed-plane subset
 (reference told the same mask). Self-consistency: identity at zero rounds/grain
 and zero radius (pixels and banner kernel count), a 0..65535 ramp that must
@@ -108,20 +113,41 @@ Bounds are per parameter set, because the reference's tap divergence grows with
 
 ## Performance
 
-The kernel is a scattered gather (one load plus four taps per round over a
-frame that fits the Infinity Cache); at 2 rounds 1080p is ~22.4k fps (~45
-µs/frame), so gathers, not the host, are the cost. The exact load's cost grows
-with rounds (grain on, 1080p GRAY16): -16% at 1, -20% at 2, -21% at 4, -44% at
-7 — why low-round grain-on keeps the reciprocal. The compact fixed-mask form is
-worth +4.1% at 7 rounds grain-off and +2.3% at 9 rounds grain-on against the
-22-instruction form it replaced, with 18% smaller code at 9 rounds. Dropping
-the per-tap clamp/floor measured +5.9% at 2 rounds (21,094 vs 19,924), flat at
-4 (instruction-bound at 2 rounds, closer to cache-bound at 4 — why the cut is
-flat there); 32x8 won the block sweep (64x4 -4.5%, 16x8 neutral, wave32 -8%).
-The round cliff is tap distance, not instruction count (ALU ~33% at 4 rounds, ~21% at 9):
-1 round 31.7k, 2 rounds 22.5k, 4 rounds 10.6k, 7 rounds 5.3k, 8 rounds 2.3k,
-32 rounds 315 fps. The loop is fully unrolled to 16 rounds (branch count fixed
-at 3); at 32 ACO keeps a rolled loop — a regime of its own.
+1080p u16, kernel alone, ms before -> after the 2026-12-24 round. The output is the
+same bit for bit on the RTX 5070 Ti Laptop. On the Radeon 8060S 0.01% of the samples
+with grain and fewer than eight rounds move by one code, up as often as down; on an
+RTX 2080 Ti as many do.
+
+| rounds, grain | Radeon 8060S | RTX 5070 Ti Laptop |
+|---|---|---|
+| 1, on (default) | 0.046 -> 0.041 | 0.035 -> 0.030 |
+| 1, off | 0.047 -> 0.029 | 0.036 -> 0.030 |
+| 2, on | 0.075 -> 0.070 | 0.059 -> 0.057 |
+| 2, off | 0.082 -> 0.065 | 0.056 -> 0.054 |
+| 4, on | 0.217 -> 0.189 | 0.131 -> 0.131 |
+| 4, off | 0.259 -> 0.188 | 0.129 -> 0.132 |
+| 8, off | 1.044 -> 0.906 | 0.673 -> 0.591 |
+| 32, off, radius 8 | 7.515 -> 7.516 | 5.429 -> 5.460 |
+
+- **One round is arithmetic, four are reads.** Without its reads the kernel takes
+  the same time at one round and 40% of it at four (Radeon 8060S); on the RTX
+  5070 Ti Laptop 70% and 40%. The generator is the largest part: 14 full 32-bit
+  multiplications per sample at one round, which its results need.
+- **The exact 16-bit conversions were the waste.** The load's integer fix-up took
+  seven operations per tap and the store's about 50; they are two and two now. On
+  the Radeon that is 1.4x at four rounds without grain.
+- **Multiplications by a pitch cost AMD four clocks** unless the compiler sees that
+  both factors fit 24 bits; `SMALL` masks the uniforms, which is free. Worth 5%
+  at one round.
+- **Rounds are unrolled in the front end up to 16.** The NVIDIA compiler keeps a
+  loop otherwise and waits for each round's taps: 1.1-1.3x from five rounds on.
+  Beyond 16 rounds the unrolled form loses, so a loop stays.
+- **Four blocks per workgroup at one and two rounds on NVIDIA** (10-15%): the group
+  is one column of 32x32 samples, whose taps overlap. From four rounds on the
+  taps no longer fit the cache and it loses, as it always does on the Radeon. On
+  an RTX 2080 Ti it gains 5%.
+- 32x8 won the block sweep on the RX 7900 XTX (64x4 -4.5%, 16x8 neutral, wave32
+  -8%). The round cliff is tap distance, not instruction count.
 
 ## Historical
 
@@ -133,51 +159,48 @@ at 3); at 32 ACO keeps a rolled loop — a regime of its own.
   harness floor) but keeps its seed slot.
 - **2026-12-04 — the pitch comes from the live frames** (creation-time stride
   probe deleted; push block takes each frame's own `getStride`). No pixels move.
-- **2026-12-04 — the exact u16 load selects its bad codes with one fixed mask**
-  (7 instructions instead of 22, same codes on all 65536 inputs; still costs
-  16-44% as rounds grow, so the grain/round switch stays).
 - **2026-12-04 — the half store saturates instead of overflowing** (finite
   results past 65504 clamped, matching the R16F target; no perf change).
-- **2026-11-28 — the compiler eats every float spelling of an exact residual.**
-  Both conversions need `fma(a, b, -p)`; ACO reassociates it away (the tie test
-  degenerated to "always round down" while SPIR-V still showed both). The u16
-  store's tie-break is integer now (`unorm_tie_up`); the u16 load compares code
-  bits. Bitcasts, `precise` and uniform constants do not stop it. Use integers.
-- **2026-11-28 — exact u16 loads cost >30% on the low-round grain-on path**
-  (table 15.6k, always-on fix-up 14.2k vs reciprocal 21.5k fps): only grain-off
-  and 8+-round specializations pay for it.
+- **2026-11-28 — the compiler eats an exact residual.** `fma(a, b, -p)` with
+  `p = a * b` is reassociated away on RADV, so ties always rounded down; `precise`
+  and bitcasts did not stop it. Integer code did, until the 2026-12-24 forms,
+  which need no residual.
 - **2026-11-28 — the per-tap clamp/floor were dropped** (+5.9% at 2 rounds, flat
   at 4; see Performance).
 - **2026-11-28 — a true UNORM16 midpoint rounds to even** (171 one-code diffs,
   every one at an odd floor: the hardware stores the even neighbour).
 - **2026-11-28 — the reference's seed is a dispatch counter, not the frame**
-  (see Implementation; the installed vs-placebo `sh_prng` form is used, agreeing
+  (up to vs-placebo 2.0.4, see Implementation; its `sh_prng` form is used, agreeing
   with the pinned checkout to 2^-24 of a texel).
 - **2026-11-28 — the UNORM16 store is round-to-nearest, not the NVIDIA form**
   (zipcl's `(n+4)`-bit RTZ/half-down form disagrees with RADV on 3% of samples;
-  midpoints follow the sign of the exact product — `unorm_tie_up`).
+  midpoints follow the sign of the exact product).
 
 ## Open work
 
 - **Staging is a narrow win on the XTX (+19% at 4 rounds, negative elsewhere)
-  and a loss on NVIDIA.** At 4 rounds the tap footprint (~43 KiB/block at
-  radius 16) sits just past 32 KiB L1, where a private copy pays; the mechanism
-  is inferred, not proven. Off by default. Tiling has no reuse to exploit (taps are random).
-- **Workgroup shape** is 32x8, the invocation floor; a shape matching the
-  gather footprint could still matter, but the sweep says not through aspect
-  or wave size.
+  and a loss on NVIDIA.** Off by default.
+- **Fewer reads.** From four rounds on nothing but the reads is left to save.
 
 ## Do not retry
 
 - **Source-level batching of rounds' gathers** (Historical): flat; the limit is
   L2 sector throughput.
-- **Float spellings of an exact product residual**: reassociated away; use
-  integers.
-- **An exact u16 load on the low-round grain-on path**: 16-44% cost, grain masks
-  the 1-code error (see Performance).
+- **Float spellings of an exact product residual**: reassociated away.
+- **An exact u16 load on the low-round grain-on path**: moves 0.01% of the samples
+  by a code and costs up to 5%, and grain masks the error.
+- **Without `precise` on that path's product**: at most 1% faster on the RTX 5070 Ti
+  Laptop, and darker (Implementation).
+- **Taps through a sampled image**, filled by a copy per frame: no gain over today's
+  kernel on the Radeon 8060S, 1.1x to 3.9x slower on the RTX 5070 Ti Laptop.
+- **Taps from shared memory** (the neighbourhood staged per group): 1.7x to 3x
+  slower on the Radeon 8060S at one round, 1.3x to 1.7x at four.
+- **Several samples per thread on AMD**: 4% slower at one round, 60% at four.
 
 ## Debug env vars
 
+- `VSFEEL_DEBAND_BLOCKS=<n>` — blocks of 32x8 samples per workgroup at one and two
+  rounds (device table: 4 on NVIDIA, 1 elsewhere).
 - `VSFEEL_DEBAND_STAGE=1|0` — force the per-frame input staging copy on/off
   (default: off). On the XTX worth +19% only at 4 rounds.
 - `VSFEEL_DEBUG=1` — creation banner (rank, geometry, rounds, grain switch,

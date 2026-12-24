@@ -26,7 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - BM3D is about 10% faster on the RX 7900 XTX and 18% faster on the RTX 5060
 - BM3D at `radius=0` is 3-5% faster with 32-bit float input, and 7-13% with `ref`. On a Radeon 8060S every input format also takes 5-11% less GPU time.
 - NVIDIA GPUs read and write frames in place instead of copying them first. Repair is 1.6-2.2x faster, NNEDI3 1.4-3.2x, GaussBlur 1.2-1.8x, and Deband about 1.1x on an RTX 3060 and 5060
-- Deband skips planes that cannot change and is up to 4% faster with grain off or at 8 or more rounds
+- Deband skips planes that cannot change. On a Radeon 8060S it is up to 1.6x faster with 16-bit clips and `grain=0`. The output is the same, except that a few samples can move by one code with grain.
 - DFTTest is about 2x faster, up to 2.5x at `tbsize=7`. The output differs only by rounding.
 - EEDI3, EEDI3H, and EEDI3AA are 2x to 4x faster on a Radeon 8060S and 2.2x to 3.6x on an RTX 5090, and use less VRAM, with the same output
 - EEDI3, EEDI3H, and EEDI3AA compute one frame instead of up to eight for a seek, so scrubbing is faster and uses less VRAM

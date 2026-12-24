@@ -1,5 +1,6 @@
 #version 450
 #extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
 
 /*
  * Deband — libplacebo's pl_shader_deband as vs-placebo applies it, one thread
@@ -48,6 +49,9 @@
 // into its generated GLSL too.
 layout(constant_id = 0) const int ITERATIONS = 1;
 layout(constant_id = 1) const int GRAIN_ON = 1;
+// Blocks of 32x8 samples a workgroup covers, one below the other. With few
+// rounds, four keep more of the neighbouring taps in an NVIDIA GPU's cache.
+layout(constant_id = 2) const int BLOCKS = 1;
 
 layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_SRC src[]; };
 layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_DST dst[]; };
@@ -66,9 +70,13 @@ layout(push_constant) uniform PushConstants {
     float unorm_rcp;
 } pc;
 
-// 256 invocations, the Vulkan 1.4 floor: one sample per thread, with a row of a
-// block landing in one sector of the plane.
+// 256 invocations, the Vulkan 1.4 floor: one sample of a block per thread, with a
+// row of the block landing in one sector of the plane.
 layout(local_size_x = 32, local_size_y = 8, local_size_z = 1) in;
+
+// A size or a pitch in samples, which fits 24 bits. AMD multiplies such numbers
+// four times as fast, but a compiler cannot know how large a uniform is.
+#define SMALL(x) (uint(x) & 0xFFFFFFu)
 
 // libplacebo's sh_prng: pcg3d, then the top bits scaled to [0, 1).
 uvec3 pcg3d(uvec3 v) {
@@ -92,6 +100,9 @@ vec3 sh_rand(inout uvec3 s) {
     return vec3(s) * INV_U32;
 }
 
+// 1/65535 less its f32 value.
+const float UNORM_RCP_REST = 3.5527679e-15;
+
 float load_sample(int idx) {
 #if defined(IO_F32)
     return src[idx];
@@ -99,24 +110,34 @@ float load_sample(int idx) {
     return float(src[idx]); // half -> float is exact
 #else
     // The reference samples a UNORM16 texture, whose conversion is the correctly
-    // rounded c/65535. The reciprocal is that quotient for 65024 of the 65536
-    // codes and 1 ulp low for the rest. With grain off nothing masks that, so
-    // the grain-off pipeline pays for the exact fix-up: the bad codes are those
-    // whose significand, shifted so its leading 1 sits at bit 31, is 1 followed
-    // by zeros in bits 24..0, which is one fixed mask on the shifted value.
-    // Integer compare is exact where a float residual is not. With grain on the
-    // grain hides the error and the fix-up still costs 16-20% there (it measured
-    // over 30% when it was 22 instructions), so grain-on pipelines use it only
-    // where the error compounds into the result over many rounds. Both switches
-    // are specialization constants, so an unused branch is compiled out.
-    const uint c = uint(src[idx]);
-    float p = float(c) * pc.unorm_rcp;
-    if (GRAIN_ON == 0 || ITERATIONS >= 8) {
-        const uint n = uint(findMSB(c)); // 0xFFFFFFFF for c == 0
-        const uint sh = min(31u - n, 31u); // the shift wraps to 32 for c == 0
-        const uint low = ((c << sh) & 0x01FFFFFFu) == 0x00800000u ? 1u : 0u;
-        p = uintBitsToFloat(floatBitsToUint(p) + low);
+    // rounded c/65535. The f32 reciprocal gives that for 65024 of the 65536
+    // codes and 1 ulp less for the rest. With grain off nothing masks that, and
+    // over many rounds it compounds, so those pipelines add what the reciprocal
+    // leaves out: one product and one fma are exact for every code. Other
+    // pipelines do without, because the grain hides it. Both switches are
+    // specialization constants, so an unused branch is compiled out.
+    const float c = float(uint(src[idx]));
+    if (GRAIN_ON != 0 && ITERATIONS < 8) {
+        // `precise`, or the NVIDIA compiler merges the product into the sums. Flat
+        // areas then come out up to 0.004 codes darker on average.
+        precise const float rounded = c * pc.unorm_rcp;
+        return rounded;
     }
+    if (ITERATIONS > 16) {
+        // The same value, corrected as an integer: the low codes are 1xxxxxx01
+        // followed by zeros. The time this takes keeps the reads apart. Without
+        // it the RTX 5070 Ti Laptop is 10-15% slower here, where the taps no
+        // longer fit its cache.
+        const uint n = uint(findMSB(uint(src[idx])));
+        const uint high = uint(src[idx]) << min(31u - n, 31u); // no shift for 0
+        const uint low = (high & 0x01FFFFFFu) == 0x00800000u ? 1u : 0u;
+        return uintBitsToFloat(floatBitsToUint(c * pc.unorm_rcp) + low);
+    }
+    // This is exact because the fma is one operation, rounded to nearest even.
+    // The clamp never changes the value and is free. Without it RADV merges the
+    // fma into the sums that use it, which then round differently.
+    precise const float p =
+        clamp(fma(c, pc.unorm_rcp, c * UNORM_RCP_REST), 0.0, 1.0);
     return p;
 #endif
 }
@@ -144,30 +165,6 @@ uint f16_rtz(float v) {
     return s | (((mag >> 23) - 112u) << 10) | ((mag & 0x7FFFFFu) >> 13);
 }
 
-// Whether the exact product x*65535 lies above its f32 rounding p, in the tie
-// case p == k+0.5: 1 when above, 0 when below, 2 when exactly equal (a true
-// midpoint). The reference's render-target conversion rounds a non-tie by the
-// exact product's residual, and every float spelling of that residual is
-// reassociated away by the shader compiler (measured in the ISA: the tie test
-// degenerated to "always round down"), so the two significands are compared as
-// integers instead. Both are normal and their exponents differ by 15 or 16 in a
-// tie.
-uint unorm_tie_up(float x, float p) {
-    uint xu = floatBitsToUint(x);
-    uint pu = floatBitsToUint(p);
-    uint m = (xu & 0x7FFFFFu) | 0x800000u;
-    uint mp = (pu & 0x7FFFFFu) | 0x800000u;
-    uint sh = min(uint(max(int(pu >> 23) - int(xu >> 23), 0)), 31u);
-    uint lh, ll, rh, rl;
-    umulExtended(m, 65535u, lh, ll);
-    rh = mp >> (32u - max(sh, 1u));
-    rl = mp << sh;
-    if (lh > rh || (lh == rh && ll > rl)) {
-        return 1u;
-    }
-    return (lh == rh && ll == rl) ? 2u : 0u;
-}
-
 void store_sample(int idx, float v) {
 #if defined(IO_F32)
     dst[idx] = v;
@@ -175,16 +172,13 @@ void store_sample(int idx, float v) {
     dst[idx] = uint16_t(f16_rtz(v));
 #else
     // The reference's UNORM16 render target scales by 65535 in exact arithmetic
-    // and rounds to nearest, with a true midpoint going to even (measured: every
-    // grain-off tie had an odd floor and the reference stored the even value).
-    float x = clamp(v, 0.0, 1.0);
-    float p = x * 65535.0;
-    float f = floor(p);
-    float frac = p - f;
-    uint k = uint(f);
-    uint tie = frac > 0.5 ? 1u : (frac == 0.5 ? unorm_tie_up(x, p) : 0u);
-    uint up = tie == 2u ? (k & 1u) : tie;
-    dst[idx] = uint16_t(k + up);
+    // and rounds to nearest, a true midpoint to even (measured: every grain-off
+    // tie had an odd floor and the reference stored the even value). From 2^23
+    // on an f32 has no fraction bits, so this fma rounds the exact product that
+    // way and leaves the code in its low bits. A separate multiply and add would
+    // round twice and store 0.500030517578125 one code too high.
+    const float code = fma(clamp(v, 0.0, 1.0), 65535.0, 12582912.0);
+    dst[idx] = uint16_t(floatBitsToUint(code) & 0xFFFFu);
 #endif
 }
 
@@ -196,35 +190,48 @@ void store_sample(int idx, float v) {
 // inside int range, and the one int clamp is the sampler's edge clamp.
 float fetch(int px, int py, float ox, float oy) {
     int cx = clamp(int(float(px) + 0.5 + ox), 0, pc.width - 1);
-    int cy = clamp(int(float(py) + 0.5 + oy), 0, pc.height - 1);
-    return load_sample(cy * pc.src_stride + cx);
+    uint cy = min(uint(max(int(float(py) + 0.5 + oy), 0)), SMALL(pc.height - 1));
+    return load_sample(int(cy * SMALL(pc.src_stride)) + cx);
 }
 
-void main() {
-    const int gx = int(gl_GlobalInvocationID.x);
-    const int gy = int(gl_GlobalInvocationID.y);
+void deband_round(int i, int gx, int gy, inout uvec3 state, inout float res) {
+    vec3 r = sh_rand(state);
+    float dist = r.x * (float(i) * pc.radius);
+    float theta = r.y * 6.283185; // the reference's printed 2*pi literal
+    float dx = dist * cos(theta);
+    float dy = dist * sin(theta);
+    float avg = 0.0;
+    avg += fetch(gx, gy, dx, dy);
+    avg += fetch(gx, gy, -dx, dy);
+    avg += fetch(gx, gy, -dx, -dy);
+    avg += fetch(gx, gy, dx, -dy);
+    avg *= 0.25;
+    float diff = abs(res - avg);
+    float bound = pc.threshold / float(i);
+    res = diff > bound ? res : avg;
+}
+
+void deband(int gx, int gy) {
     if (gx >= pc.width || gy >= pc.height) {
         return;
     }
 
     uvec3 state = uvec3(uint(gx), uint(gy), pc.zseed);
-    float res = load_sample(gy * pc.src_stride + gx);
+    float res = load_sample(int(uint(gy) * SMALL(pc.src_stride)) + gx);
 
-    for (int i = 1; i <= ITERATIONS; ++i) {
-        vec3 r = sh_rand(state);
-        float dist = r.x * (float(i) * pc.radius);
-        float theta = r.y * 6.283185; // the reference's printed 2*pi literal
-        float dx = dist * cos(theta);
-        float dy = dist * sin(theta);
-        float avg = 0.0;
-        avg += fetch(gx, gy, dx, dy);
-        avg += fetch(gx, gy, -dx, dy);
-        avg += fetch(gx, gy, -dx, -dy);
-        avg += fetch(gx, gy, dx, -dy);
-        avg *= 0.25;
-        float diff = abs(res - avg);
-        float bound = pc.threshold / float(i);
-        res = diff > bound ? res : avg;
+    if (ITERATIONS <= 16) {
+        // No round's taps depend on another's samples, but the NVIDIA compiler
+        // only issues them together when it sees no loop (up to 1.3x from five
+        // rounds on). Far beyond 16 rounds that is slower.
+        [[unroll]] for (int i = 1; i <= 16; ++i) {
+            if (i <= ITERATIONS) {
+                deband_round(i, gx, gy, state, res);
+            }
+        }
+    } else {
+        for (int i = 1; i <= ITERATIONS; ++i) {
+            deband_round(i, gx, gy, state, res);
+        }
     }
 
     if (GRAIN_ON != 0) {
@@ -235,5 +242,13 @@ void main() {
         res = fma(strength, r.x - 0.5, res);
     }
 
-    store_sample(gy * pc.dst_stride + gx, res);
+    store_sample(int(uint(gy) * SMALL(pc.dst_stride)) + gx, res);
+}
+
+void main() {
+    const int gx = int(SMALL(gl_WorkGroupID.x * 32) + gl_LocalInvocationID.x);
+    const int gy = int(gl_WorkGroupID.y) * (8 * BLOCKS) + int(gl_LocalInvocationID.y);
+    for (int block = 0; block < BLOCKS; ++block) {
+        deband(gx, gy + 8 * block);
+    }
 }
