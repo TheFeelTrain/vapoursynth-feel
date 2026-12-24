@@ -1,12 +1,22 @@
 # Repair — notes
 
 **Shipped.** `core.vsfeel.Repair(clip, repair, mode)` clamps a clip between two
-order statistics of the reference's 3x3 neighbourhood, for zsmooth's square
-modes (1-4 and 11-14). One dispatch per processed plane, 16 bytes per thread,
-Gray/YUV/RGB at u16, f16 or f32. Every ported mode is bit-exact against
-`zsmooth.Repair` at every depth on the fixture, the frame edge included.
+bounds taken from the reference's 3x3 neighbourhood, with all 24 of zsmooth's
+modes. One dispatch per processed plane, 16 bytes per thread, Gray/YUV/RGB at
+u16, f16 or f32. Every mode is bit-exact against `zsmooth.Repair` 0.20 at every
+depth, the frame edge included.
 
-1080p, RTX 5070 Ti Laptop (615.78.08), against the kernels before. The two were
+| 1080p Gray, 16 requests, thousand fps | RTX u16 | RTX f16 | RTX f32 | Radeon u16 | Radeon f16 | Radeon f32 |
+|---|---:|---:|---:|---:|---:|---:|
+| 1-4, 11-14 (ranks) | 35.2 | 38.1 | 16.1 | 22.9 | 23.5 | 11.0 |
+| 5, 9, 10, 15, 17, 18 | 31.8 | 32.4 | 16.0 | 22.5 | 22.8 | 10.8 |
+| 6, 7, 8, 16 | 29.4 | 23.4 | 16.1 | 23.1 | 21.9 | 11.1 |
+| 19-24 | 32.5 | 36.0 | 16.0 | 23.0 | 23.2 | 11.0 |
+
+RTX 5070 Ti Laptop (615.78.08) and Radeon 8060S (RADV 26.2.4), median of the
+modes in each row.
+
+The ranks alone, 1080p, RTX 5070 Ti Laptop, against the kernels before. The two were
 timed in alternation, and the last column is the median of those paired ratios,
 not of the fps beside it; u16 is the middle of three such runs:
 
@@ -44,20 +54,35 @@ side is conservative; three single-window runs, not graded medians.
 
 `src/filters/repair/repair.cpp` and `src/filters/repair/repair.comp`. A thread
 filters a group of 16 bytes, 8 samples or 4 of f32: one load per row, plus the
-sample on either side.
+sample on either side. The mode is a specialization constant of one module per
+element type, and the header of the shader lists what each mode does.
 
-- **Each column is sorted once** and serves the three windows it lies in: the
+- **Ranks (1-4, 11-14): each column is sorted once** and serves the three windows it lies in: the
   outer two samples first, which is also the middle column without its centre,
   then all three.
 - **Few of the sorted samples can hold the rank asked for.** The 2nd lowest is the
   lowest median or the middle minimum; ranks 3 and 4 need two and three more
   comparisons. The networks are min/max only, so checking all 0/1 inputs proves
   them (512 with the centre, 256 without, every rank).
+- **Opposite pairs (5-9, 15, 16, 18):** each pair gets a cost, and the last of the
+  cheapest wins, so they are tried from the lowest priority to the highest: two
+  diagonals, vertical, horizontal. Mode 10 does the same with the nine samples.
+- **Distances (19-24):** 20 and 23 take the second nearest of the eight neighbours,
+  which is what zsmooth's chain of clamps works out to. 21 and 24 take the pair
+  whose farther sample is nearest: the same as zsmooth's larger of
+  `max - c` and `c - min`.
+- **Limits:** integers saturate at 0 and 65535 where the reference does. Float stops
+  at 0 and 1, or at -0.5 and 0.5 in the chroma of a YUV clip (`CHROMA`).
 - **u16 works in 16-bit pairs**, two samples per instruction where the GPU has it;
-  half and f32 compare as float.
-- The output is always one of the input samples, so no store can round. Two
-  modules per element type (`-DINCLUDE_CENTER` and not); rank, width and height
-  are specialization constants, so equal planes share a pipeline.
+  half and f32 are worked on as float.
+- **zsmooth computes half in half**, so the kernel rounds after every step that is not
+  exact (`ROUND`); without that, mode 7 picks another pair in 2% of the samples of a
+  noise clip. The rounding is done on the bits: `packHalf2x16` truncates on RADV,
+  and lavapipe drops a conversion to half and back.
+- zsmooth is built with fast-math, but strict arithmetic gives its exact output in
+  every mode and format, with its AVX2 and its Zen 4 build.
+- Width and height are specialization constants too, so equal planes share a
+  pipeline.
 
 `mode` is a per-plane list like every other vsfeel array argument: only the
 planes the clip has are read, so a longer list is accepted and its extra entries
@@ -85,8 +110,15 @@ a full plane copy that lost 7% on coalesced stores. No input staging either
 which puts the floor at 26 and 65 us; f32 is there already, before and after. The
 one-sample kernel took 56 min/max and ten loads per sample for mode 3, about 48 us.
 
+On the RTX, u16 and f16 are arithmetic-bound in modes 6, 7, 8 and 16 (0.8x and 0.6x
+of mode 3). u16 takes the change a pair makes plus its range as
+`max(hi, q) - min(lo, q)`, which fits 16 bits and gave those modes 4-10%. f16 pays
+for two or three roundings per pair.
+
 ## Historical
 
+- **2026-12-24 — the other sixteen modes**, and one module per element type instead of
+  two. RADV compiles modes 1-4 and 11-14 to the same code as before.
 - **2026-12-23 — groups of samples instead of one.** Replaces the 28-comparator
   Batcher sort of each window and its ten loads per sample.
 - **2026-11-28 — the Python rank emulation.** Before the kernel, the contra
@@ -103,9 +135,8 @@ one-sample kernel took 56 min/max and ten loads per sample for mode 3, about 48 
 
 ## Open work
 
-- zsmooth's four-pair clipping modes (5-9, 15-24) and closest-pixel mode (10)
-  are not ported; `Repair` refuses them at creation. They need the opposite-pair
-  orderings and tie-break chain, not the sort.
+- Native half arithmetic would save f16 its roundings (`ROUND`). It needs
+  `shaderFloat16`, which is optional, so it means a second kernel.
 - 8-bit and 10/12-bit input is refused, like every other vsfeel filter. The
   selection is depth-agnostic, so this is a variant-table question.
 - `std.Median` replicates at the edge where zsmooth's median mirrors, so the
@@ -120,4 +151,4 @@ one-sample kernel took 56 min/max and ten loads per sample for mode 3, about 48 
 
 - `VSFEEL_REPAIR_STAGE=0|1` — force the per-frame input copy (default: 0).
 - `VSFEEL_DEBUG=1` — prints `[repair] depth=... planes=... kernels=...` and one
-  line per processed plane (geometry, centre flag, rank).
+  line per processed plane (geometry and mode).

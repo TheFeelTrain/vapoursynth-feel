@@ -1,15 +1,16 @@
-"""``core.vsfeel.Repair`` against zsmooth. It only picks samples, so every format is exact.
+"""``core.vsfeel.Repair`` against zsmooth. Every mode is exact in every format.
 
 Run from the repository root:  tools/test.sh tests/test_repair.py -q
 """
 
+import numpy as np
 import pytest
 import vapoursynth as vs
 
 from conftest import reference_or_skip
 from harness import Case, FilterTests, assert_same, make_clip, pixels
 
-MODES = (1, 2, 3, 4, 11, 12, 13, 14)
+MODES = range(1, 25)
 
 
 class TestRepair(FilterTests):
@@ -26,7 +27,7 @@ class TestRepair(FilterTests):
     cases += [
         Case(fmt, {"mode": modes})
         for fmt in ("YUV420P16", "YUV444PH", "RGB48", "RGBH", "RGBS")
-        for modes in ([3, 12, 12], [2, 12, 1], [4, 13, 0])  # [2, 12]: one rank, two kernels
+        for modes in ([3, 12, 12], [2, 12, 1], [4, 13, 0], [8, 21, 24])
     ]
     cases += [Case("YUV420P16", skip_luma)]
     # Ragged sizes: the pitch is wider than the picture.
@@ -34,10 +35,42 @@ class TestRepair(FilterTests):
     cases += [Case("GRAYS", {"mode": [m]}, size=(613, 357)) for m in (3, 12)]
 
     rejects = [
-        ("GRAY16", {"mode": [5]}, "no GPU kernel"),
-        ("YUV420P16", {"mode": [3, 5]}, "no GPU kernel"),
+        ("GRAY16", {"mode": [25]}, "between 0 and 24"),
+        ("YUV420P16", {"mode": [3, -1]}, "between 0 and 24"),
         ("GRAY8", {}, "bitdepth"),
     ]
+
+
+def hard_clip(fmt, seed):
+    """Few levels up to and past the ends of the range (ties, saturation) above plain noise."""
+    clip = vs.core.std.BlankClip(format=getattr(vs, fmt), width=197, height=128, length=1)
+
+    def write(n, f):
+        rng, out = np.random.default_rng(seed), f.copy()
+        for p in range(3):
+            plane = np.asarray(out[p])
+            if f.format.sample_type == vs.INTEGER:
+                levels = [0, 1, 2, 32767, 32768, 65534, 65535]
+                noise = rng.integers(0, 65536, plane.shape)
+            else:
+                levels, noise = np.linspace(-0.25, 1.25, 13), rng.random(plane.shape)
+            plane[:] = noise
+            plane[:64] = rng.choice(levels, (64, 197))
+            if f.format.sample_type == vs.FLOAT and p:
+                plane -= 0.5
+        return out
+
+    return vs.core.std.ModifyFrame(clip, clip, write)
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("fmt", ["YUV444P16", "YUV444PH", "YUV444PS"])
+def test_ties_and_saturation(fmt, mode, tmp_path):
+    """Equal costs go to the reference's pair, and chroma has its own limits."""
+    clips = hard_clip(fmt, 1), hard_clip(fmt, 2)
+    expected = reference_or_skip("zsmooth", "Repair").Repair(*clips, [mode])
+    actual = vs.core.vsfeel.Repair(*clips, mode=mode)
+    assert_same(pixels(actual, 0), pixels(expected, 0), tmp_path, f"{fmt}, mode {mode}")
 
 
 @pytest.mark.parametrize("fmt,size,mode", [("GRAY16", 1, 3), ("YUV420P16", 2, 12)])
@@ -80,7 +113,7 @@ def test_arguments(tmp_path):
     repair = vs.core.vsfeel.Repair
     expected = pixels(repair(clip, repair=guide, mode=[3]), 0)
     assert_same(pixels(repair(clip, repairclip=guide), 0), expected, tmp_path, "repairclip")
-    assert_same(pixels(repair(clip, guide, mode=[3, 5]), 0), expected, tmp_path, "mode=[3, 5]")
+    assert_same(pixels(repair(clip, guide, mode=[3, 25]), 0), expected, tmp_path, "mode=[3, 25]")
     with pytest.raises(vs.Error, match="repairclip"):
         repair(clip)
     with pytest.raises(vs.Error, match="must match"):

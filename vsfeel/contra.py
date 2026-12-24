@@ -214,8 +214,7 @@ def feel_contrasharp(
             ``vsrgtools.fine_sharp`` (and a partial of it) runs as
             ``feel_sharp`` so nothing leaves the GPU. Any other function runs
             as given and its result is uploaded if it comes back from the CPU.
-        mode: Repair mode that limits the difference. Only the modes that
-            ``core.vsfeel.Repair`` supports (1 to 4 and 11 to 14).
+        mode: Repair mode that limits the difference, 0 to 24.
         planes: Planes to process. Defaults to luma.
 
     Returns:
