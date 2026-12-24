@@ -53,6 +53,7 @@ FILTERS = [
     "WNNM",
     "Box",
     "Deband",
+    "Retinex",
 ]
 
 CYCLES = 200
@@ -82,7 +83,8 @@ CORE = vs.core
 CORE.max_cache_size = 64
 
 NAMES = ["Bilateral", "GaussBlur", "DFTTest", "NLMeans", "BM3D",
-         "EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Box", "Deband"]
+         "EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Box", "Deband",
+         "Retinex"]
 
 # u16-input predictors; the rest take gs
 _WIDE = ("EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Deband")
@@ -102,6 +104,7 @@ _KWARGS = {
     "WNNM": {"sigma": 3.0, "radius": 0},
     "Box": {"width": 32, "height": 32},
     "Deband": {"iterations": 2},
+    "Retinex": {},
 }
 
 

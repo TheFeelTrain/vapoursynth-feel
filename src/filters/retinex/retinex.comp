@@ -1,0 +1,473 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+/*
+ * Retinex — vsmasktools.retinex(fast=True): multi-scale retinex of the luma.
+ *
+ *   x     = the plane scaled to 0..1 by its minimum and maximum
+ *   blur  = per sigma, a bilinear downscale to about size / sigma and a
+ *           Gaussian upscale, both with zimg's taps (tables from the host)
+ *   m     = log(prod(x / blur + 1) * (x / mean + 1)) / count
+ *   out   = m stretched from its two percentiles to 0..1
+ *
+ * m is not stored: the three passes that need it compute it again from the
+ * small images, which is cheaper than one float plane of memory traffic.
+ *
+ * The percentiles are the reference's bins of a 65536 bin histogram of
+ * m / max(m), found in two steps. COARSE counts m by its exponent and top 7
+ * mantissa bits, so one bin spans at most 1/128 of max(m), 512 of the
+ * reference's bins; FINE then counts the reference's bins inside the two coarse
+ * bins that hold the wanted ranks. m is 0 at the darkest sample, and max(m) is
+ * at least log(2) because the brightest has x = 1 and no blur is above 1.
+ *
+ * Passes: STAT | REDUCE, FOLD (the downscale's rows) | SMALL (its columns) |
+ * ROWS (the small image upscaled in height) | COARSE | SELECT | FINE | SELECT |
+ * APPLY, a barrier at each "|".
+ */
+
+#if defined(IO_U16)
+#define IO_TYPE uint16_t
+#elif defined(IO_F16)
+#define IO_TYPE float16_t
+#else
+#define IO_TYPE float
+#endif
+
+layout(constant_id = 0) const int WIDTH = 1920;
+layout(constant_id = 1) const int HEIGHT = 1080;
+layout(constant_id = 2) const int SRC_STRIDE = 1920;
+layout(constant_id = 3) const int DST_STRIDE = 1920;
+layout(constant_id = 4) const int BLURS = 2; // sigmas that are blurred
+layout(constant_id = 5) const int TAPS = 6; // of the horizontal upscale
+layout(constant_id = 6) const int COLUMNS = 48; // of all small images together
+layout(constant_id = 7) const int ROWS_BASE = 0; // upscaled rows, in `work`
+layout(constant_id = 8) const int PART_BASE = 0; // per tile: min, max, sum
+layout(constant_id = 9) const int PARTS = 1;
+layout(constant_id = 10) const uint RANK_LO = 0; // wanted samples, 0 = smallest
+layout(constant_id = 11) const uint RANK_HI = 0;
+layout(constant_id = 12) const int SLOTS = 2; // output rows a tile adds to, / 4
+layout(constant_id = 13) const int DOWN_TABLE = 0; // and their weights, / 4
+
+layout(push_constant) uniform PushConstants {
+    int in_base, in_tap, in_line; // element steps per tap and per line
+    int out_base, out_step, out_line;
+    int outputs, lines;
+    int table, taps;
+    int fine; // SELECT: the second step
+} pc;
+
+layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
+layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_TYPE dst[]; };
+layout(std430, binding = 2) restrict buffer WorkBuf { float work[]; };
+// Per blur: first column in a row of small images, upscale table. Then the
+// tables: per output position the first tap and its weights. The same buffer
+// twice, once to read weights four at a time.
+layout(std430, binding = 3) restrict readonly buffer TableBuf { uint table[]; };
+layout(std430, binding = 5) restrict readonly buffer WeightBuf { vec4 weights[]; };
+
+const int KEYS = 2048;
+const int FINE = 640;
+layout(std430, binding = 4) restrict buffer StatBuf {
+    float low, scale, mean; // of the source: minimum, 1 / range, scaled mean
+    uint peak;              // max(m), as bits
+    // Per percentile: coarse bin, first fine bin, rank inside it, result.
+    uvec4 pick[2];
+    uint keys[KEYS];
+    uint fine[2 * FINE];
+} st;
+
+float load_src(int i) {
+#if defined(IO_U16)
+    return float(uint(src[i]));
+#else
+    return float(src[i]);
+#endif
+}
+
+// Sums run over the distance to a sample of the frame, not the raw value: a
+// flat frame's detail would drown in the rounding of its brightness.
+float load_centered(int i) {
+    return load_src(i) - load_src(0);
+}
+
+// 64x64 samples per group: a lane takes 16 rows of its column.
+const int RUN = 16;
+#define TILE_LOCAL layout(local_size_x = 64, local_size_y = 4) in
+
+// What a lane's column needs of the horizontal upscale, the same for its rows.
+int first[BLURS + 1];
+float weight[BLURS * TAPS + 1];
+
+void load_column(int x) {
+    for (int b = 0; b < BLURS; ++b) {
+        const int t = int(table[2 * b + 1]) + x * (TAPS + 1);
+        first[b] = ROWS_BASE + int(table[2 * b] + table[t]);
+        for (int i = 0; i < TAPS; ++i) {
+            weight[b * TAPS + i] = uintBitsToFloat(table[t + 1 + i]);
+        }
+    }
+}
+
+float log_sum(int x, int y) {
+    precise float v = (load_centered(y * SRC_STRIDE + x) - st.low) * st.scale;
+    precise float p = st.mean > 0.0 ? v / st.mean + 1.0 : 1.0;
+    for (int b = 0; b < BLURS; ++b) {
+        precise float blur = 0.0;
+        for (int i = 0; i < TAPS; ++i) {
+            blur = fma(work[first[b] + y * COLUMNS + i], weight[b * TAPS + i], blur);
+        }
+        p *= blur > 0.0 ? v / blur + 1.0 : 1.0;
+    }
+    precise float m = log(p) / float(BLURS + 1);
+    return max(m, 0.0);
+}
+
+uint key_of(float m) {
+    // 2^-9 and below is one bin; 2^7 is out of a float product's reach.
+    return uint(clamp(int(floatBitsToUint(m) >> 16) - 0x3B00, 0, KEYS - 1));
+}
+
+float normalized(float m) {
+    const float peak = uintBitsToFloat(st.peak);
+    return peak > 0.0 ? m / peak : 0.0;
+}
+
+uint bin_of(float m) {
+    return uint(min(normalized(m) * 65535.0 + 0.5, 65535.0));
+}
+
+#if defined(ENTRY_STAT)
+
+// The plane's range and sum, and in the same read the first half of the
+// downscales: per column, what the tile adds to each of their rows.
+TILE_LOCAL;
+shared vec4 part[gl_WorkGroupSize.x * gl_WorkGroupSize.y];
+
+void main() {
+    const float inf = uintBitsToFloat(0x7F800000u);
+    const int lane = int(gl_LocalInvocationIndex);
+    const int x = int(gl_GlobalInvocationID.x);
+    const int y0 = int(gl_GlobalInvocationID.y) * RUN;
+    float lo = inf, hi = -inf, sum = 0.0;
+    vec4 rows[SLOTS + 1];
+    for (int k = 0; k < SLOTS; ++k) {
+        rows[k] = vec4(0.0);
+    }
+    if (x < WIDTH) {
+        for (int y = y0; y < min(y0 + RUN, HEIGHT); ++y) {
+            const float v = load_centered(y * SRC_STRIDE + x);
+            lo = min(lo, v);
+            hi = max(hi, v);
+            sum += v;
+            for (int k = 0; k < SLOTS; ++k) {
+                rows[k] += v * weights[DOWN_TABLE + y * SLOTS + k];
+            }
+        }
+    }
+    const vec3 r = vec3(subgroupMin(lo), subgroupMax(hi), subgroupAdd(sum));
+    if (subgroupElect()) {
+        part[gl_SubgroupID] = vec4(r, 0.0);
+    }
+    barrier();
+    if (lane == 0) {
+        vec4 a = part[0];
+        for (uint i = 1; i < gl_NumSubgroups; ++i) {
+            const vec4 b = part[i];
+            a = vec4(min(a.x, b.x), max(a.y, b.y), a.z + b.z, 0.0);
+        }
+        const int g = PART_BASE + 3 * int(gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x);
+        work[g] = a.x;
+        work[g + 1] = a.y;
+        work[g + 2] = a.z;
+    }
+    for (int k = 0; k < SLOTS; ++k) {
+        barrier();
+        part[lane] = rows[k];
+        barrier();
+        if (gl_LocalInvocationID.y == 0 && x < WIDTH) {
+            const vec4 all = part[lane] + part[lane + 64] + part[lane + 128] + part[lane + 192];
+            const int row = (int(gl_WorkGroupID.y) * SLOTS + k) * 4 * WIDTH + x;
+            [[unroll]] for (int i = 0; i < 4; ++i) {
+                work[row + i * WIDTH] = all[i];
+            }
+        }
+    }
+}
+
+#elif defined(ENTRY_REDUCE)
+
+// Folds STAT's results and clears the counters for the later passes.
+layout(local_size_x = 256) in;
+shared vec3 part[256];
+
+void main() {
+    const int lane = int(gl_LocalInvocationIndex);
+    const float inf = uintBitsToFloat(0x7F800000u);
+    vec3 a = vec3(inf, -inf, 0.0);
+    for (int i = lane; i < PARTS; i += 256) {
+        const int p = PART_BASE + 3 * i;
+        a = vec3(min(a.x, work[p]), max(a.y, work[p + 1]), a.z + work[p + 2]);
+    }
+    part[lane] = a;
+    for (int i = lane; i < KEYS; i += 256) {
+        st.keys[i] = 0;
+    }
+    for (int i = lane; i < 2 * FINE; i += 256) {
+        st.fine[i] = 0;
+    }
+    [[unroll]] for (int n = 128; n > 0; n >>= 1) {
+        barrier();
+        if (lane < n) {
+            const vec3 b = part[lane + n];
+            a = vec3(min(a.x, b.x), max(a.y, b.y), a.z + b.z);
+            part[lane] = a;
+        }
+    }
+    if (lane == 0) {
+        const float scale = a.y > a.x ? 1.0 / (a.y - a.x) : 0.0;
+        st.low = a.x;
+        st.scale = scale;
+        st.mean = (a.z / (float(WIDTH) * float(HEIGHT)) - a.x) * scale;
+        st.peak = 0;
+    }
+}
+
+#elif defined(ENTRY_FOLD)
+
+// Adds up the tiles that share an output row. The table has each tile row's
+// first output row.
+layout(local_size_x = 64, local_size_y = 4) in;
+
+void main() {
+    const int x = int(gl_GlobalInvocationID.x);
+    const int row = int(gl_GlobalInvocationID.y);
+    if (x >= WIDTH || row >= pc.outputs) {
+        return;
+    }
+    float acc = 0.0;
+    for (int i = 0; i < pc.taps; ++i) {
+        const int slot = row - int(table[pc.table + i]);
+        if (slot >= 0 && slot < pc.lines) {
+            acc += work[pc.in_base + i * pc.in_tap + slot * WIDTH + x];
+        }
+    }
+    work[pc.out_base + row * WIDTH + x] = acc;
+}
+
+#elif defined(ENTRY_SMALL)
+
+// One output sample per group, its many taps shared out among the lanes.
+layout(local_size_x = 64) in;
+shared float part[64];
+
+void main() {
+    const int lane = int(gl_LocalInvocationIndex);
+    const int line = int(gl_WorkGroupID.y);
+    const int column = int(gl_WorkGroupID.x);
+    const int t = pc.table + column * (pc.taps + 1);
+    const int base = pc.in_base + line * pc.in_line + int(table[t]);
+    float acc = 0.0;
+    for (int i = lane; i < pc.taps; i += 64) {
+        acc += uintBitsToFloat(table[t + 1 + i]) * work[base + i];
+    }
+    [[unroll]] for (int n = 32; n > 0; n >>= 1) {
+        part[lane] = acc;
+        barrier();
+        if (lane < n) {
+            acc += part[lane + n];
+        }
+        barrier();
+    }
+    if (lane == 0) {
+        work[pc.out_base + column + line * pc.out_line] = acc;
+    }
+}
+
+#elif defined(ENTRY_ROWS)
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+void main() {
+    const ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    if (id.x >= pc.lines || id.y >= pc.outputs) {
+        return;
+    }
+    const int t = pc.table + id.y * (pc.taps + 1);
+    const int base = pc.in_base + id.x * pc.in_line + int(table[t]) * pc.in_tap;
+    float acc = 0.0;
+    for (int i = 0; i < pc.taps; ++i) {
+        acc += uintBitsToFloat(table[t + 1 + i]) * work[base + i * pc.in_tap];
+    }
+    work[pc.out_base + id.y * pc.out_step + id.x * pc.out_line] =
+        (acc - st.low) * st.scale;
+}
+
+#elif defined(ENTRY_COARSE) || defined(ENTRY_FINE)
+
+TILE_LOCAL;
+#if defined(ENTRY_COARSE)
+const int BINS = KEYS;
+#else
+const int BINS = 2 * FINE;
+#endif
+shared uint count[BINS];
+shared uint low_key, high_key;
+
+void main() {
+    const int lane = int(gl_LocalInvocationIndex);
+    const int lanes = int(gl_WorkGroupSize.x * gl_WorkGroupSize.y);
+    const int part = PART_BASE + 3 * int(gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x);
+#if defined(ENTRY_FINE)
+    // Most tiles have no sample near either percentile, a flat frame has none.
+    const uvec2 keys = uvec2(work[part], work[part + 1]);
+    const uvec2 wanted = uvec2(st.pick[0].x, st.pick[1].x);
+    if (st.peak == 0 || !any(equal(clamp(wanted, keys.xx, keys.yy), wanted))) {
+        return;
+    }
+#endif
+    for (int i = lane; i < BINS; i += lanes) {
+        count[i] = 0;
+    }
+    if (lane == 0) {
+        low_key = KEYS;
+        high_key = 0;
+    }
+    barrier();
+    const int x = int(gl_GlobalInvocationID.x);
+    const int y0 = int(gl_GlobalInvocationID.y) * RUN;
+    float low = uintBitsToFloat(0x7F800000u), high = 0.0;
+    uint last = 0, same = 0; // neighbours often share a key
+    if (x < WIDTH) {
+        load_column(x);
+        for (int y = y0; y < min(y0 + RUN, HEIGHT); ++y) {
+            const float m = log_sum(x, y);
+            const uint key = key_of(m);
+#if defined(ENTRY_COARSE)
+            low = min(low, m);
+            high = max(high, m);
+            if (key != last) {
+                atomicAdd(count[last], same);
+                last = key;
+                same = 0;
+            }
+            ++same;
+#else
+            [[unroll]] for (int i = 0; i < 2; ++i) {
+                if (key == wanted[i]) {
+                    const uint bin = max(bin_of(m), st.pick[i].y) - st.pick[i].y;
+                    atomicAdd(count[i * FINE + min(bin, FINE - 1)], 1);
+                }
+            }
+#endif
+        }
+    }
+#if defined(ENTRY_COARSE)
+    atomicAdd(count[last], same);
+    low = subgroupMin(low);
+    high = subgroupMax(high);
+    if (subgroupElect()) {
+        atomicMin(low_key, key_of(low));
+        atomicMax(high_key, key_of(high));
+        atomicMax(st.peak, floatBitsToUint(high));
+    }
+#endif
+    barrier();
+#if defined(ENTRY_COARSE)
+    if (lane == 0) {
+        work[part] = float(low_key);
+        work[part + 1] = float(high_key);
+    }
+#endif
+    for (int i = lane; i < BINS; i += lanes) {
+        if (count[i] != 0) {
+#if defined(ENTRY_COARSE)
+            atomicAdd(st.keys[i], count[i]);
+#else
+            atomicAdd(st.fine[i], count[i]);
+#endif
+        }
+    }
+}
+
+#elif defined(ENTRY_SELECT)
+
+// The bin that holds a rank, for both percentiles: the coarse one first, then
+// (pc.fine) the reference's bin inside it.
+layout(local_size_x = 256) in;
+shared uvec2 sums[256];
+
+uint count_at(int i, int bin) {
+    return pc.fine == 0 ? st.keys[bin] : st.fine[i * FINE + bin];
+}
+
+void main() {
+    const int lane = int(gl_LocalInvocationIndex);
+    const int bins = pc.fine == 0 ? KEYS : FINE;
+    const int run = (bins + 255) / 256;
+    uvec2 own = uvec2(0);
+    for (int b = lane * run; b < min((lane + 1) * run, bins); ++b) {
+        own += uvec2(count_at(0, b), count_at(1, b));
+    }
+    uvec2 upto = own;
+    [[unroll]] for (int n = 1; n < 256; n <<= 1) {
+        sums[lane] = upto;
+        barrier();
+        if (lane >= n) {
+            upto += sums[lane - n];
+        }
+        barrier();
+    }
+    sums[lane] = upto;
+    barrier();
+    for (int i = 0; i < 2; ++i) {
+        uint rank = pc.fine != 0 ? st.pick[i].z : i == 0 ? RANK_LO : RANK_HI;
+        rank = min(rank, max(sums[255][i], 1) - 1);
+        if (rank >= upto[i] || rank < upto[i] - own[i]) {
+            continue;
+        }
+        rank -= upto[i] - own[i];
+        int b = lane * run;
+        const int last = min(b + run, bins) - 1;
+        for (; b < last && rank >= count_at(i, b); ++b) {
+            rank -= count_at(i, b);
+        }
+        if (pc.fine == 0) {
+            const float edge = b == 0 ? 0.0 : uintBitsToFloat(uint(b + 0x3B00) << 16);
+            st.pick[i] = uvec4(b, max(bin_of(edge), 1) - 1, rank, 0);
+        } else {
+            st.pick[i].w = floatBitsToUint(float(st.pick[i].y + b) / 65535.0);
+        }
+    }
+}
+
+#elif defined(ENTRY_APPLY)
+
+TILE_LOCAL;
+
+void main() {
+    const int x = int(gl_GlobalInvocationID.x);
+    const int y0 = int(gl_GlobalInvocationID.y) * RUN;
+    if (x >= WIDTH) {
+        return;
+    }
+    load_column(x);
+    const float lo = uintBitsToFloat(st.pick[0].w);
+    const float hi = uintBitsToFloat(st.pick[1].w);
+    for (int y = y0; y < min(y0 + RUN, HEIGHT); ++y) {
+        float v = normalized(log_sum(x, y));
+        if (hi != lo) {
+            v = (v - lo) / (hi - lo);
+        }
+#if defined(IO_U16)
+        dst[y * DST_STRIDE + x] = uint16_t(uint(clamp(roundEven(v * 65535.0), 0.0, 65535.0)));
+#elif defined(IO_F16)
+        dst[y * DST_STRIDE + x] = float16_t(v);
+#else
+        dst[y * DST_STRIDE + x] = v;
+#endif
+    }
+}
+
+#endif
