@@ -617,14 +617,19 @@ static int rounds_for(const Grid & grid, bool small, int directions) {
 }
 
 // A driver resets a GPU whose submission runs for some seconds, and grain or noise can
-// leave ENTRY_FINISH every block. So it stops after kPieceSteps, about 0.1 s on an RTX
-// 3060, which is what all costs count in, and a frame that could pass kMostCost goes in
-// several submissions.
+// leave ENTRY_FINISH every block. So it stops after piece_steps(), about 0.1 s on an RTX
+// 3060 or a Radeon 8060S, which is what all costs count in, and a frame that could pass
+// kMostCost goes in several submissions.
 constexpr int kPieceSteps = 20000;
 constexpr double kMostCost = 5.0;
 constexpr double kAtOnce = 1000.0;   // blocks a round works on
 constexpr double kRowBlocks = 1e4;   // of a level whose rows take kRowTurns
 constexpr double kAreaPerCost = 5e8; // samples times directions
+
+// With blocks of 64 a step takes the Radeon more than twice as long as with 16.
+static int piece_steps(int blk) {
+    return blk > 32 ? kPieceSteps / 2 : kPieceSteps;
+}
 
 // How many steps a block's search has at most, without the wide one.
 static double search_steps(const GridInfo & g) {
@@ -749,10 +754,10 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
         level.rounds = rows ? kListRounds + kRowRounds
                             : rounds_for(level.grid, small, directions);
         const double steps = finish_steps(info, to, d->sample_type != 0);
-        level.pieces = static_cast<int>(std::ceil(steps / kPieceSteps));
-        level.piece_cost = std::min(steps / kPieceSteps, 1.0);
-        level.round_cost =
-            n * (1 + search_steps(info)) / (kAtOnce * kPieceSteps);
+        const double most = piece_steps(to.blk_x);
+        level.pieces = static_cast<int>(std::ceil(steps / most));
+        level.piece_cost = std::min(steps / most, 1.0);
+        level.round_cost = n * (1 + search_steps(info)) / (kAtOnce * most);
         level.area_cost =
             double { 1 } * plane.w * plane.h * directions / kAreaPerCost;
         level.row_cost = std::min(
@@ -946,7 +951,7 @@ struct Recorder {
                           .turns = plan.small ? kTurns : 0,
                           .progress = static_cast<int32_t>(
                               directions * (1 + (&plan - d->levels.data()))),
-                          .steps = kPieceSteps };
+                          .steps = piece_steps(plan.grid.blk) };
         // What the last round over lists leaves goes to the rows or, without them, to
         // the serial step.
         const int lists = plan.rounds - plan.row_rounds;
