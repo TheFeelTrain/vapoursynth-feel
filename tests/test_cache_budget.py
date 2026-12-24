@@ -1,4 +1,4 @@
-"""The cache capacity BM3D, WNNM and DFTTest share within one graph.
+"""The cache capacity BM3D and WNNM share within one graph.
 
 Each of them keeps an optional persistent cache and sizes it against a fraction
 of the core's VRAM allowance, which bounds one instance and not a graph. The
@@ -26,7 +26,7 @@ claim that departs stops constraining the graph. A creation that fails after
 claiming must hand the capacity back, and a grant of zero must disable the
 cache instead of failing creation. Last, a running cache must respond to a
 lowered allowance: it shrinks under pressure, ignores drift, and regrows
-after the cooldown, while a copy cache is retired without changing a sample.
+after the cooldown.
 
 Run from the repository root:  tools/test.sh tests/test_cache_budget.py -q
 """
@@ -38,7 +38,7 @@ import sys
 
 import numpy as np
 
-from conftest import CLIP_PATH, CLIP_FRAMES
+from conftest import CLIP_PATH
 
 # One 1080p16 4:2:0 frame is ~5.9 MiB, so BM3D's forty finished frames want
 # ~236 MiB: this covers the first instance and forces the ones after it to give
@@ -77,37 +77,8 @@ gc.collect()
 third = build()
 """
 
-# DFTTest's padded-source ring is a copy cache, so it is the one optional cache
-# whose removal must be invisible in the output.
-_RING_SCRIPT = r"""
-import ctypes
-import sys
-
-import numpy as np
-import vapoursynth as vs
-
-core = vs.core
-clip = core.bs.VideoSource(sys.argv[1])
-clip = core.std.Trim(clip, first=0, length=int(sys.argv[2]))
-clip = core.resize.Bicubic(clip, format=vs.YUV420P16)
-node = core.vsfeel.DFTTest(clip, tbsize=3, sigma=10.0)
-node = core.std.GPUDownload(clip=node)
-frame = node.get_frame(0)
-planes = {}
-for p in range(frame.format.num_planes):
-    w, h = frame.width, frame.height
-    if p:
-        w, h = (w + 1) // 2, (h + 1) // 2
-    view = np.ctypeslib.as_array(
-        ctypes.cast(frame.get_read_ptr(p), ctypes.POINTER(ctypes.c_uint16)),
-        shape=(h, frame.get_stride(p) // 2),
-    )
-    planes[f"p{p}"] = view[:, :w].copy()
-np.savez(sys.argv[3], **planes)
-"""
-
-# One of each filter in creation order: exercises the cross-filter ledger
-# rather than three copies of the same claim size.
+# Two filters in creation order: exercises the cross-filter ledger rather than
+# copies of the same claim size.
 _MIXED_SCRIPT = r"""
 import vapoursynth as vs
 
@@ -115,13 +86,12 @@ core = vs.core
 clip = core.std.BlankClip(width=1280, height=720, format=vs.YUV420P16, length=5)
 node = core.vsfeel.BM3D(clip, radius=1)
 node = core.vsfeel.WNNM(node, radius=2)
-node = core.vsfeel.DFTTest(node, tbsize=3, sigma=5.0)
 node.get_frame(0)
 """
 
 # WNNM's ring takes 10.5 MiB a frame here: under 90 MiB it plans eight frames, and
-# the 2.6 MiB DFTTest ring behind it fits only because it handed back the
-# difference between its grant and its bytes.
+# BM3D's 3.3 MiB behind it fit only because it handed back the difference between
+# its grant and its bytes.
 _TRUEUP_SCRIPT = r"""
 import vapoursynth as vs
 
@@ -129,11 +99,11 @@ core = vs.core
 clip = core.std.BlankClip(width=1280, height=720, format=vs.YUV420P16, length=5)
 node = core.vsfeel.WNNM(clip, sigma=3.0, radius=2)
 node = core.std.CropAbs(node, 640, 360)
-node = core.vsfeel.DFTTest(node, tbsize=3, sigma=5.0)
+node = core.vsfeel.BM3D(node, radius=1)
 """
 
-# WNNM's ring is a performance structure like DFTTest's, but a shorter one adds
-# the same patches in another order: that must match to a code.
+# WNNM's ring is a performance structure, but a shorter one adds the same patches
+# in another order: that must match to a code.
 _WNNM_RING_SCRIPT = r"""
 import ctypes
 import sys
@@ -159,19 +129,6 @@ for p in range(frame.format.num_planes):
     )
     planes[f"p{p}"] = view[:, :w].copy()
 np.savez(sys.argv[2], **planes)
-"""
-
-_TEN_DFTTEST_SCRIPT = r"""
-import vapoursynth as vs
-
-core = vs.core
-# Small frames on purpose: the assertion is about ring counts under a roomy
-# capacity, so keep the footprint (~3 MiB per ring) fittable on a small card.
-clip = core.std.BlankClip(width=640, height=360, format=vs.YUV420P16, length=5)
-node = clip
-for _ in range(10):
-    node = core.vsfeel.DFTTest(node, tbsize=3, sigma=5.0)
-node.get_frame(0)
 """
 
 _ZERO_GRANT_SCRIPT = r"""
@@ -287,38 +244,6 @@ os.environ["VSFEEL_CACHE_ALLOCATED"] = str(1 << 40)
 node.get_frame(1)
 """
 
-# The padded-source ring is a pure copy cache: retiring it under pressure must
-# leave every sample unchanged.
-_DFT_PRESSURE_SCRIPT = r"""
-import ctypes
-import os
-import sys
-
-import numpy as np
-import vapoursynth as vs
-
-core = vs.core
-clip = core.bs.VideoSource(sys.argv[1])
-clip = core.std.Trim(clip, first=0, length=6)
-clip = core.resize.Bicubic(clip, width=320, height=180, format=vs.YUV420P16)
-node = core.std.GPUDownload(clip=core.vsfeel.DFTTest(clip, tbsize=3, sigma=10.0))
-planes = {}
-for f in range(4):
-    if f == 1 and len(sys.argv) > 3 and sys.argv[3]:
-        os.environ["VSFEEL_CACHE_BUDGET"] = sys.argv[3]
-    frame = node.get_frame(f)
-    for p in range(frame.format.num_planes):
-        w, h = frame.width, frame.height
-        if p:
-            w, h = (w + 1) // 2, (h + 1) // 2
-        view = np.ctypeslib.as_array(
-            ctypes.cast(frame.get_read_ptr(p), ctypes.POINTER(ctypes.c_uint16)),
-            shape=(h, frame.get_stride(p) // 2),
-        )
-        planes[f"f{f}p{p}"] = view[:, :w].copy()
-np.savez(sys.argv[2], **planes)
-"""
-
 
 def _run(script, *args, env=None):
     proc = subprocess.run(
@@ -344,11 +269,6 @@ def _wnnm_rings(stderr):
     return [int(m) for m in re.findall(r"; ring=(\d+) ring=", stderr)]
 
 
-def _dfttest_rings(stderr):
-    """The padded-source ring slot counts, in creation order."""
-    return [int(m) for m in re.findall(r"padded-source ring: (\d+) slots", stderr)]
-
-
 def test_later_instances_plan_smaller_than_they_would_alone():
     """Three cached instances under a shared capacity must not each take a full
     per-instance plan."""
@@ -372,61 +292,25 @@ def test_a_claim_is_released_with_its_filter():
     assert caps[2] == caps[0], caps
 
 
-def test_a_dropped_cache_does_not_change_output(tmp_path):
-    """A cache the graph cannot afford must leave the frame bit-identical, and
-    the arm that lost it must be the one that took the fallback."""
-    ring = {}
-    for name, budget in (("roomy", None), ("tight", 1 << 20)):
-        env = {"VSFEEL_DFT_STAGE": "1", "VSFEEL_DFTTEST_TRACE": "1"}
-        if budget is not None:
-            env["VSFEEL_CACHE_BUDGET"] = str(budget)
-        out = tmp_path / f"{name}.npz"
-        stderr = _run(_RING_SCRIPT, CLIP_PATH, str(CLIP_FRAMES), str(out), env=env)
-        ring[name] = bool(re.search(r"padded-source ring: \d+ slots", stderr))
-        with np.load(out) as saved:
-            frames = {key: saved[key] for key in saved.files}
-        if name == "roomy":
-            roomy = frames
-        else:
-            assert roomy.keys() == frames.keys()
-            for key, a in roomy.items():
-                assert np.array_equal(a, frames[key]), key
-
-    assert ring["roomy"], "the roomy arm did not use the padded-source ring"
-    assert not ring["tight"], "the tight arm did not fall back"
-
-
 def test_mixed_graph_shares_one_capacity():
-    """BM3D, WNNM and DFTTest in one graph draw on the same capacity."""
-    env = {"VSFEEL_DFT_STAGE": "1", "VSFEEL_DFTTEST_TRACE": "1"}
-    roomy = _run(_MIXED_SCRIPT, env=env)
-    env_tight = dict(env, VSFEEL_CACHE_BUDGET=str(100 << 20))
-    tight = _run(_MIXED_SCRIPT, env=env_tight)
-    # The roomy graph fits everything: full BM3D cache, WNNM's whole ring and the
-    # DFTTest ring.
+    """BM3D and WNNM in one graph draw on the same capacity."""
+    roomy = _run(_MIXED_SCRIPT)
+    tight = _run(_MIXED_SCRIPT, env={"VSFEEL_CACHE_BUDGET": str(100 << 20)})
+    # The roomy graph fits everything: full BM3D cache and WNNM's whole ring.
     assert _emitted_caps(roomy, 1) == [5], roomy[-2000:]
     assert _wnnm_rings(roomy) == [9], roomy[-2000:]
-    assert len(_dfttest_rings(roomy)) == 1, roomy[-2000:]
-    # The tight graph still builds, and at least one of the caches behind
-    # BM3D gives way (which one depends on the ring sizes). BM3D claims first
+    # The tight graph still builds, and WNNM's ring gives way. BM3D claims first
     # and its five frames fit, so it keeps its plan.
     assert _emitted_caps(tight, 1) == [5], tight[-2000:]
-    tight_rings = _wnnm_rings(tight)
-    assert len(tight_rings) == 1, tight[-2000:]
-    assert tight_rings[0] < 9 or not _dfttest_rings(tight), tight[-2000:]
+    assert _wnnm_rings(tight) == [8], tight[-2000:]
 
 
 def test_a_claim_sized_under_its_grant_funds_the_next_filter():
     """A ring planned smaller than its grant must hand the difference back,
     otherwise every filter created after it is starved."""
-    env = {
-        "VSFEEL_DFT_STAGE": "1",
-        "VSFEEL_DFTTEST_TRACE": "1",
-        "VSFEEL_CACHE_BUDGET": str(90 << 20),
-    }
-    stderr = _run(_TRUEUP_SCRIPT, env=env)
+    stderr = _run(_TRUEUP_SCRIPT, env={"VSFEEL_CACHE_BUDGET": str(90 << 20)})
     assert _wnnm_rings(stderr) == [8], stderr[-2000:]
-    assert len(_dfttest_rings(stderr)) == 1, stderr[-2000:]
+    assert _emitted_caps(stderr, 1) == [5], stderr[-2000:]
 
 
 def test_wnnm_short_ring_does_not_change_output(tmp_path):
@@ -454,11 +338,11 @@ def test_wnnm_short_ring_does_not_change_output(tmp_path):
     assert ring == {"roomy": 9, "tight": 1}
 
 
-def test_ten_dfttest_keep_their_rings_when_roomy():
-    """The user's 8-10 instance case: roomy capacity changes nothing."""
-    env = {"VSFEEL_DFT_STAGE": "1", "VSFEEL_DFTTEST_TRACE": "1"}
-    stderr = _run(_TEN_DFTTEST_SCRIPT, env=env)
-    assert len(_dfttest_rings(stderr)) == 10, stderr[-2000:]
+def test_env_flag_false_is_disabled():
+    """`VAR=false` must disable a flag like an unset one, not enable it."""
+    for value, ring in (("false", 9), ("1", 1)):
+        stderr = _run(_MIXED_SCRIPT, env={"VSFEEL_WNNM_NOCACHE": value})
+        assert _wnnm_rings(stderr) == [ring], (value, stderr[-2000:])
 
 
 def test_a_zero_grant_disables_the_cache_without_failing_creation():
@@ -549,26 +433,3 @@ def test_a_cache_responds_to_the_cores_own_allocation():
     env = {"VSFEEL_CACHE_POLL_MS": "0", "VSFEEL_BM3D_TRACE": "1"}
     stderr = _run(_ALLOCATION_PRESSURE_SCRIPT, env=env)
     assert _emitted_changes(stderr) == [(0, 12)], stderr[-2000:]
-
-
-def test_retiring_the_dfttest_ring_does_not_change_output(tmp_path):
-    """The padded-source ring is a copy cache, so a pressure retirement must
-    leave every sample bit-identical to the run that kept it."""
-    frames = {}
-    retired = {}
-    env = {
-        "VSFEEL_CACHE_POLL_MS": "0",
-        "VSFEEL_DFT_STAGE": "1",
-        "VSFEEL_DFTTEST_TRACE": "1",
-    }
-    for name, budget in (("roomy", ""), ("tight", str(64 << 10))):
-        out = tmp_path / f"dft-pressure-{name}.npz"
-        stderr = _run(_DFT_PRESSURE_SCRIPT, CLIP_PATH, str(out), budget, env=env)
-        retired[name] = "retired under memory pressure" in stderr
-        with np.load(out) as saved:
-            frames[name] = {key: saved[key] for key in saved.files}
-    assert not retired["roomy"], "the roomy arm retired its ring"
-    assert retired["tight"], "the tight arm did not retire its ring"
-    assert frames["roomy"].keys() == frames["tight"].keys()
-    for key, roomy in frames["roomy"].items():
-        assert np.array_equal(roomy, frames["tight"][key]), key

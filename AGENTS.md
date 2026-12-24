@@ -78,7 +78,7 @@ All filters share an inline (zero-overhead, C++20) plumbing layer in
   `gpuExecSubmit`; `gpuExecAbandon` on every error path before submit. The pool
   owns the ring, the timeline and the scratch lifetime and turns producer pairs
   into device-side waits, so the host never waits per frame. Copy the pattern
-  from gaussblur/bilateral/nnedi3 (stateless) or bm3d/dfttest (cached/temporal).
+  from gaussblur/bilateral/nnedi3 (stateless), dfttest (temporal), or bm3d (cached).
 - **Input staging**: `gpu_stage_plane` records one `vkCmdCopyBuffer2` per input
   plane per frame into filter-owned device-local memory, and
   `gpu_stage_barrier` orders the copies before the first reader; bind the copy
@@ -106,7 +106,7 @@ All filters share an inline (zero-overhead, C++20) plumbing layer in
   mechanism.
 - **Persistent caches claim capacity, and give it back under pressure**: an
   optional cache (BM3D's finished-frame cache, WNNM's ring of temporal
-  sums, DFTTest's padded-source ring) takes `vsfeel_cache_claim` and
+  sums) takes `vsfeel_cache_claim` and
   plans against the grant. The claim shares three quarters of the currently
   available allowance (the tighter of the core's limit and the driver's live
   budget, less what the core has already allocated) across the filters of the
@@ -141,7 +141,7 @@ a shared template needs a **unique name per filter** (`Bm3dStream`, never
 the linker COMDAT-fold one instantiation over the others and corrupt in-flight
 resources. It stands for any shared template a filter instantiates.
 
-**What stays per-filter:** frame caches (DFTTEST slots, BM3D
+**What stays per-filter:** frame caches (BM3D
 estimate/source rings), shaders + launch config, sync choreography and cache
 sizing. Never a command pool, timeline or fence of your own.
 

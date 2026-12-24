@@ -2,14 +2,25 @@
 
 Status: **shipped on the R80 GPU API** (verified on RTX 5090 / Radeon 8060S, Mesa 26.2 RADV).
 Core owns every transfer; one submission per output frame into one exec pool.
-u16/f16/f32 IO; half stages native `float16_t` in the pad and widens for f32
-work (storage width, not precision — Implementation). Per frame/plane: `pad`
-writes the slices the padded-source ring does not hold yet (one per frame when
-frames come in order), then `fused` → barrier → `col2im` into the output plane,
-in stripes when a frame of patches does not fit the cache. Runs on RADV
-need `RADV_EXPERIMENTAL=transfer_queue` (`notes/BILATERAL.md`).
+u16/f16/f32 IO; half is a storage width, widened to f32 on load. Per frame/plane:
+`fused` reads the source planes in place, transforms, filters and stores summed
+patches → barrier → `col2im` adds the patches up into the output plane, in stripes
+when a frame of patches does not fit the cache. Runs on RADV need
+`RADV_EXPERIMENTAL=transfer_queue` (`notes/BILATERAL.md`).
 
-@TABLE@
+Frames/s at 1080p GRAY16, sosize 12, GPU to GPU, 2026-12-24: before the shared rows →
+now (vszip 25). The laptop shared its power budget, so compare within a row only.
+
+| GPU, driver | tbsize 1 | 3 | 5 | 7 |
+|---|---|---|---|---|
+| Radeon 8060S, RADV 26.2 | 2487 → 3947 (2234) | 1277 → 2609 (1401) | 829 → 1938 (959) | 618 → 1344 (661) |
+| RTX 5070 Ti, 620.73 | 5163 → 10159 (5820) | 3374 → 6205 (3326) | 2336 → 3345 (2478) | 1854 → 2524 (1546) |
+| RTX 5070 Ti Laptop, 615.78 | 1803 → 3641 (2084) | 1375 → 3046 (1365) | 991 → 1703 (1046) | 818 → 1159 (692) |
+| RTX 3060, 580.126 | 1121 → 1776 (1327) | 810 → 1319 (844) | 534 → 983 (643) | 463 → 708 (396) |
+| RTX 2080 Ti, 595.112 | 1758 → 3759 (2209) | 1152 → 2206 (1231) | 841 → 1404 (886) | 636 → 1018 (517) |
+
+At sosize 8, tbsize 1 / 3, it is 1.5x / 1.6x on the 8060S and 1.2-1.5x on the NVIDIA
+cards; 4:2:0 at tbsize 3 is 1.8-2.1x.
 
 Scoreboard before the 2026-12-23 kernels — jpbd 1080p GRAY16, medians of 3
 (pre-wall-clock; ratios only):
@@ -28,122 +39,119 @@ f32 1948.6 vs vszipcl 587.2. Temporal radius: tbsize 1/3/5/7 = 2566/1985/1329/
 ## Implementation
 
 Frame path (`dfttest.cpp`): `arInitial` requests `2*radius+1` frames; per frame
-one recording: per processed plane `pad` → barrier → per stripe `fused` → barrier → `col2im` (no barrier after the last stripe),
-declare reads/writes, submit. Depth is the core's exec ring.
+one recording: per processed plane and stripe, barrier → `fused` → barrier →
+`col2im`, then declare reads/writes, submit. Depth is the core's exec ring. The slices are bound
+from the center one on (n, n+1, ..., n-1), see the phases below.
 
-**One set of scratch per instance.** All frames in flight share the block ring
-(and the padded window when no source ring holds it), made by the first frame.
-Nothing is lost by that: a barrier waits for the whole queue, so frames never
-overlapped on the GPU, and eight private copies meant every frame started on
-memory that had left the cache. `pad` needs no barrier in front: what it
-overwrites was last read by a `fused`, and each `fused` has a barrier behind it,
-in this frame or an earlier one.
-
-Padded-source ring: up to `tw+4` padded slices per plane (`tw+1` at least; the
-spares absorb frames recorded out of order), keyed by frame; only a miss reads
-the source plane (through a private copy where the device table stages) and pads
-it. Tags publish only after a good submit, under a record-through-submit mutex
-(the WNNM protocol). Off with `VSFEEL_DFT_STAGECACHE=0`; dropped on `vram/8`
-overflow or an uncovered `vsfeel_cache_claim`; polled at frame boundaries.
-Retiring waits for the last submission before it frees the slots: a recording
-that takes them over frees them at once when it fails, under the frames still
-reading.
+**One block ring per instance**, shared by all frames in flight: a barrier waits
+for the whole queue, so frames never overlapped on the GPU, and a ring per frame
+meant every frame started on memory that had left the cache. Only its creation
+takes a lock.
 
 Block ring (`dft_plan_spatial`): the handoff holds patches, not blocks. A
-workgroup transforms 4x2 neighbouring blocks, adds them up and stores the sums,
-which takes a 1080p frame from 136 to 37 MB at step 4. A frame over the budget
-runs in stripes, in a ring of `stripe rows + lookback` patch rows: the fewest
-equal stripes that fit, then the smallest ring that holds them. The budget is 24
-MiB on every part (`kSpatialRowBudget`), min'd with VRAM/16 and
-`maxStorageBufferRange`; `VSFEEL_DFTTEST_L2_TARGET` overrides. Patch rows
-that lie wholly in the padding are not computed.
+workgroup transforms neighbouring blocks (`BlockPatch`: 4x4 up to step 4, 2x7 at
+step 8, else 4x2), adds them up and stores the sums: 26 MB for a 1080p frame at
+step 4 instead of 136. A frame over the budget runs in stripes, in a ring of
+`stripe rows + lookback` patch rows: the fewest equal stripes that fit, then the
+smallest ring that holds them. The budget is 24 MiB on every part
+(`kSpatialRowBudget`), min'd with VRAM/16 and `maxStorageBufferRange`;
+`VSFEEL_DFTTEST_L2_TARGET` overrides. Patch rows that lie wholly in the padding
+are not computed.
 
-Kernels (`dfttest.comp`), 18 blobs: pad and col2im per depth, fused per
-radius×depth.
+Kernels (`dfttest.comp`), 15 blobs: col2im per depth, fused per radius×depth.
+`ENTRY_FUSED`, 128 lanes that act as row lanes and as column lanes in turn:
 
-- `ENTRY_PAD` stores a slice in strips 4 samples wide (`strip * rows + y`), so
-  im2col loads a block row in 4 wide reads with the lanes on adjacent memory and
-  needs no transpose.
-- `ENTRY_FUSED`: lane = block row. Each slice's 9 columns queue in shared
-  memory; every 16 queued columns run one column transform per lane, so 7 lanes
-  no longer idle in each slice (4 rounds instead of 7 at tbsize 7). The spectrum
-  (9 x-bins × tw per lane, lane = y-bin) stays in registers. Only the center
-  slice comes back (`center_slice()`), then `idft16` on 9 lanes and `irdft16`.
-  The windowed rows go to shared memory, and after the one workgroup barrier the
-  128 lanes sum the patch, 4 samples each. Tables are laid out with the lane
-  index innermost, so a group loads adjacent entries.
+- **Rows are shared.** The window is a product of one factor per axis, so a row is
+  windowed and transformed once per block column, not once per block (7 rows per
+  block at step 4 instead of 16). On the way back the column results of the blocks
+  above each other are added up as row spectra, before the one inverse row
+  transform.
+- **Time first.** The real transform over the window leaves one real slice and
+  `radius` complex ones. A lane takes their columns one after the other and adds
+  each into the center slice's column, so shared memory (19 KB) does not grow
+  with tbsize; only the loaded samples stay in registers.
+- **8 columns per real slice.** Bins 0 and 8 are real and share one complex column
+  (lane 0), so 16 blocks fill 128 lanes. In a complex slice, column k meets column
+  16 - k in the center slice; bins 0 and 8 meet themselves, again in lane 0.
+- **The center slice is slice 0.** The cyclic shift leaves every power and gain as
+  it was and makes all phases of the center slice 1.
+- **A local level stays out of the transforms.** One sample of the group is
+  subtracted from all of them, and the few bins where the window responds to a
+  constant get it back in the filter. Without it, bin 8 picks up rounding from the
+  block mean it shares a column with.
 - The zero-mean subtraction is skipped outside slice 0 when every slice has the
-  same window (`ONE_WINDOW`, the default `twin=7`): the window's response there
-  is 0, about 1e-17 in the table.
-- `ENTRY_COL2IM` adds up the patches that cover a sample (2-6 at step 4), 4
-  samples per invocation; steps that are a multiple of 4 read whole vec4s.
-- `transform_slice`, `transform_time` and `filter_column` are called with literal
-  indices. RADV does not unroll a loop that large and puts the arrays in scratch
-  memory; check `Scratch size` in its statistics after touching them.
+  same window (`ONE_WINDOW`, the default `twin=7`), and outside y-bins 0, 1 and 15
+  where the window responds only there (`NARROW_RESPONSE`, the default `swin=0`):
+  the response elsewhere is about 1e-17.
+- 32 lanes hold 8 rows of 4 block columns, not 32 rows of one: they load from 8
+  cache lines instead of 28. The strides in shared memory (37, 148, 17, 272) keep
+  them free of bank conflicts in both directions at step 4, one spot excepted.
+- The window's factors are a uniform block, which NVIDIA reads without a load: 1-8%
+  at tbsize 1 to 7 on an RTX 5070 Ti and RTX 3060, 4-16% on an RTX 2080 Ti,
+  nothing on RADV.
+- Only workgroup barriers: no subgroup size is required, so it also runs on
+  lavapipe.
 
-**Rounding is the compiler's, except for the window.** Which product of a sum
-gets fused changes with the surrounding code, so restructuring moves last bits.
-Against 1.5.1 on an RTX 5090 that is at most 1 code in u16 and about 1e-6 in
-f32, relative above 1; on RADV a rare block also flips in `ftype=1`, by up to 12
-codes. The windowed input is the exception: its `precise` keeps it out of the
-transform's first sums. Without it `ftype=3` was up to 36 codes off vszipcl on
-the test clip and `f0beta=0.25` nine times further from an exact reference.
-Writing `fma()` in the codelets changed nothing: glslc does not decorate it,
-`precise` or not, and Mesa then splits it and fuses again what suits it.
+`ENTRY_COL2IM` adds up the patches that cover a sample, 4 samples per invocation.
+Steps that are a multiple of 4 load at most 2x2 patches, all at once. Strips of a
+patch are never a power of two apart (`STRIP_ROWS`), and 32 lanes take 4 strips
+of 8 rows, which is up to 6% on an RTX 5070 Ti and nothing on a Radeon 860M.
 
-**Uniformity invariants (do not break):** the subgroup size in use must be a
-multiple of 16 (16-lane tiles cross `subgroupBarrier()`, scope one subgroup;
-creation enforces it, accepting a driver default only if multiple of 16), and
-every tile runs the same barriers (a tile past the block grid computes an
-in-range block and adds nothing). Filter formulas and the reflect rule
-are the ported reference's.
+**Rounding is the compiler's.** Which product of a sum gets fused changes with the
+surrounding code, so restructuring moves last bits. The windows are fused into the
+transforms' first sums, 1-6% faster on an RTX 5070 Ti and no less exact now that
+the level is out.
+`FNMS` negates its constant on purpose: codelets need `c + ab` and `c - ab` in
+pairs, and a product shared by both is fused into neither.
+
+Filter formulas and the reflect rule are the ported reference's.
 
 ### f16 IO
-Pad stages native half (half the padded bytes); fused widens exactly, `*255`
-scale exact in f32, `spatial` stays f32, so the only added rounding is the
-col2im RNE store. Graded vs f32 on the widened clip: worst 0.95 half ulp
-relative, ≥99.99% bit-identical to f32-rounded (`tests/test_dfttest.py`); the
-last-bit residue is the widening contracted into a mixed fma (same as
-`notes/GAUSSBLUR.md`). Variant keys on `half`, not `bits` (both 16).
-
-What the port deleted: slot/timeline machinery, ReBAR upload, staging/download
-buffers, `FramePool`, per-resource fences, pad CB ring, `FUSED_DIRECT`, pad
-probes (listed in git history).
+The samples are widened exactly on load, so the only added rounding is the col2im
+RNE store. Graded vs f32 on the widened clip: worst 0.95 half ulp relative, ≥99.99%
+bit-identical to f32-rounded (`tests/test_dfttest.py`). Variant keys on `half`, not
+`bits` (both 16).
 
 ## Performance
 
-- **Measure under load, and find the floor first** (RTX 5090): an empty fused
-  shader costs 59 us per 1080p frame at 2 blocks per group, because launching a
-  workgroup costs 1-2 clocks whatever its size. Ablations of the real kernel
-  looked flat until that was known.
-- **Shared memory per warp limits occupancy on NVIDIA**: padding the allocation
-  from 7 to 21 KB per warp, unused, slowed tbsize 3 by 68%. Holding the whole
-  spectrum there cost 40% at tbsize 7 against the queue plus registers.
-- **The block handoff is the largest traffic.** Storing summed patches instead
-  of blocks gave 7-24% on the 5090 at `sosize=12` (single runs) and closed most
-  of the gap to vszip on a Radeon 8060S, whose 32 MiB cache the blocks did not
-  fit. It also made the stripe budget nearly irrelevant: 24, 32 and 40 MiB are
-  within 2% on the 5090, 40 costs 3-5% on a 5070 Ti Laptop (48 MiB cache) and
-  11-25% on the 8060S. Shorter sums are also more exact: at `sosize=15` the
-  largest f32 error against an exact reference falls from 7.7e-7 to 3.2e-7.
-- Folding reflection into fused was 4% *slower* (XTX, old kernel). The padded
-  plane is lossless for u16/f16; f32 stores the pre-scaled value.
-- **Table loads**: vectorizing them returned nothing on the XTX; on the RTX 5090
-  putting the lane index innermost (1-2 cache lines per load instead of 9) gave
-  4% at tbsize 3.
-- **Cube spread fixed radius 2/3** (6.2x/6.7x): 32*TW floats/lane spilled; 9
-  bins/lane do not.
+- **Instructions per block decide it.** On RADV the first shared-row kernel was
+  1.34x / 1.25x / 1.03x shorter per block at tbsize 1 / 3 / 7 and 1.3x / 1.2x /
+  1.0x faster. Count them offline: `RADV_FORCE_FAMILY=strix_halo
+  RADV_DEBUG=asm,shaderstats` compiles without opening the GPU.
+- **Then shared memory and loads.** 26 KB per group instead of 17 cost 15% at
+  tbsize 3 on a Radeon 8060S (one run). On an RTX 5070 Ti Laptop loading the samples twice,
+  to hold fewer in registers, lost 17-33% at tbsize 5 and 7, and spreading a
+  load over 28 cache lines instead of 8 lost 8-17% at tbsize 3.
+- **The handoff is the largest traffic**, so a patch should cover many blocks for
+  its area. Its strips must not lie a power of two apart: 1024 bytes made col2im
+  70% slower on a Radeon 860M (sosize 8).
+- Stripes are cheap: 10 instead of 2 per frame cost 19 of 226 us on the RTX 5070
+  Ti Laptop (tbsize 1), so there is little to gain from overlapping the passes.
+- **Reading the source in place** instead of a padded copy saved the pad pass
+  (20 us of 327 at tbsize 1 on the RTX 5070 Ti Laptop) and made the ring of
+  padded slices unnecessary. Without that ring no lock is held from record to
+  submit, which raised the ceiling for tiny frames from 11.9k to 16.2k fps.
+- **Accuracy**, against an exact float64 implementation on the test clip: the mean
+  f32 error is below the previous kernel's in all settings compared but one
+  (`ftype=3`, `zmean=0`: 8.4e-8, was 7.7e-8). In u16 the mean at the defaults is
+  0.0018 codes, was 0.0013, never more than 1 code. Hard decisions (`ftype=1`,
+  `ftype=3`) put about 7 times fewer samples past the limit, over 48 settings on
+  three NVIDIA cards. It is still chance per bin: in one u16 setting per card a
+  block flips that did not before, and one flipped bin can move a block by hundreds
+  of codes, in either kernel.
+- **Rounding halves to even in u16**: a bright f32 sum has 8 fraction bits left, so
+  exact halves are common, and rounding them all up leaned the picture upwards.
 - **Half spatial staging rejected on accuracy** (+4.6% speed, breaks both
-  oracles); the ring captured the same mechanism. **Full-fp16 arithmetic
-  rejected** (5.6% slower, oracle collapsed): scalar half ops cost a load slot,
-  VOPD packing collapsed 562 → 15. Half pays only as storage width (+0.6% over
-  u16: padded plane halves).
+  oracles). **Full-fp16 arithmetic rejected** (5.6% slower, oracle collapsed).
 - Transfers are free (ReBAR memcpy ahead, SDMA back); `--download` +1.4%,
   chained instances +4%. Staged copies were never a wall here (~12 µs, overlapped
   — frame is 5.2 ms at tbsize 7), hence the ring's single-digit win (Historical).
 
 ## Historical
 
+- **2026-12-24 — row transforms shared between blocks, transform over time first.**
+  Replaced the padded-slice ring and its pad pass, the column queue, the 16-lane
+  subgroup tiles and 4x2 patches of the round below.
 - **2026-12-23 — kernels and frame path rebuilt around measured RTX 5090 costs.**
   What the steps gave there, 1080p: shared scratch +4%, 4-wide strips without the
   first and last transposes and vec4 col2im +20% (tbsize 1), sigma choice as a
@@ -200,12 +208,31 @@ probes (listed in git history).
 
 ## Open work
 
-- An integer accumulator like vszip's would remove the handoff and `col2im`, but
-  changes the rounding of every sample.
-- Transforming the real input over time first saves spatial transforms at tbsize
-  3 and up. Not measured; the column queue should already take most of the gain.
+- At step 9 to 16 half the column lanes idle.
 
 ## Do not retry
+
+2026-12-24:
+
+- **Spectra cached across output frames**: at sosize 12 a tbsize 3 frame would read
+  450 MB of f32 spectra. Several output frames per dispatch avoid that but save
+  only 12-15% of the arithmetic (estimates, not built).
+- **Loading the samples once per temporal bin** to free registers: 5,743 against
+  4,071 VALU slots on RADV at tbsize 7. In two halves: see Performance.
+- **Forcing 32 or 64 lanes on RADV**: the driver's choice was as good.
+- **Shared temporal transform per group**: neighbouring block columns load the same
+  samples and transform them over time 2.3 times on average (step 4). Doing it once
+  and handing each temporal bin over in shared memory takes 131 registers instead of
+  173 on NVIDIA at tbsize 5, 146 instead of 205 at 7, and 5-6% fewer instructions.
+  Worth a second path only if tbsize 5 and 7 matter more. Speed against the shipped
+  kernel, 1080p u16, sosize 12:
+
+  | tbsize | 1 | 3 | 5 | 7 |
+  |---|---|---|---|---|
+  | RTX 5070 Ti | 0.88 | 0.98 | 1.25 | 1.28 |
+  | RTX 5070 Ti Laptop (±12-16%) | - | - | 1.15 | 1.21 |
+  | RTX 3060 | 0.96 | 0.95 | 1.07 | 1.13 |
+  | Radeon 8060S | - | 0.96 | 0.96 | 0.97 |
 
 RTX 5090, 2026-12-23:
 
@@ -240,14 +267,10 @@ Earlier:
 
 ## Debug env vars
 
-- `VSFEEL_DFTTEST_GPUTRACE=<frame>` — warm GPU timings (pad + first stripe;
+- `VSFEEL_DFTTEST_GPUTRACE=<frame>` — warm GPU timings (first stripe;
   `total` covers those only; default frame 100; needs timestamp bits).
-- `VSFEEL_DFTTEST_TIMING=1` — host stage averages. `VSFEEL_DFT_STAGE=1|0` —
-  stage temporal sources or read in place (in place by default; `VSFEEL_STAGE` global).
-  `VSFEEL_DFT_STAGECACHE=1|0` — persistent ring vs per-frame copies.
-- `VSFEEL_DFTTEST_TRACE=1` — per-frame line + creation ring/stripe plan.
+- `VSFEEL_DFTTEST_TIMING=1` — host stage averages.
+- `VSFEEL_DFTTEST_TRACE=1` — per-frame line + creation stripe plan.
   `VSFEEL_DFTTEST_L2_TARGET=<bytes>` — ring budget override.
   `VSFEEL_DFTTEST_VRAM=1` — per-frame scratch banner.
-- `VSFEEL_DFTTEST_SGSIZE=N` / `VSFEEL_DFTTEST_SGSIZE_INVALID` — force/break subgroup
-  size (bypasses the multiple-of-16 rule on purpose; unsupported sizes still rejected).
 - `VSFEEL_DEBUG`/`VSFEEL_TRACE` global switches. `RADV_DEBUG=asm|shaderstats` — ACO ISA / VGPR/LDS/occupancy.
