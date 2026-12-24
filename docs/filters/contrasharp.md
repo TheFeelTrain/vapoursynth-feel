@@ -1,21 +1,21 @@
 # ContraSharp
 
-Sharpens a denoised clip, but gives no pixel more than the denoiser took away around it, so it adds no halos and no noise.
+Contra-sharpens a denoised clip without adding halos or noise by limiting sharpening on each pixel to what denoising removed from its neighborhood.
 
 Vulkan version of `contrasharpening` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
 
 ```python
-core.vsfeel.ContraSharp(clip flt, clip src[,    # the denoised clip, and the one it was made from
-    int     radius=1,               # only 1 is supported
-    clip    sharp,                  # flt, sharpened by another filter; default: a mild sharpening of its own
-    int[]   mode=3,                 # Repair mode that sets the limit, 0..24 or 26..28; one per plane
+core.vsfeel.ContraSharp(clip flt, clip src[,    # denoised clip and its original source
+    int     radius=1,               # neighborhood radius; only 1 is supported
+    clip    sharp,                  # pre-sharpened flt; default: built-in mild sharpening
+    int[]   mode=3,                 # Repair clamping mode, 0..24 or 26..28; one per plane
     int[]   planes=0,               # planes to process; default: luma only
-    int     fine=0])                # 1 = sharpen flt with FineSharp, faster than as a filter of its own
+    int     fine=0])                # 1 = sharpen flt with FineSharp (faster than a separate call)
 ```
 
-- It also takes integer clips with 8 to 15 bits.
-- All clips need the same format, size, and length.
-- The modes are those of [Repair](repair.md). `fine=1` doesn't go together with `sharp`.
+- Also accepts 8- to 15-bit integer clips.
+- All input clips must match in format, dimensions, and frame count.
+- `mode` uses the modes of [Repair](repair.md) (plus modes `26` to `28`). `fine=1` cannot be combined with `sharp`.
 
 ## Examples
 
@@ -33,11 +33,11 @@ contra = core.vsfeel.ContraSharp(denoised, clip)
 # vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)
 contra = core.vsfeel.ContraSharp(denoised, clip, fine=True)
 
-# Upload it once, or both filters below copy it to the GPU
+# Upload once so both filters below do not copy it to the GPU
 denoised = core.std.GPUUpload(denoised)
 sharp = core.vsfeel.FineSharp(denoised, sstr=3)
 # vsrgtools.contrasharpening(denoised, clip, sharp=partial(fine_sharp, sstr=3))
 contra = core.vsfeel.ContraSharp(denoised, clip, sharp=sharp)
 ```
 
-Integer clips give the same output, float clips differ only by rounding.
+Integer clips match the original output exactly. Float clips differ only by rounding.

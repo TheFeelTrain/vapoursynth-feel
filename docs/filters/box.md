@@ -1,16 +1,16 @@
 # Box
 
-Resizes with a [box kernel](https://en.wikipedia.org/wiki/Image_scaling#Box_sampling): every pixel becomes the average of the pixels it covers. Shrinking with it gives no ringing and no sharpening.
+Resizes a clip with a [box kernel](https://en.wikipedia.org/wiki/Image_scaling#Box_sampling), averaging all source pixels covered by each output pixel. Downscaling with it avoids ringing and added sharpening.
 
 Vulkan version of [resize2](https://github.com/Jaded-Encoding-Thaumaturgy/vapoursynth-resize2)'s Box by Jaded Encoding Thaumaturgy.
 
 ```python
 core.vsfeel.Box(clip clip[,
-    int     width,                  # default: width of the clip
-    int     height])                # default: height of the clip
+    int     width,                  # default: input width
+    int     height])                # default: input height
 ```
 
-When enlarging, it repeats the nearest pixel.
+When upscaling, Box uses nearest-neighbor sampling (repeating the closest pixel).
 
 ## Examples
 

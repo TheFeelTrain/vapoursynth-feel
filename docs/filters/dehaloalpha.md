@@ -1,31 +1,31 @@
 # DehaloAlpha
 
-Removes halos, the bright or dark outlines that sharpening leaves around lines.
+Removes bright or dark sharpening halos around lines and edges.
 
 Vulkan version of `dehalo_alpha` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
 
 ```python
 core.vsfeel.DehaloAlpha(clip clip[,
-    float[] blur=1.4,               # width of the halos, above 0 and up to 7
-    float[] lowsens=50,             # 0..100; higher removes more, lower keeps more detail
+    float[] blur=1.4,               # halo radius, > 0 and <= 7
+    float[] lowsens=50,             # 0..100; higher removes more halos, lower keeps more detail
     float[] highsens=50,            # 0..100; higher keeps more detail
-    float   ss=1.5,                 # 1..4; enlarges the frame for the work, which keeps lines smooth; 1 = off
-    float[] darkstr=0,              # how much of a dark halo is removed, 1 = all of it
-    float[] brightstr=1,            # how much of a bright halo is removed
+    float   ss=1.5,                 # 1..4; supersampling factor to keep lines smooth; 1 = off
+    float[] darkstr=0,              # dark halo removal strength; 1 = full
+    float[] brightstr=1,            # bright halo removal strength; 1 = full
     int[]   planes=0,               # planes to process; default: luma only
-    clip    blurred])               # your own blurred clip instead of blur
+    clip    blurred])               # custom blurred clip instead of internal blur
 ```
 
-- All arguments but `ss` take one value for all planes or one per plane.
-- For RGB clips, set `planes=[0, 1, 2]`.
-- With `lowsens` and `highsens` both -1, no detail is protected.
-- Time per frame against the default: `ss=1` half, `ss=2` 1.5x.
-- `blurred` needs the size and length of `clip` and its format. It can be gray if only luma is processed.
+- Every parameter except `ss` accepts one value for all planes or one per plane.
+- For RGB clips, pass `planes=[0, 1, 2]`.
+- Setting both `lowsens=-1` and `highsens=-1` disables detail protection.
+- `blurred` must match the format, dimensions, and frame count of `clip`. It may be gray when processing luma only.
+- Relative frame time against the defaults: `ss=1` takes 0.5x, and `ss=2` takes 1.5x.
 
 ## Examples
 
 ```python
-# Dark halos too
+# Remove dark halos as well
 dehaloed = core.vsfeel.DehaloAlpha(clip, blur=2, darkstr=0.8)
 ```
 
@@ -39,4 +39,4 @@ dehaloed = core.vsfeel.DehaloAlpha(clip, blur=1.8)
 dehaloed = core.vsfeel.DehaloAlpha(core.vsfeel.DehaloAlpha(clip, blur=1.2), blur=1.8)
 ```
 
-In 16-bit clips a few pixels in 10,000 can differ by 1 of 65535, and very rarely by 2. Float clips differ only by rounding.
+In 16-bit integer clips, a few pixels in 10,000 can differ by 1 (out of 65535), and rarely by 2. Float clips differ only by rounding.

@@ -1,40 +1,40 @@
 # feel_degrain
 
-`mc_degrain` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) on the GPU. It removes noise and grain by averaging every block of the frame with the same block in the frames before and after, wherever it moved. The filters behind it are [Super](../filters/super.md), [AnalyseMany](../filters/analysemany.md) and [Degrain](../filters/degrain.md).
+GPU implementation of `mc_degrain` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) for motion-compensated temporal denoising, wrapping [Super](../filters/super.md), [AnalyseMany](../filters/analysemany.md), and [Degrain](../filters/degrain.md) in one call.
 
 ```python
 vsfeel.feel_degrain(clip,
-    vectors=None,                   # motion from an earlier call with export_globals; skips the search
-    prefilter=None,                 # clip, or a function that makes one, to search the motion in
-    mfilter=None,                   # the same for what is used where no good match was found
-    preset=MVToolsPreset.HQ_SAD,    # settings for the search
-    tr=1,                           # how many frames before and after are averaged, 1..25
-    blksize=16,                     # size of the blocks: 8, 16, 32, or 64; larger = faster, less exact
-    overlap_div=2,                  # only 2, an overlap by half
-    refine=1,                       # then halve the blocks this many times, down to 8 at least
-    thsad=400,                      # how much a block may differ and still be averaged; or (luma, chroma)
-    thsad2=None,                    # the same for the frames furthest away; default: thsad
-    thsad_recalc=None,              # search again where a halved block matches worse; default: thsad / 2
-    limit=None,                     # largest change of a pixel, 0..255; or (luma, chroma)
-    thscd=None,                     # when a frame counts as a scene change, see thscd1 and thscd2 of Degrain
-    export_globals=False,           # also return the motion, for vectors
+    vectors=None,                   # motion vectors from a prior export_globals call; skips search
+    prefilter=None,                 # prefiltered clip or callable used for motion search
+    mfilter=None,                   # fallback clip or callable used where matches fail
+    preset=MVToolsPreset.HQ_SAD,    # motion search preset
+    tr=1,                           # temporal radius in frames, 1..25
+    blksize=16,                     # block size: 8, 16, 32, or 64; larger = faster, less exact
+    overlap_div=2,                  # overlap divisor; only 2 (half overlap) is supported
+    refine=1,                       # times to halve block size, down to 8x8 minimum
+    thsad=400,                      # block SAD threshold for averaging, or (luma, chroma)
+    thsad2=None,                    # threshold for the farthest frames; default: thsad
+    thsad_recalc=None,              # SAD threshold for re-searching refined blocks; default: thsad / 2
+    limit=None,                     # max change per pixel, 0..255, or (luma, chroma)
+    thscd=None,                     # scene change thresholds; see thscd1 and thscd2 in Degrain
+    export_globals=False,           # True = also return motion vectors for reuse
     planes=None)                    # planes to process; default: all
 ```
 
-- It takes gray and YUV clips.
-- It is fastest with large blocks. With small blocks and strong noise, `mc_degrain` on a fast CPU can be faster.
-- `pel`, `sharp`, `rfilter`, `search`, and `trymany` in a `preset` only work with the values that [Super](../filters/super.md) and [AnalyseMany](../filters/analysemany.md) take.
+- Accepts gray and YUV clips.
+- Performs best with large block sizes. With small blocks and heavy noise, `mc_degrain` on a fast CPU can be faster.
+- In a `preset`, `pel`, `sharp`, `rfilter`, `search`, and `trymany` must use values supported by [Super](../filters/super.md) and [AnalyseMany](../filters/analysemany.md).
 
 ## Examples
 
 ```python
 import vsfeel
 
-# Search with blocks of 64, then of 32, 16, and 8
+# Search with 64x64 blocks, then refine through 32, 16, and 8
 denoised = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
 
-# Let BM3D do the denoising, and use the result only to show it what is picture and what is noise
-clip = core.std.GPUUpload(clip)  # once, or both calls copy it to the GPU
+# Use motion-compensated prefiltering as the guide clip for BM3D
+clip = core.std.GPUUpload(clip)  # upload once so both calls reuse it
 ref = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
 denoised = core.vsfeel.BM3D(clip, ref=ref, sigma=1.5, radius=1)
 ```
@@ -48,4 +48,4 @@ import vsfeel
 denoised = vsfeel.feel_degrain(clip, tr=2, blksize=32, refine=2)
 ```
 
-16-bit clips give the same output. In float clips a few blocks can come out slightly different.
+16-bit integer clips match the original output exactly. In float clips, a few blocks can differ slightly.

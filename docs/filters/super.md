@@ -1,23 +1,23 @@
 # Super
 
-Prepares a clip for the motion search in [AnalyseMany](analysemany.md): padding, half-pixel planes, and smaller versions of the frame for the coarse levels of the search.
+Prepares a clip for motion search in [AnalyseMany](analysemany.md) or [Analyse](analyse.md), building padded frames, half-pixel planes, and coarse downscaled levels.
 
 Vulkan version of [MVUtensils](https://github.com/myrsloik/mvutensils) by Fredrik Mellbin, which continues [MVTools](https://github.com/dubhater/vapoursynth-mvtools) by Manao, Fizick, dubhater, and others.
 
 ```python
 core.vsfeel.Super(clip clip,
-    int[]   blksize,                # block size of the search: 8, 16, 32, or 64
-    int[]   overlap[,               # how much the blocks overlap: half of blksize
-    int[]   pad=[16, 16],           # padding around the frame in pixels, 1..1024; vectors can point into it
-    int     pel=2,                  # precision of the vectors: half a pixel; only 2 so far
-    int     sharp=2,                # interpolation of the half pixels; only 2 so far
-    int     rfilter=1,              # filter for the coarse levels; only 1 so far
-    int     onelevel=0])            # 1 = without the coarse levels, enough for Recalculate
+    int[]   blksize,                # motion search block size: 8, 16, 32, or 64
+    int[]   overlap[,               # block overlap; must be half of blksize
+    int[]   pad=[16, 16],           # border padding in pixels, 1..1024; vectors can point into it
+    int     pel=2,                  # subpixel vector precision (half-pixel); only 2 is supported
+    int     sharp=2,                # subpixel interpolation mode; only 2 is supported
+    int     rfilter=1,              # downscaling filter for coarse levels; only 1 is supported
+    int     onelevel=0])            # 1 = omit coarse levels (sufficient for Recalculate)
 ```
 
-- It takes gray and YUV clips.
-- The blocks have to be square.
-- `blksize`, `overlap`, and `pad` take one value, or a horizontal and a vertical one. [Degrain](degrain.md) needs a `pad` of 10 or more.
+- Accepts gray and YUV clips.
+- Blocks must be square.
+- `blksize`, `overlap`, and `pad` accept one value or `[horizontal, vertical]`. [Degrain](degrain.md) requires `pad` of at least 10.
 
 ## Examples
 

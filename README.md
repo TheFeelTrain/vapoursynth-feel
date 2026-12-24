@@ -2,15 +2,15 @@
 
 GPU-accelerated filters in Vulkan for VapourSynth.
 
-VapourSynth R80+ and a Vulkan 1.4 capable GPU are required.
+Requires VapourSynth R80+ and a Vulkan 1.4-capable GPU.
 
-What each filter does and all its parameters are in the [documentation](https://thefeeltrain.github.io/vapoursynth-feel/).
+Filter descriptions, parameters, and examples are in the [documentation](https://thefeeltrain.github.io/vapoursynth-feel/).
 
 ```bash
 # Filters only
 pip install vapoursynth-feel
 
-# With what the Python functions need
+# With vs-jetpack Python functions
 pip install vapoursynth-feel[jetpack]
 ```
 
@@ -53,7 +53,7 @@ Measured on a Ryzen 9 7950X + RX 7900 XTX system with 1080p input.
 | [HQDering](https://thefeeltrain.github.io/vapoursynth-feel/filters/hqdering/ "core.vsfeel.HQDering(clip)") | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | TODO | TODO |
 | [Unsharpen](https://thefeeltrain.github.io/vapoursynth-feel/filters/unsharpen/ "core.vsfeel.Unsharpen(clip)") | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | TODO | TODO |
 
-<sub>Output of `tools/benchmark_chains.py`, 16 frames in flight (DebandDetailMask 24). Frames stay where each version works: in video memory for vsfeel, in RAM for vs-jetpack, which runs on the CPU. In a script that otherwise runs on the CPU, copying every frame to the GPU and back limits any of them to about TODO fps at 1080p in 16 bit. Hover names for parameters.</sub>
+<sub>Output of `tools/benchmark_chains.py` with 16 frames in flight (24 for DebandDetailMask). Frames stay in VRAM for vsfeel and in RAM for vs-jetpack (CPU). In an otherwise CPU script, copying every frame to the GPU and back caps throughput at about TODO fps for 1080p 16-bit video. Hover names for parameters.</sub>
 
 #### Functions
 
@@ -62,7 +62,7 @@ Measured on a Ryzen 9 7950X + RX 7900 XTX system with 1080p input.
 | [feel_aa](https://thefeeltrain.github.io/vapoursynth-feel/functions/feel_aa/ "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | TODO | TODO |
 | [feel_degrain](https://thefeeltrain.github.io/vapoursynth-feel/functions/feel_degrain/ "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | TODO | TODO |
 
-<sub>Output of `tools/benchmark_chains.py`, 16 frames in flight. Frames stay where each version works: in video memory for vsfeel, in RAM for vs-jetpack, which runs on the CPU. In a script that otherwise runs on the CPU, copying every frame to the GPU and back limits any of them to about TODO fps at 1080p in 16 bit. Hover names for parameters.</sub>
+<sub>Output of `tools/benchmark_chains.py` with 16 frames in flight. Frames stay in VRAM for vsfeel and in RAM for vs-jetpack (CPU). In an otherwise CPU script, copying every frame to the GPU and back caps throughput at about TODO fps for 1080p 16-bit video. Hover names for parameters.</sub>
 
 ## License
 

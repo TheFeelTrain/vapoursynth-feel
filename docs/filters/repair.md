@@ -1,17 +1,17 @@
 # Repair
 
-Limits each pixel of a filtered clip to what is around the same place in another clip, usually the source. This takes back what the filter did too much.
+Clamps each pixel of a filtered clip to the 3x3 neighborhood of the same pixel in a reference clip, usually the source, to roll back overshoot and artifacts.
 
 Vulkan version of [zsmooth](https://github.com/adworacz/zsmooth)'s Repair by adworacz. Original Avisynth version by Kassandro.
 
 ```python
 core.vsfeel.Repair(clip clip,
-    clip    repair[,                # the other clip; also accepted as repairclip, zsmooth's name
-    int[]   mode=3,                 # how to limit, 0..24, see below; 0 = not at all
+    clip    repair[,                # reference clip; also accepted as repairclip (zsmooth name)
+    int[]   mode=3,                 # clamping mode, 0..24, see below; 0 = skip plane
     int[]   planes])                # planes to process; default: all
 ```
 
-`repair` needs the format, size, and length of `clip`. `mode` takes one value for all planes or one per plane. The modes look at the 3x3 pixels around the same place in it:
+`repair` must match the format, dimensions, and frame count of `clip`. `mode` accepts one value for all planes or one per plane. Each mode inspects the 3x3 neighborhood around the pixel in `repair`:
 
 | `mode` | Limits the pixel to |
 |---|---|
@@ -24,7 +24,7 @@ core.vsfeel.Repair(clip clip,
 | 19-21 | the center plus or minus its distance to the closest neighbor (19), the second closest (20), or the closest pair (21) |
 | 22-24 | nothing: the output is the center of `repair`, limited to the pixel plus or minus the pixel's distance to the same neighbors as in 19-21 |
 
-[ContraSharp](contrasharp.md), [EdgeCleaner](edgecleaner.md), and [HQDering](hqdering.md) have Repair built in, with three more modes from vs-jetpack. 26 is like 17, but its pairs are neighbors that lie next to each other. 27 and 28 use these and the opposite pairs.
+[ContraSharp](contrasharp.md), [EdgeCleaner](edgecleaner.md), and [HQDering](hqdering.md) include Repair internally and add three extra modes from vs-jetpack. Mode `26` works like `17` using adjacent neighbor pairs instead of opposite pairs. Modes `27` and `28` use both adjacent and opposite pairs.
 
 ## Examples
 

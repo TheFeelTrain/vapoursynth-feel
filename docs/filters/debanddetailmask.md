@@ -1,25 +1,25 @@
 # DebandDetailMask
 
-Makes a mask of edges and fine detail, also in dark areas, to protect them from debanding.
+Builds an edge and detail mask, including faint detail in dark areas, to protect real detail during debanding.
 
 Vulkan version of `deband_detail_mask` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy.
 
 ```python
 core.vsfeel.DebandDetailMask(clip clip[,
-    float   sigma=1.0,              # size of the detail to find, above 0 and up to 12
-    float[] rxsigma=[50, 200, 350], # blur sizes of the Retinex that brightens faint detail first
-    float   pf_sigma=1.0,           # blur against noise before that, up to 12; 0 = none
-    float[] brz=[0.038, 0.068],     # how strong detail and edges have to be, 0..1; lower = more white
-    int     rg_mode=17])            # RemoveGrain mode that cleans up the mask, 0..28
+    float   sigma=1.0,              # scale of detail to detect, > 0 and <= 12
+    float[] rxsigma=[50, 200, 350], # Retinex blur sigmas used to lift dark detail first
+    float   pf_sigma=1.0,           # prefilter blur against noise, <= 12; 0 = off
+    float[] brz=[0.038, 0.068],     # detail and edge thresholds, 0..1; lower = more white
+    int     rg_mode=17])            # RemoveGrain mode for cleaning the mask, 0..28
 ```
 
-- It takes gray and YUV clips, also with 8 to 15 bits, and works on luma only. The mask is gray with the same bit depth.
-- For `rxsigma` see `sigma` of [Retinex](retinex.md).
+- Accepts gray and YUV clips, including 8- to 15-bit integer clips. Processes luma only and outputs a gray mask at the same bit depth.
+- For `rxsigma`, see `sigma` in [Retinex](retinex.md).
 
 ## Examples
 
 ```python
-# MaskedMerge needs all its clips on the GPU, and the results of the filters are there
+# MaskedMerge requires all inputs on the GPU; filter outputs are already there
 clip = core.std.GPUUpload(clip)
 mask = core.vsfeel.DebandDetailMask(clip)
 debanded = core.vsfeel.Deband(clip)

@@ -1,20 +1,20 @@
 # Unsharpen
 
-Sharpens by adding back what a blur takes away. Noise and grain get sharper too, and a high strength gives halos.
+Sharpens a clip by adding back detail removed by a blur (unsharp masking). Also sharpens noise and grain, and high strength can introduce halos.
 
 Vulkan version of `unsharpen` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, with the blur of [GaussBlur](gaussblur.md).
 
 ```python
 core.vsfeel.Unsharpen(clip clip[,
-    float[] strength=1.0,           # how much to add; 0 = nothing, negative values blur instead
-    float[] sigma=1.5,              # size of the blur; higher values sharpen larger structures
-    clip    blur,                   # your own blurred clip instead of sigma
+    float[] strength=1.0,           # sharpening strength; 0 = off; negative blurs
+    float[] sigma=1.5,              # blur sigma; higher sharpens larger features
+    clip    blur,                   # custom blurred clip instead of sigma
     int[]   planes])                # planes to process; default: all
 ```
 
-- It also takes integer clips with 8 to 15 bits.
-- `strength` and `sigma` take one value for all planes or one per plane.
-- `blur` needs the format, size, and length of `clip`.
+- Also accepts 8- to 15-bit integer clips.
+- `strength` and `sigma` accept one value for all planes or one per plane.
+- `blur` must match the format, dimensions, and frame count of `clip`.
 
 ## Examples
 
@@ -28,13 +28,13 @@ sharpened = core.vsfeel.Unsharpen(clip, strength=0.6, sigma=1, planes=0)
 ```python
 from vsrgtools import gauss_blur
 
-# Nearly the same, but faster
+# Nearly identical, faster
 # vsrgtools.unsharpen(clip, strength=0.5)
 sharpened = core.vsfeel.Unsharpen(clip, strength=0.5)
 
-# The same, with the original's blur
+# Exact match, using the original blur
 # vsrgtools.unsharpen(clip, strength=0.5)
 sharpened = core.vsfeel.Unsharpen(clip, strength=0.5, blur=gauss_blur(clip, 1.5))
 ```
 
-With its own blur, a 16-bit pixel inside the frame differs by about 140 of 65535 at most, and more on the outermost rows and columns.
+With the built-in blur, interior 16-bit pixels differ by at most about 140 (out of 65535), and more along the outermost rows and columns.

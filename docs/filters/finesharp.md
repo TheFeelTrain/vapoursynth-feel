@@ -1,23 +1,23 @@
 # FineSharp
 
-Sharpens fine detail in a clean source. Hard edges get less of it, so they don't get halos. Noise and grain get sharper too.
+Sharpens fine detail on clean sources while holding back on hard edges to avoid halos. Also sharpens noise and grain.
 
 Vulkan version of `fine_sharp` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
 
 ```python
 core.vsfeel.FineSharp(clip clip[,
-    int     mode=0,                 # 1 sharpens more
-    float   sstr=2.0,               # strength
-    float   cstr,                   # how much of the blurred part it added is taken away again; default: by sstr
-    float   xstr=0.19,              # strength of the final XSharpen-like sharpening, 0..1
-    float   lstr=1.49,              # divisor of the difference in the sharpening curve; lower = sharper, above 0
-    float   pstr=1.272,             # inverse exponent of it; higher = differences treated more alike, above 0
-    float   ldmp,                   # damping of very small differences; default: sstr + 0.1
-    float   hdmp=0.01,              # the same, but milder
+    int     mode=0,                 # sharpening mode; 1 sharpens more strongly
+    float   sstr=2.0,               # sharpening strength
+    float   cstr,                   # how much of the added blur is pulled back; default: from sstr
+    float   xstr=0.19,              # final XSharpen-style sharpening strength, 0..1
+    float   lstr=1.49,              # difference divisor in the sharpening curve, > 0; lower = sharper
+    float   pstr=1.272,             # curve inverse exponent, > 0; higher treats differences more evenly
+    float   ldmp,                   # small-difference damping; default: sstr + 0.1
+    float   hdmp=0.01,              # small-difference damping, milder than ldmp
     int[]   planes])                # planes to process; default: all
 ```
 
-It also takes integer clips with 8 to 15 bits.
+Also accepts 8- to 15-bit integer clips.
 
 ## Examples
 
@@ -33,4 +33,4 @@ sharpened = core.vsfeel.FineSharp(clip, sstr=1.5, planes=0)
 sharpened = core.vsfeel.FineSharp(clip, sstr=3)
 ```
 
-Integer clips give the same output, float clips differ only by rounding. With a few unusual settings, such as `pstr=0.5`, some 16-bit pixels can be a step or two off. Planes that are not selected are copied here, while `fine_sharp` changes them.
+Integer clips match the original output exactly. Float clips differ only by rounding. At unusual settings such as `pstr=0.5`, some 16-bit pixels can be off by 1 or 2 steps. Unselected planes are copied unchanged here, whereas `fine_sharp` modifies them.

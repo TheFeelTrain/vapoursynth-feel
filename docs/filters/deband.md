@@ -1,36 +1,37 @@
 # Deband
 
-Smooths [color banding](https://en.wikipedia.org/wiki/Colour_banding), the visible steps in soft gradients like skies, and adds a little grain.
+Smooths [color banding](https://en.wikipedia.org/wiki/Colour_banding), the visible steps in soft gradients like skies, and adds light grain by default.
 
 Vulkan version of [libplacebo](https://github.com/haasn/libplacebo)'s Deband by haasn.
 
 ```python
 core.vsfeel.Deband(clip clip[,
-    int[]   iterations=1,           # rounds, 0..32; 0 = grain only
-    float[] threshold=3.0,          # cut-off: a pixel only changes by less than this, in 1/1000 of the range
-    float[] radius=16.0,            # sampling radius of the first round, in pixels
-    float[] grain=4.0,              # grain strength in 1/1000 of the range; 0 = no grain
+    int[]   iterations=1,           # debanding passes, 0..32; 0 = grain only
+    float[] threshold=3.0,          # max difference from the average to smooth, in 1/1000 of the range
+    float[] radius=16.0,            # sampling radius for pass 1, in pixels
+    float[] grain=4.0,              # grain strength, in 1/1000 of the range; 0 = none
     int[]   planes])                # planes to process; default: all
 ```
 
-- `iterations`, `threshold`, `radius`, and `grain` take one value for all planes or one per plane.
-- Each round compares a pixel with the average of four others at a random distance. Round `n` uses `n * radius` and `threshold / n`.
-- The time grows with `iterations`: 4 rounds take 4x as long as one.
-- A higher `threshold` removes stronger banding, but also takes more fine detail.
-- A larger `radius` finds wider gradients, a smaller one smooths more.
+- `iterations`, `threshold`, `radius`, and `grain` accept one value for all planes or one per plane.
+- `threshold`, `radius`, and `grain` must be 0 or higher (`1000` is the full range for `threshold` and `grain`). Setting `threshold=0` or `radius=0` leaves only grain.
+- Each pass compares a pixel with the average of four samples at random distances and moves it toward that average only if the difference is below `threshold` (so `threshold` is also the largest change). Pass `n` uses `n * radius` and `threshold / n`.
+- Higher `threshold` removes stronger banding, at the cost of fine detail.
+- Larger `radius` catches wider gradients. Smaller `radius` smooths more strongly.
+- Frame time scales linearly with `iterations`: 4 passes take 4x as long as 1.
 
-`planes` is not the `planes` of vs-placebo. There it is a bit mask, where `planes=1` means luma. Here it is a list of plane numbers: `planes=1` from a vs-placebo script would process U, luma is `planes=0`.
+Unlike vs-placebo, `planes` is a list of plane indices rather than a bit mask. In vs-placebo, `planes=1` selects luma. Here `planes=1` processes U, and luma is `planes=0`.
 
-In vszip it is called `DebandPlacebo`. Its `dither` and `dither_algo` are for 8-bit clips, which this filter doesn't take.
+Compared with vszip: vszip calls this filter `DebandPlacebo` and adds `dither` and `dither_algo` for 8-bit clips, which this filter does not accept.
 
 ## Examples
 
 ```python
-# Stronger, with less grain on chroma
+# Stronger debanding, with less grain on chroma
 debanded = core.vsfeel.Deband(clip, iterations=2, threshold=4, grain=[4, 2])
 
-# Keep edges and detail out of it
-clip = core.std.GPUUpload(clip)  # MaskedMerge needs all its clips on the GPU
+# Protect edges and fine detail with a mask
+clip = core.std.GPUUpload(clip)  # MaskedMerge requires all inputs on the GPU
 mask = core.vsfeel.DebandDetailMask(clip)
 debanded = core.vsfeel.Deband(clip)
 debanded = core.std.MaskedMerge(debanded, clip, mask, first_plane=True)
@@ -43,4 +44,4 @@ debanded = core.std.MaskedMerge(debanded, clip, mask, first_plane=True)
 debanded = core.vsfeel.Deband(clip, iterations=4, grain=0)
 ```
 
-Pixels can differ a little: up to vs-placebo 2.0.4, its result depends on the order in which frames are requested.
+Output can differ slightly: through vs-placebo 2.0.4, results depend on the order in which frames are requested.

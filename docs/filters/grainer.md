@@ -1,30 +1,30 @@
 # Grainer
 
-Adds [film grain](https://en.wikipedia.org/wiki/Film_grain) or other noise.
+Adds [film grain](https://en.wikipedia.org/wiki/Film_grain) or synthetic noise with optional scaling, temporal blending, and brightness or edge protection.
 
 Vulkan version of `Grainer` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, with the noise of [vs-noise](https://github.com/wwww-wwww/vs-noise) by w and of [libplacebo](https://github.com/haasn/libplacebo) by haasn.
 
 ```python
 core.vsfeel.Grainer(clip clip,
-    float[] strength[,              # how much grain; one value, or one for luma and one for chroma
-    string  type="gauss",           # kind of grain, see below
-    int     static=0,               # 1 = the same grain in every frame
-    float[] size=2,                 # size of the pattern (width, height); for perlin, simplex, and fbm_simplex
-    int     seed=-1,                # another number gives other grain; not for placebo
-    float[] scale=1,                # makes the grain this many times coarser (width, height); 1 or more
-    float   sharp,                  # sharpness of the Bicubic that scales it; default: Lanczos
-    float[] temporal=[0, 0],        # blends in the grain of nearby frames: how much (0..1), how many (0..15)
-    float[] protect_edges=1,        # no grain where it would go below black or above white; 0 = off
-    float   protect_edges_blend=0,  # fades the grain out over this range instead of cutting it off
-    int     protect_neutral_chroma, # no chroma grain on gray; default: on for YUV
-    float   protect_neutral_chroma_blend, # fades it out over this range; default: 2 of 255
-    float   luma_scaling,           # less grain in bright areas, the higher the less; below 0: less in dark areas
+    float[] strength[,              # grain strength; one value, or [luma, chroma]
+    string  type="gauss",           # grain type, see below
+    int     static=0,               # 1 = keep the same grain pattern on every frame
+    float[] size=2,                 # pattern size (width, height) for perlin, simplex, fbm_simplex
+    int     seed=-1,                # RNG seed for a different pattern; ignored by placebo
+    float[] scale=1,                # coarseness scale factor (width, height), >= 1
+    float   sharp,                  # Bicubic sharpness for scaling grain; default: Lanczos
+    float[] temporal=[0, 0],        # temporal grain blend: [weight (0..1), radius (0..15)]
+    float[] protect_edges=1,        # avoid grain that clips black/white; 0 = off
+    float   protect_edges_blend=0,  # transition range for fading grain near clip limits
+    int     protect_neutral_chroma, # 1 = no chroma grain on gray; default: on for YUV
+    float   protect_neutral_chroma_blend, # fade range for neutral chroma; default: 2/255
+    float   luma_scaling,           # reduce grain in bright areas (higher = less); < 0 reduces in dark
     int[]   planes,                 # planes to process; default: all
-    int     neutral_out=0,          # 1 = return only the grain, on gray
-    int     norm_brightness=0,      # 1 = the grain does not change the brightness of a frame
-    float   hcorr=0,                # draws the grain out sideways, 0..1; for gauss
-    float   vcorr=0,                # draws the grain out downwards, 0..1; for gauss
-    int     every=1])               # changes the grain only every so many frames
+    int     neutral_out=0,          # 1 = output only the grain on neutral gray
+    int     norm_brightness=0,      # 1 = preserve frame average brightness
+    float   hcorr=0,                # horizontal grain correlation, 0..1; gauss only
+    float   vcorr=0,                # vertical grain correlation, 0..1; gauss only
+    int     every=1])               # update grain every N frames
 ```
 
 | `type` | Grain |
@@ -35,14 +35,14 @@ core.vsfeel.Grainer(clip clip,
 | `poisson` | like photons on a camera sensor; here a **higher** `strength` means less grain |
 | `placebo` | the grain of libplacebo, each value equally likely |
 
-- It also takes integer clips with 8 to 15 bits.
-- `protect_edges` also takes your own lowest and highest value, for each plane.
-- If the clip isn't on the GPU anyway, `gauss` on the CPU can be faster, because copying takes time. The other types are faster here in any case.
+- Also accepts 8- to 15-bit integer clips.
+- `protect_edges` also accepts custom `[low, high]` limits per plane.
+- If the clip is on the CPU, `gauss` can be faster on CPU because of upload and download overhead. The other grain types are faster on GPU regardless.
 
 ## Examples
 
 ```python
-# Coarser grain that changes slowly, less of it on chroma
+# Coarser, slowly changing grain, weaker on chroma
 grained = core.vsfeel.Grainer(clip, [3, 1], scale=1.5, temporal=[0.3, 2])
 
 grained = core.vsfeel.Grainer(clip, 1.5, type="simplex", size=2.5)
@@ -58,6 +58,6 @@ grained = core.vsfeel.Grainer(clip, 2, temporal=[0.25, 2], luma_scaling=8)
 grained = core.vsfeel.Grainer(clip, [1.65, 0.65], type="perlin", size=3.0, seed=333)
 ```
 
-- `gauss`, `perlin`, `simplex`, and `fbm_simplex` give the same output, apart from rounding. `poisson` looks the same, but the grains sit in other places.
-- vs-noise reads the wrong memory in two cases, which look different here: 1 in 256 rows of a `perlin` pattern, and the green and blue of RGB clips with `perlin`, `simplex`, and `fbm_simplex`, unless `static=True`.
-- `poisson` and `placebo` for float clips and a negative `luma_scaling` work here, but not there.
+- `gauss`, `perlin`, `simplex`, and `fbm_simplex` match the original output apart from rounding. `poisson` looks the same, though individual grains fall in different positions.
+- vs-noise reads out-of-bounds memory in two cases, so output differs there: 1 in 256 rows of `perlin`, and the green and blue planes of RGB clips with `perlin`, `simplex`, and `fbm_simplex` unless `static=True`.
+- `poisson` and `placebo` on float clips, as well as negative `luma_scaling`, work here but not in vs-jetpack.

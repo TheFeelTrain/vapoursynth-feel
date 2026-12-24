@@ -1,19 +1,19 @@
 # EEDI3AA
 
-Antialiasing with [EEDI3](eedi3.md) for the whole frame. For edges only, and with everything around it, use [BasedAA](basedaa.md).
+Full-frame antialiasing using [EEDI3](eedi3.md). For edge-masked antialiasing with supersampling and postfiltering, use [BasedAA](basedaa.md).
 
-It does what vs-jetpack does with four calls: EEDI3 with both fields, the average of the two results, and then the same with EEDI3H.
+Replaces a four-step vs-jetpack chain in one call: double-rate EEDI3 averaged across both fields, followed by the same pass horizontally with EEDI3H.
 
 ```python
-core.vsfeel.EEDI3AA(clip clip, int field[, ...,     # all arguments of EEDI3
-    clip    sclip,                  # format and size of clip, with two frames for each of its frames
-    clip    mclip])                 # only work where this mask is not black
+core.vsfeel.EEDI3AA(clip clip, int field[, ...,     # accepts all EEDI3 parameters
+    clip    sclip,                  # same format and size as clip, with 2 frames per input frame
+    clip    mclip])                 # mask of pixels to process (non-black)
 ```
 
-- `field` has to be 2 or 3. Both give the same output, unless the two `sclip` frames differ.
+- `field` must be `2` or `3`. Both produce the same output unless the two `sclip` frames in a pair differ.
 - `dh` is not supported.
-- Width and height have to be even in every plane it processes.
-- `mclip` has to be gray, with the size and length of `clip`.
+- Every processed plane must have even width and height.
+- `mclip` must be gray and match the dimensions and frame count of `clip`.
 
 ## Examples
 

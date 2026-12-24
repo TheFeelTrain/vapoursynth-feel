@@ -1,23 +1,23 @@
 # AWarp
 
-Moves the picture towards the bright parts of a mask. With a blurred edge mask, lines get thinner and sharper without halos. [AWarpSharp](awarpsharp.md) makes the mask itself.
+Warps pixels toward bright areas of a mask. With a blurred edge mask, this thins and sharpens lines without introducing halos. [AWarpSharp](awarpsharp.md) builds the edge mask automatically.
 
 Vulkan version of [AWarp](https://github.com/HolyWu/VapourSynth-AWarp) by HolyWu, based on [vapoursynth-awarpsharp2](https://github.com/dubhater/vapoursynth-awarpsharp2) by dubhater. Original Avisynth version by SEt.
 
 ```python
 core.vsfeel.AWarp(clip clip, clip mask[,
-    int[]   depth_h=3,              # how far to move sideways, -128..127; negative values blur instead
-    int[]   depth_v=depth_h,        # the same up and down
-    int     mask_first_plane,       # 1 = use the luma of the mask for all planes; default: 1 for YUV
+    int[]   depth_h=3,              # horizontal warp strength, -128..127; negative values blur
+    int[]   depth_v=depth_h,        # vertical warp strength, -128..127; negative values blur
+    int     mask_first_plane,       # 1 = use mask luma for all planes; default: 1 for YUV
     int[]   planes])                # planes to process; default: all
 ```
 
-- It also takes integer clips with 8 to 15 bits.
-- `depth_h` and `depth_v` take one value per plane. If only luma gets one, it is halved for subsampled chroma.
-- `mask` needs the format, size, and length of `clip`. Alternatively, `clip` can be four times as wide and high as `mask`. That is more precise, and the result has the size of the mask.
-- In 4:4:4 every plane uses its own plane of the mask.
+- Also accepts 8- to 15-bit integer clips.
+- `depth_h` and `depth_v` accept one value for all planes or one per plane. If only luma is given, subsampled chroma uses half that value.
+- `mask` must match the format, dimensions, and frame count of `clip`. Alternatively, `clip` can be 4x the width and height of `mask` for higher precision, producing output at the dimensions of `mask`.
+- On 4:4:4 clips, each plane uses its own plane of `mask`.
 
-Integer clips give the same output as the original, float clips differ only by rounding.
+Integer clips match the original output exactly. Float clips differ only by rounding.
 
 ## Examples
 

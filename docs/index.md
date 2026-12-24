@@ -1,18 +1,18 @@
 # vapoursynth-feel
 
-GPU-accelerated filters in Vulkan for VapourSynth. They need VapourSynth R80 or newer and a GPU with Vulkan 1.4.
+GPU-accelerated Vulkan filters for VapourSynth. Requires VapourSynth R80 or newer and a GPU with Vulkan 1.4.
 
 ```bash
 # Filters only
 pip install vapoursynth-feel
 
-# With what the Python functions need
+# Filters and vs-jetpack Python functions
 pip install vapoursynth-feel[jetpack]
 ```
 
 ## Formats
 
-Unless its page says otherwise, a filter takes 16-bit integer, 16-bit float, or 32-bit float clips and rejects any other depth. Convert other clips first, for example 8-bit 4:2:0:
+Unless a page states otherwise, every filter accepts 16-bit integer, 16-bit float, and 32-bit float clips and rejects other bit depths. Convert other clips first, for example 8-bit 4:2:0:
 
 ```python
 clip = core.resize.Point(clip, format=vs.YUV420P16)
@@ -20,62 +20,62 @@ clip = core.resize.Point(clip, format=vs.YUV420P16)
 
 ## Filters
 
-Where a page says how much time a setting takes, it was measured at 1080p on one GPU, with luma only. Other GPUs and clips differ.
+Where a page lists relative frame times, they were measured at 1080p on one GPU on luma only. Other GPUs and clips will differ.
 
 ### vszip
 
-These are in [vszip](https://github.com/dnjulek/vapoursynth-zip) too, with mostly the same arguments. Where they differ, the page says so.
+These filters also exist in [vszip](https://github.com/dnjulek/vapoursynth-zip) with mostly the same arguments. Differences are noted on each page.
 
-- [Bilateral](filters/bilateral.md) blurs, but keeps edges
-- [BM3D](filters/bm3d.md) removes noise by averaging similar blocks
-- [Deband](filters/deband.md) smooths color banding
-- [DFTTest](filters/dfttest.md) removes noise by its frequencies
-- [EEDI3](filters/eedi3.md) fills in missing lines along edges
-- [GaussBlur](filters/gaussblur.md) blurs
-- [NLMeans](filters/nlmeans.md) removes noise by averaging similar pixels
-- [NNEDI3](filters/nnedi3.md) fills in missing lines with a neural network
-- [WNNM](filters/wnnm.md) removes noise, slower than BM3D
+- [Bilateral](filters/bilateral.md): edge-preserving blur
+- [BM3D](filters/bm3d.md): block-matching 3D denoiser
+- [Deband](filters/deband.md): smooths color banding
+- [DFTTest](filters/dfttest.md): frequency-domain denoiser
+- [EEDI3](filters/eedi3.md): edge-directed line interpolation
+- [GaussBlur](filters/gaussblur.md): Gaussian blur
+- [NLMeans](filters/nlmeans.md): non-local means denoiser
+- [NNEDI3](filters/nnedi3.md): neural-network line interpolation
+- [WNNM](filters/wnnm.md): weighted nuclear norm denoiser, slower than BM3D
 
 ### MVUtensils
 
-The motion filters of [MVUtensils](https://github.com/myrsloik/mvutensils). [`vsfeel.feel_degrain`](functions/feel_degrain.md) runs them all in one call.
+Motion-compensated denoising filters from [MVUtensils](https://github.com/myrsloik/mvutensils). [`vsfeel.feel_degrain`](functions/feel_degrain.md) runs them all in one call.
 
-- [Super](filters/super.md) prepares a clip for the search
-- [AnalyseMany](filters/analysemany.md) follows every block through the frames
-- [Analyse](filters/analyse.md) does that for one frame
-- [Recalculate](filters/recalculate.md) refines the result with smaller blocks
-- [Degrain](filters/degrain.md) averages the blocks that belong together
+- [Super](filters/super.md): prepares a clip for motion search
+- [AnalyseMany](filters/analysemany.md): tracks blocks across neighboring frames
+- [Analyse](filters/analyse.md): tracks blocks against one neighboring frame
+- [Recalculate](filters/recalculate.md): refines motion vectors with smaller blocks
+- [Degrain](filters/degrain.md): motion-compensated temporal denoiser
 
 ### vs-jetpack
 
-Each of these does what a function of [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) does. The arguments and defaults are the same and the output matches within rounding, unless the page says otherwise.
+GPU equivalents of [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) functions. Arguments and defaults match and output matches within rounding, unless noted otherwise.
 
-- [AWarpSharp](filters/awarpsharp.md) makes lines thinner and sharper
-- [BasedAA](filters/basedaa.md) removes stair steps on edges
-- [ContraSharp](filters/contrasharp.md) sharpens a denoised clip
-- [DebandDetailMask](filters/debanddetailmask.md) finds what debanding should leave alone
-- [DeblockQED](filters/deblockqed.md) removes the squares of strong compression
-- [DehaloAlpha](filters/dehaloalpha.md) removes halos
-- [EdgeCleaner](filters/edgecleaner.md) removes dirt and ringing beside lines
-- [EEDI3AA](filters/eedi3aa.md) is antialiasing for the whole frame
-- [FineDehalo](filters/finedehalo.md) removes halos, only around lines
-- [FineSharp](filters/finesharp.md) sharpens fine detail
-- [Grainer](filters/grainer.md) adds grain
-- [HQDering](filters/hqdering.md) removes ringing
-- [Retinex](filters/retinex.md) evens out the lighting
-- [Unsharpen](filters/unsharpen.md) sharpens
+- [AWarpSharp](filters/awarpsharp.md): thins and sharpens lines
+- [BasedAA](filters/basedaa.md): edge-masked antialiasing
+- [ContraSharp](filters/contrasharp.md): contra-sharpens a denoised clip
+- [DebandDetailMask](filters/debanddetailmask.md): builds a detail mask to protect from debanding
+- [DeblockQED](filters/deblockqed.md): reduces 8x8 compression blocking
+- [DehaloAlpha](filters/dehaloalpha.md): removes sharpening halos
+- [EdgeCleaner](filters/edgecleaner.md): cleans light ringing and artifacts along lines
+- [EEDI3AA](filters/eedi3aa.md): full-frame EEDI3 antialiasing
+- [FineDehalo](filters/finedehalo.md): removes halos only in a band around lines
+- [FineSharp](filters/finesharp.md): sharpens fine detail
+- [Grainer](filters/grainer.md): adds film grain or synthetic noise
+- [HQDering](filters/hqdering.md): removes ringing around lines
+- [Retinex](filters/retinex.md): evens out lighting and lifts dark detail
+- [Unsharpen](filters/unsharpen.md): unsharp masking
 
 ### Other plugins
 
-- [AWarp](filters/awarp.md) moves the picture towards the bright parts of a mask
-- [Box](filters/box.md) resizes by averaging
-- [Hysteresis](filters/hysteresis.md) combines a strict and a loose mask
-- [Repair](filters/repair.md) limits a filtered clip to its source
+- [AWarp](filters/awarp.md): warps pixels toward bright areas of a mask
+- [Box](filters/box.md): box-kernel resizer
+- [Hysteresis](filters/hysteresis.md): combines a strict mask and a loose mask
+- [Repair](filters/repair.md): clamps a filtered clip to a reference neighborhood
 
 ## Python functions
 
-These come with the package and need `vapoursynth-feel[jetpack]`.
+Included in the package. Requires `vapoursynth-feel[jetpack]`.
 
-- [feel_aa](functions/feel_aa.md) is vs-jetpack's `based_aa` on the GPU
-- [feel_degrain](functions/feel_degrain.md) is vs-jetpack's `mc_degrain` on the GPU
-- [Backend](functions/backend.md) lets functions of vs-jetpack use these filters
+- [feel_aa](functions/feel_aa.md): vs-jetpack's `based_aa` on the GPU
+- [feel_degrain](functions/feel_degrain.md): vs-jetpack's `mc_degrain` on the GPU
+- [Backend](functions/backend.md): lets vs-jetpack functions use vapoursynth-feel filters
