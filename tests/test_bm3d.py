@@ -1229,13 +1229,17 @@ def test_bm3d_per_plane_radius_ignores_unprocessed_plane(clip_yuv420ps):
             assert d < 1e-5, f"unprocessed plane's radius changed plane {p}"
 
 
-def test_bm3d_joint_radius_uses_widest_plane(clip_grays):
+@pytest.mark.parametrize("split, bm_range", [(False, BM_RANGE), (True, 9)])
+def test_bm3d_joint_radius_uses_widest_plane(clip_grays, monkeypatch, split, bm_range):
     """chroma=True shares one window, so it runs at the widest processed
-    plane's radius instead of narrowing any plane's request."""
+    plane's radius instead of narrowing any plane's request. The split picks its
+    matcher by that radius too."""
+    if split:
+        monkeypatch.setenv("VSFEEL_BM3D_SPLIT_KERNEL", "1")
     yuv444 = vs.core.resize.Bicubic(source_clip(), format=vs.YUV444PS)
     kw = dict(
         sigma=[SIGMA, SIGMA, SIGMA],
-        bm_range=BM_RANGE,
+        bm_range=bm_range,
         ps_range=PS_RANGE,
         block_step=BLOCK_STEP,
         chroma=1,

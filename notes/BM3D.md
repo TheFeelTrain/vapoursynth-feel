@@ -114,17 +114,16 @@ here are in the code; this section records only what a reader cannot infer.
   two `ps_range` a frame. There are two seeds. Beyond either, and on AMD GPUs without
   the dot product (its `...4x8BitPackedUnsignedAccelerated` property), the split pair
   runs.
-- **The split's matcher picks the same groups, bit for bit.** Two lanes own a
-  block and a step compares it with ten origins side by side, so a sample is
-  loaded once for up to eight of them, as aligned vec4s shifted into place. One
-  key, frame order x plane + y x stride + x, is the tie order and the position; it
-  fits an int because the ring's sample count does. One list of seven runs over
-  all frames, and only a frame's best `ps_num` are kept beside it. The block's
-  lanes search the first window of a neighbour frame; the odd row and what the
-  later windows add go into a pool the whole workgroup works off, because that
-  part differs from block to block. The ten distances travel back to the block's
-  own lanes through shared memory. Every lane sums the same counts and so takes the
-  same rounds, and every barrier is unconditional.
+- **The split's matcher picks the same groups, bit for bit.** Two lanes own a block and a
+  step compares it with 10, 14 or 18 origins side by side (`bm3d_match_tile`), so a sample
+  is loaded once for up to eight of them, as aligned vec4s shifted into place. One key,
+  frame order x plane + y x stride + x, is the tie order and the position; it fits an int
+  because the ring's sample count does. One list of seven runs over all frames, and only a
+  frame's best `ps_num` are kept beside it. The block's lanes search the first window of a
+  neighbour frame; the odd row and what the later windows add go into a pool the whole
+  workgroup works off, because that part differs from block to block. The distances travel
+  back to the block's own lanes through shared memory. Every lane sums the same counts and
+  so takes the same rounds, and every barrier is unconditional.
 - **The group keeps concatenation order until it overflows past eight**, then keeps
   the reference plus the best seven of the tail. Each frame's list is consumed
   best-first and an overflowing group's tail is sorted, so the loop stops at the
@@ -202,7 +201,7 @@ here are in the code; this section records only what a reader cannot infer.
   +7-8% on an RTX 5060 and an RTX 3060, 12% and 24% less GPU time a frame on a Radeon
   8060S (fused). Other depths and RGB need the copy to become float, a joint entry to
   have its planes in one buffer. A plane has no tail rows: the tiles of both searches
-  stop at its end, and one smaller than a tile (20 samples a row for the split, 12x12
+  stop at its end, and one smaller than a tile (20-28 samples a row for the split, 12x12
   for the fused kernel) is copied.
 - **`extractor_exp` rounding must stay under `precise`** (`bm3d.comp`): `(x + E) - E`
   pre-rounding per addend. RADV folds the pair to `x` when E is a known spec
@@ -260,8 +259,9 @@ Current-frame mechanisms only; superseded numbers live (at most) in Historical.
   search ends once only zeros could enter: 1.6-2.0x in fps there, 0-1% lost on heavy grain.
 - **A load costs NVIDIA one lookup per cache line its 32 lanes touch**, 8-9 lines with one
   lane per block. In a neighbour frame every block has its own window and nothing coalesces.
-- **The second window is mostly the first again**: 10-40 of its 81 origins are new over
-  six clips, but a warp pays for its worst block, hence the pool.
+- **The second window is mostly the first again**: 10-40 of its 81 origins are new over six
+  clips, but a warp pays for its worst block, hence the pool. Only a step wider than a
+  window covers both: at `ps_range=5` ten origins took four times the steps of 14.
 - **The split pair keeps no array in private memory, and must not start to.**
   NVIDIA's driver 620 leaves the filter's short loops alone and puts the 64 values
   they index into memory: 640 bytes a lane on an RTX 5090, 15-50% slower than the
@@ -502,6 +502,8 @@ fixes are visible in `src/` and pinned by tests.
 
 ## Do not retry
 
+- **Loading the block's own rows as three vec4s at steps that are no multiple of four.**
+  3-9% more matcher time than eight scalars on Blackwell, nothing on Turing.
 - **Offering the split's lists a tile's best candidate first.** 230-290 passes through them
   a warp become 100-160, but each is dearer: +4-5% matcher time on real grain on an RTX
   2080 Ti (-4 to -8% on a 3060). Checking the ten again after each pass is worse still.

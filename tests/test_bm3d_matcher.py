@@ -76,7 +76,7 @@ for job in jobs:
 
 def make_clip(kind, seed=11, nframes=NFRAMES):
     rng = np.random.default_rng(seed)
-    if kind == "noise":
+    if kind in ("noise", "wide"):
         return rng.normal(0.5, 0.08, (nframes, H, W)).astype(np.float32)
     if kind == "flat":
         # Nothing but equal distances, zero left of the step and larger ones across
@@ -243,6 +243,14 @@ CASES = [
     ("flatcorner", "flat", 3, 24, 24, {"ps_range": 2, "ps_num": 1}),
     ("levels", "levels", 0, 16, 16, {}),
     ("levelsr3", "levels", 6, 8, 16, {"radius": 3}),
+    # Windows for which the split measures 14 or 18 origins side by side, not ten.
+    ("wide14", "wide", 3, 8, 8, {"ps_range": 5, "bm_range": 12}),
+    ("wide14b", "wide", 3, 16, 8, {"ps_range": 6}),
+    ("wide18", "wide", 3, 8, 16, {"ps_range": 7, "bm_range": 16}),
+    ("wide18b", "wide", 3, 16, 16, {"ps_range": 8, "bm_range": 16, "ps_num": 3}),
+    ("wide18r0", "wide", 3, 16, 8, {"radius": 0, "bm_range": 16}),
+    ("levels14", "levels", 3, 16, 8, {"ps_range": 5}),
+    ("levels18", "levels", 3, 8, 8, {"ps_range": 8, "bm_range": 16}),
 ]
 
 
@@ -250,7 +258,7 @@ CASES = [
 def traces(tmp_path_factory):
     """Every case's trace, from one subprocess per clip."""
     out = {}
-    for kind in ("noise", "motion", "grad", "flat", "levels"):
+    for kind in ("noise", "motion", "grad", "flat", "levels", "wide"):
         jobs = [
             dict(id=cid, frame=frame, x=x, y=y, kwargs=base_kwargs(**extra))
             for (cid, ckind, frame, x, y, extra) in CASES
@@ -258,9 +266,9 @@ def traces(tmp_path_factory):
         ]
         path = tmp_path_factory.mktemp(kind) / "clip.npy"
         np.save(path, make_clip(kind))
-        # These clips are for the split's own tie rule, which AMD's default kernel
-        # does not run.
-        knobs = {"VSFEEL_BM3D_SPLIT_KERNEL": "1"} if kind in ("flat", "levels") else {}
+        # These are about the split's own rules, and AMD runs another kernel.
+        split = kind in ("flat", "levels", "wide")
+        knobs = {"VSFEEL_BM3D_SPLIT_KERNEL": "1"} if split else {}
         out.update(zip([j["id"] for j in jobs], _run_batch(path, jobs, **knobs)))
     return out
 
