@@ -104,6 +104,8 @@ def build(name, params):
         return core.vsfeel.HQDering(clip)
     if name == "hysteresis":
         return core.vsfeel.Hysteresis(clip, clip)
+    if name == "dehalo":
+        return core.vsfeel.FineDehalo(clip)
     if name == "sharp":
         return core.vsfeel.FineSharp(clip)
     if name == "unsharpen":
@@ -859,10 +861,10 @@ def test_two_dimensional_grid_overflow_is_reported():
     """A 2D tiling kernel cannot fold an over-wide plane into Y.
 
     AWarp, AWarpSharp, Bilateral, GaussBlur, Box, DFTTest, Retinex, DeblockQED,
-    EdgeCleaner, HQDering, Hysteresis, FineSharp and Unsharpen address their output as
-    (ID.x, ID.y), so a width past the device's X group limit has nowhere to go: it must
-    fail with the grid and the limits rather than dispatch a clamped grid that leaves the
-    tail unwritten.
+    EdgeCleaner, HQDering, Hysteresis, FineSharp, Unsharpen and FineDehalo address their
+    output as (ID.x, ID.y), so a width past the device's X group limit has nowhere to go:
+    it must fail with the grid and the limits rather than dispatch a clamped grid that
+    leaves the tail unwritten.
     """
     cases = [
         {"label": "bilateral", "filter": "bilateral"},
@@ -879,6 +881,7 @@ def test_two_dimensional_grid_overflow_is_reported():
         {"label": "sharp", "filter": "sharp"},
         {"label": "unsharpen", "filter": "unsharpen"},
         {"label": "unsharpen_given", "filter": "unsharpen_given"},
+        {"label": "dehalo", "filter": "dehalo"},
     ]
     res = _run_limits(cases, {"VSFEEL_LIMIT_GRID_X": "2"})
     for case in cases:

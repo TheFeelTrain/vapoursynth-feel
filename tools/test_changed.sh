@@ -110,7 +110,8 @@ for path in "${paths[@]}"; do
             add_test tests/test_hysteresis.py
             add_test tests/test_awarp.py
             add_test tests/test_sharp.py
-            add_test tests/test_unsharpen.py ;;
+            add_test tests/test_unsharpen.py
+            add_test tests/test_dehalo.py ;;
         tests/composed_deband_mask.py)
             add_test tests/test_deband_mask.py ;;
         tests/bm3d_oracle.py)

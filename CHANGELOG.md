@@ -21,6 +21,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `vsfeel.feel_degrain`, a GPU version of `vsdenoise.mc_degrain`
 - Super, Analyse, AnalyseMany, Recalculate, and Degrain, GPU versions of MVUtensils' filters
 - Unsharpen, a GPU version of `vsrgtools.unsharpen`
+- DehaloAlpha, a GPU version of `vsdehalo.dehalo_alpha`
+- FineDehalo, a GPU version of `vsdehalo.fine_dehalo`
 - Bilateral: `fast=1` is about twice as fast and slightly less exact, like vszip's Bilateral
 - Repair supports all of zsmooth's modes, `0-24`, and accepts `repairclip`, zsmooth's name for its reference clip
 
@@ -28,7 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Every filter: `device_id` and `num_streams`, which did nothing. GaussBlur still accepts `num_streams` because vs-jetpack 3.0.0 passes it. In Bilateral, the arguments after them move up two places for positional calls.
 - EEDI3, EEDI3H, and EEDI3AA: `opt`, `ucubic`, and `cost3`, which did nothing. `vcheck` and everything after it move up three places for positional calls.
-- `feel_dehalo` no longer accepts 8-bit clips
+- `vsfeel.feel_dehalo`, use the filter FineDehalo
 - GaussBlur no longer accepts a blur radius above 8191 (a `sigma` of about 2700)
 - `vsfeel.feel_sharp`, use `core.vsfeel.FineSharp`
 - `vsfeel.feel_contrasharp` and its older name `vsfeel.feel_contrasharpening`, use `core.vsfeel.ContraSharp`
@@ -68,7 +70,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - EEDI3, EEDI3H, EEDI3AA, and WNNM no longer depend on driver behavior that Vulkan does not guarantee, which could have caused wrong output or a hang
 - NLMeans no longer turns single pixels black with `wref=0`
 - Deband and Repair no longer reject per-plane values for planes the clip does not have
-- `feel_dehalo` no longer shifts the picture when `pre_ss` is above 1 and a chroma plane is selected
 
 ## [v1.5.1] - 2026-12-03
 

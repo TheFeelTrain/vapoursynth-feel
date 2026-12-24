@@ -64,6 +64,7 @@ FILTERS = [
     "FineSharp",
     "ContraSharp",
     "Unsharpen",
+    "FineDehalo",
 ]
 
 CYCLES = 200
@@ -95,7 +96,7 @@ CORE.max_cache_size = 64
 NAMES = ["AWarp", "AWarpSharp", "Bilateral", "GaussBlur", "DFTTest", "NLMeans", "BM3D",
          "EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Box", "Deband",
          "Retinex", "DebandDetailMask", "DeblockQED", "EdgeCleaner", "HQDering",
-         "Hysteresis", "FineSharp", "ContraSharp", "Unsharpen"]
+         "Hysteresis", "FineSharp", "ContraSharp", "Unsharpen", "FineDehalo"]
 
 # u16-input predictors; the rest take gs
 _WIDE = ("EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Deband")
@@ -126,6 +127,7 @@ _KWARGS = {
     "Hysteresis": {},
     "FineSharp": {},
     "ContraSharp": {"fine": 1},
+    "FineDehalo": {},
 }
 
 

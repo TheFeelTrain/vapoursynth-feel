@@ -1149,6 +1149,7 @@ VapourSynthPluginInit2(VSPlugin * plugin, const VSPLUGINAPI * vspapi) {
     vsfeel_register_deband(vspapi, plugin);
     vsfeel_register_deblock(vspapi, plugin);
     vsfeel_register_degrain(vspapi, plugin);
+    vsfeel_register_dehalo(vspapi, plugin);
     vsfeel_register_gaussblur(vspapi, plugin);
     vsfeel_register_dering(vspapi, plugin);
     vsfeel_register_hysteresis(vspapi, plugin);

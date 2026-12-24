@@ -120,6 +120,9 @@ FILTERS = [
     "Unsharpen_f32",
     "Unsharpen_wide",
     "Unsharpen_given",
+    "FineDehalo",
+    "FineDehalo_f16",
+    "FineDehalo_f32",
     "WNNM",
     "WNNM_u16",
     "WNNM_f16",
@@ -368,6 +371,9 @@ _SCRIPT = textwrap.dedent(f"""\
         else:
             flt = core.std.Convolution(gray, [1] * 9)
             node = core.vsfeel.ContraSharp(flt, gray, fine=name.endswith("fine"))
+    elif name.startswith("FineDehalo"):
+        clips = dict(FineDehalo=g16, FineDehalo_f16=gh, FineDehalo_f32=gs)
+        node = core.vsfeel.FineDehalo(clips[name])
     elif name == "WNNM":
         node = core.vsfeel.WNNM(gs, sigma=3.0, radius=0)
     elif name == "WNNM_u16":
@@ -442,6 +448,7 @@ def test_validation_layer_smoke(filter_name):
         ("HQDering", {}),
         ("Hysteresis", {}),
         ("FineSharp", {}),
+        ("FineDehalo", {}),
     ],
 )
 def test_variable_format_clips_are_rejected(filter_name, kwargs):

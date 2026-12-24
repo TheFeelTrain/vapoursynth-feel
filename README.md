@@ -39,7 +39,6 @@ Measured on a Ryzen 9 7950X + RX 7900 XTX system with 1080p input.
 |-----------------------------------|----------------------|----------------------:|----------------------:|
 | <span title="vsfeel.feel_aa(clip, supersampler=Point)">feel_aa</span> | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | ` 196 / 33   (5.88x)` | ` 138 / 25   (5.46x)` |
 | <span title="core.vsfeel.DeblockQED(clip)">DeblockQED</span> | <span title="vsdenoise.deblock_qed(clip)">deblock_qed</span> | `1966 / 365  (5.39x)` | ` 998 / 181  (5.52x)` |
-| <span title="vsfeel.feel_dehalo(clip, pre_ss=2)">feel_dehalo</span> | <span title="vsdehalo.fine_dehalo(clip, pre_ss=2)">fine_dehalo</span> | ` 257 / 29   (8.83x)` | ` 183 / 16  (11.39x)` |
 
 <sub>Output of `tools/benchmark_chains.py --format <u16|f32>`. All vs-jetpack functions run on CPU. Hover function names for parameters.</sub>
 
@@ -221,6 +220,30 @@ core.vsfeel.DeblockQED(clip clip[,
 ```
 
 Nothing happens where `quant` plus `alpha`, or `quant` plus `beta`, is below 16.
+
+### DehaloAlpha
+
+Vulkan version of `dehalo_alpha` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
+
+DehaloAlpha removes halos, the bright or dark outlines that sharpening leaves around lines. It compares the picture with a blurred copy of itself and takes away what sticks out. Fine detail, which the blur would destroy, is kept.
+
+```python
+core.vsfeel.DehaloAlpha(clip clip[,
+    float[] blur=1.4,               # how wide the blur is, above 0 and up to 7; more for wider halos
+    float[] lowsens=50,             # 0..100; higher removes more, lower keeps more detail
+    float[] highsens=50,            # 0..100; higher keeps more detail; lowsens and highsens both -1 = keep none
+    float   ss=1.5,                 # 1..4; enlarges the picture for the work, which keeps lines smooth; 1 = off
+    float[] darkstr=0,              # how much of a dark halo is removed, 1 = all of it
+    float[] brightstr=1,            # how much of a bright halo is removed
+    int[]   planes=0,               # planes to process; default: only the brightness
+    clip    blurred])               # your own blurred clip instead of blur
+```
+
+All arguments but `ss` take a value per plane. The picture is enlarged with Lanczos and Mitchell, as `dehalo_alpha` does by default. Where that takes a tuple for several rounds, call the filter several times.
+
+It also takes RGB clips, where `planes=[0, 1, 2]` means all colors.
+
+For 16-bit clips the result is the same as `dehalo_alpha`'s, except that a few pixels in 10,000 can differ by 1 of 65535, and very rarely by 2, because of rounding. Float clips are the same within rounding.
 
 ### DFTTest
 
@@ -423,6 +446,34 @@ core.vsfeel.FineSharp(clip clip[,
 ```
 
 It takes integer clips with 8 to 16 bits and float clips with 16 or 32. For integers the result is the same as `fine_sharp`'s, floats differ by rounding only. With a few unusual settings, such as `pstr=0.5`, some 16-bit pixels can be a step or two off. Planes that are not selected are copied, while `fine_sharp` changes them. The filter follows the `_Range` of every frame, `fine_sharp` uses that of the first one for the whole clip.
+
+### FineDehalo
+
+Vulkan version of `fine_dehalo` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
+
+FineDehalo is [DehaloAlpha](#dehaloalpha) for only those places where halos can be. It finds the lines and cleans a narrow band around them. The lines themselves and the rest of the picture stay as they are.
+
+```python
+core.vsfeel.FineDehalo(clip clip[,
+    float[] blur=1.4, float[] lowsens=50, float[] highsens=50,
+    float   ss=1.5, float[] darkstr=0, float[] brightstr=1,  # as in DehaloAlpha
+    int     rx=2,                   # how far from a line it cleans to the left and right, 0..6
+    int     ry=rx,                  # and up and down
+    float[] thmi=80,                # edges weaker than this are no lines, 0..255
+    float[] thma=128,               # edges stronger than this are lines for sure, between the two it fades
+    float[] thlimi=50,              # the same two limits for exclude
+    float[] thlima=100,
+    int[]   exclude=1,              # 1 = leave places alone where lines are close together, such as text
+    int     pre_ss=1,               # 2 or 4 = enlarge the whole picture that much with NNEDI3 first; cleaner, but slower
+    int[]   planes=0,               # planes to process; default: only the brightness
+    clip    edgemask,               # your own mask of edges; default: made with Robinson3
+    clip    dehaloed,               # your own dehaloed clip, which is only put into the band around the lines
+    int     show_mask=0])           # 1 = return the mask of where it cleans
+```
+
+The result is as close to `fine_dehalo`'s as DehaloAlpha's is to `dehalo_alpha`'s. `edgemask` and `dehaloed` need the size and length of `clip` and its format, but can be gray if only the brightness is processed. They do not go together with `pre_ss`.
+
+Some arguments of `fine_dehalo` are left out. `edgeproc` has no effect in vs-jetpack 3.0. For several rounds, or for `contra`, make the dehaloed clip yourself and pass it as `dehaloed` ([examples](#replacing-vs-jetpack-calls)). `show_mask` replaces `attach_masks`.
 
 ### GaussBlur
 
@@ -700,6 +751,17 @@ contra = core.vsfeel.ContraSharp(denoised, clip, fine=True)
 # contra = vsrgtools.contrasharpening(denoised, clip, sharp=partial(fine_sharp, sstr=3))
 denoised = core.std.GPUUpload(denoised)  # else it goes to the GPU twice
 contra = core.vsfeel.ContraSharp(denoised, clip, sharp=core.vsfeel.FineSharp(denoised, sstr=3))
+
+# dehaloed = vsdehalo.fine_dehalo(clip, pre_ss=2)
+dehaloed = core.vsfeel.FineDehalo(clip, pre_ss=2)
+
+# dehaloed = vsdehalo.fine_dehalo(clip, edgemask=Kirsch)  (the filter takes the finished mask)
+dehaloed = core.vsfeel.FineDehalo(clip, edgemask=Kirsch().edgemask(clip))
+
+# dehaloed = vsdehalo.fine_dehalo(clip, blur=(1.2, 1.8), contra=0.5)  (one DehaloAlpha per round)
+rounds = core.vsfeel.DehaloAlpha(core.vsfeel.DehaloAlpha(clip, blur=1.2), blur=1.8)
+rounds = vsrgtools.contrasharpening_dehalo(core.std.GPUDownload(rounds), clip, 0.5)
+dehaloed = core.vsfeel.FineDehalo(clip, dehaloed=rounds)
 ```
 
 Others have a Python function that keeps every step on the GPU:
@@ -707,9 +769,6 @@ Others have a Python function that keeps every step on the GPU:
 ```python
 # based_aa with the upscale, mask, antialiasing, and downscale on the GPU
 aa = vsfeel.feel_aa(clip, supersampler=vsfeel.NNEDI3())
-
-# fine_dehalo with the mask, blurs, and resizes on the GPU
-dehaloed = vsfeel.feel_dehalo(clip, pre_ss=2)
 
 # mc_degrain, with the same picture for 16-bit clips; see Degrain above
 denoised = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)

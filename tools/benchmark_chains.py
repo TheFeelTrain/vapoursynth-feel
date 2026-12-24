@@ -55,12 +55,12 @@ REPLACEMENTS = (
     ),
     Row("core.vsfeel.DebandDetailMask(clip)", "vsdeband.deband_detail_mask(clip)", 24),
     Row("core.vsfeel.DeblockQED(clip)", "vsdenoise.deblock_qed(clip)"),
+    Row("core.vsfeel.DehaloAlpha(clip)", "vsdehalo.dehalo_alpha(clip)"),
     Row("core.vsfeel.EdgeCleaner(clip)", "vsdehalo.edge_cleaner(clip)"),
     Row("core.vsfeel.FineSharp(clip)", "vsrgtools.fine_sharp(clip)"),
+    Row("core.vsfeel.FineDehalo(clip, pre_ss=2)", "vsdehalo.fine_dehalo(clip, pre_ss=2)"),
     Row("core.vsfeel.HQDering(clip)", "vsdehalo.hq_dering(clip)"),
     Row("core.vsfeel.Unsharpen(clip)", "vsrgtools.unsharpen(clip)"),
-    # A Python function until its filter comes
-    Row("vsfeel.feel_dehalo(clip, pre_ss=2)", "vsdehalo.fine_dehalo(clip, pre_ss=2)"),
 )
 FUNCTIONS = (
     Row("vsfeel.feel_aa(clip, supersampler=Point)", "vsaa.based_aa(clip, supersampler=Point)"),

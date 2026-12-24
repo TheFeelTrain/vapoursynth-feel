@@ -28,14 +28,7 @@ nodes; ``vsfeel.EEDI3`` is a subclass of ``vsaa``'s antialiaser that replaces
 that whole chain with the fused ``core.vsfeel.EEDI3`` call. ``vsfeel.NNEDI3``
 is the same idea for the supersampler, running ``core.vsfeel.NNEDI3``.
 
-``vsdehalo.fine_dehalo`` gets the same treatment:
-
-    dehaloed = vsfeel.feel_dehalo(clip, pre_ss=2)
-
-It is the same graph with every stage on the GPU, so only the input upload
-and the output download move between CPU and GPU.
-
-``vsdenoise.mc_degrain`` has one too, with the same output:
+``vsdenoise.mc_degrain`` gets the same treatment, with the same output:
 
     denoised = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
 """
@@ -49,7 +42,6 @@ __all__ = [
     "NNEDI3",
     "feel_aa",
     "feel_degrain",
-    "feel_dehalo",
 ]
 
 
@@ -58,10 +50,6 @@ def __getattr__(name: str):  # pragma: no cover - thin lazy re-export
         from . import vsaa
 
         return getattr(vsaa, name)
-    if name == "feel_dehalo":
-        from .dehalo import feel_dehalo
-
-        return feel_dehalo
     if name == "feel_degrain":
         from .degrain import feel_degrain
 
