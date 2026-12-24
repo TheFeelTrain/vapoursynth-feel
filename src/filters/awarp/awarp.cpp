@@ -2,12 +2,12 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <limits>
 #include <memory>
 #include <string>
 #include <utility>
 #include <variant>
-#include <vector>
 
 #include <VapourSynth4.h>
 #include <VSHelper4.h>
@@ -59,8 +59,8 @@ struct AWarpData {
     std::shared_ptr<GPUDevice> gpu;
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
-    std::vector<VkPipeline> pipelines;
-    std::vector<AWarpPass> passes;  // in their order
+    GpuPipelines pipelines;
+    std::deque<AWarpPass> passes;   // in their order; they stay in place
     bool shrinks {};                // the mask vertically
     std::array<bool, 3> process {}; // the others are copied
     VkDeviceSize scratch_bytes {};  // per frame
@@ -75,7 +75,7 @@ struct AWarpData {
         if (pool) {
             gpu->api->freeGPUExecPool(pool);
         }
-        vsfeel_destroy_pipelines(*gpu, pipelines);
+        pipelines.destroy(*gpu);
         if (pipeline_layout) {
             gpu->vk->vkDestroyPipelineLayout(gpu->device, pipeline_layout,
                                              nullptr);
@@ -314,17 +314,12 @@ struct AWarpBuilder {
                    std::to_string(most[0]) + "x" + std::to_string(most[1]) +
                    "); reduce the frame size.";
         }
-        const auto result = gpu_create_pipeline(
-            *d.gpu, code, size, d.pipeline_layout, entries.data(), &spec,
-            static_cast<uint32_t>(entries.size()), sizeof(spec), "awarp", 0,
-            workgroup);
-        if (std::holds_alternative<std::string>(result)) {
-            return std::get<std::string>(result);
-        }
-        pass.pipeline = std::get<VkPipeline>(result);
         pass.warps = spec.warps != 0;
-        d.pipelines.push_back(pass.pipeline);
         d.passes.push_back(pass);
+        d.pipelines.add(d.passes.back().pipeline, code, size, d.pipeline_layout,
+                        entries.data(), &spec,
+                        static_cast<uint32_t>(entries.size()), sizeof(spec),
+                        "awarp", 0, workgroup);
         return {};
     }
 
@@ -664,6 +659,9 @@ static void VS_CC AWarpCreate(const VSMap * in, VSMap * out, void * userData,
         if (auto e = build.warp(spec, pass); !e.empty()) {
             return set_error(e);
         }
+    }
+    if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
+        return set_error(e);
     }
 
     {

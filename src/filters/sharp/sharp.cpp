@@ -69,7 +69,7 @@ struct SharpData {
     std::shared_ptr<GPUDevice> gpu;
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
-    std::vector<VkPipeline> pipelines;
+    GpuPipelines pipelines;
     std::array<SharpPass, 3> planes {};
     std::array<bool, 3> process {};     // the others are copied
     std::array<GpuBuffer, 2> tables {}; // for limited and for full range
@@ -84,7 +84,7 @@ struct SharpData {
         if (pool) {
             gpu->api->freeGPUExecPool(pool);
         }
-        vsfeel_destroy_pipelines(*gpu, pipelines);
+        pipelines.destroy(*gpu);
         if (pipeline_layout) {
             gpu->vk->vkDestroyPipelineLayout(gpu->device, pipeline_layout,
                                              nullptr);
@@ -516,10 +516,6 @@ static std::string sharp_build(SharpData & d, SharpSpec common,
             !e.empty()) {
             return e;
         }
-        if (p == 2 && d.planes[1].pipeline && modes[1] == modes[2]) {
-            d.planes[2] = d.planes[1];
-            break;
-        }
         SharpPass & pass = d.planes[p];
         const int tile_x = static_cast<int>(kLanes) - 2 * halo;
         pass.grid_x = static_cast<uint32_t>((spec.width + tile_x - 1) / tile_x);
@@ -536,14 +532,13 @@ static std::string sharp_build(SharpData & d, SharpSpec common,
 
         // Plain assignments, as tools/shader_limits.py resolves a module from
         // the symbols assigned to the variable the creation helper is passed.
-        const auto create = [&](const uint32_t * code, size_t size,
-                                const GpuWorkgroup & workgroup) {
-            return gpu_create_pipeline(*d.gpu, code, size, d.pipeline_layout,
-                                       entries.data(), &spec,
-                                       static_cast<uint32_t>(entries.size()),
-                                       sizeof(spec), "sharp", 0, workgroup);
+        const auto add = [&](const uint32_t * code, size_t size,
+                             const GpuWorkgroup & workgroup) {
+            d.pipelines.add(pass.pipeline, code, size, d.pipeline_layout,
+                            entries.data(), &spec,
+                            static_cast<uint32_t>(entries.size()), sizeof(spec),
+                            "sharp", 0, workgroup);
         };
-        std::variant<VkPipeline, std::string> result;
         if (fine) {
             const uint32_t * fine_code = sharp_fine_u8_spv;
             size_t fine_size = sharp_fine_u8_spv_size;
@@ -559,7 +554,7 @@ static std::string sharp_build(SharpData & d, SharpSpec common,
             }
             const GpuWorkgroup fine_group { .x = kLanes,
                                             .shared_bytes = 12304 };
-            result = create(fine_code, fine_size, fine_group);
+            add(fine_code, fine_size, fine_group);
         } else {
             const uint32_t * contra_code = sharp_contra_u8_spv;
             size_t contra_size = sharp_contra_u8_spv_size;
@@ -575,13 +570,11 @@ static std::string sharp_build(SharpData & d, SharpSpec common,
             }
             const GpuWorkgroup contra_group { .x = kLanes,
                                               .shared_bytes = 10256 };
-            result = create(contra_code, contra_size, contra_group);
+            add(contra_code, contra_size, contra_group);
         }
-        if (std::holds_alternative<std::string>(result)) {
-            return std::get<std::string>(result);
-        }
-        pass.pipeline = std::get<VkPipeline>(result);
-        d.pipelines.push_back(pass.pipeline);
+    }
+    if (auto e = d.pipelines.compile(*d.gpu); !e.empty()) {
+        return e;
     }
 
     {
