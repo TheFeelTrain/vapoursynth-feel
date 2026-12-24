@@ -511,9 +511,58 @@ shared uvec3 wish[WISHES]; // vector, block | pattern << 28, its first place bel
 #define FIRST_OF_8 2u // the 8 nearest
 #define SECOND_OF_8 3u // of a coarser level's outer ring
 #define LAST_OF_8 4u
+// COARSE is ENTRY_SETTLE for all levels but the finest, whose rings go another way. What a
+// kernel never does is left out, or the driver takes two or three times as long to compile it.
+#if defined(COARSE)
+#define COLUMN 5u // 5 below each other
+const bool PATTERNS = false;
+#define LATER(step) false // than the starting points
+#else
 // A small block's vectors have few parts each, and a pattern would only take longer.
 const bool PATTERNS = BLK > 16;
+#define LATER(step) ((step) != 0)
+#endif
+#ifdef ENTRY_ROWS // for all levels
+#define ON_COARSE g.coarse
+#define IS_HEXAGON(pattern) ((pattern) == HEXAGON_OF_6)
+#else
+#define ON_COARSE 0
+#define IS_HEXAGON(pattern) true // if it is not FIRST_OF_8
+#endif
 shared uint wished_luma[WISHES], wished_chroma[WISHES];
+
+// For the rings of the coarser levels, which are done for JOBS blocks at once: the sums of all
+// 25 vectors around where they began. If the windows lack more than FEW of them, all are
+// measured, as 5 columns.
+#ifdef COARSE
+#define JOBS 32
+#define SQUARE 25
+#define FEW 4
+shared uint square_luma[JOBS * SQUARE], square_chroma[JOBS * SQUARE];
+#endif
+
+// One after the other: rows at blocks of 64 in 4:4:4 are 17% slower if chroma is loaded before
+// luma is added.
+void add_luma(uint slot, uint sum) {
+#ifdef COARSE
+    // The squares' places follow the ones above.
+    if (slot >= WISHES) {
+        atomicAdd(square_luma[slot - WISHES], sum);
+        return;
+    }
+#endif
+    atomicAdd(wished_luma[slot], sum);
+}
+
+void add_chroma(uint slot, uint sum) {
+#ifdef COARSE
+    if (slot >= WISHES) {
+        atomicAdd(square_chroma[slot - WISHES], sum);
+        return;
+    }
+#endif
+    atomicAdd(wished_chroma[slot], sum);
+}
 
 #ifdef ENTRY_ROWS
 #define AT_A_TIME 4 // blocks in a turn: all wait for the slowest
@@ -595,6 +644,7 @@ void look_up(int c, ivec2 v) {
     answers[c] = sums;
 }
 
+#ifndef COARSE
 // Looks up 8 candidates around `middle`.
 void look_up_around(ivec2 middle, ivec2 from[CANDIDATES]) {
     const uint last = uint(SPAN - 1);
@@ -614,6 +664,7 @@ void look_up_around(ivec2 middle, ivec2 from[CANDIDATES]) {
         }
     }
 }
+#endif
 
 const ivec2 HEXAGON_OF_8[8] = ivec2[](HEX[0], HEX[1], HEX[2], HEX[3], HEX[4], HEX[5],
                                       ivec2(0), ivec2(0));
@@ -627,10 +678,10 @@ const ivec2 RING_2_END[8] = ivec2[](ivec2(-2, 0), ivec2(2, 0), ivec2(-2, 1), ive
 
 // The offset of a later step's candidate c from the middle.
 ivec2 step_to(int step, int c) {
-    return g.coarse == 0 ? (step == 1 ? HEXAGON_OF_8[c] : RING_1[c])
-           : step == 1   ? RING_1[c]
-           : step == 2   ? RING_2[c]
-                         : RING_2_END[c];
+    return ON_COARSE == 0 ? (step == 1 ? HEXAGON_OF_8[c] : RING_1[c])
+           : step == 1    ? RING_1[c]
+           : step == 2    ? RING_2[c]
+                          : RING_2_END[c];
 }
 
 uint spent = 0u; // steps of measuring, the same for the whole group
@@ -643,6 +694,7 @@ uvec2 centre_frame, other_frame; // of the group's row
     const uvec2 centre = frame[0], reference = frame[1 + id / (g.nbx * g.nby)];
 #endif
 
+#ifndef COARSE
 // Adds a part's SADs with `nx` by `ny` vectors, `dx` and `dy` samples apart, the first of
 // which leads to `at`. `mine` is what tile_sum() wants of both tiles, or their rows.
 #define WINDOW_ROWS_OF_8 12
@@ -691,6 +743,7 @@ void add_window(vec4 mine[2][4], uvec2 base, int at, int nx, int ny, int dx, int
         }
     }
 }
+#endif
 
 // A part's chroma: 2 or 4 pixels a row, and 4 or 8 rows.
 uint chroma_of_part(vec4 a[2][4][GROUPS], vec4 b[2][4][GROUPS]) {
@@ -720,6 +773,7 @@ void load_part(uvec2 base, int at, out vec4 v[2][4][GROUPS]) {
     }
 }
 
+#ifndef COARSE
 // A part of a pattern's 8 vectors around v.
 void measure_pattern(uint pattern, uvec2 centre, uvec2 reference, Place p, ivec2 v,
                      uint slot) {
@@ -756,7 +810,7 @@ void measure_pattern(uint pattern, uvec2 centre, uvec2 reference, Place p, ivec2
             luma = uint[](a[0][1], a[1][1], b[0][0], b[0][1], a[0][0], a[1][0], a[0][2],
                           a[1][2]);
         }
-    } else if (pattern == HEXAGON_OF_6) {
+    } else if (IS_HEXAGON(pattern)) {
         add_window(mine, reference, luma_at(p, v - ivec2(1, 2)), 2, 2, 1, 2, a);
         add_window(mine, reference, luma_at(p, v - ivec2(2, 0)), 2, 1, 2, 1, b);
         luma = uint[](b[0][0], a[1][0], a[1][1], b[0][1], a[0][1], a[0][0], 0u, 0u);
@@ -790,10 +844,10 @@ void measure_pattern(uint pattern, uvec2 centre, uvec2 reference, Place p, ivec2
 
 // A later step's candidates as a pattern, if all of it is within bounds.
 uint pattern_around(int step, ivec2 middle, ivec2 lo, ivec2 hi) {
-    const uint pattern = step == 1 ? (g.coarse != 0 ? FIRST_OF_8 : HEXAGON_OF_6)
-                         : g.coarse == 0 ? FIRST_OF_8
-                         : step == 2     ? SECOND_OF_8
-                                         : LAST_OF_8;
+    const uint pattern = step == 1 ? (ON_COARSE != 0 ? FIRST_OF_8 : HEXAGON_OF_6)
+                         : ON_COARSE == 0 ? FIRST_OF_8
+                         : step == 2      ? SECOND_OF_8
+                                          : LAST_OF_8;
     const int reach = pattern == FIRST_OF_8 ? 1 : 2;
     // measure_pattern() has the hexagon at half a pixel's distance only.
     const bool there = pattern != HEXAGON_OF_6 || g.pel_shift != 0;
@@ -802,6 +856,129 @@ uint pattern_around(int step, ivec2 middle, ivec2 lo, ivec2 hi) {
                ? pattern
                : SINGLE;
 }
+#endif
+
+// ---------------------------------------------------------------------------
+// The rings of the coarser levels
+// ---------------------------------------------------------------------------
+//
+// There a block's search ends with the 24 vectors around the best starting point. In three
+// steps, each would wait for memory while most of the group's threads have nothing to do. So
+// all threads look them up at once, or measure them.
+
+#ifdef COARSE
+// Whether a vector is within bounds and can still win.
+bool is_open(uint lambda, uint predictor, uint limit, ivec2 v, ivec2 lo, ivec2 hi) {
+    return all(greaterThanEqual(v, lo)) && all(lessThan(v, hi)) &&
+           distance_cost(lambda, unpack_vector(predictor), v) < limit;
+}
+
+// How many of the rings around `middle` the windows lack.
+uint lacking(ivec2 middle) {
+    ivec2 first = ivec2(-2), last = ivec2(2);
+    [[unroll]] for (int i = 0; i < 4; ++i) {
+        const ivec2 d = middle - unpack_vector(window_centre[i]) + REACH;
+        first = max(first, -d);
+        last = min(last, SPAN - 1 - d);
+    }
+    const ivec2 have = max(last - first + 1, ivec2(0));
+    return uint(SQUARE - have.x * have.y);
+}
+
+// Whether they are measured as a square. All of it has to be within bounds.
+bool is_square(uint lack, ivec2 middle, ivec2 lo, ivec2 hi) {
+    return lack > FEW && all(greaterThanEqual(middle - 2, lo)) &&
+           all(lessThan(middle + 2, hi));
+}
+
+// Puts a square on the list.
+void wish_square(uint at, uint place, int id, ivec2 middle) {
+    [[unroll]] for (uint x = 0u; x < 5u; ++x) {
+        wish[at + x] = uvec3(pack_vector(middle + ivec2(int(x) - 2, 0)),
+                             uint(id) | COLUMN << 28, place + 5u * x);
+    }
+}
+
+// Where a square has the vector at `d` from its middle.
+int in_square(ivec2 d) { return 5 * (d.x + 2) + d.y + 2; }
+
+// A part of 5 vectors below each other, v the middle one. They lead to whole pixels.
+void measure_column(uvec2 centre, uvec2 reference, Place p, ivec2 v, uint slot) {
+    const ivec2 top = v - ivec2(0, 2);
+    const int from = luma_at(p, top);
+    uint luma[5] = uint[](0u, 0u, 0u, 0u, 0u);
+    // A tile after the other: the rows in registers all at once would keep other groups out.
+    [[dont_unroll]] for (int i = 0; i < 2; ++i) {
+        const int down = 4 * i * g.luma_pitch;
+        vec4 m[4][GROUPS], low[4][GROUPS], high[4][GROUPS];
+        load(centre, p.luma + down, g.luma_pitch, 4, 1, (PAD_X & 1) == 0, m);
+        load(reference, from + down, g.luma_pitch, 4, 1, low);
+        load(reference, from + down + 4 * g.luma_pitch, g.luma_pitch, 4, 1, high);
+        const vec4 a = across(m[0][0]), b = across(m[1][0]);
+        const vec4 c = across(m[2][0]), d = across(m[3][0]);
+        EXACT const vec4 a_b = a + b, c_d = c + d, a_less_b = a - b, c_less_d = c - d;
+        const vec4 row[8] = vec4[](across(low[0][0]), across(low[1][0]), across(low[2][0]),
+                                   across(low[3][0]), across(high[0][0]), across(high[1][0]),
+                                   across(high[2][0]), across(high[3][0]));
+        [[unroll]] for (int y = 0; y < 5; ++y) {
+            const vec4 q = row[y], r = row[y + 1], t = row[y + 2], u = row[y + 3];
+            if (SATD != 0) {
+                EXACT const vec4 q_r = q + r, t_u = t + u, q_less_r = q - r,
+                                 t_less_u = t - u;
+                luma[y] += tile_sum(a_b, c_d, a_less_b, c_less_d, q_r, t_u, q_less_r,
+                                    t_less_u);
+            } else {
+                EXACT const vec4 s = abs(a - q) + abs(b - r) + abs(c - t) + abs(d - u);
+                EXACT const float all = s.x + s.y + s.z + s.w;
+                luma[y] += to_sum(all);
+            }
+        }
+    }
+    [[unroll]] for (int y = 0; y < 5; ++y) {
+        add_luma(slot + y, luma[y]);
+    }
+    if (CHROMA != 0) {
+        const int first = of_chroma(top).y;
+        const int places = SS_H != 0 ? 3 : 5, rows = SS_H != 0 ? 4 : 8;
+        const int at = chroma_at(p, top);
+        vec4 own[2][4][GROUPS], other[3][4][GROUPS];
+        load_part(centre, p.chroma, own);
+        [[unroll]] for (int i = 0; i < 3; ++i) {
+            const int down = at + 4 * i * g.chroma_pitch;
+            if (SS_H == 0 || i == 0) {
+                if (SS_W != 0) {
+                    load(reference, down, g.chroma_pitch, 4, 1, true, other[i]);
+                } else {
+                    load(reference, down, g.chroma_pitch, 4, 2, true, other[i]);
+                }
+            } else if (i == 1) {
+                if (SS_W != 0) {
+                    load(reference, down, g.chroma_pitch, 2, 1, true, other[i]);
+                } else {
+                    load(reference, down, g.chroma_pitch, 2, 2, true, other[i]);
+                }
+            }
+        }
+        uint chroma[5] = uint[](0u, 0u, 0u, 0u, 0u);
+        [[unroll]] for (int y = 0; y < 5; ++y) {
+            [[unroll]] for (int r = 0; r < 8; ++r) {
+                if (y < places && r < rows) {
+                    const int k = (y + r) / 4, l = (y + r) % 4;
+                    chroma[y] += chroma_sum(own[r / 4][r % 4][0], other[k][l][0]);
+                    if (SS_W == 0) {
+                        chroma[y] += chroma_sum(own[r / 4][r % 4][1], other[k][l][1]);
+                    }
+                }
+            }
+        }
+        [[unroll]] for (int y = 0; y < 5; ++y) {
+            const int k = SS_H != 0 ? of_chroma(top + ivec2(0, y)).y - first : y;
+            add_chroma(slot + y, SS_H == 0 ? chroma[y] : k == 0 ? chroma[0]
+                                                     : k == 1 ? chroma[1] : chroma[2]);
+        }
+    }
+}
+#endif
 
 // The parts of n wishes.
 void measure_wishes(uint n) {
@@ -815,10 +992,17 @@ void measure_wishes(uint n) {
         FRAMES(of)
         // The parts of a block are SIDE to a row and two tiles high.
         const Place p = place(of_b, lane % SIDE + lane / SIDE * 2 * SIDE);
+#ifdef COARSE
+        if (w.y >> 28 == COLUMN) {
+            measure_column(centre, reference, p, v, w.z);
+            continue;
+        }
+#else
         if (PATTERNS && w.y >> 28 != SINGLE) {
             measure_pattern(w.y >> 28, centre, reference, p, v, w.z);
             continue;
         }
+#endif
         const int to = luma_at(p, v);
         vec4 a[2][4][GROUPS], b[2][4][GROUPS];
         [[unroll]] for (int i = 0; i < 2; ++i) {
@@ -826,11 +1010,11 @@ void measure_wishes(uint n) {
                  (PAD_X & 1) == 0, a[i]);
             load(reference, to + 4 * i * g.luma_pitch, g.luma_pitch, 4, 1, b[i]);
         }
-        atomicAdd(wished_luma[w.z], tile_sum(a[0], b[0]) + tile_sum(a[1], b[1]));
+        add_luma(w.z, tile_sum(a[0], b[0]) + tile_sum(a[1], b[1]));
         if (CHROMA != 0) {
             load_part(centre, p.chroma, a);
             load_part(reference, chroma_at(p, v), b);
-            atomicAdd(wished_chroma[w.z], chroma_of_part(a, b));
+            add_chroma(w.z, chroma_of_part(a, b));
         }
     }
 }
@@ -853,7 +1037,7 @@ void judge(Search s, int c, ivec2 v, Sums sums, inout Best best, inout int place
 // step 0 the starting points, of a later one those around `middle`.
 uint look_up_step(int step, Search s, ivec2 middle, inout Best best, inout int place) {
     uint open = 0u;
-    if (step == 0) {
+    if (!LATER(step)) {
         [[unroll]] for (int c = 0; c < CANDIDATES - 1; ++c) {
             if (cost[c] != NONE) {
                 look_up(c, unpack_vector(cand[c]));
@@ -863,16 +1047,13 @@ uint look_up_step(int step, Search s, ivec2 middle, inout Best best, inout int p
         }
         return open;
     }
+#ifndef COARSE
     const uint limit = best.cost;
-    const ivec2 from[CANDIDATES] = g.coarse == 0 ? (step == 1 ? HEXAGON_OF_8 : RING_1)
-                                   : step == 1   ? RING_1
-                                   : step == 2   ? RING_2
-                                                 : RING_2_END;
+    const ivec2 from[CANDIDATES] = step == 1 ? HEXAGON_OF_8 : RING_1;
     look_up_around(middle, from);
     [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
         const ivec2 v = middle + from[c];
-        if ((g.coarse != 0 || step != 1 || c < 6) && all(greaterThanEqual(v, s.lo)) &&
-            all(lessThan(v, s.hi)) &&
+        if ((step != 1 || c < 6) && all(greaterThanEqual(v, s.lo)) && all(lessThan(v, s.hi)) &&
             distance_cost(s.lambda, s.predictor, v) < limit) {
             if (missing[c]) {
                 open |= 1u << c;
@@ -881,6 +1062,7 @@ uint look_up_step(int step, Search s, ivec2 middle, inout Best best, inout int p
             }
         }
     }
+#endif
     return open;
 }
 
@@ -908,8 +1090,8 @@ void measure_open(Turn t, int step, Search s, uint open, uint pattern, ivec2 mid
                         wished_chroma[first + c] = 0u;
                     }
                     if (pattern == SINGLE && (open >> c & 1u) != 0u) {
-                        const uint v = step == 0 ? cand[c]
-                                                 : pack_vector(middle + step_to(step, c));
+                        const uint v = LATER(step) ? pack_vector(middle + step_to(step, c))
+                                                   : cand[c];
                         wish[(at >> 16) + i] = uvec3(v, uint(t.id), uint(first) + i);
                         ++i;
                     }
@@ -930,10 +1112,10 @@ void measure_open(Turn t, int step, Search s, uint open, uint pattern, ivec2 mid
             [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
                 if ((open >> c & 1u) != 0u) {
                     const Sums sums = sums_of(wished_luma[first], wished_chroma[first]);
-                    if (step == 0) {
-                        sad[c] = total(sums);
-                    } else {
+                    if (LATER(step)) {
                         judge(s, c, middle + step_to(step, c), sums, best, place);
+                    } else {
+                        sad[c] = total(sums);
                     }
                 }
                 first += pattern != SINGLE ? 1 : int(open >> c & 1u);
@@ -948,6 +1130,129 @@ void measure_open(Turn t, int step, Search s, uint open, uint pattern, ivec2 mid
         sync();
     }
 }
+
+#ifdef COARSE
+// A block of which the rings are asked for: its first vector, the block, the vectors' bounds.
+struct Job {
+    uint middle, id, lo, hi;
+    uint limit, lambda, predictor; // what distance_cost() wants, and the cost to beat
+    uint is_square; // all are measured
+    uint at[4], centre[4]; // its windows
+    uint global; // its direction's
+};
+shared Job job[JOBS];
+shared uint jobs; // their number << 16 | of wishes they can lead to
+shared uint taken;
+
+// The rings around best.v, for all threads with a block that is `live`.
+void refine_at_once(Turn t, Search s, bool live, inout Best best) {
+    const uint thread = gl_LocalInvocationID.x;
+    const ivec2 middle = best.v;
+    const uint limit = best.cost;
+    const uint lack = lacking(middle);
+    const bool square = is_square(lack, middle, s.lo, s.hi);
+    // Helping others changes these.
+    const int own_at[4] = window_at;
+    const uint own_centre[4] = window_centre;
+    const uint own_global = pack_vector(global_motion);
+    // Each round takes 5 blocks at least.
+    [[dont_unroll]] for (int go = 0; go <= GROUP / 5; ++go) {
+        int mine_at = -1;
+        if (live) {
+            const uint n = square ? 5u : min(lack, 24u);
+            const uint at = atomicAdd(jobs, 1u << 16 | n);
+            if ((at >> 16) < JOBS && (at & 0xFFFFu) + n <= WISHES) {
+                mine_at = int(at >> 16);
+                job[mine_at] = Job(pack_vector(middle), uint(t.id), pack_vector(s.lo),
+                                   pack_vector(s.hi), limit, s.lambda,
+                                   pack_vector(s.predictor), uint(square),
+                                   uint[](uint(own_at[0]), uint(own_at[1]),
+                                          uint(own_at[2]), uint(own_at[3])),
+                                   own_centre, own_global);
+                if (square) {
+                    const uint to = atomicAdd(wishes, 5u << 16) >> 16;
+                    wish_square(to, uint(WISHES + mine_at * SQUARE), t.id, middle);
+                }
+            } else {
+                atomicMin(taken, at >> 16);
+            }
+        }
+        sync();
+        const uint n = min(jobs >> 16, taken);
+        const bool more = jobs >> 16 > n;
+        if (n == 0u) {
+            break;
+        }
+        // Three vectors to a thread, so that it waits for the windows once.
+        [[dont_unroll]] for (uint k = thread; k < n * 8u; k += uint(GROUP)) {
+            const Job of = job[k / 8u];
+            const int c = int(k % 8u);
+            [[unroll]] for (int i = 0; i < 4; ++i) {
+                window_at[i] = int(of.at[i]);
+                window_centre[i] = of.centre[i];
+            }
+            global_motion = unpack_vector(of.global);
+            const ivec2 d[3] = ivec2[](RING_1[c], RING_2[c], RING_2_END[c]);
+            const ivec2 centre = unpack_vector(of.middle);
+            if (of.is_square == 0u) {
+                [[unroll]] for (int ring = 0; ring < 3; ++ring) {
+                    look_up(ring, centre + d[ring]);
+                }
+            }
+            [[unroll]] for (int ring = 0; ring < 3; ++ring) {
+                const ivec2 v = centre + d[ring];
+                const uint slot = k / 8u * SQUARE + uint(in_square(d[ring]));
+                const bool open = of.is_square == 0u &&
+                                  is_open(of.lambda, of.predictor, of.limit, v,
+                                          unpack_vector(of.lo), unpack_vector(of.hi));
+                const bool lacks = open && missing[ring];
+                if (lacks) {
+                    wish[atomicAdd(wishes, 1u << 16) >> 16] =
+                        uvec3(pack_vector(v), of.id, WISHES + slot);
+                }
+                // What sums_of() makes the same of.
+                const Sums sums = open && !lacks ? answers[ring] : Sums(0u, 0u);
+                square_luma[slot] = PACKED ? sums.b : sums.a;
+                square_chroma[slot] = PACKED ? sums.a - sums.b : sums.b;
+            }
+        }
+        sync();
+        const uint wanted = wishes >> 16;
+        if (wanted != 0u) {
+            spent += (wanted * uint(PARTS) + uint(GROUP) - 1u) / uint(GROUP);
+            measure_wishes(wanted);
+            sync();
+        }
+        if (mine_at >= 0) {
+            [[dont_unroll]] for (int ring = 0; ring < 3; ++ring) {
+                int place = -1;
+                [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
+                    const ivec2 d = ring == 0   ? RING_1[c]
+                                    : ring == 1 ? RING_2[c]
+                                                : RING_2_END[c];
+                    const ivec2 v = middle + d;
+                    if (is_open(s.lambda, pack_vector(s.predictor), limit, v, s.lo, s.hi)) {
+                        const int slot = mine_at * SQUARE + in_square(d);
+                        judge(s, c, v, sums_of(square_luma[slot], square_chroma[slot]), best,
+                              place);
+                    }
+                }
+            }
+            live = false;
+        }
+        sync();
+        if (thread == 0u) {
+            jobs = 0u;
+            taken = JOBS;
+            wishes = 0u;
+        }
+        sync();
+        if (!more) {
+            break;
+        }
+    }
+}
+#endif
 #endif
 #endif
 
@@ -1028,6 +1333,10 @@ void main() {
         granted = WISHES;
         queued = 0u;
         served = 0u;
+#ifdef COARSE
+        jobs = 0u;
+        taken = JOBS;
+#endif
     }
     memoryBarrierBuffer();
     sync();
@@ -1075,21 +1384,27 @@ void main() {
         }
 
         // The starting points, then the refinement around the best of them.
-        const int steps = g.coarse != 0 ? 4 : 3;
+        // The coarser levels' other steps follow at once. The count is the same for every group,
+        // but if it is a constant, the RTX 3060 takes 20% longer for the finest level.
+        const int steps = g.coarse != 0 ? 1 : 3;
         Best best = Best(ivec2(0), 0u, NONE);
         bool moved = live;
         ivec2 middle = ivec2(0);
         [[dont_unroll]] for (int step = 0; step < steps; ++step) {
             int place = -1;
             uint open = 0u;
-            if (step == 0 ? live : moved) {
+            if (LATER(step) ? moved : live) {
                 open = look_up_step(step, s, middle, best, place);
             }
+#ifdef COARSE
+            const uint pattern = SINGLE;
+#else
             const uint pattern = PATTERNS && step > 0 && moved
                                      ? pattern_around(step, middle, s.lo, s.hi)
                                      : SINGLE;
+#endif
             measure_open(t, step, s, open, pattern, middle, best, place);
-            if (step == 0) {
+            if (!LATER(step)) {
                 if (live) {
                     choose_start(t, s, first);
                     moved = note[0].moved;
@@ -1097,11 +1412,12 @@ void main() {
                     s.lambda = note[0].lambda;
                     best = Best(unpack_vector(note[0].v), note[0].sad, note[0].cost);
                 }
-                middle = best.v;
-            } else {
-                middle = g.coarse != 0 ? middle : best.v;
             }
+            middle = best.v;
         }
+#ifdef COARSE
+        refine_at_once(t, s, moved, best);
+#endif
 
         // What this one has to see to next: itself again, the next in the scan, the one
         // below, and in the last row the one diagonally below.
