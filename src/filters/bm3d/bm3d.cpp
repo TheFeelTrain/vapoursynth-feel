@@ -41,6 +41,7 @@ constexpr int kMaxSearchRange = 8192;
 // a row of 8 is short of.
 constexpr int kFusedTile = 12;
 constexpr int kSrcTailRows = kFusedTile - 8;
+
 // The finished-frame cache's depth. The VRAM budget lowers it further at
 // creation, so a large frame does not pin forty of them by count alone.
 constexpr size_t kEmittedMax = 40;
@@ -642,6 +643,31 @@ static uint32_t choose_workgroup(const GPUDevice & gpu, uint32_t subgroup) {
         return static_cast<uint32_t>(forced);
     }
     return std::max(32u, subgroup != 0 ? subgroup : gpu.subgroup_size);
+}
+
+// How many origins side by side the split's matcher measures in one step, TILE in
+// bm3d_match.comp. A wider step costs more (by the same share on three NVIDIA
+// generations), but a window takes fewer of them. The two windows of a neighbour
+// frame are mostly a pixel or two apart: a step wider than one covers both, else
+// each takes its own.
+static int bm3d_match_tile(const Bm3dPlane & p, int radius) {
+    const int centre = 2 * p.bm_range + 1;
+    const int around = 2 * p.ps_range + 1;
+    int best = 0;
+    double least = 0.0;
+    for (const auto & [width, cost] :
+         { std::pair { 10, 1.0 }, std::pair { 14, 1.2 },
+           std::pair { 18, 1.45 } }) {
+        const int rows = centre * ((centre + width - 1) / width);
+        const int each = around * ((around + width - 1) / width);
+        const double both = around < width ? 1.3 : 1.8;
+        const double steps = rows + 2.0 * radius * each * both;
+        if (best == 0 || cost * steps < least) {
+            best = width;
+            least = cost * steps;
+        }
+    }
+    return best;
 }
 
 // Words of one centre's handoff, see Bm3dGroup::matches.
@@ -3048,18 +3074,19 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     // advances, so the source ring only has to hold one search window plus the
     // frame the next centre is about to add. Radius 0 has one slot, which all
     // frames share.
-    // The split's matcher reads 20 samples at a time, so a row has to hold them;
+    // The split's matcher reads a tile and ten samples at a time, so a row has to
+    // hold them;
     // the fused kernel's reads tiles of 12x12.
-    d->in_place =
-        d->max_radius == 0 && d->bits == 32 && !d->rgb && !d->joint &&
-        d->trace_frame < 0 &&
-        std::all_of(
-            d->planes.begin(), d->planes.begin() + d->num_planes,
-            [split = d->split_kernel](const Bm3dPlane & p) {
-                return !p.process || (split ? p.stride >= 20
-                                            : p.stride >= kFusedTile &&
-                                                  p.height >= kFusedTile);
-            });
+    d->in_place = d->max_radius == 0 && d->bits == 32 && !d->rgb && !d->joint &&
+                  d->trace_frame < 0 &&
+                  std::all_of(
+                      d->planes.begin(), d->planes.begin() + d->num_planes,
+                      [split = d->split_kernel](const Bm3dPlane & p) {
+                          return !p.process ||
+                                 (split ? p.stride >= bm3d_match_tile(p, 0) + 10
+                                        : p.stride >= kFusedTile &&
+                                              p.height >= kFusedTile);
+                      });
     // Accumulators are keyed by output frame: the ring holds the 2r+1 frames
     // whose contributions are in flight. Radius 0 finishes a frame in one
     // submission and needs one of each. The ring is exactly one window wide: a
@@ -3428,13 +3455,19 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
             const bool cas = d->cas_atomics;
             const int blocks = static_cast<int>(d->workgroup) / 2;
             if (d->split_kernel) {
-                // The matcher's pool: each block's seeds and tile count, and
-                // ten distances per thread.
+                // The matcher's pool: each block's seeds and tile count, and a
+                // tile's distances per thread.
+                const int tile = bm3d_match_tile(first, g.radius);
                 add_bm3d_pipeline(
-                    *d, g.bm3d_match_pipeline, g, bm3d_match_spv,
-                    bm3d_match_spv_size,
+                    *d, g.bm3d_match_pipeline, g,
+                    tile == 18   ? bm3d_match_18_spv
+                    : tile == 14 ? bm3d_match_14_spv
+                                 : bm3d_match_spv,
+                    tile == 18   ? bm3d_match_18_spv_size
+                    : tile == 14 ? bm3d_match_14_spv_size
+                                 : bm3d_match_spv_size,
                     static_cast<uint32_t>(blocks * (first.ps_num + 1)) * 4 +
-                        d->workgroup * 10 * 4);
+                        d->workgroup * static_cast<uint32_t>(tile) * 4);
                 const uint32_t * code =
                     cas ? (one_plane ? bm3d_filter_cas_1plane_spv
                                      : bm3d_filter_cas_spv)

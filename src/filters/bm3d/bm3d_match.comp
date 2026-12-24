@@ -12,6 +12,8 @@
  * Two lanes own a block. A step compares it with TILE origins side by side, so
  * a source sample is loaded once for up to eight of them, as aligned vec4s: a
  * wide load costs NVIDIA one cache line lookup where four scalars cost four.
+ * -DTILE=10, 14 or 18: the host picks the one that gets through the windows
+ * cheapest, see bm3d_match_tile().
  *
  * In a neighbour frame the second seed is usually a pixel or two from the first
  * and its window mostly repeats the first one's. Each block's lanes search the
@@ -45,7 +47,10 @@ const int SLOT_STRIDE = (FINAL != 0 ? 2 : 1) * NPLANES * PLANE;
 const int THREADS = GROUPS * 8;
 const int LANES = 2;              // per block
 const int BLOCKS = THREADS / LANES;
-const int TILE = 10;              // five vec4s hold its 17 samples at any offset
+// A tile's origins at any offset read TILE + 10 samples, which is whole vec4s.
+#ifndef TILE
+#define TILE 10
+#endif
 const int TAIL = 7;               // group members besides the block itself
 const int MAX_SEEDS = 8;          // PS_NUM's upper limit
 
@@ -160,8 +165,8 @@ void distances(int ref, int at, out float err[TILE]) {
             lo = vec4(src[ref], src[ref + 1], src[ref + 2], src[ref + 3]);
             hi = vec4(src[ref + 4], src[ref + 5], src[ref + 6], src[ref + 7]);
         }
-        float s[20];
-        [[unroll]] for (int i = 0; i < 5; ++i) {
+        float s[TILE + 10];
+        [[unroll]] for (int i = 0; i < (TILE + 10) / 4; ++i) {
             const vec4 v = src4[(at >> 2) + i];
             s[4 * i] = v.x;
             s[4 * i + 1] = v.y;
@@ -222,9 +227,19 @@ float pick(const float err[TILE], int c) {
     [[unroll]] for (int i = 0; i < TILE; i += 2) {
         v[i] = (c & 1) != 0 ? err[i + 1] : err[i];
     }
-    const float low = (c & 4) != 0 ? ((c & 2) != 0 ? v[6] : v[4])
-                                   : ((c & 2) != 0 ? v[2] : v[0]);
-    return (c & 8) != 0 ? v[8] : low;
+    [[unroll]] for (int i = 0; i < TILE - 2; i += 4) {
+        v[i] = (c & 2) != 0 ? v[i + 2] : v[i];
+    }
+    [[unroll]] for (int i = 0; i < TILE - 4; i += 8) {
+        v[i] = (c & 4) != 0 ? v[i + 4] : v[i];
+    }
+    [[unroll]] for (int i = 0; i < TILE - 8; i += 16) {
+        v[i] = (c & 8) != 0 ? v[i + 8] : v[i];
+    }
+#if TILE > 16
+    v[0] = (c & 16) != 0 ? v[16] : v[0];
+#endif
+    return v[0];
 }
 
 // The bits of the largest error with which a tile's origins still enter one of the

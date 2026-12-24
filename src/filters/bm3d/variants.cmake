@@ -10,8 +10,10 @@ list(APPEND VK_VARIANTS
     "bm3d_cas_1plane|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DNO_FLOAT_ATOMICS -DONE_PLANE"
     # The split (VSFEEL_BM3D_SPLIT_KERNEL): the matcher writes each group to a
     # buffer and the filter build of bm3d.comp reads it. The matcher touches no
-    # accumulator, so it needs no further variants.
+    # accumulator, so it only varies in how many origins it measures side by side.
     "bm3d_match|${CMAKE_CURRENT_LIST_DIR}/bm3d_match.comp|"
+    "bm3d_match_14|${CMAKE_CURRENT_LIST_DIR}/bm3d_match.comp|-DTILE=14"
+    "bm3d_match_18|${CMAKE_CURRENT_LIST_DIR}/bm3d_match.comp|-DTILE=18"
     "bm3d_filter|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_FILTER"
     "bm3d_filter_1plane|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_FILTER -DONE_PLANE"
     "bm3d_filter_cas|${CMAKE_CURRENT_LIST_DIR}/bm3d.comp|-DSPLIT_FILTER -DNO_FLOAT_ATOMICS"
