@@ -769,9 +769,6 @@ void main() {
     }
     if (gl_LocalInvocationID.x == 0u) {
         global_vector[pc.progress + direction] = ivec2(at, bad);
-        if (at < g.nbx * g.nby) {
-            atomicMax(list.head[pc.to].groups_x, uint(pc.directions));
-        }
     }
 #endif
 }

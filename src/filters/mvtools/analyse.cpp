@@ -85,7 +85,7 @@ struct SearchPush {
     int32_t turns;
     int32_t progress, steps;
     int32_t blocks;
-    int32_t rows, row_groups, row_table;
+    int32_t rows, row_groups, row_table, stagger;
 };
 
 struct ListHead {
@@ -106,6 +106,9 @@ constexpr int kTurns = 32;
 // this many groups.
 constexpr int kFewBlocks = 8;
 constexpr int kGroups = 1024;
+// The turns over which they start on the finest level. Coarser ones have too few blocks to
+// wait for.
+constexpr int kStagger = 4;
 // ENTRY_ROWS: its WIDEST, a row's turns in a round, its rounds, and those of
 // ENTRY_SETTLE before them.
 constexpr int kWidest = 512;
@@ -143,6 +146,7 @@ struct LevelPlan {
     uint32_t predict_groups {}, search_groups {};
     int rounds {};
     int first_blocks {}; // in a group of the first round
+    int stagger { 1 };   // the turns over which they start
     int first_head {};   // one for every step after the first round
     int row_rounds {};   // the last of them, analyse_small.comp's ENTRY_ROWS
     int pieces { 1 };    // of ENTRY_FINISH, enough for any picture
@@ -759,6 +763,7 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
         level.search_groups =
             static_cast<uint32_t>((n + per_group - 1) / per_group);
         level.small = small;
+        level.stagger = small && l == 0 ? kStagger : 1;
         // The top level's vectors depend on SADs, too, which rows do not watch.
         const bool rows = small && !top && level.grid.nbx <= kWidest;
         level.row_rounds = rows ? kRowRounds : 0;
@@ -780,8 +785,7 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
                         level.row_rounds * level.row_cost +
                         level.pieces * level.piece_cost;
         level.first_head = static_cast<int>(d->heads.size());
-        d->heads.resize(d->heads.size() + level.rounds + level.pieces - 1,
-                        { { 0, 1, 1 }, 0 });
+        d->heads.resize(d->heads.size() + level.rounds, { { 0, 1, 1 }, 0 });
     }
 
     SearchSpec spec = search_spec(d, d->levels[0].grid, layout, args);
@@ -952,8 +956,9 @@ struct Recorder {
                                           head * sizeof(ListHead));
     }
 
-    void barrier() const {
-        gpu_barrier(*d->gpu, cmd, true);
+    // `listed`: whether a dispatch after it takes its size from a list, which waits longer.
+    void barrier(bool listed = true) const {
+        gpu_barrier(*d->gpu, cmd, listed);
     }
 
     void prepare() const {
@@ -999,12 +1004,12 @@ struct Recorder {
             run(kernels.global, push, directions);
         }
         run(kernels.predict, push, plan.predict_groups);
-        barrier();
+        barrier(false);
         if (plan.small) {
             // Four cells to a group.
             run(kernels.window, push, plan.grid.nbx / 4 + 1, plan.grid.nby + 1,
                 directions);
-            barrier();
+            barrier(false);
         }
         const int per_group =
             plan.small ? kFewBlocks : Layout(plan.grid.blk).blocks();
@@ -1019,6 +1024,7 @@ struct Recorder {
                 return false;
             }
             push.blocks = k == 0 ? plan.first_blocks : per_group;
+            push.stagger = plan.stagger;
             if (k == 0) {
                 run(search, push, plan.search_groups);
             } else if (k < lists) {
@@ -1029,16 +1035,15 @@ struct Recorder {
             }
             barrier();
         }
+        // All go by one count: a piece that finds nothing left ends at once.
         for (int i = 0; i < plan.pieces; ++i) {
             if (i > 0) {
-                barrier();
+                barrier(false);
             }
             if (!make_room(plan.piece_cost)) {
                 return false;
             }
-            const int head = push.finish + i;
-            push.to = i + 1 < plan.pieces ? head + 1 : head;
-            run_listed(kernels.finish, push, head);
+            run_listed(kernels.finish, push, push.finish);
         }
         return true;
     }
@@ -1081,7 +1086,7 @@ struct Recorder {
                 return false;
             }
             if (l > 0 || !d->refine.empty()) {
-                barrier();
+                barrier(false);
             }
         }
         for (size_t i = 0; i < d->refine.size(); ++i) {
@@ -1090,7 +1095,7 @@ struct Recorder {
                 return false;
             }
             if (!last) {
-                barrier();
+                barrier(false);
             }
         }
         return true;

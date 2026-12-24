@@ -58,6 +58,9 @@ frames.
 - **Most searches use other kernels**, see below. The ones above serve 8x8 blocks, chroma
   other than 4:2:0, padding below 4, and `searchparam` or `pelsearch` other than 2
   (`is_small()`).
+- **Barriers wait for the lists' counts only before a dispatch that reads one.** Most passes of a
+  quiet frame find nothing to do, and there it is the barriers that take the time: about 4% of a
+  clean clip at blocks 16 on the RTX 5090, 2% on the RTX 5070.
 - **One set of scratch buffers per instance.** A barrier waits for the whole queue, so frames
   could not overlap anyway. One set per frame took 296 instead of 40 MiB at blocks 16 with
   8 requests.
@@ -79,6 +82,17 @@ them only find out that nothing changes, and far too much with grain.
   turns per round; a queue gives further blocks to idle threads. `stamp` counts the
   changes nobody has looked at. Who raises it from 0 has to see to the block, and it goes
   back to 0 only if it did not rise meanwhile, so no change is lost.
+- **A settling thread keeps little while it measures.** What it learned of its block goes to
+  memory at once, and a candidate is judged as soon as its sums are known; of the open ones a bit
+  each is left. That took the kernel from 232 to 161 registers on the RTX 5090 and from 239 to 128
+  on the RTX 3060. More groups fit on the GPU, and others work while one waits for memory: the
+  first round at 16x16 takes 0.69 instead of 0.86 ms in fast motion on the RTX 5070, 1.68 instead
+  of 2.16 on the Radeon.
+- **Blocks start one after the other on the finest level** (`stagger`). All at once, nearly every
+  first turn is for nothing, as the neighbours still have the coarser level's vectors. So in a
+  row every fourth block begins, and the next one in the scan sees its result. The first
+  round takes as long as before, the later ones and the rows have less to do: 5% of a frame after
+  a cut on the RTX 5070 and the Radeon. Coarser levels have few blocks and would only wait.
 - **Vectors outside the windows** are measured by all threads of the group together, 36,000 per
   frame on the public clip at 16x16. From 32x32 up the 6 or 8 vectors of a step are one job
   (`measure_pattern()`): they lie on the same rows, each read and transformed once.
@@ -249,6 +263,16 @@ The longest submissions with white noise of sigma 10, which leaves the most to t
 - **Recalculate: 16 bytes per load, two tiles beside each other to a thread:** 2.5 times slower on
   the RTX 3060. **Rows kept for the tile below:** within 3%. **Samples unpacked without a
   branch:** nothing.
+- **16x16: all that a far block's later steps can lead to, copied to shared memory first.** One trip
+  instead of one per step, but 5.4 KB per block. Fewer groups fit, and
+  the first round took 0.48 instead of 0.36 ms in fast motion on the RTX 5090, 2.84 instead of
+  1.68 on the Radeon.
+- **16x16: a candidate given up after its upper half.** Only 1 to 3% can be, as after a cut all are
+  about equally bad.
+- **16x16: a memory of the last refinement's sums** has 8 to 16% of what later turns want on the
+  finest level and costs more than that.
+- **16x16: all upper parts measured first,** which lie on fewer rows: up to 3% faster on the
+  Radeon, 1 to 2% slower on the RTX 50 series.
 - **16x16: a first round without measuring, measuring while lookups are in flight, one patch
   after the other to save registers:** no change in total.
 

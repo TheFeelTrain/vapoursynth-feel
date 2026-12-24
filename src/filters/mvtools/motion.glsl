@@ -62,13 +62,11 @@ layout(local_size_x = THREADS) in;
 #define HIGH 1
 #define BLOCKS 1
 #define OF_BLOCK
-#define KNOWN mine
 #else
 #define LANES (SIDE * ROWS)
 #define HIGH (SIDE / ROWS)
 #define BLOCKS (THREADS / LANES)
 #define OF_BLOCK shared // what a block's threads share
-#define KNOWN state[t.id]
 #endif
 #define MAX_HIGH 4
 
@@ -145,6 +143,7 @@ layout(push_constant) uniform PushConstants {
     int blocks; // each of its groups starts with
     int rows, row_groups; // the head of ENTRY_ROWS' first round, and its groups
     int row_table; // where in list.item that has its table
+    int stagger; // turns over which a group's blocks begin in ENTRY_SETTLE's first round
 } pc;
 
 ivec2 unpack_vector(uint v) { return ivec2(int(v << 16) >> 16, int(v) >> 16); }
@@ -1230,8 +1229,8 @@ void choose_start(Turn t, Search s, bool first) {
         if (of_predictor < best.cost) {
             best = Best(unpack_vector(cand[s.at + 2]), of_predictor, of_predictor);
         }
-        KNOWN.fixed_best = uvec2(pack_vector(best.v), best.sad);
-        KNOWN.fixed_cost = best.cost;
+        state[t.id].fixed_best = uvec2(pack_vector(best.v), best.sad);
+        state[t.id].fixed_cost = best.cost;
     } else {
         best = Best(unpack_vector(mine.fixed_best.x), mine.fixed_best.y,
                     mine.fixed_cost);
@@ -1247,7 +1246,7 @@ void choose_start(Turn t, Search s, bool first) {
             best = Best(unpack_vector(v), this_sad, this_cost);
         }
         if (counts || first) {
-            KNOWN.known[i] =
+            state[t.id].known[i] =
                 counts ? uvec2(v, this_sad) : uvec2(NOTHING, 0u);
         }
     }
@@ -1256,7 +1255,7 @@ void choose_start(Turn t, Search s, bool first) {
     note[s.block].v = start.x;
     note[s.block].sad = best.sad;
     note[s.block].cost = start.y;
-    KNOWN.start = start;
+    state[t.id].start = start;
 }
 
 #ifndef ONE_BLOCK_EACH
