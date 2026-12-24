@@ -87,7 +87,7 @@ struct DehaloPlane {
     int32_t halo_across {}; // HALO's table
     // CLAMP's, for chroma left of the middle and in the middle: `across`, `across_up`.
     std::array<std::array<int32_t, 2>, 2> across {};
-    std::array<VkPipeline, 2> pipelines {}; // HALO, MASK
+    std::array<VkPipeline, 3> pipelines {}; // HALO, MASK, CLAMP without a shift
     std::array<uint32_t, 3> grid_x {};
     uint32_t mask_groups {};
     std::vector<DehaloRun> halo;
@@ -112,8 +112,10 @@ struct DehaloData {
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
     std::array<DehaloKernel, 3> kernels {}; // HALO, MASK, CLAMP
-    std::mutex lock;                        // of the pipelines
-    std::map<std::pair<int, DehaloSpec>, VkPipeline> pipelines;
+    std::array<VkSpecializationMapEntry, sizeof(DehaloSpec) / 4> entries {};
+    GpuPipelines pipelines;
+    std::mutex lock;                          // of `shifted`
+    std::map<DehaloSpec, VkPipeline> shifted; // CLAMP's
     std::array<DehaloPlane, 3> planes {};
     GpuBuffer table {};
     GpuBuffer along {};
@@ -122,25 +124,24 @@ struct DehaloData {
     int rows {}; // per workgroup
     VSGPUExecPool * pool {};
 
-    // Compiled when it is first asked for: few clips need CLAMP for shifted rows.
-    std::variant<VkPipeline, std::string> pipeline(int pass,
-                                                   const DehaloSpec & spec) {
+    // Compiled when it is first asked for, as few clips have shifted rows.
+    std::variant<VkPipeline, std::string> clamp(const DehaloPlane & plane,
+                                                const DehaloSpec & spec) {
+        if (spec == plane.sites[0].spec) {
+            return plane.pipelines[2];
+        }
         const std::lock_guard guard(lock);
-        const auto found = pipelines.find({ pass, spec });
-        if (found != pipelines.end()) {
+        const auto found = shifted.find(spec);
+        if (found != shifted.end()) {
             return found->second;
         }
-        std::array<VkSpecializationMapEntry, sizeof(DehaloSpec) / 4> entries {};
-        for (uint32_t i = 0; i < entries.size(); ++i) {
-            entries[i] = { i, 4 * i, 4 };
-        }
-        const DehaloKernel & kernel = kernels[pass];
+        const DehaloKernel & kernel = kernels[2];
         auto result = gpu_create_pipeline(
             *gpu, kernel.code, kernel.size, pipeline_layout, entries.data(),
             &spec, static_cast<uint32_t>(entries.size()), sizeof(spec),
             "dehalo", 0, kernel.workgroup);
         if (std::holds_alternative<VkPipeline>(result)) {
-            pipelines[{ pass, spec }] = std::get<VkPipeline>(result);
+            shifted[spec] = std::get<VkPipeline>(result);
         }
         return result;
     }
@@ -156,7 +157,8 @@ struct DehaloData {
         }
         gpu_destroy_buffer(*gpu, table);
         gpu_destroy_buffer(*gpu, along);
-        for (auto & [key, pipeline] : pipelines) {
+        pipelines.destroy(*gpu);
+        for (auto & [spec, pipeline] : shifted) {
             vsfeel_destroy_pipelines(*gpu, &pipeline, 1);
         }
         if (pipeline_layout) {
@@ -309,7 +311,7 @@ static const VSFrame * VS_CC DehaloGetFrame(int n, int activationReason,
             field, location, p > 0 ? d->vi.format.subSamplingH : 0);
         const auto found = std::ranges::find(all, shift, &DehaloSite::shift);
         sites[p] = found == all.end() ? &all.front() : &*found;
-        const auto pipeline = d->pipeline(2, sites[p]->spec);
+        const auto pipeline = d->clamp(d->planes[p], sites[p]->spec);
         if (std::holds_alternative<std::string>(pipeline)) {
             return fail(std::get<std::string>(pipeline));
         }
@@ -868,6 +870,9 @@ static void VS_CC DehaloCreate(const VSMap * in, VSMap * out, void * userData,
                              : bits == 16 ? 3
                                           : 6],
                 3, d->kernels.begin());
+    for (uint32_t i = 0; i < d->entries.size(); ++i) {
+        d->entries[i] = { i, 4 * i, 4 };
+    }
 
     int src_strides[3] {};
     int strides[3] {};
@@ -1174,15 +1179,16 @@ static void VS_CC DehaloCreate(const VSMap * in, VSMap * out, void * userData,
             if ((pass == 0 && !d->halo) || (pass == 1 && !d->mask)) {
                 continue;
             }
-            const auto result =
-                d->pipeline(pass, pass == 2 ? plane.sites[0].spec : s);
-            if (std::holds_alternative<std::string>(result)) {
-                return set_error(std::get<std::string>(result));
-            }
-            if (pass < 2) {
-                plane.pipelines[pass] = std::get<VkPipeline>(result);
-            }
+            const DehaloKernel & kernel = d->kernels[pass];
+            d->pipelines.add(plane.pipelines[pass], kernel.code, kernel.size,
+                             d->pipeline_layout, d->entries.data(),
+                             pass == 2 ? &plane.sites[0].spec : &s,
+                             static_cast<uint32_t>(d->entries.size()),
+                             sizeof(s), "dehalo", 0, kernel.workgroup);
         }
+    }
+    if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
+        return set_error(e);
     }
 
     {

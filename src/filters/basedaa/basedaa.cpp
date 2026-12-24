@@ -78,7 +78,8 @@ struct BasedData {
     std::shared_ptr<GPUDevice> gpu;
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
-    std::array<VkPipeline, kPasses> pipelines {};
+    std::array<VkPipeline, kPasses> passes {};
+    GpuPipelines pipelines;
     int bytes {};
     bool show_mask {};
     uint32_t edge {};
@@ -96,7 +97,7 @@ struct BasedData {
         if (pool) {
             gpu->api->freeGPUExecPool(pool);
         }
-        vsfeel_destroy_pipelines(*gpu, pipelines.data(), pipelines.size());
+        pipelines.destroy(*gpu);
         if (pipeline_layout) {
             gpu->vk->vkDestroyPipelineLayout(gpu->device, pipeline_layout,
                                              nullptr);
@@ -316,7 +317,7 @@ static const VSFrame * VS_CC BasedGetFrame(int n, int activationReason,
         gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, bound.data(),
                          kBuffers);
         d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                      d->pipelines[pass]);
+                                      d->passes[pass]);
         gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &push,
                            sizeof(push));
         d->gpu->vk->vkCmdDispatch(cmd, x, y, 1);
@@ -747,33 +748,23 @@ static void VS_CC BasedCreate(const VSMap * in, VSMap * out,
     const BasedKernel * kernel = kernels.data() + (whole        ? 0
                                                    : bits == 16 ? 6
                                                                 : 12);
-    const auto create = [&](int pass, int which, const BasedSpec & spec,
-                            uint32_t subgroup = 0) {
-        const auto result = gpu_create_pipeline(
-            *d->gpu, kernel[which].code, kernel[which].size, d->pipeline_layout,
-            spec.entries.data(), spec.values.data(),
+    const auto add = [&](int pass, int which, const BasedSpec & spec,
+                         uint32_t subgroup = 0) {
+        d->pipelines.add(
+            d->passes[pass], kernel[which].code, kernel[which].size,
+            d->pipeline_layout, spec.entries.data(), spec.values.data(),
             static_cast<uint32_t>(spec.entries.size()), 4 * spec.values.size(),
             "basedaa", subgroup, kernel[which].workgroup);
-        if (std::holds_alternative<std::string>(result)) {
-            return std::get<std::string>(result);
-        }
-        d->pipelines[pass] = std::get<VkPipeline>(result);
-        return std::string {};
     };
 
     BasedSpec size;
     size.add(0, w).add(1, h);
-    std::string message;
     if (!d->mask) {
-        message = create(kEdge, 0, size);
+        add(kEdge, 0, size);
     }
     if (!d->show_mask) {
-        if (message.empty()) {
-            message = create(kShift, 1, size);
-        }
-        if (message.empty()) {
-            message = create(kSearch, 2, size);
-        }
+        add(kShift, 1, size);
+        add(kSearch, 2, size);
         for (const bool turned : { false, true }) {
             // The ids of eedi3.comp: WIDTH, NRAD, MDIS, HAS_MCLIP, HAS_SCLIP,
             // VCHECK_MODE and the lanes of both kernels.
@@ -786,12 +777,8 @@ static void VS_CC BasedCreate(const VSMap * in, VSMap * out,
                 .add(5, kVcheck)
                 .add(6, kLanes)
                 .add(7, kLanes);
-            if (message.empty()) {
-                message = create(turned ? kRowH : kRowV, 3, spec, pinned);
-            }
-            if (message.empty()) {
-                message = create(turned ? kCheckH : kCheckV, 4, spec);
-            }
+            add(turned ? kRowH : kRowV, 3, spec, pinned);
+            add(turned ? kCheckH : kCheckV, 4, spec);
         }
         constexpr float kLog2e = std::numbers::log2e_v<float>;
         const float color = static_cast<float>(1.0 / 255.0);
@@ -814,12 +801,10 @@ static void VS_CC BasedCreate(const VSMap * in, VSMap * out,
             .add(15, 36)
             .add(16, 36)
             .add(20, postfilter);
-        if (message.empty()) {
-            message = create(kLast, 5, end);
-        }
+        add(kLast, 5, end);
     }
-    if (!message.empty()) {
-        return set_error(message);
+    if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
+        return set_error(e);
     }
 
     // EEDI3's searches take as long as their longest row, however many frames share

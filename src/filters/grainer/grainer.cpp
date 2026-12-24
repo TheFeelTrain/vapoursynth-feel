@@ -119,7 +119,7 @@ struct GrainerData {
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
     VkPipeline average {};
-    std::vector<VkPipeline> pipelines;
+    GpuPipelines pipelines;
     GpuBuffer table {};
     VSGPUExecPool * pool {};
 
@@ -133,7 +133,7 @@ struct GrainerData {
             gpu->api->freeGPUExecPool(pool);
         }
         gpu_destroy_buffer(*gpu, table);
-        vsfeel_destroy_pipelines(*gpu, pipelines);
+        pipelines.destroy(*gpu);
         if (pipeline_layout) {
             gpu->vk->vkDestroyPipelineLayout(gpu->device, pipeline_layout,
                                              nullptr);
@@ -1207,38 +1207,31 @@ static void VS_CC GrainerCreate(const VSMap * in, VSMap * out,
     for (uint32_t i = 0; i < entries.size(); ++i) {
         entries[i] = { i, 4 * i, 4 };
     }
-    const auto make = [&](const Kernel & kernel, const GrainerSpec & spec,
-                          VkPipeline & pipeline) -> std::string {
-        const auto result = gpu_create_pipeline(
-            *d->gpu, kernel.code, kernel.size, d->pipeline_layout,
-            entries.data(), &spec, static_cast<uint32_t>(entries.size()),
-            sizeof(spec), "grainer", 0, kernel.workgroup);
-        if (std::holds_alternative<std::string>(result)) {
-            return std::get<std::string>(result);
-        }
-        pipeline = std::get<VkPipeline>(result);
-        d->pipelines.push_back(pipeline);
-        return {};
+    const auto add = [&](const Kernel & kernel, const GrainerSpec & spec,
+                         VkPipeline & pipeline) {
+        d->pipelines.add(pipeline, kernel.code, kernel.size, d->pipeline_layout,
+                         entries.data(), &spec,
+                         static_cast<uint32_t>(entries.size()), sizeof(spec),
+                         "grainer", 0, kernel.workgroup);
     };
-    std::string failed;
-    for (int p = 0; p < fmt.numPlanes && failed.empty(); ++p) {
+    for (int p = 0; p < fmt.numPlanes; ++p) {
         GrainerPlane & plane = d->planes[p];
         if (!plane.process) {
             continue;
         }
         const Kernel & kernel = kernels[plane.spec.axes[0] != kNoAxis ? 1 : 0];
-        failed = make(kernel, plane.spec, plane.last);
-        if (failed.empty() && plane.spec.level) {
+        add(kernel, plane.spec, plane.last);
+        if (plane.spec.level) {
             GrainerSpec sums = plane.spec;
             sums.sums = VK_TRUE;
-            failed = make(kernel, sums, plane.sums);
+            add(kernel, sums, plane.sums);
         }
     }
-    if (failed.empty() && has_luma) {
-        failed = make(kernels[2], d->planes[0].spec, d->average);
+    if (has_luma) {
+        add(kernels[2], d->planes[0].spec, d->average);
     }
-    if (!failed.empty()) {
-        return set_error(failed);
+    if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
+        return set_error(e);
     }
 
     {
