@@ -34,8 +34,6 @@ classifiers = [
 [project.optional-dependencies]
 jetpack = [
     "vsjetpack[scale]>=2.2.6",
-    "vapoursynth-deblock>=10.0",
-    "vapoursynth-dctfilter>=4.0",
     "vapoursynth-edgemasks>=5.0",
 ]
 
@@ -64,7 +62,6 @@ dev = [
     "vapoursynth-knlmeansvk>=2.0",
     "vapoursynth-zsmooth>=0.20",
     "vapoursynth-deblock>=10.0",
-    "vapoursynth-dctfilter>=4.0",
     "vapoursynth-vszipcu>=1.2.0",
     "vapoursynth-znedi3>=3.3",
     "vapoursynth-nssfactory",

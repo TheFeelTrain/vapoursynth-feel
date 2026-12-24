@@ -55,6 +55,7 @@ FILTERS = [
     "Deband",
     "Retinex",
     "DebandMask",
+    "DeblockQED",
 ]
 
 CYCLES = 200
@@ -85,7 +86,7 @@ CORE.max_cache_size = 64
 
 NAMES = ["Bilateral", "GaussBlur", "DFTTest", "NLMeans", "BM3D",
          "EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Box", "Deband",
-         "Retinex", "DebandMask"]
+         "Retinex", "DebandMask", "DeblockQED"]
 
 # u16-input predictors; the rest take gs
 _WIDE = ("EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Deband")
@@ -108,6 +109,7 @@ _KWARGS = {
     "Retinex": {},
     "DebandMask": {"weights": [1, 1], "pf_weights": [1, 1], "thr": [0.02, 0.1],
                    "rg_mode": 17, "table": [0, 1] * 512},
+    "DeblockQED": {},
 }
 
 
