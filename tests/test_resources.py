@@ -107,8 +107,7 @@ _KWARGS = {
     "Box": {"width": 32, "height": 32},
     "Deband": {"iterations": 2},
     "Retinex": {},
-    "DebandMask": {"weights": [1, 1], "pf_weights": [1, 1], "thr": [0.02, 0.1],
-                   "rg_mode": 17, "table": [0, 1] * 512},
+    "DebandMask": {},
     "DeblockQED": {},
 }
 

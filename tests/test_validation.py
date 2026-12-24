@@ -271,10 +271,9 @@ _SCRIPT = textwrap.dedent(f"""\
     elif name.startswith("DebandMask"):
         # The frame, the planes around the retinex and the marks of the next tile.
         # An 8 bit clip has wider planes in between than at both ends.
-        from vsfeel import feel_deband_mask
         g8 = core.resize.Point(gs, format=vs.GRAY8)
         clips = dict(DebandMask=g16, DebandMask_u8=g8, DebandMask_f16=gh, DebandMask_f32=gs)
-        node = feel_deband_mask(clips[name])
+        node = core.vsfeel.DebandMask(clips[name])
     elif name.startswith("DeblockQED"):
         # Mixed and plain planes, of a picture that ends inside a block.
         fmt = dict(DeblockQED=vs.YUV420P16, DeblockQED_f16=vs.YUV420PH, DeblockQED_f32=vs.YUV420PS)

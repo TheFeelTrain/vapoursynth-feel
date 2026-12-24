@@ -1,4 +1,4 @@
-"""Tests for ``vsfeel.feel_deband_mask``, the GPU ``vsdeband.deband_detail_mask``.
+"""Tests for ``core.vsfeel.DebandMask``, the GPU ``vsdeband.deband_detail_mask``.
 
 A mask sample is black or white, so there is no small error: the tests count the
 samples that differ. Against the reference a few in a million flip where a blur
@@ -26,8 +26,6 @@ require_optional("vsdeband")
 from composed_deband_mask import composed_deband_mask
 from vsdeband import deband_detail_mask
 
-from vsfeel import feel_deband_mask
-
 DETAIL = {"brz": (0.02, 1.0)}
 EDGES = {"brz": (1.0, 0.5)}
 # Rounding flips up to 6e-4 of the samples of the grainy test clip at 8 bits, 3e-4
@@ -54,8 +52,13 @@ CASES = [
 ]
 
 
+def deband_mask(clip, **kwargs):
+    """No blur is a sigma of 0: a plugin cannot tell None from the default."""
+    return vs.core.vsfeel.DebandMask(clip, **{k: v or 0 for k, v in kwargs.items()})
+
+
 def share_of_flips(clip, reference=deband_detail_mask, frames=(0, 23), **kwargs):
-    actual, expected = feel_deband_mask(clip, **kwargs), reference(clip, **kwargs)
+    actual, expected = deband_mask(clip, **kwargs), reference(clip, **kwargs)
     assert actual.gpu_resident and actual.format.id == expected.format.id
     flips = []
     for n in frames:
@@ -95,10 +98,9 @@ def test_matches_the_separate_steps(fmt, kwargs, size):
     assert share_of_flips(clip, composed_deband_mask, **kwargs) <= limit
 
 
-# One of each kind: a rank, an average, a cost, two row skippers, another mirror
-# at the edge.
-@pytest.mark.parametrize("fmt", ["GRAY16", "GRAYS"])
-@pytest.mark.parametrize("mode", [0, 4, 6, 13, 16, 20, 27])
+# Modes 0 to 24 are zsmooth's, the others vs-jetpack's expressions.
+@pytest.mark.parametrize("fmt", ["GRAY8", "GRAY16", "GRAYS"])
+@pytest.mark.parametrize("mode", [m for m in range(29) if m != 12])
 def test_remove_grain_modes(fmt, mode):
     """The table has the reference's result for every mode, borders included."""
     clip = make_clip(fmt, size=(161, 91))
@@ -106,56 +108,37 @@ def test_remove_grain_modes(fmt, mode):
     assert flips <= (FLOAT_FLIPS if fmt == "GRAYS" else 0)
 
 
-@pytest.mark.parametrize("fmt,kwargs", [("YUV420P16", {}), ("YUV420PS", {"rg_mode": 13})])
+@pytest.mark.parametrize(
+    "fmt,kwargs",
+    [("YUV420P16", {}), ("YUV420P16", {"rg_mode": [17, 0, 0]}), ("YUV420PS", {"rg_mode": 13})],
+)
 def test_takes_the_luma_and_stays_on_the_gpu(fmt, kwargs):
     """No step leaves the GPU, whatever the input's chroma."""
     clip = make_clip(fmt)
     yuv = vs.core.std.GPUUpload(clip=clip)
-    out, inserted = transfers(lambda: feel_deband_mask(yuv, **kwargs))
+    out, inserted = transfers(lambda: deband_mask(yuv, **kwargs))
     assert out.gpu_resident and not inserted, inserted
-    gray = feel_deband_mask(vs.core.std.ShufflePlanes(clip, 0, vs.GRAY), **kwargs)
+    gray = deband_mask(vs.core.std.ShufflePlanes(clip, 0, vs.GRAY), **kwargs)
     assert np.array_equal(pixels(out, 3)[0], pixels(gray, 3)[0])
-    assert_preserves_frame_props(feel_deband_mask, clip)
-
-
-def test_rejects_rgb():
-    clip = vs.core.std.BlankClip(format=vs.RGB48, width=64, height=64, length=1)
-    with pytest.raises(Exception, match="color family"):
-        feel_deband_mask(clip)
-
-
-@pytest.mark.parametrize(
-    "kwargs,message",
-    [
-        ({"sigma": 12.1}, '"sigma" must be'),
-        ({"sigma": 0}, '"sigma" must be'),
-        ({"pf_sigma": 12.1}, '"pf_sigma" must be'),
-        ({"sigma": 12}, "too small"),
-        ({"rxsigma": [50]}, '"rxsigma" must have'),
-    ],
-)
-def test_rejects(kwargs, message):
-    clip = vs.core.std.BlankClip(format=vs.GRAY16, width=64, height=47, length=1)
-    with pytest.raises(ValueError, match=message):
-        feel_deband_mask(clip, **kwargs)
+    assert_preserves_frame_props(deband_mask, clip)
 
 
 @pytest.mark.parametrize(
     "fmt,kwargs,message",
     [
-        ("GRAY16", {"weights": [1] * 74}, "up to 72"),
-        ("GRAY16", {"weights": [1] * 3}, "even number"),
-        ("GRAY16", {"weights": [1] * 72}, "too small"),
-        ("GRAY16", {"weights": [0.5, 0.5]}, "whole numbers"),
-        ("GRAY8", {"table": [0.5] * 1024}, "whole numbers"),
-        ("GRAYS", {"weights": [float("nan"), 1]}, "finite"),
-        ("GRAYS", {"weights": [-1, 1]}, "positive sum"),
-        ("GRAY16", {"table": [0] * 1025}, '"table" must have'),
-        ("GRAY16", {"thr": [0]}, '"thr" must have'),
+        ("RGB48", {}, "Gray/YUV"),
+        ("GRAY16", {"sigma": 12.1}, '"sigma" must be'),
+        ("GRAY16", {"sigma": 0}, '"sigma" must be'),
+        ("GRAY16", {"pf_sigma": 12.1}, '"pf_sigma" must be'),
+        ("GRAY16", {"sigma": 12}, "too small"),
+        ("GRAY16", {"rxsigma": [50]}, '"rxsigma" must have'),
+        ("GRAY16", {"rxsigma": [50, 0.5]}, '"rxsigma" must be'),
+        ("GRAY16", {"brz": 0.1}, '"brz" must have'),
+        ("GRAY16", {"brz": [0.1, 1.1]}, '"brz" must be'),
+        ("GRAY16", {"rg_mode": 29}, '"rg_mode" must be'),
     ],
 )
-def test_plugin_rejects(fmt, kwargs, message):
+def test_rejects(fmt, kwargs, message):
     clip = vs.core.std.BlankClip(format=getattr(vs, fmt), width=64, height=47, length=1)
-    args = {"weights": [1, 1], "thr": [0, 0], "rg_mode": 17, "table": [0] * 1024, **kwargs}
     with pytest.raises(vs.Error, match=message):
-        vs.core.vsfeel.DebandMask(clip, **args)
+        vs.core.vsfeel.DebandMask(clip, **kwargs)

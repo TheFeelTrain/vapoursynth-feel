@@ -4,8 +4,7 @@
 `vsmasktools.retinex(fast=True)` on the GPU: the luma of a Gray or YUV clip in,
 Gray out, u16, f16 or f32. On real 1080p footage it is within 1 code of the
 reference at u16 and 6e-7 at f32. `core.vsfeel.DebandMask` is
-`vsdeband.deband_detail_mask` around the same passes, for `vsfeel.feel_deband_mask`,
-which computes its weights and its table.
+`vsdeband.deband_detail_mask` around the same passes.
 
 | 1080p, sigma 50/200/350, GPU µs per frame, one at a time | Retinex u16 | flat frame | f32 | DebandMask u16: EDGES, retinex, DETAIL, CLEAN |
 |---|---:|---:|---:|---:|
@@ -59,7 +58,7 @@ EDGES before Retinex's passes, DETAIL and CLEAN after them, in the same submissi
   zimg's kernel leans to one side, so there it runs the other way. Tiles inside the
   frame take a copy of the code without any of this.
 - **The marks are bits**, 32 rows per word, so CLEAN closes them with shifts.
-- **RemoveGrain is a table of the reference's own results**, for all 512
+- **RemoveGrain is a table**, which `deband_mask.cpp` computes, for all 512
   neighbourhoods and both line parities (modes 13 to 16 do every other line). Two
   float masks add up to 2, which most modes tell from 1: for these the table has
   2^18 entries.

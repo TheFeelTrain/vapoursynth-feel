@@ -1,6 +1,6 @@
 """``deband_detail_mask`` step by step: core filters around ``core.vsfeel.Retinex``.
 
-``vsfeel.feel_deband_mask`` does the same in one plugin function. This is what its
+``core.vsfeel.DebandMask`` does the same in one filter. This is what its
 tests compare it with, as both have the same retinex: so nothing may differ. For
 sigmas up to 4, a wider blur does not fit in ``std.Convolution``.
 """
@@ -61,7 +61,7 @@ def composed_deband_mask(
     brz: tuple[float, float] = (0.038, 0.068),
     rg_mode: int = 17,
 ) -> vs.VideoNode:
-    """Same arguments as ``feel_deband_mask``."""
+    """Same arguments as ``deband_detail_mask``."""
     y = ensure_resident(get_y(clip))
     fmt = y.format
     peak = get_peak_value(y, range_in=Range.FULL)
