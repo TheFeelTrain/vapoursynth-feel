@@ -1,0 +1,50 @@
+name: Docs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - 'zensical.toml'
+      - '.github/workflows/docs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# A newer push replaces a site that is still being published.
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@v10.4.2
+      with:
+        enable-cache: true
+        cache-python: true
+
+    # Only Zensical, neither the plugin nor its reference filters.
+    - name: Build the site
+      run: |
+        uv sync --locked --only-group docs
+        uv run --no-sync zensical build --clean --strict
+
+    - uses: actions/upload-pages-artifact@v5
+      with:
+        path: site
+
+    - name: Publish
+      id: deployment
+      uses: actions/deploy-pages@v5

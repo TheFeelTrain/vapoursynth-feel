@@ -1,0 +1,8 @@
+/* Tighter lists in the sidebars. */
+.md-sidebar .md-nav__list {
+  gap: 0.1rem;
+}
+
+.md-sidebar .md-nav__link {
+  padding-block: 0.2rem;
+}

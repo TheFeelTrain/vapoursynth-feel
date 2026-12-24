@@ -206,6 +206,22 @@ any `### Added` entry is a minor, and when a change could be argued either way, 
 
 The notes files carry the mechanism; the changelog carries the result.
 
+## Documentation (docs/)
+
+`docs/` is the user documentation, one page per filter and Python function,
+published by `.github/workflows/docs.yml`. A new or changed argument goes onto
+the filter's page, and a new page into `nav` in `zensical.toml` and the list in
+`docs/index.md`. Keep the shape of the other pages: what it does in one or two
+sentences, whose filter it is based on, the signature with a comment per
+argument, what those comments leave open, examples, and what it replaces in
+vs-jetpack. Plain words, nothing about how it works inside.
+
+```bash
+uv sync --only-group docs
+uv run --no-sync zensical serve           # preview
+uv run --no-sync zensical build --strict  # as the workflow does, fails on broken links
+```
+
 ## Environment (uv)
 
 The dev environment is the project venv, not the system Python or the system
