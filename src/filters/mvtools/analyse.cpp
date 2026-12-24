@@ -218,7 +218,7 @@ struct SearchData {
     std::shared_ptr<GPUDevice> gpu;
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
-    std::vector<VkPipeline> pipelines;
+    GpuPipelines pipelines;
     VSGPUExecPool * pool {};
 
     ~SearchData() {
@@ -234,7 +234,7 @@ struct SearchData {
         for (GpuBuffer & b : scratch) {
             gpu_destroy_buffer(*gpu, b);
         }
-        vsfeel_destroy_pipelines(*gpu, pipelines);
+        pipelines.destroy(*gpu);
         if (pipeline_layout) {
             gpu->vk->vkDestroyPipelineLayout(gpu->device, pipeline_layout,
                                              nullptr);
@@ -507,8 +507,9 @@ static const Kernel kRefine {
     kSearchGroup
 };
 
-static std::string add_pipeline(SearchData * d, const Kernel & kernel,
-                                const SearchSpec & spec, VkPipeline & out) {
+// `out` must not move until all are compiled.
+static void add_pipeline(SearchData * d, const Kernel & kernel,
+                         const SearchSpec & spec, VkPipeline & out) {
     constexpr uint32_t n = sizeof(SearchSpec) / sizeof(int32_t);
     std::array<VkSpecializationMapEntry, n> entries {};
     for (uint32_t i = 0; i < n; ++i) {
@@ -519,19 +520,12 @@ static std::string add_pipeline(SearchData * d, const Kernel & kernel,
     if (&kernel == &kRows || &kernel == &kSettle) {
         workgroup.x = static_cast<uint32_t>(spec.threads);
     }
-    const auto result = gpu_create_pipeline(
-        *d->gpu, module.code, module.size, d->pipeline_layout, entries.data(),
-        &spec, n, sizeof(spec), "motion",
-        d->gpu->has_subgroup_size(kernel.subgroup, workgroup.x)
-            ? kernel.subgroup
-            : 0,
-        workgroup);
-    if (std::holds_alternative<std::string>(result)) {
-        return std::get<std::string>(result);
-    }
-    out = std::get<VkPipeline>(result);
-    d->pipelines.push_back(out);
-    return {};
+    d->pipelines.add(out, module.code, module.size, d->pipeline_layout,
+                     entries.data(), &spec, n, sizeof(spec), "motion",
+                     d->gpu->has_subgroup_size(kernel.subgroup, workgroup.x)
+                         ? kernel.subgroup
+                         : 0,
+                     workgroup);
 }
 
 // Reserves room for a grid's vectors in the scratch buffer.
@@ -596,16 +590,13 @@ static std::string plan_recalculate(SearchData * d, const Grid & old,
     d->scratch_bytes[kLists] =
         std::max<VkDeviceSize>(d->scratch_bytes[kLists], 4 * blocks);
 
+    d->refine.push_back(step);
+    RecalcPlan & plan = d->refine.back();
     SearchSpec spec = search_spec(d, step.grid, layout, args);
-    if (auto e = add_pipeline(d, kCheck, spec, step.check); !e.empty()) {
-        return e;
-    }
+    add_pipeline(d, kCheck, spec, plan.check);
     spec.together = to.pel == 2 ? kHalfPel : kNoneTogether;
     spec.rows = Layout::tall(to.blk_x).rows;
-    if (auto e = add_pipeline(d, kRefine, spec, step.refine); !e.empty()) {
-        return e;
-    }
-    d->refine.push_back(step);
+    add_pipeline(d, kRefine, spec, plan.refine);
     d->most_cost += d->levels.empty() ? 0.0 : d->levels[0].area_cost;
     return {};
 }
@@ -806,13 +797,17 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
                                  { kFinish, k.finish } };
     if (small) {
         wanted.push_back({ kWindow, k.window });
+        // From blocks of 32 up the coarser levels ask for the same two as the finest,
+        // which are compiled once.
         const bool large = to.blk_x > 16;
+        const int row = std::max(2 * to.blk_x, 32);
         wanted.push_back(
             { kSettle, k.settle, 0, large ? kMostThreads : kThreads });
-        wanted.push_back({ kRows, k.rows, 0, std::max(2 * to.blk_x, 32) });
-        if (!large && levels > 1) {
+        wanted.push_back({ kRows, k.rows, 0, row });
+        if (levels > 1) {
             wanted.push_back({ kSettle, k.settle_coarse, 0, kMostThreads });
-            wanted.push_back({ kRows, k.rows_coarse, 0, kMostThreads });
+            wanted.push_back(
+                { kRows, k.rows_coarse, 0, large ? row : kMostThreads });
         }
     } else {
         wanted.push_back(
@@ -829,14 +824,9 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
     for (const auto & [kernel, pipeline, together, threads] : wanted) {
         spec.together = together;
         spec.threads = threads;
-        spec.widest = std::min(to.nbx, kWidest);
-        if (auto e = add_pipeline(d, kernel, spec, pipeline); !e.empty()) {
-            return e;
-        }
-    }
-    if (!k.settle_coarse) {
-        k.settle_coarse = k.settle;
-        k.rows_coarse = k.rows;
+        // Only there: a clip of another width then finds the others in the cache.
+        spec.widest = &kernel == &kRows ? std::min(to.nbx, kWidest) : 0;
+        add_pipeline(d, kernel, spec, pipeline);
     }
     return {};
 }
@@ -1633,6 +1623,7 @@ static void VS_CC SearchCreate(const VSMap * in, VSMap * out, void * userData,
         g.directions = d->batch;
         return g;
     };
+    d->refine.reserve(std::max(refine, 1)); // see add_pipeline()
     if (recalculate) {
         args.pelsearch = args.searchparam;
         if (auto e = plan_recalculate(d.get(), grid_of(d->in.geometry),
@@ -1673,6 +1664,9 @@ static void VS_CC SearchCreate(const VSMap * in, VSMap * out, void * userData,
             }
             old = d->refine.back().grid;
         }
+    }
+    if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
+        return set_error(e);
     }
     // The further batches' vectors lie behind the first one's, in the output and in a
     // Recalculate's input; everything else they share.

@@ -223,9 +223,12 @@ times as fast.
 - **Order on a list matters.** Recalculate's blocks once put themselves on it one by one, so
   neighbours ended up far apart and shared no reads: 0.75 instead of 0.33 ms to 8x8 on the RTX
   5090. Now a group puts its blocks there together, a list per direction.
-- **Creation compiles 2.9 s beside the RTX 5090 and 7.5 s beside the RTX 3060**, whose CPU is slow,
-  at blocks 64 refined to 8, and 2.3 and 4.8 s at the defaults; once per driver and setting,
-  from the cache on disk it takes 0.1 s. Every copy of the comparison or of the look-ups adds to it.
+- **Creation compiles 1.1 s beside the RTX 5090 and 3.0 s beside the RTX 3060**, whose CPU is slow,
+  at blocks 64 refined to 8, and 0.7 and 1.2 s at the defaults. One kernel after the other it was
+  3.0 and 8.2, 2.5 and 5.2 s. Now the slowest one counts, settling or rows, to which every copy of
+  the comparison or of the look-ups adds. From the cache on disk it takes 0.01 s.
+- **A clip of another width compiles only the rows again,** as `widest` is 0 for the other
+  kernels. One after the other that is 0.8 instead of 2.5 s beside the RTX 5070 Ti.
 
 ## Historical
 
