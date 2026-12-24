@@ -1666,6 +1666,7 @@ FILTERS: dict[str, FilterSpec] = {
     ),
 }
 
+DOCS_URL = "https://thefeeltrain.github.io/vapoursynth-feel/"
 # The README's filter table: its rows and the reference each is graded against,
 # the fastest plugin that does the same work on GPU frames. No plugin does that
 # for Repair and Hysteresis, so zsmooth and hysteresis stand in, which run on the CPU.
@@ -2687,12 +2688,19 @@ def bench_filter(fname: str, ns: argparse.Namespace, schedule: RunSchedule) -> d
 
 
 def readme_name(name: str, call: str, defaults: str = "") -> str:
-    """``name`` with the call behind it as hover text, without ``defaults``."""
+    """``name`` with the call behind it as hover text, without ``defaults``.
+
+    A name of vsfeel's own also links to its page.
+    """
     call = re.sub(r"\(core\.std\.Trim.*\)\)", "ref", call)  # Repair's second clip
     call = re.sub(r"\[(\w+)\]", r"\1", call)  # one value for all planes
     first, *rest = re.split(r", (?=\w+=)", call.removesuffix(")"))
     shown = [arg for arg in rest if arg not in defaults.split(", ")]
-    return f'<span title="{", ".join([first, *shown])})">{name}</span>'
+    call = f"{', '.join([first, *shown])})"
+    if match := re.match(r"(core\.)?vsfeel\.(\w+)", call):
+        group = "filters" if match[1] else "functions"
+        return f'[{name}]({DOCS_URL}{group}/{match[2].lower()}/ "{call}")'
+    return f'<span title="{call}">{name}</span>'
 
 
 def print_readme_table(

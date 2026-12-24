@@ -482,16 +482,16 @@ def test_benchmark_readme_table(monkeypatch, capsys):
     assert rows[0] == "| Filter | Reference | u16 | f16 | f32 |"
     assert rows[2 + len(bench.README_ROWS) :] == ["", bench.README_NOTE]
     full, none = "`12346 / 988 (12.50x)`", "`12346 / ---         `"
-    # the hover text is the call the row runs, without its default arguments
+    # the name links to its page, and the hover text is the call without default arguments
     dfttest = (
-        '<span title="core.vsfeel.DFTTest(clip)">DFTTest</span>',
+        f'[DFTTest]({bench.DOCS_URL}filters/dfttest/ "core.vsfeel.DFTTest(clip)")',
         '<span title="core.vszip.DFTTest(clip)">vszip</span>',
     )
     assert f"| {dfttest[0]} | {dfttest[1]} | {full} | {none} | {full} |" in rows
     table = "\n".join(rows)
-    assert 'title="core.vsfeel.Bilateral(clip, fast=1)"' in table
+    assert '"core.vsfeel.Bilateral(clip, fast=1)")' in table
     assert '<span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth*</span>' in table
-    assert 'title="core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)"' in table
+    assert '"core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)")' in table
 
 
 def test_benchmark_chains_tables(monkeypatch, capsys):
@@ -504,11 +504,12 @@ def test_benchmark_chains_tables(monkeypatch, capsys):
     monkeypatch.setenv("PYTHONPATH", "")
     chains.main()
     out, err = capsys.readouterr()
-    rows = [line for line in out.splitlines() if line.startswith("| <span")]
+    rows = [line for line in out.splitlines() if line.startswith("| [")]
     assert len(rows) == len(chains.REPLACEMENTS) + len(chains.FUNCTIONS) - 1
     cell = "`1000 / 250 (4.00x)`"
+    page = f"{chains.B.DOCS_URL}filters/awarpsharp/"
     assert rows[0] == (
-        '| <span title="core.vsfeel.AWarpSharp(clip)">AWarpSharp</span> '
+        f'| [AWarpSharp]({page} "core.vsfeel.AWarpSharp(clip)") '
         '| <span title="vsrgtools.awarpsharp(clip)">awarpsharp</span> '
         f"| {cell} | {cell} |"
     )
