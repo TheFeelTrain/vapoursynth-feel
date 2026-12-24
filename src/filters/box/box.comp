@@ -1,20 +1,17 @@
 #version 450
 #extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
 
 /*
  * Box — separable box scale (vskernels' `Box`, i.e. resize2's
- * `resize2.Custom` with the box kernel). Exactly one of ENTRY_VERT /
- * ENTRY_HORIZ is defined at compile time:
+ * `resize2.Custom` with the box kernel) in one pass: average the source rows
+ * whose centres fall in the output row's box for each column, round that to the
+ * sample type, then average the columns.
  *
- *   ENTRY_VERT  — first pass: average the source rows whose centres fall in
- *                 the output row's box, into the `mid` scratch buffer.
- *   ENTRY_HORIZ — second pass: the same over columns, `mid` -> dst.
- *
- * The passes are separate with a rounded intermediate on purpose: resize2
- * quantises the vertical result to the frame's sample type before the
- * horizontal pass, and a single-pass float accumulate differs from it by 1
- * code on ~0.2% of pixels. With the rounded intermediate this reproduces
- * resize2 bit-for-bit wherever its own weights are exact.
+ * The rounded column average is on purpose: resize2 quantises the vertical
+ * result to the frame's sample type before the horizontal pass, and a plain
+ * float accumulate differs from it by 1 code on ~0.2% of pixels. With it this
+ * reproduces resize2 bit-for-bit wherever its own weights are exact.
  *
  * The tap window is not a formula here. zimg's filter for a box kernel is
  * *not* an area average: at a fractional downscale some output pixels average
@@ -25,154 +22,162 @@
  * same table with one tap per output: zimg's box stays one source pixel wide,
  * so resize2's Box upscale is a nearest-neighbour gather. See notes/BOX.md.
  *
- * Buffers: src/dst are the core's own GPU frame planes (vnode: in/out), `mid`
- * is a transient per-frame scratch buffer, `taps` the constant tables above
- * (per plane, one per axis and possible chroma siting). Compile-time variants:
- * -DIO_U16 / -DIO_F16 / -DIO_F32. A half element is a 2-byte storage type like
- * u16 but the sample is a float: it widens exactly on load and the accumulator
- * stays f32, so `mid` is the sample type at every depth and only the stores
- * round.
+ * Buffers: src/dst are the core's own GPU frame planes (vnode: in/out), `taps`
+ * the constant tables above (per plane, one per axis and possible chroma
+ * siting). Compile-time variants: -DIO_U16 / -DIO_F16 / -DIO_F32. A half
+ * element is a 2-byte storage type like u16 but the sample is a float: it
+ * widens exactly on load and the accumulator stays f32.
  */
-
-#if !defined(IO_U16) && !defined(IO_F32) && !defined(IO_F16)
-#define IO_U16 1
-#endif
 
 #if defined(IO_U16)
 #define IO_TYPE uint16_t
-#define PEAK    65535.0f
+#define FOUR    uvec2
 #elif defined(IO_F16)
 #define IO_TYPE float16_t
-#define PEAK    1.0f
+#define FOUR    uvec2
 #else
 #define IO_TYPE float
-#define PEAK    1.0f
+#define FOUR    vec4
 #endif
 
-// Full source width, the destination dimensions, and the row pitches of the
-// source/destination planes and of the `mid` scratch (which is SRC_W wide, so
-// SRC_STRIDE pitches it).
-layout(constant_id = 0) const int SRC_W = 1920;
-layout(constant_id = 1) const int DST_W = 960;
-layout(constant_id = 2) const int DST_H = 540;
-layout(constant_id = 3) const int SRC_STRIDE = 1920;
-layout(constant_id = 4) const int DST_STRIDE = 960;
-// Source extent on this pass's axis when a tap window crosses the plane's edge
-// (only shifted chroma does), else 0, which compiles the mirroring out.
-layout(constant_id = 5) const int MIRROR = 0;
+layout(constant_id = 0) const int DST_W = 960;
+layout(constant_id = 1) const int DST_H = 540;
+layout(constant_id = 2) const int SRC_STRIDE = 1920;
+layout(constant_id = 3) const int DST_STRIDE = 960;
+// Source extent on an axis where a tap window crosses the plane's edge (only
+// shifted chroma does), else 0, which compiles the mirroring out.
+layout(constant_id = 4) const int MIRROR_X = 0;
+layout(constant_id = 5) const int MIRROR_Y = 0;
+// How many rows, and groups of four samples of a row, a thread loads together.
+// A row's samples share a cache line, which a small cache drops before the next
+// round over the rows. FOURS is 0 where a window has one or two columns, or
+// mirrored ones: those are loaded one by one. At most 4 each.
+layout(constant_id = 6) const int ROWS = 1;
+layout(constant_id = 7) const int FOURS = 1;
+// An axis that keeps its size: the window is the sample itself. Reading that from
+// the table costs up to a third of a one-axis scale.
+layout(constant_id = 8) const bool SAME_X = false;
+layout(constant_id = 9) const bool SAME_Y = false;
 
-layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
+layout(std430, binding = 0) readonly buffer SrcBuf { IO_TYPE src[]; };
+layout(std430, binding = 0) readonly buffer SrcFours { FOUR src4[]; };
 layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_TYPE dst[]; };
-// written by ENTRY_VERT, read by ENTRY_HORIZ; never aliases either of the above
-layout(std430, binding = 2) restrict buffer MidBuf { IO_TYPE mid[]; };
 // (first source tap, tap count) per output position, in elements
-layout(std430, binding = 3) restrict readonly buffer TapBuf { ivec2 taps[]; };
+layout(std430, binding = 2) restrict readonly buffer TapBuf { ivec2 taps[]; };
 
 layout(push_constant) uniform PushConstants {
-    int src_base;
-    int dst_base;
-    int mid_base;
-    int tap_base;
+    int x_base; // first tap of this plane's columns, and of its rows
+    int y_base;
 } pc;
 
 float load_src(int idx) {
-#if defined(IO_F32)
-    return src[idx];
-#elif defined(IO_F16)
-    return float(src[idx]); // half -> float is exact
-#else
+#if defined(IO_U16)
     // direct uint16_t->float conversion chokes glslc; int() widens cleanly
     return float(int(src[idx]));
+#else
+    return float(src[idx]); // half -> float is exact
 #endif
 }
 
-float load_mid(int idx) {
-#if defined(IO_F32)
-    return mid[idx];
+vec4 load_four(int idx) {
+#if defined(IO_U16)
+    const uvec2 v = src4[idx];
+    return vec4(v.x & 0xffffu, v.x >> 16, v.y & 0xffffu, v.y >> 16);
 #elif defined(IO_F16)
-    return float(mid[idx]);
+    const uvec2 v = src4[idx];
+    return vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y));
 #else
-    return float(int(mid[idx]));
+    return src4[idx];
 #endif
 }
 
 // zimg's edge rule: a tap outside the plane reads its mirror image, so the
 // edge samples can count twice.
-int tap_index(int i) {
-    if (MIRROR != 0) {
-        return i < 0 ? -1 - i : min(i, 2 * MIRROR - 1 - i);
-    }
-    return i;
+int tap_index(int i, int extent) {
+    return extent == 0 ? i : i < 0 ? -1 - i : min(i, 2 * extent - 1 - i);
 }
 
-// Round half away from zero, then saturate. resize2's integer output rounds
-// the same way, which is not the round-to-nearest-even the other filters use.
-// A half intermediate keeps the reference's own storage rounding: OpFConvert
-// narrows with round-to-nearest-even and no saturation, like vstore_half_rte.
-void store_mid(int idx, float v) {
-#if defined(IO_F32)
-    mid[idx] = v;
+// What the reference stores between the axes and at the end. Integers round half
+// away from zero, which is not the round-to-nearest-even the other filters use.
+#if defined(IO_U16)
+#define STORED(v) uint16_t(uint(v))
+vec4 quantize(vec4 v) {
+    return clamp(floor(v + 0.5f), 0.0f, 65535.0f);
+}
 #elif defined(IO_F16)
-    mid[idx] = float16_t(v);
-#else
-    mid[idx] = uint16_t(uint(clamp(floor(v + 0.5), 0.0f, PEAK)) & 0xFFFFu);
-#endif
+#define STORED(v) float16_t(v)
+// Rounds to the nearest half, ties to even. Drivers may drop a conversion to
+// half and back, so this drops the 13 extra mantissa bits by hand; below the
+// smallest normal half the step is fixed.
+vec4 quantize(vec4 v) {
+    const uvec4 u = floatBitsToUint(v);
+    return mix(uintBitsToFloat((u + 0xfffu + ((u >> 13) & 1u)) & ~0x1fffu),
+               roundEven(v * 16777216.0f) / 16777216.0f,
+               lessThan(abs(v), vec4(6.103515625e-5f)));
 }
-
-void store_dst(int idx, float v) {
-#if defined(IO_F32)
-    dst[idx] = v;
-#elif defined(IO_F16)
-    dst[idx] = float16_t(v);
 #else
-    dst[idx] = uint16_t(uint(clamp(floor(v + 0.5), 0.0f, PEAK)) & 0xFFFFu);
-#endif
+#define STORED(v) (v)
+vec4 quantize(vec4 v) {
+    return v;
 }
-
-// Workgroup shape, chosen at creation: 32x8 puts one output row per warp, so
-// the vertical pass' tap count cannot diverge across a warp and each row reads
-// one contiguous sector. 16x8 is the fallback for a device at the Vulkan
-// 128-invocation floor. Both entries are compiled per shape (see variants.cmake).
-#ifndef BLK_X
-#define BLK_X 16
-#endif
-#ifndef BLK_Y
-#define BLK_Y 8
 #endif
 
-#if defined(ENTRY_VERT)
+layout(local_size_x = 64, local_size_y = 2, local_size_z = 1) in;
 
-layout(local_size_x = BLK_X, local_size_y = BLK_Y, local_size_z = 1) in;
 void main() {
-    const int x = int(gl_GlobalInvocationID.x);
-    const int oy = int(gl_GlobalInvocationID.y);
-    if (x >= SRC_W || oy >= DST_H) {
+    const ivec2 o = ivec2(gl_GlobalInvocationID.xy);
+    if (o.x >= DST_W || o.y >= DST_H) {
         return;
     }
-    const ivec2 t = taps[pc.tap_base + oy];
-    float acc = 0.0f;
-    for (int i = 0; i < t.y; ++i) {
-        acc += load_src(pc.src_base + tap_index(t.x + i) * SRC_STRIDE + x);
+    const ivec2 tx = SAME_X ? ivec2(o.x, 1) : taps[pc.x_base + o.x];
+    const ivec2 ty = SAME_Y ? ivec2(o.y, 1) : taps[pc.y_base + o.y];
+    float row = 0.0f;
+    if (FOURS > 0) {
+        const int end = tx.x + tx.y;
+        for (int x0 = tx.x & ~3; x0 < end; x0 += 4 * FOURS) {
+            vec4 columns[4] =
+                vec4[4](vec4(0.0f), vec4(0.0f), vec4(0.0f), vec4(0.0f));
+            for (int j = 0; j < ty.y; j += ROWS) {
+                // Clamped to the window; a load that repeats is not added.
+                vec4 part[16];
+                [[unroll]] for (int k = 0; k < 16; ++k) {
+                    const int y =
+                        tap_index(ty.x + min(j + k / 4, ty.y - 1), MIRROR_Y);
+                    const int x = min(x0 + 4 * (k % 4), (end - 1) & ~3);
+                    part[k] = k / 4 < ROWS && k % 4 < FOURS
+                                  ? load_four((y * SRC_STRIDE + x) >> 2)
+                                  : vec4(0.0f);
+                }
+                [[unroll]] for (int k = 0; k < 16; ++k) {
+                    if (k / 4 < ROWS && k % 4 < FOURS && j + k / 4 < ty.y) {
+                        columns[k % 4] += part[k];
+                    }
+                }
+            }
+            [[unroll]] for (int g = 0; g < 4; ++g) {
+                if (g < FOURS) {
+                    // Not to be contracted with the sum: the reference stores it.
+                    precise const vec4 mean = columns[g] / float(ty.y);
+                    const vec4 stored = quantize(mean);
+                    [[unroll]] for (int e = 0; e < 4; ++e) {
+                        const int x = x0 + 4 * g + e;
+                        row += x >= tx.x && x < end ? stored[e] : 0.0f;
+                    }
+                }
+            }
+        }
+    } else {
+        for (int i = 0; i < tx.y; ++i) {
+            const int x = tap_index(tx.x + i, MIRROR_X);
+            float column = 0.0f;
+            for (int j = 0; j < ty.y; ++j) {
+                const int y = tap_index(ty.x + j, MIRROR_Y);
+                column += load_src(y * SRC_STRIDE + x);
+            }
+            precise const float mean = column / float(ty.y);
+            row += quantize(vec4(mean)).x;
+        }
     }
-    store_mid(pc.mid_base + oy * SRC_STRIDE + x, acc / float(t.y));
+    dst[o.y * DST_STRIDE + o.x] =
+        STORED(quantize(vec4(row / float(tx.y))).x);
 }
-
-#elif defined(ENTRY_HORIZ)
-
-layout(local_size_x = BLK_X, local_size_y = BLK_Y, local_size_z = 1) in;
-void main() {
-    const int ox = int(gl_GlobalInvocationID.x);
-    const int oy = int(gl_GlobalInvocationID.y);
-    if (ox >= DST_W || oy >= DST_H) {
-        return;
-    }
-    const ivec2 t = taps[pc.tap_base + ox];
-    const int row = pc.mid_base + oy * SRC_STRIDE;
-    float acc = 0.0f;
-    for (int i = 0; i < t.y; ++i) {
-        acc += load_mid(row + tap_index(t.x + i));
-    }
-    store_dst(pc.dst_base + oy * DST_STRIDE + ox, acc / float(t.y));
-}
-
-#endif

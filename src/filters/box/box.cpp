@@ -5,7 +5,6 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
-#include <optional>
 #include <string>
 #include <utility>
 #include <variant>
@@ -25,17 +24,13 @@ using namespace std::string_literals;
 //
 // Box runs on the R80 GPU API: `vnode:gpu` in, `ffGPUOutput` out, so the core
 // owns every transfer and the filter writes the output frame's planes in
-// place. Two dispatches per plane (vertical into a scratch, horizontal out of
-// it) with the scratch in the frame's own sample type, because that rounding
-// is what makes the result match resize2. Either axis may grow or shrink; an
-// upscaled axis is a single-tap table, so those passes are exact gathers.
+// place, with one dispatch per plane. Either axis may grow or shrink; an
+// upscaled axis is a single-tap table, so it is an exact gather.
 
-// The workgroup shape is chosen at creation (see BoxCreate): 64x4 where the
-// device allows 256 invocations and a 64-wide workgroup, else 16x8, the Vulkan
-// 128-invocation floor shape. Both are compiled variants; 32x8 was measured and
-// is noise, 64x4 is +1-2%.
-constexpr int kBlkXFallback = 16;
-constexpr int kBlkXFull = 64;
+// The kernel's workgroup. 128 threads run on every Vulkan device. 16x8 lost a
+// quarter of the speed on large f32 upscales on an RTX 5090.
+constexpr int kBlkX = 64;
+constexpr int kBlkY = 2;
 
 // (first source tap, tap count) for one output position. See the shader header
 // and notes/BOX.md for why this is a table and not a formula. A shifted chroma
@@ -60,21 +55,12 @@ constexpr std::array<BoxSiting, 6> kBoxSitings { {
 } };
 
 struct BoxPlaneConfig {
-    int src_w {}, dst_w {}, dst_h {};
-    int src_stride {}, dst_stride {};
-    VkPipeline v_pipeline {}, h_pipeline {};
-    uint32_t v_grid_x {}, v_grid_y {}, h_grid_x {}, h_grid_y {};
+    VkPipeline pipeline {};
+    uint32_t grid_x {}, grid_y {};
     // This plane's tables, one per siting (all the same one on an axis that is
     // not subsampled).
     std::array<uint32_t, 2> x_tap_base {};
     std::array<uint32_t, 3> y_tap_base {};
-    uint32_t mid_elem {}; // element offset of this plane's scratch
-    // Which passes this plane runs. A pass is skipped only when its axis is
-    // unchanged *and* the other one does the work: an identity plane still
-    // needs one of them as a copy, and the vertical is the cheaper one when it
-    // can write the destination plane directly.
-    bool run_vert {};
-    bool run_horiz {};
 };
 
 struct BoxData {
@@ -83,16 +69,13 @@ struct BoxData {
     VSVideoInfo out_vi {};     // output geometry (same format)
 
     int bits {}, elem_bytes {};
-    int blk_x { kBlkXFallback }; // chosen workgroup shape, see BoxCreate
-    int blk_y { 8 };
     bool half {}; // stFloat + 16 bits: a 2-byte element whose sample is a float
     std::shared_ptr<GPUDevice> gpu;
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
     std::array<BoxPlaneConfig, 3> planes {};
 
-    VkDeviceSize mid_total {}; // bytes of per-frame two-pass scratch
-    GpuBuffer taps {};         // per plane: x tables then y tables
+    GpuBuffer taps {}; // per plane: x tables then y tables
     VSGPUExecPool * pool {};
 
     ~BoxData() {
@@ -106,10 +89,9 @@ struct BoxData {
             pool = nullptr;
         }
         std::vector<VkPipeline> destroyed;
-        destroyed.reserve(planes.size() * 2);
+        destroyed.reserve(planes.size());
         for (const auto & plane : planes) {
-            destroyed.push_back(plane.v_pipeline);
-            destroyed.push_back(plane.h_pipeline);
+            destroyed.push_back(plane.pipeline);
         }
         vsfeel_destroy_pipelines(*gpu, destroyed);
         if (pipeline_layout) {
@@ -199,31 +181,40 @@ static std::vector<BoxTaps> box_taps(int src, int dst, double siting,
 // ---------------------------------------------------------------------------
 
 struct BoxSpecData {
-    int32_t src_w;
     int32_t dst_w;
     int32_t dst_h;
     int32_t src_stride;
     int32_t dst_stride;
-    int32_t mirror; // source extent on the pass's axis, 0 if no window crosses
+    // Source extent on an axis where a window crosses the edge, else 0.
+    int32_t mirror_x;
+    int32_t mirror_y;
+    // Rows, and groups of four samples of a row, that a thread loads together.
+    int32_t rows;
+    int32_t fours;
+    // An axis that keeps its size.
+    VkBool32 same_x;
+    VkBool32 same_y;
 };
 
-static constexpr std::array<VkSpecializationMapEntry, 6> spec_entries { {
+static constexpr std::array<VkSpecializationMapEntry, 10> spec_entries { {
     { 0, 0, sizeof(int32_t) },
     { 1, 4, sizeof(int32_t) },
     { 2, 8, sizeof(int32_t) },
     { 3, 12, sizeof(int32_t) },
     { 4, 16, sizeof(int32_t) },
     { 5, 20, sizeof(int32_t) },
+    { 6, 24, sizeof(int32_t) },
+    { 7, 28, sizeof(int32_t) },
+    { 8, 32, sizeof(VkBool32) },
+    { 9, 36, sizeof(VkBool32) },
 } };
 
 static std::variant<VkPipeline, std::string>
 create_pipeline(const GPUDevice & gpu, VkPipelineLayout layout,
                 const uint32_t * code, size_t code_size,
-                const BoxSpecData & spec, int blk_x, int blk_y) {
+                const BoxSpecData & spec) {
 
-    const GpuWorkgroup workgroup { .x = static_cast<uint32_t>(blk_x),
-                                   .y = static_cast<uint32_t>(blk_y),
-                                   .shared_bytes = 0 };
+    const GpuWorkgroup workgroup { .x = kBlkX, .y = kBlkY };
     return gpu_create_pipeline(gpu, code, code_size, layout,
                                spec_entries.data(), &spec,
                                static_cast<uint32_t>(spec_entries.size()),
@@ -292,22 +283,10 @@ static const VSFrame * box_gpu_frame(BoxData * d, int n,
         }
     }
 
-    // One transient scratch per frame, retired by the submission.
-    GpuBuffer mid {};
-    if (d->mid_total > 0) {
-        if (auto e = gpu_frame_buffer(*d->gpu, core, ctx, d->mid_total, mid);
-            !e.empty()) {
-            return fail("scratch buffer: " + e);
-        }
-    }
-
     vsfeel_trace_mark("record");
     VkCommandBuffer cmd = d->gpu->api->gpuExecCommandBuffer(ctx);
 
-    // The plane dispatches touch disjoint buffers and disjoint scratch regions,
-    // so only the two passes of one plane are ordered. A phase-major form (every
-    // vertical, one barrier, every horizontal) measured exactly neutral; the
-    // per-frame cost here is not the barrier count.
+    // The plane dispatches touch disjoint buffers, so nothing orders them.
     for (int p = 0; p < numPlanes; ++p) {
         const auto & cfg = d->planes[p];
 
@@ -322,41 +301,15 @@ static const VSFrame * box_gpu_frame(BoxData * d, int n,
                         " is not GPU resident");
         }
 
-        // Without a horizontal pass the vertical one writes the destination
-        // plane through this binding; without a vertical pass the horizontal
-        // one reads the source. Both running is the only case that needs the
-        // scratch.
-        const VkBuffer mid_buffer = !cfg.run_horiz  ? dp.buffer
-                                    : !cfg.run_vert ? sp.buffer
-                                                    : mid.buffer;
-        const VkBuffer buffers[4] { sp.buffer, dp.buffer, mid_buffer,
-                                    d->taps.buffer };
-        gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 4);
-
-        if (cfg.run_vert) {
-            const int32_t push[4] { 0, 0, static_cast<int32_t>(cfg.mid_elem),
-                                    static_cast<int32_t>(
-                                        cfg.y_tap_base[siting.y]) };
-            gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, push,
-                               sizeof(push));
-            d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                          cfg.v_pipeline);
-            d->gpu->vk->vkCmdDispatch(cmd, cfg.v_grid_x, cfg.v_grid_y, 1);
-            if (cfg.run_horiz) {
-                gpu_barrier(*d->gpu, cmd); // the horizontal pass reads this
-            }
-        }
-
-        if (cfg.run_horiz) {
-            const int32_t push[4] { 0, 0, static_cast<int32_t>(cfg.mid_elem),
-                                    static_cast<int32_t>(
-                                        cfg.x_tap_base[siting.x]) };
-            gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, push,
-                               sizeof(push));
-            d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                          cfg.h_pipeline);
-            d->gpu->vk->vkCmdDispatch(cmd, cfg.h_grid_x, cfg.h_grid_y, 1);
-        }
+        const VkBuffer buffers[3] { sp.buffer, dp.buffer, d->taps.buffer };
+        gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 3);
+        const uint32_t push[2] { cfg.x_tap_base[siting.x],
+                                 cfg.y_tap_base[siting.y] };
+        gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, push,
+                           sizeof(push));
+        d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                      cfg.pipeline);
+        d->gpu->vk->vkCmdDispatch(cmd, cfg.grid_x, cfg.grid_y, 1);
     }
 
     d->gpu->api->gpuExecReadsFrame(ctx, src);
@@ -523,35 +476,26 @@ static void VS_CC BoxCreate(const VSMap * in, VSMap * out,
             static_cast<int64_t>(geom[p].dst_h) * (geom[p].sub_h > 0 ? 3 : 1);
     }
 
-    // Tap buffer: every plane's tables concatenated, host visible so
-    // creation fills it directly and the kernels read it every dispatch. Size
-    // it before building the tables so a device that cannot hold them fails
-    // before the host-side work starts.
-    {
-        const VkDeviceSize bytes =
-            static_cast<VkDeviceSize>(tap_total) * sizeof(BoxTaps);
-        auto e = gpu_make_buffer(*d->gpu, core,
-                                 std::max<VkDeviceSize>(bytes, 8), d->taps,
-                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (!e.empty()) {
-            return set_error("tap buffer: " + e);
-        }
-        if (d->taps.mapped == nullptr) {
-            return set_error("tap buffer is not host visible");
-        }
-    }
-
+    // Every plane's tables concatenated. Check the size before building them so a
+    // device that cannot hold them fails before the host-side work starts.
     if (tap_total > INT32_MAX) {
         return set_error(
             "the tap tables are too large for the kernel's 32-bit addressing");
     }
+    if (static_cast<VkDeviceSize>(tap_total) * sizeof(BoxTaps) >
+        d->gpu->limits.maxStorageBufferRange) {
+        return set_error(
+            "tap buffer: a " +
+            std::to_string(static_cast<VkDeviceSize>(tap_total) *
+                           sizeof(BoxTaps)) +
+            "-byte buffer exceeds this device's maxStorageBufferRange (" +
+            std::to_string(d->gpu->limits.maxStorageBufferRange) + " bytes)");
+    }
+    std::vector<BoxTaps> tables;
+    tables.reserve(static_cast<size_t>(tap_total));
     bool taps_ok = true;
     std::array<int32_t, 3> x_mirror {}, y_mirror {};
     {
-        auto * map = static_cast<BoxTaps *>(d->taps.mapped);
-        uint32_t base = 0;
         // Fills one axis of one plane; returns the source extent when a window
         // crosses the edge, which is what makes its pass compile the mirror in.
         const auto fill = [&](int src, int dst, int sub, auto & bases) {
@@ -569,10 +513,8 @@ static void VS_CC BoxCreate(const VSMap * in, VSMap * out,
                         mirror = src;
                     }
                 }
-                std::memcpy(map + base, table.data(),
-                            table.size() * sizeof(BoxTaps));
-                bases[i] = base;
-                base += static_cast<uint32_t>(table.size());
+                bases[i] = static_cast<uint32_t>(tables.size());
+                tables.insert(tables.end(), table.begin(), table.end());
             }
             return mirror;
         };
@@ -586,10 +528,6 @@ static void VS_CC BoxCreate(const VSMap * in, VSMap * out,
             return set_error(
                 "could not express the box tap window as one equal-weight run");
         }
-        // The buffer may have landed in the host-visible VRAM BAR, whose
-        // mapping is write-combining: the first submission must not read a
-        // tail the CPU store buffer has not drained yet.
-        store_fence();
     }
 
     // The kernel addresses both planes through signed 32-bit element offsets
@@ -629,7 +567,7 @@ static void VS_CC BoxCreate(const VSMap * in, VSMap * out,
     // each dispatch rebinds its own view of the planes and nothing is
     // allocated from a descriptor pool.
     {
-        const auto result = gpu_push_set_layout(*d->gpu, 4);
+        const auto result = gpu_push_set_layout(*d->gpu, 3);
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }
@@ -637,236 +575,94 @@ static void VS_CC BoxCreate(const VSMap * in, VSMap * out,
     }
     {
         const auto result =
-            gpu_pipeline_layout(*d->gpu, d->set_layout, 4 * sizeof(int32_t));
+            gpu_pipeline_layout(*d->gpu, d->set_layout, 2 * sizeof(int32_t));
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }
         d->pipeline_layout = std::get<VkPipelineLayout>(result);
     }
 
-    // Workgroup shape. One output row per warp keeps the vertical pass' tap
-    // count from diverging across a warp, and a 64-wide row is one full sector
-    // per warp; 16x8 is the shape the 128-invocation floor allows.
-    // VSFEEL_BOX_BLK_X forces one for a sweep and refuses a width the device
-    // cannot launch rather than failing in gpu_create_pipeline.
-    const auto shape_ok = [&](int x, int y) {
-        return d->gpu->limits.maxComputeWorkGroupSize[0] >=
-                   static_cast<uint32_t>(x) &&
-               d->gpu->limits.maxComputeWorkGroupSize[1] >=
-                   static_cast<uint32_t>(y) &&
-               d->gpu->limits.maxComputeWorkGroupInvocations >=
-                   static_cast<uint32_t>(x * y);
-    };
-    int blk_x = shape_ok(kBlkXFull, 4) ? kBlkXFull : kBlkXFallback;
-    if (const int forced = env_int("VSFEEL_BOX_BLK_X", 0); forced != 0) {
-        if (forced != kBlkXFallback && forced != kBlkXFull) {
-            return set_error("\"VSFEEL_BOX_BLK_X\" must be 16 or 64.");
-        }
-        const int forced_y = forced == kBlkXFull ? 4 : 8;
-        if (!shape_ok(forced, forced_y)) {
-            return set_error(
-                "this device cannot launch a " + std::to_string(forced) + "x" +
-                std::to_string(forced_y) + " workgroup (" +
-                std::to_string(d->gpu->limits.maxComputeWorkGroupInvocations) +
-                " invocations, " +
-                std::to_string(d->gpu->limits.maxComputeWorkGroupSize[0]) +
-                "x" +
-                std::to_string(d->gpu->limits.maxComputeWorkGroupSize[1]) +
-                " workgroup); \"VSFEEL_BOX_BLK_X\" must be 16 here.");
-        }
-        blk_x = forced;
-    }
-    d->blk_x = blk_x;
-    d->blk_y = blk_x == kBlkXFull ? 4 : 8;
-    if (vsfeel_device_info_enabled()) {
-        // The shape is invisible in the pixels, so the banner is where a test
-        // (and a device probe) pins it.
-        fprintf(stderr, "[box] shape=%dx%d\n", d->blk_x, d->blk_y);
-    }
-
-    const uint32_t * vert_code = nullptr;
-    size_t vert_size = 0;
-    const uint32_t * horiz_code = nullptr;
-    size_t horiz_size = 0;
+    const uint32_t * code = nullptr;
+    size_t code_size = 0;
     // Plain assignments rather than ternaries: the shader-limits gate resolves
     // a module from the symbols assigned to the variable a helper call passes,
-    // and it cannot follow a ternary. The workgroup's x stays "dependent" there
-    // (it is a runtime choice, like the other filters' block sizes), while y and
-    // the LDS bound are still compared.
-    const bool full = d->blk_x == kBlkXFull;
+    // and it cannot follow a ternary.
     if (d->half) {
-        if (full) {
-            vert_code = box_f16_vert_w64_spv;
-            vert_size = box_f16_vert_w64_spv_size;
-            horiz_code = box_f16_horiz_w64_spv;
-            horiz_size = box_f16_horiz_w64_spv_size;
-        } else {
-            vert_code = box_f16_vert_spv;
-            vert_size = box_f16_vert_spv_size;
-            horiz_code = box_f16_horiz_spv;
-            horiz_size = box_f16_horiz_spv_size;
-        }
+        code = box_f16_spv;
+        code_size = box_f16_spv_size;
     } else if (d->bits == 16) {
-        if (full) {
-            vert_code = box_u16_vert_w64_spv;
-            vert_size = box_u16_vert_w64_spv_size;
-            horiz_code = box_u16_horiz_w64_spv;
-            horiz_size = box_u16_horiz_w64_spv_size;
-        } else {
-            vert_code = box_u16_vert_spv;
-            vert_size = box_u16_vert_spv_size;
-            horiz_code = box_u16_horiz_spv;
-            horiz_size = box_u16_horiz_spv_size;
-        }
+        code = box_u16_spv;
+        code_size = box_u16_spv_size;
     } else {
-        if (full) {
-            vert_code = box_f32_vert_w64_spv;
-            vert_size = box_f32_vert_w64_spv_size;
-            horiz_code = box_f32_horiz_w64_spv;
-            horiz_size = box_f32_horiz_w64_spv_size;
-        } else {
-            vert_code = box_f32_vert_spv;
-            vert_size = box_f32_vert_spv_size;
-            horiz_code = box_f32_horiz_spv;
-            horiz_size = box_f32_horiz_spv_size;
-        }
+        code = box_f32_spv;
+        code_size = box_f32_spv_size;
     }
 
     const uint32_t max_grid_x = d->gpu->limits.maxComputeWorkGroupCount[0];
     const uint32_t max_grid_y = d->gpu->limits.maxComputeWorkGroupCount[1];
 
     auto & planes = d->planes;
-    VkDeviceSize mid_total = 0;
 
     for (int plane = 0; plane < fmt.numPlanes; ++plane) {
         BoxPlaneConfig & cfg = planes[plane];
-
-        const int plane_src_w = geom[plane].src_w;
-        const int plane_src_h = geom[plane].src_h;
-        const int plane_dst_w = geom[plane].dst_w;
-        const int plane_dst_h = geom[plane].dst_h;
-
-        cfg.src_w = plane_src_w;
-        cfg.dst_w = plane_dst_w;
-        cfg.dst_h = plane_dst_h;
-        cfg.src_stride = src_stride[plane];
-        cfg.dst_stride = dst_stride[plane];
-        // With the width unchanged the vertical pass' output cell is the
-        // destination cell: the same pitch, and store_mid/store_dst are the
-        // same rounding for every io type, so it can write dst directly instead
-        // of the scratch a horizontal copy would read back. That makes the
-        // vertical the copy pass for an identity plane; only a width-changing
-        // one can skip it, and its horizontal pass reads the source instead.
-        const bool width_same =
-            plane_dst_w == plane_src_w && cfg.src_stride == cfg.dst_stride;
-        cfg.run_vert = plane_dst_h != plane_src_h || width_same;
-        cfg.run_horiz = !width_same;
 
         // The kernel addresses the plane through signed 32-bit element
         // offsets; reject a plane whose last element would not fit rather than
         // letting it wrap and read outside the buffer.
         const int64_t last =
-            static_cast<int64_t>(plane_src_h - 1) * cfg.src_stride +
-            plane_src_w - 1;
+            static_cast<int64_t>(geom[plane].src_h - 1) * src_stride[plane] +
+            geom[plane].src_w - 1;
         const int64_t last_dst =
-            static_cast<int64_t>(plane_dst_h - 1) * cfg.dst_stride +
-            plane_dst_w - 1;
+            static_cast<int64_t>(geom[plane].dst_h - 1) * dst_stride[plane] +
+            geom[plane].dst_w - 1;
         if (last > INT32_MAX || last_dst > INT32_MAX) {
             return set_error(
                 "plane " + std::to_string(plane) +
                 " is too large for the kernel's 32-bit addressing");
         }
 
-        // The scratch is SRC_W wide (so the horizontal pass reads contiguous
-        // taps) and DST_H tall, at the source plane's pitch; a plane that skips
-        // either pass writes or reads a real plane and needs none.
-        if (cfg.run_vert && cfg.run_horiz) {
-            const VkDeviceSize bytes = static_cast<VkDeviceSize>(plane_dst_h) *
-                                       cfg.src_stride * d->elem_bytes;
-            const VkDeviceSize off = align32(mid_total);
-            const int64_t last_mid =
-                static_cast<int64_t>(off / d->elem_bytes) +
-                static_cast<int64_t>(plane_dst_h) * cfg.src_stride;
-            if (last_mid > INT32_MAX) {
-                return set_error(
-                    "plane " + std::to_string(plane) +
-                    " scratch overflows the kernel's 32-bit addressing");
-            }
-            cfg.mid_elem = static_cast<uint32_t>(off / d->elem_bytes);
-            mid_total = align32(off + bytes);
-        }
-
         // 64-bit: a width/height near INT32_MAX would otherwise overflow the
         // additions before the quotient widens, and a wrapped grid could pass
-        // the `over` test and be dispatched.
-        const int64_t v_x = (plane_src_w + d->blk_x - 1) / d->blk_x;
-        const int64_t v_y = (plane_dst_h + d->blk_y - 1) / d->blk_y;
-        const int64_t h_x = (plane_dst_w + d->blk_x - 1) / d->blk_x;
-        const int64_t h_y = (plane_dst_h + d->blk_y - 1) / d->blk_y;
-        // A 2D grid cannot fold an over-wide plane into Y: refuse it instead
-        // of dispatching a clamped grid that leaves pixels unwritten.
-        const auto over = [&](int64_t gx, int64_t gy,
-                              const char * what) -> std::optional<std::string> {
-            if (gx <= max_grid_x && gy <= max_grid_y) {
-                return std::nullopt;
-            }
-            return "plane " + std::to_string(plane) + "'s " + what +
-                   " needs a " + std::to_string(gx) + "x" + std::to_string(gy) +
-                   " workgroup grid, more than this device can dispatch (" +
-                   std::to_string(max_grid_x) + "x" +
-                   std::to_string(max_grid_y) + ")";
+        // the test and be dispatched. A 2D grid cannot fold an over-wide plane
+        // into Y: refuse it instead of dispatching a clamped grid that leaves
+        // pixels unwritten.
+        const int64_t gx =
+            (static_cast<int64_t>(geom[plane].dst_w) + kBlkX - 1) / kBlkX;
+        const int64_t gy =
+            (static_cast<int64_t>(geom[plane].dst_h) + kBlkY - 1) / kBlkY;
+        if (gx > max_grid_x || gy > max_grid_y) {
+            return set_error(
+                "plane " + std::to_string(plane) + " needs a " +
+                std::to_string(gx) + "x" + std::to_string(gy) +
+                " workgroup grid, more than this device can dispatch (" +
+                std::to_string(max_grid_x) + "x" + std::to_string(max_grid_y) +
+                ")");
+        }
+        cfg.grid_x = static_cast<uint32_t>(gx);
+        cfg.grid_y = static_cast<uint32_t>(gy);
+
+        const int across = geom[plane].src_w / geom[plane].dst_w;
+        const int fours = x_mirror[plane] != 0 || across < 2
+                              ? 0
+                              : std::clamp(across / 4, 1, 4);
+        const BoxSpecData spec {
+            .dst_w = geom[plane].dst_w,
+            .dst_h = geom[plane].dst_h,
+            .src_stride = src_stride[plane],
+            .dst_stride = dst_stride[plane],
+            .mirror_x = x_mirror[plane],
+            .mirror_y = y_mirror[plane],
+            .rows = std::clamp(geom[plane].src_h / geom[plane].dst_h, 1, 4),
+            .fours = fours,
+            .same_x = geom[plane].dst_w == geom[plane].src_w,
+            .same_y = geom[plane].dst_h == geom[plane].src_h
         };
-        if (cfg.run_horiz) {
-            if (auto e = over(h_x, h_y, "horizontal pass")) {
-                return set_error(*e);
-            }
+        const auto result =
+            create_pipeline(*d->gpu, d->pipeline_layout, code, code_size, spec);
+        if (std::holds_alternative<std::string>(result)) {
+            return set_error(std::get<std::string>(result));
         }
-        if (cfg.run_vert) {
-            if (auto e = over(v_x, v_y, "vertical pass")) {
-                return set_error(*e);
-            }
-        }
-        cfg.v_grid_x = static_cast<uint32_t>(v_x);
-        cfg.v_grid_y = static_cast<uint32_t>(v_y);
-        cfg.h_grid_x = static_cast<uint32_t>(h_x);
-        cfg.h_grid_y = static_cast<uint32_t>(h_y);
-
-        BoxSpecData spec { .src_w = cfg.src_w,
-                           .dst_w = cfg.dst_w,
-                           .dst_h = cfg.dst_h,
-                           .src_stride = cfg.src_stride,
-                           .dst_stride = cfg.dst_stride,
-                           .mirror = y_mirror[plane] };
-
-        if (cfg.run_vert) {
-            const auto result =
-                create_pipeline(*d->gpu, d->pipeline_layout, vert_code,
-                                vert_size, spec, d->blk_x, d->blk_y);
-            if (std::holds_alternative<std::string>(result)) {
-                return set_error(std::get<std::string>(result));
-            }
-            cfg.v_pipeline = std::get<VkPipeline>(result);
-        }
-        if (cfg.run_horiz) {
-            spec.mirror = x_mirror[plane];
-            const auto result =
-                create_pipeline(*d->gpu, d->pipeline_layout, horiz_code,
-                                horiz_size, spec, d->blk_x, d->blk_y);
-            if (std::holds_alternative<std::string>(result)) {
-                return set_error(std::get<std::string>(result));
-            }
-            cfg.h_pipeline = std::get<VkPipeline>(result);
-        }
-    }
-    d->mid_total = mid_total;
-    // The packed two-pass scratch is allocated per frame; a pure horizontal
-    // scale leaves it zero. A device that cannot bind it must fail at creation.
-    if (mid_total > 0) {
-        if (auto e = vsfeel_frame_scratch_error(mid_total, *d->gpu,
-                                                "the two-pass scratch");
-            !e.empty()) {
-            return set_error(e);
-        }
+        cfg.pipeline = std::get<VkPipeline>(result);
     }
 
     {
@@ -876,6 +672,11 @@ static void VS_CC BoxCreate(const VSMap * in, VSMap * out,
         if (d->pool == nullptr) {
             return set_error("createGPUExecPool failed: "s + err);
         }
+    }
+    if (auto e = vsfeel_upload_table(*d->gpu, core, d->pool, tables.data(),
+                                     tables.size() * sizeof(BoxTaps), d->taps);
+        !e.empty()) {
+        return set_error("tap buffer: " + e);
     }
 
     BoxData * data = d.release();
