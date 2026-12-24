@@ -301,6 +301,7 @@ struct GPUWNNM {
     std::shared_ptr<GPUDevice> gpu;
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
+    GpuPipelines pipelines;
     VSGPUExecPool * pool {};
 
     std::atomic<uint64_t> ht_acquire_ns {}, ht_record_ns {}, ht_submit_ns {},
@@ -345,16 +346,7 @@ struct GPUWNNM {
         VkDevice dev = gpu->device;
         gpu_destroy_buffer(*gpu, ring_buf);
         gpu_destroy_buffer(*gpu, src_ring);
-        std::vector<VkPipeline> pipes { copy_pipe };
-        pipes.reserve(1 + plane.size() * 10);
-        for (const auto & p : plane) {
-            pipes.push_back(p.match_pipe);
-            pipes.push_back(p.group_pipe);
-            pipes.push_back(p.finish_pipe);
-            pipes.push_back(p.spatial_pipe);
-            pipes.push_back(p.tile_pipe);
-        }
-        vsfeel_destroy_pipelines(*gpu, pipes);
+        pipelines.destroy(*gpu);
         if (probe.query) {
             gpu->vk->vkDestroyQueryPool(dev, probe.query, nullptr);
         }
@@ -2041,13 +2033,8 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
         const size_t copy_size =
             d->io == 2 ? sizeof(wnnm_copy_u16_spv) : sizeof(wnnm_copy_f16_spv);
         const GpuWorkgroup wg { .x = 256, .shared_bytes = 0 };
-        auto r = gpu_create_pipeline(*d->gpu, copy_code, copy_size,
-                                     d->pipeline_layout, nullptr, nullptr, 0, 0,
-                                     "wnnm copy", 0, wg);
-        if (std::holds_alternative<std::string>(r)) {
-            return set_error(std::get<std::string>(r));
-        }
-        d->copy_pipe = std::get<VkPipeline>(r);
+        d->pipelines.add(d->copy_pipe, copy_code, copy_size, d->pipeline_layout,
+                         nullptr, nullptr, 0, 0, "wnnm copy", 0, wg);
     }
 
     const bool hw_atomics = d->gpu->feat_atomic_float32_add;
@@ -2095,18 +2082,14 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
                     pl.grid_y, static_cast<long long>(spec.acc_base),
                     spec.addr_base, static_cast<long long>(pl.locs_elems));
         }
-        auto add = [&](const std::string & tag, const uint32_t * code,
-                       size_t bytes, const GpuWorkgroup & wg,
-                       uint32_t subgroup = 0, bool full = false) -> VkPipeline {
-            auto r = gpu_create_pipeline(
-                *d->gpu, code, bytes, d->pipeline_layout, spec_entries.data(),
-                &spec, static_cast<uint32_t>(spec_entries.size()), sizeof(spec),
-                tag.c_str(), subgroup, wg, full);
-            if (std::holds_alternative<std::string>(r)) {
-                set_error(std::get<std::string>(r));
-                return VK_NULL_HANDLE;
-            }
-            return std::get<VkPipeline>(r);
+        auto add = [&](VkPipeline & handle, const std::string & tag,
+                       const uint32_t * code, size_t bytes,
+                       const GpuWorkgroup & wg, uint32_t subgroup = 0,
+                       bool full = false) {
+            d->pipelines.add(handle, code, bytes, d->pipeline_layout,
+                             spec_entries.data(), &spec,
+                             static_cast<uint32_t>(spec_entries.size()),
+                             sizeof(spec), tag, subgroup, wg, full);
         };
         const std::string tag = "wnnm group p" + std::to_string(p);
         if (temporal || !short_list || pl.match_cols) {
@@ -2119,17 +2102,13 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
                 : threads == 64
                     ? Blob { wnnm_match_wg64_spv, sizeof(wnnm_match_wg64_spv) }
                     : Blob { wnnm_match_wg32_spv, sizeof(wnnm_match_wg32_spv) };
-            pl.match_pipe = add(
-                tag + " matcher", matcher.code, matcher.size,
+            add(pl.match_pipe, tag + " matcher", matcher.code, matcher.size,
                 GpuWorkgroup { .x = threads,
                                .shared_bytes =
                                    pl.match_cols ? 0u
                                                  : matcher_shared_bytes(
                                                        d->bs, d->gs, threads) },
                 pl.match_cols ? cols_subgroup_size : 0);
-            if (!pl.match_pipe) {
-                return;
-            }
         }
         if (d->split_est) {
 #define WNNM_GROUP_BLOB(name)                                                  \
@@ -2140,10 +2119,9 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
                                    ? WNNM_GROUP_BLOB(wnnm_group8_wide)
                                    : WNNM_GROUP_BLOB(wnnm_group8);
 #undef WNNM_GROUP_BLOB
-            pl.group_pipe =
-                add(tag + " estimate", group.code, group.size,
-                    GpuWorkgroup { .x = 128, .shared_bytes = 0 },
-                    group_subgroup_size, d->gpu->compute_full_subgroups);
+            add(pl.group_pipe, tag + " estimate", group.code, group.size,
+                GpuWorkgroup { .x = 128, .shared_bytes = 0 },
+                group_subgroup_size, d->gpu->compute_full_subgroups);
         } else {
             const Blob rows =
                 rows_subgroup
@@ -2155,31 +2133,21 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
                                            sizeof(wnnm_rows_shared_spv) }
                                   : Blob { wnnm_rows_shared_cas_spv,
                                            sizeof(wnnm_rows_shared_cas_spv) });
-            pl.group_pipe =
-                add(tag + (rows_subgroup ? " rows" : " rows (shared memory)"),
-                    rows.code, rows.size,
-                    GpuWorkgroup { .x = 32,
-                                   .shared_bytes =
-                                       rows_shared_bytes(d->q, rows_subgroup) },
-                    rows_subgroup ? rows_subgroup_size : 0,
-                    rows_subgroup && d->gpu->compute_full_subgroups);
-        }
-        if (!pl.group_pipe) {
-            return;
+            add(pl.group_pipe,
+                tag + (rows_subgroup ? " rows" : " rows (shared memory)"),
+                rows.code, rows.size,
+                GpuWorkgroup { .x = 32,
+                               .shared_bytes =
+                                   rows_shared_bytes(d->q, rows_subgroup) },
+                rows_subgroup ? rows_subgroup_size : 0,
+                rows_subgroup && d->gpu->compute_full_subgroups);
         }
         {
             const GpuWorkgroup wg { .x = kWorkgroup,
                                     .shared_bytes = kFinishRows * kWorkgroup *
                                                     uint32_t(sizeof(float)) };
-            auto r = gpu_create_pipeline(
-                *d->gpu, finish.code, finish.size, d->pipeline_layout,
-                spec_entries.data(), &spec,
-                static_cast<uint32_t>(spec_entries.size()), sizeof(spec),
-                ("wnnm finish p" + std::to_string(p)).c_str(), 0, wg);
-            if (std::holds_alternative<std::string>(r)) {
-                return set_error(std::get<std::string>(r));
-            }
-            pl.finish_pipe = std::get<VkPipeline>(r);
+            add(pl.finish_pipe, "wnnm finish p" + std::to_string(p),
+                finish.code, finish.size, wg);
         }
         if (short_list && pl.radius == 0 && !d->skip_match && !pl.match_cols) {
             if (pl.spatial_tiled) {
@@ -2195,15 +2163,8 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
                 const GpuWorkgroup wg { .x = 256,
                                         .shared_bytes = uint32_t(
                                             16 * 16 * 16 * sizeof(float)) };
-                auto r = gpu_create_pipeline(
-                    *d->gpu, tile.code, tile.size, d->pipeline_layout,
-                    spec_entries.data(), &spec,
-                    static_cast<uint32_t>(spec_entries.size()), sizeof(spec),
-                    ("wnnm tile p" + std::to_string(p)).c_str(), 0, wg);
-                if (std::holds_alternative<std::string>(r)) {
-                    return set_error(std::get<std::string>(r));
-                }
-                pl.tile_pipe = std::get<VkPipeline>(r);
+                add(pl.tile_pipe, "wnnm tile p" + std::to_string(p), tile.code,
+                    tile.size, wg);
             } else {
                 int sp_ww = 0;
                 int sp_wh = 0;
@@ -2220,19 +2181,15 @@ static void VS_CC WNNMCreate(const VSMap * in, VSMap * out,
                     .shared_bytes = uint32_t(staged) * uint32_t(sizeof(float)) +
                                     (one ? 0u : kSpatialListBytes)
                 };
-                auto r = gpu_create_pipeline(
-                    *d->gpu, spatial.code, spatial.size, d->pipeline_layout,
-                    spec_entries.data(), &spec,
-                    static_cast<uint32_t>(spec_entries.size()), sizeof(spec),
-                    ("wnnm spatial p" + std::to_string(p)).c_str(),
-                    one ? spatial_subgroup_size : 0, wg,
+                add(pl.spatial_pipe, "wnnm spatial p" + std::to_string(p),
+                    spatial.code, spatial.size, wg,
+                    one ? spatial_subgroup_size : 0,
                     !one && d->gpu->compute_full_subgroups);
-                if (std::holds_alternative<std::string>(r)) {
-                    return set_error(std::get<std::string>(r));
-                }
-                pl.spatial_pipe = std::get<VkPipeline>(r);
             }
         }
+    }
+    if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
+        return set_error(e);
     }
 
     {

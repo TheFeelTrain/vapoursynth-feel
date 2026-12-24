@@ -79,6 +79,11 @@ All filters share an inline (zero-overhead, C++20) plumbing layer in
   owns the ring, the timeline and the scratch lifetime and turns producer pairs
   into device-side waits, so the host never waits per frame. Copy the pattern
   from gaussblur/bilateral/nnedi3 (stateless), dfttest (temporal), or bm3d (cached).
+- **Several pipelines**: a filter with more than one puts them into a
+  `GpuPipelines` (`add`, then `compile`), which compiles them side by side, makes
+  equal ones once, and owns them. The handles are empty until `compile` returns.
+  Creation then takes as long as the slowest kernel. A driver needs no lock for
+  this, as a `VkPipelineCache` guards itself.
 - **Input staging**: `gpu_stage_plane` records one `vkCmdCopyBuffer2` per input
   plane per frame into filter-owned device-local memory, and
   `gpu_stage_barrier` orders the copies before the first reader; bind the copy
@@ -594,8 +599,8 @@ analyser workers (default: CPU count, max 16).
 
 After changing a shader or a `-D`, run `uv run python tools/shader_limits.py` for
 the workgroup/LDS table; `--check` compares that table against the `GpuWorkgroup`
-literals at each `gpu_create_pipeline` call site and fails on a mismatch. The lint
-run does it for you (`tools/lint.sh shaders`), and CI runs both so the table lands
+literals at each `gpu_create_pipeline` or `pipelines.add` call site and fails on a
+mismatch. The lint run does it for you (`tools/lint.sh shaders`), and CI runs both so the table lands
 in the log next to the validation.
 
 The `.comp` shaders are deliberately **not** clang-format'd: clang-format parses

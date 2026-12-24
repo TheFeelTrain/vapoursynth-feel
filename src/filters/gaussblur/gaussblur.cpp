@@ -85,6 +85,7 @@ struct GaussData {
     std::shared_ptr<GPUDevice> gpu;
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
+    GpuPipelines pipelines;
     std::array<GaussPlaneConfig, 3> planes {};
 
     // The processed planes' kernels, one block of TABLE_FLOATS each.
@@ -169,13 +170,7 @@ struct GaussData {
             gpu->vk->vkDestroyQueryPool(gpu->device, ts_query, nullptr);
         }
         gpu_destroy_buffer(*gpu, ts_buf);
-        std::vector<VkPipeline> destroyed;
-        destroyed.reserve(planes.size() * 2);
-        for (const auto & plane : planes) {
-            destroyed.push_back(plane.pipeline);
-            destroyed.push_back(plane.h_pipeline);
-        }
-        vsfeel_destroy_pipelines(*gpu, destroyed);
+        pipelines.destroy(*gpu);
         if (pipeline_layout) {
             gpu->vk->vkDestroyPipelineLayout(gpu->device, pipeline_layout,
                                              nullptr);
@@ -318,19 +313,18 @@ static constexpr std::array<VkSpecializationMapEntry, 12> spec_entries { {
     { 11, 44, sizeof(float) },
 } };
 
-static std::variant<VkPipeline, std::string>
-create_pipeline(const GPUDevice & gpu, VkPipelineLayout layout,
-                const uint32_t * code, size_t code_size,
-                const GaussSpecData & spec, int lanes, int tile_bytes) {
+static void add_pipeline(GpuPipelines & pipelines, VkPipeline & handle,
+                         VkPipelineLayout layout, const uint32_t * code,
+                         size_t code_size, const GaussSpecData & spec,
+                         int lanes, int tile_bytes) {
 
     const GpuWorkgroup workgroup { .x = static_cast<uint32_t>(lanes),
                                    .y = 1,
                                    .shared_bytes =
                                        static_cast<uint32_t>(tile_bytes) };
-    return gpu_create_pipeline(gpu, code, code_size, layout,
-                               spec_entries.data(), &spec,
-                               static_cast<uint32_t>(spec_entries.size()),
-                               sizeof(spec), "gaussblur", 0, workgroup);
+    pipelines.add(handle, code, code_size, layout, spec_entries.data(), &spec,
+                  static_cast<uint32_t>(spec_entries.size()), sizeof(spec),
+                  "gaussblur", 0, workgroup);
 }
 
 // ---------------------------------------------------------------------------
@@ -970,8 +964,7 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out, void * userData,
     const uint32_t max_grid_x = d->gpu->limits.maxComputeWorkGroupCount[0];
     const uint32_t max_grid_y = d->gpu->limits.maxComputeWorkGroupCount[1];
 
-    // Per-plane pipelines, grids and scratch layout. A plane identical to an
-    // earlier one reuses its pipelines and offsets outright.
+    // Per-plane pipelines, grids and scratch layout.
     auto & planes = d->planes;
     VkDeviceSize tmp_total = 0;
 
@@ -1002,19 +995,6 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out, void * userData,
             }
             plane_tmp_elem = off / 4;
             tmp_total = align32(off + bytes);
-        }
-
-        bool found = false;
-        for (int other = 0; other < plane; ++other) {
-            if (plane_valid[other] && plane_cfg[other] == ci) {
-                cfg = planes[other];
-                cfg.tmp_elem = plane_tmp_elem;
-                found = true;
-                break;
-            }
-        }
-        if (found) {
-            continue;
         }
 
         const auto & key = plane_keys[plane];
@@ -1076,13 +1056,8 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out, void * userData,
             if (auto e = over(given_x, h, "pass")) {
                 return set_error(*e);
             }
-            const auto result =
-                create_pipeline(*d->gpu, d->pipeline_layout, given_code,
-                                given_size, spec, V_LANES, 0);
-            if (std::holds_alternative<std::string>(result)) {
-                return set_error(std::get<std::string>(result));
-            }
-            cfg.pipeline = std::get<VkPipeline>(result);
+            add_pipeline(d->pipelines, cfg.pipeline, d->pipeline_layout,
+                         given_code, given_size, spec, V_LANES, 0);
             cfg.grid_x = static_cast<uint32_t>(given_x);
             cfg.grid_y = static_cast<uint32_t>(h);
             continue;
@@ -1091,13 +1066,8 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out, void * userData,
             if (auto e = over(tiles_x, tiles_y, "single pass")) {
                 return set_error(*e);
             }
-            const auto result =
-                create_pipeline(*d->gpu, d->pipeline_layout, gauss_code,
-                                gauss_size, spec, LANES, tile.bytes());
-            if (std::holds_alternative<std::string>(result)) {
-                return set_error(std::get<std::string>(result));
-            }
-            cfg.pipeline = std::get<VkPipeline>(result);
+            add_pipeline(d->pipelines, cfg.pipeline, d->pipeline_layout,
+                         gauss_code, gauss_size, spec, LANES, tile.bytes());
             cfg.grid_x = static_cast<uint32_t>(tiles_x);
             cfg.grid_y = static_cast<uint32_t>(tiles_y);
             continue;
@@ -1108,24 +1078,17 @@ static void VS_CC GaussCreate(const VSMap * in, VSMap * out, void * userData,
         if (auto e = over(tiles_x, tiles_y, "horizontal pass")) {
             return set_error(*e);
         }
-        const auto vert =
-            create_pipeline(*d->gpu, d->pipeline_layout, vert_code, vert_size,
-                            spec, V_LANES, 0);
-        if (std::holds_alternative<std::string>(vert)) {
-            return set_error(std::get<std::string>(vert));
-        }
-        cfg.pipeline = std::get<VkPipeline>(vert);
+        add_pipeline(d->pipelines, cfg.pipeline, d->pipeline_layout, vert_code,
+                     vert_size, spec, V_LANES, 0);
         cfg.grid_x = static_cast<uint32_t>(v_x);
         cfg.grid_y = static_cast<uint32_t>(v_y);
-        const auto horiz =
-            create_pipeline(*d->gpu, d->pipeline_layout, horiz_code, horiz_size,
-                            spec, LANES, tile.bytes());
-        if (std::holds_alternative<std::string>(horiz)) {
-            return set_error(std::get<std::string>(horiz));
-        }
-        cfg.h_pipeline = std::get<VkPipeline>(horiz);
+        add_pipeline(d->pipelines, cfg.h_pipeline, d->pipeline_layout,
+                     horiz_code, horiz_size, spec, LANES, tile.bytes());
         cfg.h_grid_x = static_cast<uint32_t>(tiles_x);
         cfg.h_grid_y = static_cast<uint32_t>(tiles_y);
+    }
+    if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
+        return set_error(e);
     }
     d->tmp_total = tmp_total;
     // The two-pass scratch is one buffer, allocated per frame; the single

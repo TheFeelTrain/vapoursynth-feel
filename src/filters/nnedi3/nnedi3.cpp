@@ -480,6 +480,7 @@ struct Nnedi3Data {
     std::shared_ptr<GPUDevice> gpu;
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
+    GpuPipelines pipelines;
     // The prescreener's weights with the predictor's biases (uniform), and the
     // predictor's weights (storage): pure device-local buffers, filled through
     // one staging upload at creation (see vsfeel_upload_table).
@@ -541,14 +542,7 @@ struct Nnedi3Data {
             pool = nullptr;
         }
         VkDevice dev = gpu->device;
-        std::vector<VkPipeline> pipes_all;
-        pipes_all.reserve(planes.size() * 3);
-        for (const auto & plane : planes) {
-            pipes_all.push_back(plane.pre_pipeline);
-            pipes_all.insert(pipes_all.end(), plane.pred_pipelines.begin(),
-                             plane.pred_pipelines.end());
-        }
-        vsfeel_destroy_pipelines(*gpu, pipes_all);
+        pipelines.destroy(*gpu);
         if (pipeline_layout) {
             gpu->vk->vkDestroyPipelineLayout(dev, pipeline_layout, nullptr);
         }
@@ -588,16 +582,16 @@ static constexpr std::array<VkSpecializationMapEntry, 18> spec_entries = [] {
     return e;
 }();
 
-static std::variant<VkPipeline, std::string>
-create_pipeline(const GPUDevice & gpu, const Nnedi3Spec & spec,
-                const uint32_t * code, size_t code_size,
-                VkPipelineLayout layout, GpuWorkgroup workgroup,
-                uint32_t required_subgroup_size = 0) {
+static void add_pipeline(GpuPipelines & pipelines, VkPipeline & handle,
+                         const Nnedi3Spec & spec, const uint32_t * code,
+                         size_t code_size, VkPipelineLayout layout,
+                         GpuWorkgroup workgroup,
+                         uint32_t required_subgroup_size = 0) {
 
-    return gpu_create_pipeline(
-        gpu, code, code_size, layout, spec_entries.data(), &spec,
-        static_cast<uint32_t>(spec_entries.size()), sizeof(spec), "nnedi3",
-        required_subgroup_size, workgroup, required_subgroup_size != 0);
+    pipelines.add(handle, code, code_size, layout, spec_entries.data(), &spec,
+                  static_cast<uint32_t>(spec_entries.size()), sizeof(spec),
+                  "nnedi3", required_subgroup_size, workgroup,
+                  required_subgroup_size != 0);
 }
 
 // The indirect struct arrives through vkCmdUpdateBuffer, and prescreen's
@@ -1598,67 +1592,43 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
         cfg.list_elem = static_cast<int32_t>(list_run / 4);
         list_run += static_cast<VkDeviceSize>(groups) * sizeof(uint32_t);
 
-        // Planes of the same size share their pipelines. One that is not
-        // processed has no size.
-        const Nnedi3Plane * twin = nullptr;
-        for (int o = 0; o < plane; ++o) {
-            if (d->planes[o].width == cfg.width &&
-                d->planes[o].rows == cfg.rows) {
-                twin = &d->planes[o];
+        Nnedi3Spec spec { cfg.width,
+                          cfg.rows,
+                          d->peak,
+                          d->pscrn,
+                          d->xdim,
+                          d->ydim,
+                          d->nns,
+                          d->qual,
+                          d->dh ? 1 : 0,
+                          lanes,
+                          pred_subgroup_size != 0 ? 1 : 0,
+                          invocations,
+                          static_cast<int32_t>(step),
+                          static_cast<int32_t>(slices),
+                          workgroup_groups,
+                          d->use_list ? short_list : 0,
+                          short_workgroup_groups,
+                          0 };
+        add_pipeline(d->pipelines, cfg.pre_pipeline, spec, pre_code, pre_size,
+                     d->pipeline_layout,
+                     GpuWorkgroup { .x = kPrescreenInvocations });
+        for (size_t i = 0; i < (spec.short_list != 0 ? 2 : 1); ++i) {
+            if (i == 1 || direct_short) {
+                spec.invocations = short_invocations;
+                spec.slices = static_cast<int32_t>(short_slices);
+                spec.is_short = static_cast<int32_t>(i);
             }
+            add_pipeline(
+                d->pipelines, cfg.pred_pipelines[i], spec, pred_code, pred_size,
+                d->pipeline_layout,
+                GpuWorkgroup { .x = spec.invocations,
+                               .shared_bytes = shared_bytes(spec.invocations) },
+                pred_subgroup_size);
         }
-        if (twin) {
-            cfg.pre_pipeline = twin->pre_pipeline;
-            cfg.pred_pipelines = twin->pred_pipelines;
-        } else {
-            Nnedi3Spec spec { cfg.width,
-                              cfg.rows,
-                              d->peak,
-                              d->pscrn,
-                              d->xdim,
-                              d->ydim,
-                              d->nns,
-                              d->qual,
-                              d->dh ? 1 : 0,
-                              lanes,
-                              pred_subgroup_size != 0 ? 1 : 0,
-                              invocations,
-                              static_cast<int32_t>(step),
-                              static_cast<int32_t>(slices),
-                              workgroup_groups,
-                              d->use_list ? short_list : 0,
-                              short_workgroup_groups,
-                              0 };
-            // Each handle lands in d->planes the moment it is created: the next
-            // create can still fail, and the destructor walks only d->planes,
-            // so a handle left in a local would leak.
-            {
-                const auto result = create_pipeline(
-                    *d->gpu, spec, pre_code, pre_size, d->pipeline_layout,
-                    GpuWorkgroup { .x = kPrescreenInvocations });
-                if (std::holds_alternative<std::string>(result)) {
-                    return set_error(std::get<std::string>(result));
-                }
-                cfg.pre_pipeline = std::get<VkPipeline>(result);
-            }
-            for (size_t i = 0; i < (spec.short_list != 0 ? 2 : 1); ++i) {
-                if (i == 1 || direct_short) {
-                    spec.invocations = short_invocations;
-                    spec.slices = static_cast<int32_t>(short_slices);
-                    spec.is_short = static_cast<int32_t>(i);
-                }
-                const auto result = create_pipeline(
-                    *d->gpu, spec, pred_code, pred_size, d->pipeline_layout,
-                    GpuWorkgroup { .x = spec.invocations,
-                                   .shared_bytes =
-                                       shared_bytes(spec.invocations) },
-                    pred_subgroup_size);
-                if (std::holds_alternative<std::string>(result)) {
-                    return set_error(std::get<std::string>(result));
-                }
-                cfg.pred_pipelines[i] = std::get<VkPipeline>(result);
-            }
-        }
+    }
+    if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
+        return set_error(e);
     }
     d->scratch_bytes = d->use_list ? list_run : 4;
     if (d->scratch_bytes > d->gpu->limits.maxStorageBufferRange) {
