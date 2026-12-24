@@ -7,6 +7,7 @@ repo_name = "TheFeelTrain/vapoursynth-feel"
 extra_css = ["stylesheets/extra.css"]
 nav = [
     { "Home" = "index.md" },
+    { "Benchmarks" = "benchmarks.md" },
     { "vszip" = [
         { "Bilateral" = "filters/bilateral.md" },
         { "BM3D" = "filters/bm3d.md" },
@@ -85,3 +86,6 @@ permalink = true
 pygments_lang_class = true
 
 [project.markdown_extensions.pymdownx.superfences]
+
+[project.markdown_extensions.pymdownx.tabbed]
+alternate_style = true
