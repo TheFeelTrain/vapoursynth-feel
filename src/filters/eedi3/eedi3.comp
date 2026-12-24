@@ -42,7 +42,7 @@
  *
  * Spec constants: 0 WIDTH, 1 NRAD, 2 MDIS, 3 HAS_MCLIP, 4 HAS_SCLIP,
  * 5 VCHECK_MODE, 6 local_size_row, 7 local_size_vcheck, 8 HPF, 9 SUB_W,
- * 10 SUB_H.
+ * 10 SUB_H, 11 LADDER.
  *
  * hp (HPF == 2) doubles the direction set (u in half-pel units) and takes the
  * s0 window of odd directions from the precomputed half-pel rows; s1/s2 keep
@@ -1385,8 +1385,9 @@ int vc_dir(int r, int x) {
 
 // One pixel: the early-out decisions live here, the blend math in vc_blend.
 // PR_FN(r, i) is the d2p term at column i, evaluated only where it is used;
-// the blend needs it at one column full-pel and at up to two in hp mode
-// (the direction's two half offsets). The rows checked have both neighbours.
+// the blend needs it at one column, or at two for an odd direction in hp mode
+// (its two half offsets). That is a loop, because every PR_FN holds the whole
+// chain above it. The rows checked have both neighbours.
 #define DEF_VC_EVAL(NAME, STEP, PR_FN)                                    \
 float NAME(int r, int x) {                                                \
     const int y = pc.field + 2 * r;                                       \
@@ -1404,8 +1405,11 @@ float NAME(int r, int x) {                                                \
     if (max(dirc * dirt, dirc * dirb) < 0 || (dirt == dirb && dirt == 0)) { \
         return cint_s;                                                    \
     }                                                                     \
-    const float pr = PR_FN(r, x + ((HPF == 1) ? dirc : (dirc >> 1)));     \
-    const float pr2 = (HPF == 1) ? pr : PR_FN(r, x + ((dirc + 1) >> 1));  \
+    float pr = 0.0f, pr2 = 0.0f;                                          \
+    for (int k = 0; k < ((HPF == 1) ? 1 : 1 + (dirc & 1)); ++k) {         \
+        pr2 = PR_FN(r, x + ((HPF == 1) ? dirc : ((dirc + k) >> 1)));      \
+        if (k == 0) pr = pr2;                                             \
+    }                                                                     \
     return vc_blend(STEP, r, x, dirc, cint_s, pr, pr2);                   \
 }
 
@@ -1470,6 +1474,79 @@ float vc_pr(int r, int i) { return vc_read_vout(r - 1, i); }
 DEF_VC_EVAL(vc_eval, 0, vc_pr)
 #endif
 
+#if VCHECK_PARA >= 6
+// hp's six steps. An odd direction needs two pixels of the row above, so evaluating
+// each pixel's own chain is a tree of up to 63 evaluations. Here the workgroup first
+// notes, from its row upwards, which pixels each step needs, and then evaluates every
+// one of them once. Step L is about row r - (5 - L).
+layout(constant_id = 11) const int LADDER = 0;   // set where the row fits
+const int PAD = 2;   // hp's directions may lead this far out of the row (see tap_col)
+const int SPAN = WIDTH + 2 * PAD;
+shared uint vc_need[LADDER != 0 ? SPAN : 1];   // bit L: step L needs this column
+shared float vc_prev[LADDER != 0 ? 2 * SPAN : 1];
+shared uint vc_far;   // a chain leads further out: this row takes the tree
+
+// Note the pixels of the row above that pixel x of row r blends with.
+void vc_mark(int r, int x, uint bit) {
+    const int dirc = r > 0 && r < pc.rows - 1 ? vc_dir(r, x) : 0;
+    if (dirc != 0) {
+        const int dirt = int(dmap[pc.dmap_base + (r - 1) * WIDTH + x]);
+        const int dirb = int(dmap[pc.dmap_base + (r + 1) * WIDTH + x]);
+        if (max(dirc * dirt, dirc * dirb) >= 0 && (dirt != 0 || dirb != 0)) {
+            for (int k = 0; k <= (dirc & 1); ++k) {
+                const int i = x + ((dirc + k) >> 1) + PAD;
+                if (i >= 0 && i < SPAN) atomicOr(vc_need[i], bit);
+                else atomicOr(vc_far, 1u);
+            }
+        }
+    }
+}
+
+int g_step;
+float vc_pr_prev(int r, int i) { return vc_prev[((g_step - 1) & 1) * SPAN + i + PAD]; }
+DEF_VC_EVAL(vc_step_1, 4, vc_pr_prev)
+DEF_VC_EVAL(vc_step_2, 3, vc_pr_prev)
+DEF_VC_EVAL(vc_step_3, 2, vc_pr_prev)
+DEF_VC_EVAL(vc_step_4, 1, vc_pr_prev)
+DEF_VC_EVAL(vc_step_5, 0, vc_pr_prev)
+
+// False where the row has to take the tree.
+bool vc_ladder(int r, int tid, int lsz) {
+    for (int i = tid; i < SPAN; i += lsz) vc_need[i] = 0u;
+    if (tid == 0) vc_far = 0u;
+    barrier();
+    for (int x = tid; x < WIDTH; x += lsz) vc_mark(r, x, 1u << 4);
+    for (int l = 4; l > 0; --l) {
+        barrier();
+        for (int i = tid; i < SPAN; i += lsz) {
+            // Atomic, as other lanes add their bits for the next step meanwhile.
+            const uint need = atomicLoad(vc_need[i], gl_ScopeWorkgroup, gl_StorageSemanticsNone, gl_SemanticsRelaxed);
+            if (((need >> l) & 1u) != 0u) vc_mark(r - (5 - l), i - PAD, 1u << (l - 1));
+        }
+    }
+    barrier();
+    if (vc_far != 0u) return false;
+#define VC_STEP(L, EVAL)                                                               \
+    g_step = L;                                                                        \
+    for (int i = tid; i < SPAN; i += lsz) {                                            \
+        if (((vc_need[i] >> L) & 1u) != 0u) {                                          \
+            vc_prev[(L & 1) * SPAN + i] = vc_para_quant(EVAL(r - (5 - L), i - PAD));   \
+        }                                                                              \
+    }                                                                                  \
+    barrier();
+    VC_STEP(0, vc_eval_0)
+    VC_STEP(1, vc_step_1)
+    VC_STEP(2, vc_step_2)
+    VC_STEP(3, vc_step_3)
+    VC_STEP(4, vc_step_4)
+    g_step = 5;
+    for (int x = tid; x < WIDTH; x += lsz) {
+        if (int(dmap[pc.dmap_base + r * WIDTH + x]) != 0) emit(r, x, vc_step_5(r, x));
+    }
+    return true;
+}
+#endif
+
 // One interp row. The serial form calls this once per row from a top-down walk;
 // VCHECK_PARA calls it once per workgroup, so nothing here may assume ordering.
 void vc_row(int r) {
@@ -1478,6 +1555,9 @@ void vc_row(int r) {
     for (int i = 0; i < max(VCHECK_PARA, 1) + 3; ++i) {
         g_kept[i] = kept_base(pc.field + 2 * r + 3 - 2 * i);
     }
+#if VCHECK_PARA >= 6
+    if (LADDER != 0 && r > 0 && r < pc.rows - 1 && vc_ladder(r, tid, lsz)) return;
+#endif
     for (int x = tid; x < WIDTH; x += lsz) {
 #if VCHECK_PARA
         // The rows checked, and the pixels the row kernel left.

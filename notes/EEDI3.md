@@ -153,6 +153,9 @@ unclamped, then memcpy to dst. Tap expressions are `ENTRY_VCHECK` in
 `src/filters/eedi3/eedi3.comp`. The kept rows (`g_kept`) are
 found once per row: mirrored in every tap, they made the kernel three times as large
 on NVIDIA (24 to 77 KB, 1.2 MB with hp).
+hp's odd directions need two pixels of the row above, so its six steps were a tree of up
+to 63 evaluations per pixel. `vc_ladder` first notes which pixels each step needs, then
+evaluates each once, through shared memory; a row that does not fit takes the tree.
 
 **Serial vs parallel.** The contract above is the serial walk
 (`VSFEEL_EEDI3_VPARA=0`), where `dst2p` is the already-vchecked previous row.

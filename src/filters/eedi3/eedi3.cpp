@@ -121,9 +121,10 @@ struct Eedi3RowSpec {
     int32_t hpf;
     int32_t sub_w;
     int32_t sub_h;
+    int32_t ladder; // the vcheck shares hp's steps between the row's pixels
 };
 
-static constexpr std::array<VkSpecializationMapEntry, 11> row_entries { {
+static constexpr std::array<VkSpecializationMapEntry, 12> row_entries { {
     { 0, 0, sizeof(int32_t) },
     { 1, 4, sizeof(int32_t) },
     { 2, 8, sizeof(int32_t) },
@@ -135,6 +136,7 @@ static constexpr std::array<VkSpecializationMapEntry, 11> row_entries { {
     { 8, 32, sizeof(int32_t) },
     { 9, 36, sizeof(int32_t) },
     { 10, 40, sizeof(int32_t) },
+    { 11, 44, sizeof(int32_t) },
 } };
 
 struct Eedi3Pipelines {
@@ -2712,10 +2714,10 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
     // mask kernel of vertical passes packs samples with a ballot; Vulkan
     // mandates none of them.
     const bool ballot = d->mclip_node && !d->horiz;
-    if (!d->gpu->has_subgroup_ops(
-            VK_SUBGROUP_FEATURE_ARITHMETIC_BIT |
-            VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT |
-            (ballot ? VK_SUBGROUP_FEATURE_BALLOT_BIT : 0u))) {
+    if (!d->gpu->has_subgroup_ops(VK_SUBGROUP_FEATURE_ARITHMETIC_BIT |
+                                  VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT |
+                                  (ballot ? VK_SUBGROUP_FEATURE_BALLOT_BIT
+                                          : VkSubgroupFeatureFlagBits {}))) {
         return set_error("device cannot run the EEDI3 kernels (they need "
                          "subgroup arithmetic, shuffle-relative and, for "
                          "\"mclip\", ballot operations).");
@@ -3153,10 +3155,18 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
                 return std::nullopt;
             }
         }
-        Eedi3RowSpec spec { key.width,        d->nrad,          d->mdis,
-                            mclip_on ? 1 : 0, sclip_on ? 1 : 0, d->vcheck,
-                            SGSIZE,           lsz_vcheck,       d->hp ? 2 : 1,
-                            key.sub_w,        key.sub_h };
+        // Three words per column and PAD of them on either side, and a flag.
+        const uint32_t ladder_shared =
+            4 * (3 * (static_cast<uint32_t>(key.width) + 4) + 1);
+        const bool ladder =
+            d->hp && para_ok &&
+            d->vcheck_para == Eedi3Data::VCHECK_PARA_LEVELS &&
+            ladder_shared <= d->gpu->limits.maxComputeSharedMemorySize;
+        Eedi3RowSpec spec {
+            key.width,        d->nrad,   d->mdis,   mclip_on ? 1 : 0,
+            sclip_on ? 1 : 0, d->vcheck, SGSIZE,    lsz_vcheck,
+            d->hp ? 2 : 1,    key.sub_w, key.sub_h, ladder ? 1 : 0
+        };
         if (d->trace) {
             fprintf(stderr,
                     "[eedi3] spec w=%d nrad=%d mdis=%d mclip=%d sclip=%d "
@@ -3217,11 +3227,13 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
                     ? d->vcheck_para_size[d->vcheck_para - 1]
                     : (p.vcheck_lds ? d->vcheck_lds_size : d->vcheck_size);
             // tlineSh[2][MAXW] is the LDS variant's whole footprint.
-            if (auto e = add(vc_code, vc_size, "eedi3-vcheck", 0, &p.vcheck,
-                             GpuWorkgroup {
-                                 .x = static_cast<uint32_t>(lsz_vcheck),
-                                 .shared_bytes =
-                                     p.vcheck_lds ? 2 * MAXW_LDS * 4u : 0u })) {
+            if (auto e = add(
+                    vc_code, vc_size, "eedi3-vcheck", 0, &p.vcheck,
+                    GpuWorkgroup { .x = static_cast<uint32_t>(lsz_vcheck),
+                                   .shared_bytes =
+                                       p.vcheck_lds
+                                           ? 2 * MAXW_LDS * 4u
+                                           : (ladder ? ladder_shared : 0u) })) {
                 return e;
             }
             if (mclip_on && !p.vcheck_lds && !p.vcheck_para) {
