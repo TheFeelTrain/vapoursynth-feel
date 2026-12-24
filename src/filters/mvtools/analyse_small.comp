@@ -377,15 +377,24 @@ void main() {
 // ---------------------------------------------------------------------------
 
 // What the windows do not hold, all threads measure together. A thread takes a 4x8
-// part of luma and 2x4 pixels of chroma at a time.
+// part of luma and 2x4 pixels of chroma at a time. A wish is for one vector, or for the
+// 8 of a pattern around one, which share rows and so need little more time.
 #ifdef ENTRY_ROWS
-#define WISHES 32
+#define WISHES 32 // vectors
 #else
 #define WISHES 128
 #endif
 #define PARTS (SIDE * SIDE / 2)
-shared uint wishes;
-shared uvec2 wish[WISHES]; // vector, block
+shared uint wishes; // their number << 16 | of their vectors
+shared uint granted; // the first ones, for which there was room
+shared uvec3 wish[WISHES]; // vector, block | pattern << 28, its first place below
+#define SINGLE 0u
+#define HEXAGON_OF_6 1u
+#define FIRST_OF_8 2u // the 8 nearest
+#define SECOND_OF_8 3u // of a coarser level's outer ring
+#define LAST_OF_8 4u
+// A small block's vectors have few parts each, and a pattern would only take longer.
+const bool PATTERNS = BLK > 16;
 shared uint wished_luma[WISHES], wished_chroma[WISHES];
 
 #ifdef ENTRY_ROWS
@@ -512,75 +521,236 @@ uvec2 centre_frame, other_frame; // of the group's row
     const uvec2 centre = frame[0], reference = frame[1 + id / (g.nbx * g.nby)];
 #endif
 
+// Adds a part's SADs with `nx` by `ny` vectors, `dx` and `dy` samples apart, the first of
+// which leads to `at`. `mine` is what tile_sum() wants of both tiles, or their rows.
+#define WINDOW_ROWS_OF_8 12
+void add_window(vec4 mine[2][4], uvec2 base, int at, int nx, int ny, int dx, int dy,
+                out uint sums[2][3]) {
+    const int rows = 8 + (ny - 1) * dy;
+    vec4 v[3][4][GROUPS];
+    [[unroll]] for (int i = 0; i < 3; ++i) {
+        if (4 * i < rows) {
+            load(base, at + 4 * i * g.luma_pitch, g.luma_pitch, min(rows - 4 * i, 4),
+                 nx > 1 ? 2 : 1, v[i]);
+        }
+    }
+    [[unroll]] for (int x = 0; x < 3; ++x) {
+        sums[0][x] = 0u;
+        sums[1][x] = 0u;
+        if (x < nx) {
+            vec4 row[WINDOW_ROWS_OF_8];
+            [[unroll]] for (int k = 0; k < rows; ++k) {
+                const vec4 a = v[k / 4][k % 4][0], b = v[k / 4][k % 4][1];
+                const int from = x * dx;
+                row[k] = across(from == 0   ? a
+                                : from == 1 ? vec4(a.yzw, b.x)
+                                : from == 2 ? vec4(a.zw, b.xy)
+                                            : b);
+            }
+            [[unroll]] for (int y = 0; y < ny; ++y) {
+                [[unroll]] for (int i = 0; i < 2; ++i) {
+                    const int k = y * dy + 4 * i;
+                    if (SATD != 0) {
+                        EXACT const vec4 p_q = row[k] + row[k + 1],
+                                         t_u = row[k + 2] + row[k + 3],
+                                         p_less_q = row[k] - row[k + 1],
+                                         t_less_u = row[k + 2] - row[k + 3];
+                        sums[y][x] += tile_sum(mine[i][0], mine[i][1], mine[i][2],
+                                               mine[i][3], p_q, t_u, p_less_q, t_less_u);
+                    } else {
+                        EXACT const vec4 d =
+                            abs(mine[i][0] - row[k]) + abs(mine[i][1] - row[k + 1]) +
+                            abs(mine[i][2] - row[k + 2]) + abs(mine[i][3] - row[k + 3]);
+                        EXACT const float all = d.x + d.y + d.z + d.w;
+                        sums[y][x] += to_sum(all);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A part of a pattern's 8 vectors around v.
+void measure_pattern(uint pattern, uvec2 centre, uvec2 reference, Place p, ivec2 v,
+                     uint slot) {
+    vec4 mine[2][4];
+    [[unroll]] for (int i = 0; i < 2; ++i) {
+        vec4 a[4][GROUPS];
+        load(centre, p.luma + 4 * i * g.luma_pitch, g.luma_pitch, 4, 1, (PAD_X & 1) == 0, a);
+        [[unroll]] for (int r = 0; r < 4; ++r) {
+            mine[i][r] = across(a[r][0]);
+        }
+        if (SATD != 0) {
+            const vec4 q = mine[i][0], r = mine[i][1], t = mine[i][2], u = mine[i][3];
+            EXACT const vec4 q_r = q + r, t_u = t + u, q_less_r = q - r, t_less_u = t - u;
+            mine[i] = vec4[](q_r, t_u, q_less_r, t_less_u);
+        }
+    }
+    uint luma[8];
+    uint a[2][3], b[2][3], c[2][3];
+    luma[6] = 0u;
+    luma[7] = 0u;
+    if (pattern == FIRST_OF_8) {
+        const int at = luma_at(p, v - 1), up = luma_at(p, v - ivec2(0, 1)),
+                  left = luma_at(p, v - ivec2(1, 0));
+        // Two vectors apart are 1 sample at pel 2 and 2 samples at pel 1.
+        if (g.pel_shift != 0) {
+            add_window(mine, reference, at, 2, 2, 1, 1, a);
+            add_window(mine, reference, up, 1, 2, 1, 1, b);
+            add_window(mine, reference, left, 2, 1, 1, 1, c);
+        } else {
+            add_window(mine, reference, at, 2, 2, 2, 2, a);
+            add_window(mine, reference, up, 1, 2, 2, 2, b);
+            add_window(mine, reference, left, 2, 1, 2, 2, c);
+        }
+        luma = uint[](b[0][0], b[1][0], c[0][0], c[0][1], a[0][0], a[1][0], a[0][1],
+                      a[1][1]);
+    } else if (pattern == HEXAGON_OF_6) {
+        add_window(mine, reference, luma_at(p, v - ivec2(1, 2)), 2, 2, 1, 2, a);
+        add_window(mine, reference, luma_at(p, v - ivec2(2, 0)), 2, 1, 2, 1, b);
+        luma = uint[](b[0][0], a[1][0], a[1][1], b[0][1], a[0][1], a[0][0], 0u, 0u);
+    } else if (pattern == SECOND_OF_8) {
+        add_window(mine, reference, luma_at(p, v - ivec2(1, 2)), 3, 2, 1, 4, a);
+        add_window(mine, reference, luma_at(p, v - ivec2(2, 1)), 2, 1, 4, 1, b);
+        luma = uint[](a[0][0], a[1][0], a[0][1], a[1][1], a[0][2], a[1][2], b[0][0],
+                      b[0][1]);
+    } else {
+        add_window(mine, reference, luma_at(p, v - ivec2(2, 0)), 2, 2, 4, 1, a);
+        add_window(mine, reference, luma_at(p, v - 2), 2, 2, 4, 4, b);
+        luma = uint[](a[0][0], a[0][1], a[1][0], a[1][1], b[0][0], b[1][0], b[0][1],
+                      b[1][1]);
+    }
+    [[unroll]] for (int k = 0; k < 8; ++k) {
+        atomicAdd(wished_luma[slot + k], luma[k]);
+    }
+    if (CHROMA != 0) {
+        vec4 own[4][GROUPS], other[4][GROUPS];
+        load(centre, p.chroma, g.chroma_pitch, 4, 1, true, own);
+        [[unroll]] for (int k = 0; k < 8; ++k) {
+            const ivec2 to = v + (pattern == FIRST_OF_8     ? RING_1[k]
+                                  : pattern == HEXAGON_OF_6 ? HEXAGON_OF_8[k]
+                                  : pattern == SECOND_OF_8  ? RING_2[k]
+                                                            : RING_2_END[k]);
+            load(reference, chroma_at(p, to), g.chroma_pitch, 4, 1, true, other);
+            uint chroma = 0u;
+            [[unroll]] for (int r = 0; r < 4; ++r) {
+                chroma += chroma_sum(own[r][0], other[r][0]);
+            }
+            atomicAdd(wished_chroma[slot + k], chroma);
+        }
+    }
+}
+
+// A later step's candidates as a pattern, if all of it is within bounds.
+uint pattern_around(int step, ivec2 middle, ivec2 lo, ivec2 hi) {
+    const uint pattern = step == 1 ? (g.coarse != 0 ? FIRST_OF_8 : HEXAGON_OF_6)
+                         : g.coarse == 0 ? FIRST_OF_8
+                         : step == 2     ? SECOND_OF_8
+                                         : LAST_OF_8;
+    const int reach = pattern == FIRST_OF_8 ? 1 : 2;
+    return all(greaterThanEqual(middle - reach, lo)) && all(lessThan(middle + reach, hi))
+               ? pattern
+               : SINGLE;
+}
+
 // The parts of n wishes.
 void measure_wishes(uint n) {
     [[dont_unroll]] for (uint k = gl_LocalInvocationID.x; k < n * uint(PARTS);
-                         k += uint(THREADS)) {
-        const uint w = k / uint(PARTS);
+                         k += uint(GROUP)) {
+        const uvec3 w = wish[k / uint(PARTS)];
         const int lane = int(k % uint(PARTS));
-        const ivec2 v = unpack_vector(wish[w].x);
-        const int of = int(wish[w].y);
+        const ivec2 v = unpack_vector(w.x);
+        const int of = int(w.y & 0xFFFFFFFu);
         const ivec2 of_b = ivec2(of % g.nbx, of / g.nbx % g.nby);
         FRAMES(of)
         // The parts of a block are SIDE to a row and two tiles high.
         const Place p = place(of_b, lane % SIDE + lane / SIDE * 2 * SIDE);
+        if (PATTERNS && w.y >> 28 != SINGLE) {
+            measure_pattern(w.y >> 28, centre, reference, p, v, w.z);
+            continue;
+        }
         const int to = luma_at(p, v);
         vec4 a[2][4][GROUPS], b[2][4][GROUPS];
         [[unroll]] for (int i = 0; i < 2; ++i) {
-            load(centre, p.luma + 4 * i * g.luma_pitch, g.luma_pitch, 4, 1, a[i]);
+            load(centre, p.luma + 4 * i * g.luma_pitch, g.luma_pitch, 4, 1,
+                 (PAD_X & 1) == 0, a[i]);
             load(reference, to + 4 * i * g.luma_pitch, g.luma_pitch, 4, 1, b[i]);
         }
-        atomicAdd(wished_luma[w], tile_sum(a[0], b[0]) + tile_sum(a[1], b[1]));
+        atomicAdd(wished_luma[w.z], tile_sum(a[0], b[0]) + tile_sum(a[1], b[1]));
         if (CHROMA != 0) {
-            load(centre, p.chroma, g.chroma_pitch, 4, 1, a[0]);
-            load(reference, chroma_at(p, v), g.chroma_pitch, 4, 1, b[0]);
+            load(centre, p.chroma, g.chroma_pitch, 4, 1, true, a[0]);
+            load(reference, chroma_at(p, v), g.chroma_pitch, 4, 1, true, b[0]);
             uint chroma = 0u;
             [[unroll]] for (int r = 0; r < 4; ++r) {
                 chroma += chroma_sum(a[0][r][0], b[0][r][0]);
             }
-            atomicAdd(wished_chroma[w], chroma);
+            atomicAdd(wished_chroma[w.z], chroma);
         }
     }
 }
 
 #ifndef ENTRY_ROWS
-// Fills in the missing answers of the candidates that are on.
-void measure_missing(Turn t) {
+// Fills in the missing answers of the candidates that are on. They are `pattern` around
+// `middle`, all of it within bounds, or SINGLE.
+void measure_missing(Turn t, uint pattern, ivec2 middle) {
     bool open[CANDIDATES];
+    int left = 0;
     [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
         open[c] = on[c] && missing[c];
+        left += int(open[c]);
     }
-    [[dont_unroll]] for (int go = 0; go < 8 * THREADS / WISHES; ++go) {
+    pattern = left > 2 ? pattern : SINGLE;
+    // A round serves WISHES - 7 vectors, if that many are asked for.
+    [[dont_unroll]] for (int go = 0; go <= 8 * GROUP / WISHES; ++go) {
         int asked[CANDIDATES];
         [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
             asked[c] = -1;
-            if (open[c]) {
-                const uint n = atomicAdd(wishes, 1u);
-                if (n < WISHES) {
-                    wish[n] = uvec2(pack_vector(candidates[c]), uint(t.id));
-                    wished_luma[n] = 0u;
-                    wished_chroma[n] = 0u;
-                    asked[c] = int(n);
+        }
+        if (pattern != SINGLE && left > 0) {
+            const uint n = atomicAdd(wishes, 1u << 16 | 8u), first = n & 0xFFFFu;
+            if (first + 8u <= WISHES) {
+                wish[n >> 16] = uvec3(pack_vector(middle), uint(t.id) | pattern << 28, first);
+                [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
+                    wished_luma[first + c] = 0u;
+                    wished_chroma[first + c] = 0u;
+                    asked[c] = open[c] ? int(first) + c : -1;
+                }
+            } else {
+                atomicMin(granted, n >> 16);
+            }
+        }
+        [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
+            if (pattern == SINGLE && open[c]) {
+                const uint n = atomicAdd(wishes, 1u << 16 | 1u), first = n & 0xFFFFu;
+                if (first < WISHES) {
+                    wish[n >> 16] = uvec3(pack_vector(candidates[c]), uint(t.id), first);
+                    wished_luma[first] = 0u;
+                    wished_chroma[first] = 0u;
+                    asked[c] = int(first);
+                } else {
+                    atomicMin(granted, n >> 16);
                 }
             }
         }
         sync();
-        const uint n = min(wishes, WISHES);
+        const uint n = min(wishes >> 16, granted);
         if (n == 0u) {
             break;
         }
-        spent += (n * uint(PARTS) + uint(THREADS) - 1u) / uint(THREADS);
+        spent += (n * uint(PARTS) + uint(GROUP) - 1u) / uint(GROUP);
         measure_wishes(n);
         sync();
         [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
             if (asked[c] >= 0) {
                 answers[c] = sums_of(wished_luma[asked[c]], wished_chroma[asked[c]]);
                 open[c] = false;
+                --left;
             }
         }
         sync();
         if (gl_LocalInvocationID.x == 0u) {
             wishes = 0u;
+            granted = WISHES;
         }
         sync();
     }
@@ -659,22 +829,20 @@ void judge(uint far[CANDIDATES], inout Best best) {
 // handing it to an idle thread of the group, or in the next round. A turn begins with
 // the count, and ends by setting it back to 0; when it rose meanwhile, the block has
 // another turn.
-#define QUEUE 256
+#define QUEUE 512
 shared uvec2 queue[QUEUE]; // block, count
 shared uint queued, served;
 shared uint busy[2]; // blocks in this turn and in the next
 
-// After a scene cut nearly every vector is outside, and few groups would have most of
-// the work. One that measured this often leaves its blocks to the next round, whose
-// groups start with a few each and use all their threads to measure. Each round may
-// measure twice as often as the one before.
+// After a scene cut nearly every vector is outside, and a few groups can have most of the
+// work. One that measured this often leaves its blocks to the next round, which spreads
+// them. Each round may measure twice as often as the one before.
 #define BUDGET 200
-#define LATER_BLOCKS 8
 
 // With grain more than MANY of a group's blocks still change after EARLY turns. All at
 // once they would mostly do each other's work again, so it leaves them to ENTRY_ROWS.
 #define EARLY 8
-#define MANY (THREADS / 3)
+#define MANY 8
 
 // Leaves blocks that are not -1 to the next round, or to ENTRY_ROWS.
 void for_next_round(ivec3 id, bool to_rows) {
@@ -695,7 +863,7 @@ void for_next_round(ivec3 id, bool to_rows) {
 void main() {
     const uint thread = gl_LocalInvocationID.x;
     bool first = pc.round == 0; // a block's first turn
-    const uint blocks = uint(first ? THREADS : LATER_BLOCKS);
+    const uint blocks = uint(pc.blocks);
     const uint at = gl_WorkGroupID.x * blocks + thread;
     const bool starts = thread < blocks;
     int id = -1;
@@ -712,6 +880,7 @@ void main() {
         busy[0] = 0u;
         busy[1] = 0u;
         wishes = 0u;
+        granted = WISHES;
         queued = 0u;
         served = 0u;
     }
@@ -769,7 +938,10 @@ void main() {
         [[dont_unroll]] for (int step = 0; step < steps; ++step) {
             uint far[CANDIDATES];
             propose(step, live, moved, middle, s, best.cost, far);
-            measure_missing(t);
+            const uint pattern = PATTERNS && step > 0 && moved
+                                     ? pattern_around(step, middle, s.lo, s.hi)
+                                     : SINGLE;
+            measure_missing(t, pattern, middle);
             if (step == 0) {
                 if (live) {
                     [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
@@ -852,7 +1024,7 @@ void main() {
                         id = next[i];
                         count = counts[i];
                         next[i] = -1;
-                    } else if (queued + 3 * THREADS <= QUEUE + served) {
+                    } else if (queued + 3 * GROUP <= QUEUE + served) {
                         queue[atomicAdd(queued, 1u) % QUEUE] = uvec2(next[i], counts[i]);
                         next[i] = -1;
                     }
@@ -876,7 +1048,7 @@ void main() {
         // The rest is for the next round.
         if (enough) {
             [[dont_unroll]] for (uint n = served + thread; n < queued;
-                                 n += uint(THREADS)) {
+                                 n += uint(GROUP)) {
                 for_next_round(ivec3(queue[n % QUEUE].x, -1, -1), grainy);
             }
             if (id >= 0) {
@@ -958,6 +1130,9 @@ ivec2 step_to(int step, int c) {
     return step == 1 ? RING_1[c] : step == 2 ? RING_2[c] : RING_2_END[c];
 }
 
+shared uint lanes_missing[AT_A_TIME]; // a bit per candidate the tables do not hold
+shared uint pattern_place[AT_A_TIME]; // of its first vector's sums
+
 // The search of the team's block at b, with the results of starting_points(),
 // choose_start() and ENTRY_SETTLE's later steps on any level but the top one. All teams
 // come here together, those without a block to help with measuring.
@@ -997,7 +1172,7 @@ Best search_block(ivec2 b, int id, int direction, bool there) {
                 }
             }
         } else {
-            u = middle + step_to(step, lane);
+            u = middle + step_to(step, min(lane, CANDIDATES - 1));
             is_on = is_on && (g.coarse != 0 || step != 1 || lane < 6) &&
                     all(greaterThanEqual(u, lo)) && all(lessThan(u, hi));
         }
@@ -1010,21 +1185,52 @@ Best search_block(ivec2 b, int id, int direction, bool there) {
         uvec2 mine_now = uvec2(0u, NONE);
         if (is_on) {
             look_up(0);
-            if (missing[0]) {
-                asked = int(atomicAdd(wishes, 1u));
-                wish[asked] = uvec2(pack_vector(u), uint(id));
-                wished_luma[asked] = 0u;
-                wished_chroma[asked] = 0u;
-            } else {
+            if (!missing[0]) {
                 mine_now = uvec2(total(answers[0]), far + with_penalty(answers[0], share));
             }
         }
-        offers[first + lane] = mine_now;
+        if (lane < CANDIDATES) {
+            offers[first + lane] = mine_now;
+        }
+        uint pattern = SINGLE;
+        if (PATTERNS && step > 0) {
+            if (missing[0]) {
+                atomicOr(lanes_missing[TEAM], 1u << lane);
+            }
+            sync();
+            if (bitCount(lanes_missing[TEAM]) > 2) {
+                pattern = pattern_around(step, middle, lo, hi);
+            }
+            sync();
+            if (lane == 0) {
+                lanes_missing[TEAM] = 0u;
+                if (pattern != SINGLE) {
+                    const uint n = atomicAdd(wishes, 1u << 16 | 8u), place = n & 0xFFFFu;
+                    wish[n >> 16] =
+                        uvec3(pack_vector(middle), uint(id) | pattern << 28, place);
+                    pattern_place[TEAM] = place;
+                    [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
+                        wished_luma[place + c] = 0u;
+                        wished_chroma[place + c] = 0u;
+                    }
+                }
+            }
+        }
+        if (missing[0] && pattern == SINGLE) {
+            const uint n = atomicAdd(wishes, 1u << 16 | 1u);
+            asked = int(n & 0xFFFFu);
+            wish[n >> 16] = uvec3(pack_vector(u), uint(id), asked);
+            wished_luma[asked] = 0u;
+            wished_chroma[asked] = 0u;
+        }
         sync();
-        const uint n = wishes;
+        if (missing[0] && pattern != SINGLE) {
+            asked = int(pattern_place[TEAM]) + lane;
+        }
+        const uint n = wishes >> 16;
         if (n != 0u) {
             sync();
-            spent += (n * uint(PARTS) + uint(THREADS) - 1u) / uint(THREADS);
+            spent += (n * uint(PARTS) + uint(GROUP) - 1u) / uint(GROUP);
             measure_wishes(n);
             sync();
             if (asked >= 0) {
@@ -1070,7 +1276,9 @@ Best search_block(ivec2 b, int id, int direction, bool there) {
 void set_due(int place) { atomicOr(due[place / 32], 1u << (place & 31)); }
 
 void main() {
-    const int thread = int(gl_LocalInvocationID.x);
+    // The helpers have none of the row's work: their number is beyond everything.
+    const bool helps = gl_LocalInvocationID.x >= THREADS;
+    const int thread = helps ? 1 << 20 : int(gl_LocalInvocationID.x);
     const int rows = g.nby * pc.directions;
     // The topmost rows get their groups first.
     const int y = int(gl_WorkGroupID.x) / pc.directions;
@@ -1091,6 +1299,9 @@ void main() {
         if (news != 0u) {
             atomicAdd(list.item[WORKING(direction)], 1u);
         }
+    }
+    if (thread < AT_A_TIME) {
+        lanes_missing[thread] = 0u;
     }
     if (thread < WIDEST / 32) {
         due[thread] = 0u;
@@ -1210,7 +1421,7 @@ void main() {
         }
         const int by = (thread - start) & 31;
         const int slot = bitCount(near & ((1u << by) - 1u));
-        const bool live = (near >> by & 1u) != 0u && slot < AT_A_TIME;
+        const bool live = !helps && (near >> by & 1u) != 0u && slot < AT_A_TIME;
         const int place = live ? start + by : 0;
         if (thread < AT_A_TIME * 4) {
             const int of = max(place_of[thread / 4], 0);
@@ -1287,7 +1498,7 @@ void main() {
             continue;
         }
 
-        const bool on_team = place_of[TEAM] >= 0;
+        const bool on_team = !helps && place_of[TEAM] >= 0;
         const int team_place = max(place_of[TEAM], 0);
         const ivec2 team_b = ivec2(way > 0 ? team_place : g.nbx - 1 - team_place, y);
         const Best best =
