@@ -534,6 +534,18 @@ fixes are visible in `src/` and pinned by tests.
 - A different SSD accumulation order (a running window sum, say): it decides which
   blocks match.
 - An uncapped queue: uncapped is best or tied.
+- **Curing the 18-column matcher's spill.** On Blackwell it gets 128 registers and 112-128
+  private bytes a lane; an RTX 3060 and 2080 Ti give it 167 and none. Loading 16 of a row's
+  28 samples first cures it and takes 5-10% off the pass alone on an RTX 5090, but both
+  FAST passes run at 0.98 (luma) and 0.91-0.99 (4:2:0) in fps, 0.97-0.99 on a 5070, and an
+  RTX 3060 loses 3% at r=0. Likely 167 registers leave less room beside the filter.
+- **Fewer barriers for two passes in a row.** vszip's filters overlap on the one queue, ours
+  do not: two interleaved take 0.84 of the sum of their times on an RTX 5090, ours 1.00, as
+  each frame starts behind a full barrier. Yet at r=1 without that one and the one after
+  clear and copy (wrong output, same work) the most is 1.05 basic and 1.01 final on 4:2:0
+  there, 1.00-1.02 on a 5070, 3060 and 2080 Ti.
+- **Looking for FAST's gap on 4:2:0 in chroma** (r=1, 0.93 of vszip on an RTX 5090): it
+  takes 1.56 times luma's time for 1.5 times the pixels. vszip takes 1.38 times.
 
 ## Debug env vars
 
