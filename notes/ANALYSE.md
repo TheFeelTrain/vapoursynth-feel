@@ -22,7 +22,7 @@ mvutensilsvk.
 
 ## Implementation
 
-`src/filters/mvtools/analyse.{comp,cpp}`, `analyse_small.comp` for blocks from 16x16 up, and
+`src/filters/mvtools/analyse.{comp,cpp}`, `analyse_small.comp` for nearly all searches, and
 `motion.glsl` with what they share. `mv_layout.h` holds the layout of the super and vector
 frames.
 
@@ -55,9 +55,8 @@ frames.
   that holds only their own patterns (`SearchSpec::together`).
 - **Blocks from 32x32 up remember their last 32 candidates** (`seen[]`), so a later round
   measures only what is new.
-- **Most searches use other kernels**, see below. The ones above serve 8x8 blocks, chroma
-  other than 4:2:0, padding below 4, and `searchparam` or `pelsearch` other than 2
-  (`is_small()`).
+- **Nearly all searches use other kernels**, see below. The ones above serve padding below 4,
+  and `searchparam` or `pelsearch` other than 2 (`is_small()`).
 - **Barriers wait for the lists' counts only before a dispatch that reads one.** Most passes of a
   quiet frame find nothing to do, and there it is the barriers that take the time: about 4% of a
   clean clip at blocks 16 on the RTX 5090, 2% on the RTX 5070.
@@ -78,6 +77,11 @@ them only find out that nothing changes, and far too much with grain.
 - **An entry of a u16 cell of 8x8 is luma plus chroma, with luma's lowest byte on top.** MVUtensils
   rounds the penalties of luma and chroma down separately; the low byte is enough to repeat
   that (`with_penalty()`). Larger cells and floats keep the two apart.
+- **Chroma's tables follow its subsampling:** 6 vectors where it is halved, 10 where it is not,
+  each way. A cell of 4x4, for blocks of 8, is a single tile for 4 threads instead of 16.
+- **Chroma's tiles roll:** a tile's lower rows are the next one's upper ones, as with luma. One
+  own row at a time read five rows of the reference for it, and 4:4:4's tables took 2.7
+  instead of 1.3 ms at blocks 64 on the RTX 5070.
 - **Settling.** A thread takes a block and follows its changes to the next one, up to 32
   turns per round; a queue gives further blocks to idle threads. `stamp` counts the
   changes nobody has looked at. Who raises it from 0 has to see to the block, and it goes
@@ -130,6 +134,9 @@ them only find out that nothing changes, and far too much with grain.
 - **Two dispatches of at most 4096 turns a row.** With 1024 turns and a shorter wait for the
   row above, 2160p with noise of sigma 10 left so much to the serial step that a frame took
   0.7 s on the RTX 5070; now it is 0.1 s.
+- **A row's shared arrays are whole sets of 32 words** (`PLACES * THREADS`), up to 1024 blocks.
+  Exactly 239 words put the next array across the 32 that threads read side by side: 9.5
+  instead of 8.4 ms with noise of sigma 3 on the RTX 5070.
 - **The top level has no rows.** Its vectors start from SADs, which `used` does not hold.
 
 ### Exactness traps
@@ -174,8 +181,27 @@ The longest submissions with white noise of sigma 10, which leaves the most to t
 | 2160p, blocks 16, tr=1 | 186 | 83 |
 | 2160p, blocks 16, tr=3 | 322 | 125 |
 | 2160p, blocks 16, tr=6 | 278 | 128 |
-| 2160p 4:4:4, blocks 16, tr=1 | 461 | 266 |
-| 2160p, blocks 8, tr=1 | 485 | 317 |
+| 2160p 4:4:4, blocks 16, tr=1 | 158 | 76 |
+| 2160p, blocks 8, tr=1 | 164 | 61 |
+| 2160p 4:4:4, blocks 8, tr=1 | 244 | 102 |
+
+Other formats, search only, the clip of 32 frames, with the general rounds and with tables:
+
+| ms | RTX 5070 | RTX 3060 | RTX 2080 Ti | Radeon 8060S |
+|---|---:|---:|---:|---:|
+| 4:4:4, blocks 16 refined to 8 | 4.1 / 2.9 | 9.1 / 7.8 | 6.9 / 6.8 | 5.2 / 5.0 |
+| the same, sigma 3 | 317 / 9.7 | 464 / 27 | 404 / 20 | 265 / 17 |
+| 4:4:4, blocks 64 refined to 8 | 4.8 / 4.6 | 11.2 / 13.7 | 9.3 / 10.1 | 7.4 / 7.6 |
+| the same, sigma 3 | 60 / 9.6 | 84 / 31 | 117 / 23 | 61 / 18 |
+| 4:2:2, blocks 16 refined to 8 | 3.7 / 2.6 | 7.9 / 6.5 | 6.2 / 5.9 | 4.9 / 4.4 |
+| 4:2:2, blocks 64 refined to 8 | 3.6 / 3.2 | 8.3 / 10.3 | 6.4 / 7.0 | 5.9 / 5.9 |
+| blocks 8 | 4.4 / 4.1 | 9.2 / 11.6 | 7.3 / 8.6 | 6.1 / 7.8 |
+| the same, sigma 3 | 39 / 19 | 85 / 47 | 67 / 35 | 52 / 27 |
+
+Half of that clip is cuts and fast motion, where most vectors lie outside the windows. In its
+ordinary frames the tables are 1.4 to 1.9 times as fast at blocks 16 and 1.2 to 1.4 times at
+blocks 64 on all four cards. Blocks 8 come out even, except on the RTX 5070, where they are 1.3
+times as fast.
 
 - **Loads and arithmetic cost about the same on NVIDIA.** One 64x64 luma candidate takes an
   RTX 3060 7 ns with the arithmetic alone, 10 ns with the loads alone and 10 ns with both,
@@ -216,16 +242,8 @@ The longest submissions with white noise of sigma 10, which leaves the most to t
 - **Compile time.** The patterns doubled it; settling and rows each hold five of them. "Coarse
   level" and the half-pel step as constants of the pipelines take 10 to 15% off each kernel, but
   at 64x64 they would need two more pipelines.
-- **Search several output frames in one pass.** They would share the waiting of the late
-  rounds. A larger radius does the same to the GPU and shows what to expect: the RTX 5090
-  takes 1.48 ms for 4 directions and 2.27 for 8, so pairs of frames would run 1.3 times as
-  fast and groups of four about 1.5 times. RTX 5070 Ti 1.2 and 1.3, RTX 5070 1.1 and 1.2, RTX
-  3060 and 2080 Ti under 1.1. It needs a cache of finished frames and pays only when frames are
-  asked for in order.
 - **Noise at blocks of 16.** At `feel_degrain`'s defaults a fast CPU or mvutensilsvk can be
   quicker, see the tables in `DEGRAIN.md`. Nearly all of the time goes into the rows.
-- **Tables for 8x8 blocks, 4:2:2 and 4:4:4.** They use the general rounds, whose serial step has
-  a lot to do with noise.
 - Overlaps other than half, `pel=4`, the other values of `search`, and `trymany`.
 
 ## Do not retry
@@ -260,6 +278,11 @@ The longest submissions with white noise of sigma 10, which leaves the most to t
   clean footage or light noise, 16 is within the scatter.
 - **Rows: what a block measured kept for its next turn:** no gain on either vendor. A changed
   start leads to other vectors.
+- **Several output frames in one pass**, to share the waiting: a larger radius does the same to
+  the GPU, and twice the directions take 1.7 to 1.8 times as long on the RTX 5090 and about
+  twice as long on the others.
+- **The previous frame's vectors as the first guess** instead of the coarser level's: exact, as
+  any guess is, and no faster in any kind of frame.
 - **16x16: windows of 8x8 or 9x9** miss too often or waste a fifth of the steps; **a second window
   per cell** costs 30% more for a third fewer misses; **other centres** made no difference.
 - **16x16: windows in shared memory:** 31 KB, 18,600 instructions, slower.
