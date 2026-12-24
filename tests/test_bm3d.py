@@ -469,6 +469,14 @@ report["seek"] = play(build(clip), [*range(5), 31, *range(5, 12)], 16)
 os.environ["VSFEEL_BM3D_FAULT"] = str(FAULT)
 report["fault"] = play(build(clip), range(12), 1)
 report["fault_queued"] = play(build(clip), range(12), 8)
+del os.environ["VSFEEL_BM3D_FAULT"]
+
+# Asked for one at a time, but nobody waits for the result: the GPU falls behind.
+sources = core.std.GPUUpload(clip=clip[:16])
+kept = [sources.get_frame(n) for n in range(16)]
+node = core.vsfeel.BM3D(sources, sigma=0.7, radius=R, bm_range=16, ps_range=7, block_step=4)
+print("== unread", file=sys.stderr, flush=True)
+kept += [node.get_frame(n) for n in range(10)]
 print("RESULT " + json.dumps(report))
 """
 )
@@ -522,7 +530,7 @@ def test_bm3d_failed_frame_fails_alone(split):
     it. Requests already queued behind those may fail with it once, because they
     asked for the sources of the frames ahead of them, but not when asked again.
     The split also matches the next centre early, from one source frame more:
-    only while requests queue, never for frames read one at a time.
+    while requests queue or the GPU is behind, never for frames read one at a time.
     """
     env = {"VSFEEL_BM3D_SPLIT_KERNEL": split, "VSFEEL_BM3D_TRACE": "1"}
     proc = _run_subprocess_script(_FAULT_SCRIPT, env=env)
@@ -539,12 +547,14 @@ def test_bm3d_failed_frame_fails_alone(split):
     assert all(run["worst"] < 1e-5 for run in payload.values()), payload
     # The last centre of a frame's window is n + 2: matched ahead of the one behind
     # it, the request had asked for that one's last source, frame n + 5.
-    extra = {"1": 0, "8": 0, "16": 0}
+    extra = {"1": 0, "8": 0, "16": 0, "unread": 0}
     for run in proc.stderr.split("== ")[1:]:
         for n, centre in re.findall(r"n=(\d+) centre=(\d+) ahead=1", run):
             extra[run.split()[0]] += int(centre) == int(n) + 2 and int(n) + 5 < 32
     assert extra["1"] == 0, extra
     assert (extra["8"] > 0) == (split == "1"), extra
+    # A fast GPU may never be behind the frames nobody waits for.
+    assert split == "1" or extra["unread"] == 0, extra
 
 
 _OUT_OF_ORDER_SCRIPT = (
@@ -791,12 +801,14 @@ def test_bm3d_split_kernel_matches_fused(clip_yuv420p16, monkeypatch, radius, bm
 
 def test_bm3d_split_shares_one_handoff_when_the_budget_is_tight(clip_yuv420p16, capfd, monkeypatch):
     """Matching ahead takes two handoffs per plane; without room for them it is
-    left out, and a clip that fitted before still runs."""
+    left out, and a clip that fitted before still runs. Radius 0 never does it."""
     monkeypatch.setenv("VSFEEL_BM3D_SPLIT_KERNEL", "1")
     monkeypatch.setenv("VSFEEL_BM3D_VRAM", "1")
 
-    def build():
-        node = BM3D(clip_yuv420p16, sigma=SIGMA, radius=1, bm_range=9, ps_range=4, block_step=4)
+    def build(radius=1):
+        node = BM3D(
+            clip_yuv420p16, sigma=SIGMA, radius=radius, bm_range=9, ps_range=4, block_step=4
+        )
         sizes = re.search(r"handoff=([\d.]+) MiB .*total=([\d.]+) MiB", capfd.readouterr().err)
         return node, *map(float, sizes.groups())
 
@@ -805,6 +817,7 @@ def test_bm3d_split_shares_one_handoff_when_the_budget_is_tight(clip_yuv420p16, 
     monkeypatch.setenv("VSFEEL_LIMIT_VRAM_BUDGET", str(int((total - two_each / 4) * 4 * 2**20)))
     tight, one, _ = build()
     assert one < two_each / 2, (one, two_each)
+    assert build(radius=0)[1] == one
     for n in (0, 5, 23):
         for p in range(3):
             a, b = (

@@ -215,12 +215,11 @@ here are in the code; this section records only what a reader cannot infer.
   `extractor_exp` in [0, 127], `th_mse` finite and non-negative (saturated to
   `FLT_MAX` when it does not fit a float, raised to `FLT_TRUE_MIN` when a positive
   value underflows — spec constant 17).
-- **The split matches the next centre beside this one's filter.** A request leaves those
-  groups for the next one, in one of two handoffs, for even and odd centres. It needs one
-  source frame more (`n+2r+1`), which a request only asks for if another is waiting, or was
-  when the one before it came, and never again once it failed. The clear stops at the
-  centre's window, because the next one's newest slot still holds the frame about to be
-  normalized. If the budget does not hold two handoffs an entry, all share one as before.
+- **The split matches the next centre beside this one's filter**, into the other of two
+  handoffs. That takes one source frame more (`n+2r+1`), which a request only asks for if
+  another is waiting or the GPU is behind (`gpu_behind`), and never again once it failed.
+  The clear stops at the centre's window: the next one's newest slot still holds the frame
+  about to be normalized. Radius 0, or a budget too small for two, shares one.
 - **Submission.** Everything records through the exec pool; the filter owns no pool,
   timeline or fence, and one submission holds a frame. Cross-frame handoff is one
   full pipeline barrier at its start. R80 API: `clip:vnode:gpu` in/out with `ffGPUOutput`;
@@ -248,12 +247,13 @@ Current-frame mechanisms only; superseded numbers live (at most) in Historical.
   kernel's time, r=2 0.89. Room of 1/255 around a block's range makes that 1.24 and 1.05,
   1/1023 costs real footage 2-3%. Flat frames take 1.05 and 0.69; there it matters that
   equal distances stay in raster order, so the first zeros end the search.
-- **The matcher's longest warp decides on a large chip.** One takes 36 / 82 / 117 us at
-  r=0 / 1 / 2 however small the frame (RTX 5070), and a 1080p frame has 2040: 44 per SM on
-  a 5070 Ti Laptop, 12 on an RTX 5090. A 5070 at 1024x576 has the 5090's load.
-- **Filter beside matcher, not behind it, in fps** (1080p f32, r=1 / 2, final r=1 / 2): RTX
-  5090 1.10 / 1.09 / 1.11 / 1.12, 5070 Ti 1.16 / 1.15 / 1.13 / 1.13, 5070 1.10 / 1.11 / 1.05
-  / 1.06. The passes wait for different parts of the GPU. Basic into final gains 8-13%.
+- **The matcher's longest warp decides on a large chip.** One takes 36 / 82 / 117 us at r=0
+  / 1 / 2 (RTX 5070); a frame has 2040, which is 12 per SM on an RTX 5090.
+- **Filter beside matcher, not behind it**, r=1 / 2, final r=1 / 2: RTX 5090 1.10 / 1.09 /
+  1.11 / 1.12, 5070 Ti 1.16 / 1.15 / 1.13 / 1.13, 5070 1.10 / 1.11 / 1.05 / 1.06 in fps, basic
+  into final 1.08-1.13. With a download behind the filter only 1-8% of requests met another
+  one, and only `gpu_behind` made r=2 gain (1.02-1.15). Starting at one unfinished submission
+  cost 6-7% at r=1 with two frames in flight.
 - **What the matcher's time goes on** (RTX 5070, r=0, each left out in turn): the block's own
   two loads a row 24%, the tile's five 21%, shifting the samples into place 13%, the lists
   7%. Leaving out half the multiply-adds saves 3%.

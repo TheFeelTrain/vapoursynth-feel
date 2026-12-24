@@ -385,6 +385,11 @@ struct BM3DData {
     // command buffers, the timeline and the backpressure; the filter records and
     // submits, and hands it the frames and scratch a submission must keep alive.
     VSGPUExecPool * exec {};
+    // That timeline, the value of the last submission at radius > 0, and whether
+    // the GPU is behind with them (see gpu_behind).
+    VkSemaphore timeline {};
+    uint64_t submitted {};
+    bool behind {};
 
     // Debug match trace (VSFEEL_BM3D_MATCHTRACE=frame,x,y): the traced dispatch
     // is the one that estimates the requested centre frame itself, and the
@@ -461,11 +466,8 @@ struct BM3DData {
     // only if it is needed now or still pending, so a prefetch that jumps ahead
     // costs the window it advances through, not a normalize per frame.
     std::multiset<int> pending {};
-    // A request asks for one source frame beyond its window, to match the next
-    // centre early, if another one is waiting or was when the last one came: in
-    // steady playback a third of them find none (1-3% of the speed, 4-8% with
-    // few requests). Not again once it failed: that source may be the reason.
-    bool had_company {};
+    // Requests that failed. They do not ask for the extra source frame again
+    // that matching the next centre early takes: it may be the reason.
     std::set<int> failed {};
     // Keeps the cursor state single-writer while the core may still enter the
     // filter concurrently for different frames (fmParallel).
@@ -962,7 +964,7 @@ static void record_spatial_entry(BM3DData * d, const Bm3dFrame & fr,
     // the match buffer is binding 3 and only the pipeline changes between the
     // two dispatches.
     const VkBuffer aux_bind =
-        d->split_kernel ? g.matches[0].buffer : g.src.buffer;
+        d->split_kernel ? d->groups[0].matches[0].buffer : g.src.buffer;
     // The estimation kernel reads only the estimate stacks and the source ring;
     // the destination binding carries the output plane and is unused here.
     bm3d_bind(*d->gpu, cmd, d->pipeline_layout, fr.search[gi], g.res.buffer,
@@ -1675,6 +1677,7 @@ static VSFrame * record_isolated(BM3DData * d, int n, VSFrameContext * frameCtx,
             throw std::runtime_error("isolated submit failed: " +
                                      std::string(errbuf));
         }
+        d->submitted = value;
         for (const VSFrame * h : holds) {
             vsapi->freeFrame(h);
         }
@@ -1892,6 +1895,7 @@ static const VSFrame * temporalFrame(BM3DData * d, int n, int req_lo,
                                      std::string(errbuf));
         }
         ctx = nullptr;
+        d->submitted = value;
         if (d->trace_frame >= 0 && n == d->trace_frame) {
             // The trace rode on this request's estimation submission, or an
             // earlier one the cache served, so waiting this submission out
@@ -1950,6 +1954,21 @@ static const VSFrame * temporalFrame(BM3DData * d, int n, int req_lo,
     return nullptr;
 }
 
+// Whether the GPU has work waiting, so that matching the next centre early pays:
+// from two unfinished submissions on, until it has finished them all. With only
+// two frames in flight the extra matching would delay the one being waited for.
+static bool gpu_behind(BM3DData & d) {
+    uint64_t done = 0;
+    if (d.gpu->vk->vkGetSemaphoreCounterValue(d.gpu->device, d.timeline,
+                                              &done) != VK_SUCCESS ||
+        done >= d.submitted) {
+        d.behind = false;
+    } else if (d.submitted - done > 1) {
+        d.behind = true;
+    }
+    return d.behind;
+}
+
 static const VSFrame * VS_CC BM3DGetFrame(int n, int activationReason,
                                           void * instanceData,
                                           void ** frameData,
@@ -1969,9 +1988,6 @@ static const VSFrame * VS_CC BM3DGetFrame(int n, int activationReason,
             constexpr int kMaxJump = 24;
             std::lock_guard lock(d->temporal_lock);
             d->pending.insert(n);
-            const bool company = d->pending.size() > 1;
-            const bool queued = company || d->had_company;
-            d->had_company = company;
             if (!d->cursor.valid) {
                 // Start the cursor here rather than at the first execution: the
                 // requests behind this one then get source ranges relative to a
@@ -1981,7 +1997,11 @@ static const VSFrame * VS_CC BM3DGetFrame(int n, int activationReason,
             const int at = d->cursor.retired_up_to;
             if (n >= at && n - at <= kMaxJump) {
                 lo = std::max(0, *d->pending.lower_bound(at) - 2 * r);
-                if (d->match_ahead && queued && d->failed.count(n) == 0) {
+                // The other requests need not be here: with a download behind
+                // the filter most threads wait there for a finished frame.
+                const bool behind = gpu_behind(*d);
+                if (d->match_ahead && d->failed.count(n) == 0 &&
+                    (behind || d->pending.size() > 1)) {
                     hi = std::min(hi + 1, d->nframes - 1);
                 }
             }
@@ -3154,11 +3174,10 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     const auto handoff_size = [&](const Bm3dGroup & g) -> VkDeviceSize {
         return handoff_words(d->planes[g.planes[0]], d->groups_per_wg) * 4;
     };
-    const size_t handoffs = d->max_radius > 0 ? 2 : 1;
     VkDeviceSize own_handoffs = 0;
     VkDeviceSize shared_handoff = 0;
     for (int gi = 0; gi < d->n_groups && d->split_kernel; ++gi) {
-        own_handoffs += handoffs * handoff_size(d->groups[gi]);
+        own_handoffs += 2 * handoff_size(d->groups[gi]);
         shared_handoff = std::max(shared_handoff, handoff_size(d->groups[gi]));
     }
     for (int gi = 0; gi < d->n_groups; ++gi) {
@@ -3170,8 +3189,8 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     }
     const VkDeviceSize vram = vsfeel_vram_limit(*d->gpu, core);
     const VkDeviceSize budget = vram / 4;
-    d->match_ahead = d->split_kernel && (d->max_radius == 0 || budget == 0 ||
-                                         ring_bytes + own_handoffs <= budget);
+    d->match_ahead = d->split_kernel && d->max_radius > 0 &&
+                     (budget == 0 || ring_bytes + own_handoffs <= budget);
     const VkDeviceSize handoff_bytes =
         d->match_ahead ? own_handoffs : shared_handoff;
     ring_bytes += handoff_bytes;
@@ -3264,7 +3283,7 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
     // The split's handoff, sized and validated from the geometry above.
     for (int gi = 0; gi < d->n_groups && d->split_kernel; ++gi) {
         auto & g = d->groups[gi];
-        const size_t count = d->match_ahead ? handoffs : gi == 0 ? 1 : 0;
+        const size_t count = d->match_ahead ? 2 : gi == 0 ? 1 : 0;
         for (size_t i = 0; i < count; ++i) {
             if (auto e = gpu_make_buffer(
                     *d->gpu, core,
@@ -3544,6 +3563,8 @@ static void VS_CC BM3DCreate(const VSMap * in, VSMap * out, void * userData,
         if (!d->exec) {
             return set_error("createGPUExecPool failed: "s + err);
         }
+        d->timeline = d->gpu->api->getGPUTimelineSemaphore(
+            d->gpu->api->gpuExecPoolTimeline(d->exec));
     }
 
     // Per-instance VRAM budget. The rings and the handoff come from the core's
