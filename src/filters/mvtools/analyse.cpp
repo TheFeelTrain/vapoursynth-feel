@@ -145,6 +145,7 @@ struct LevelPlan {
     int first_head {};   // one for every step after the first round
     int row_rounds {};   // the last of them, analyse_small.comp's ENTRY_ROWS
     int pieces { 1 };    // of ENTRY_FINISH, enough for any picture
+    int piece_steps {};  // of each
     // See kMostCost: a round over blocks, one over rows, a piece, a pass over all pixels.
     double round_cost {}, row_cost {}, piece_cost {}, area_cost {};
     bool small {}; // analyse_small.comp's
@@ -192,7 +193,7 @@ struct SearchData {
     std::vector<LevelPlan> levels; // the finest first
     LevelKernels kernels;
     std::vector<RecalcPlan> refine; // after them
-    std::vector<GridInfo> infos;
+    std::vector<GridInfo> infos; // a batch's, and again for every further one
     GpuBuffer info_table {};
     std::vector<ListHead> heads; // as every frame begins
     int list_blocks {};          // the second list starts here
@@ -201,7 +202,9 @@ struct SearchData {
     // waits for the whole queue, so frames could not have overlapped anyway.
     std::mutex scratch_lock;
     std::mutex frame_lock; // see search_frame()
-    double most_cost {};   // of a frame, see kMostCost
+    double most_cost {};   // of a batch, see kMostCost
+    // A frame's directions are searched this many at a time, see kMostArea.
+    int batch {}, batches {};
     std::array<GpuBuffer, kScratchCount> scratch {};
 
     std::shared_ptr<GPUDevice> gpu;
@@ -622,13 +625,20 @@ static int rounds_for(const Grid & grid, bool small, int directions) {
 // kMostCost goes in several submissions.
 constexpr int kPieceSteps = 20000;
 constexpr double kMostCost = 5.0;
-constexpr double kAtOnce = 1000.0;   // blocks a round works on
-constexpr double kRowBlocks = 1e4;   // of a level whose rows take kRowTurns
-constexpr double kAreaPerCost = 5e8; // samples times directions
+constexpr double kAtOnce = 1000.0; // blocks a round works on
+// Samples times directions that one pass, analyse_small.comp's rounds and its rows settle
+// in that time, with noise that leaves most blocks to the rows.
+constexpr double kAreaPerCost = 5e8;
+constexpr double kRoundAreaPerCost = 3.5e7;
+constexpr double kRowAreaPerCost = 1.1e7;
+// What a frame searches at once, so that no dispatch comes near kMostCost.
+constexpr double kMostArea = 4 * kRowAreaPerCost;
 
-// With blocks of 64 a step takes the Radeon more than twice as long as with 16.
-static int piece_steps(int blk) {
-    return blk > 32 ? kPieceSteps / 2 : kPieceSteps;
+// With blocks of 64 a step takes the Radeon more than twice as long as with 16, and with
+// twice the chroma or more every card longer.
+static int piece_steps(const MvVectorGeometry & to) {
+    const int steps = to.blk_x > 32 ? kPieceSteps / 2 : kPieceSteps;
+    return to.chroma && to.ss_w + to.ss_h < 2 ? steps * 3 / 5 : steps;
 }
 
 // How many steps a block's search has at most, without the wide one.
@@ -754,14 +764,17 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
         level.rounds = rows ? kListRounds + kRowRounds
                             : rounds_for(level.grid, small, directions);
         const double steps = finish_steps(info, to, d->sample_type != 0);
-        const double most = piece_steps(to.blk_x);
+        level.piece_steps = piece_steps(to);
+        const double most = level.piece_steps;
         level.pieces = static_cast<int>(std::ceil(steps / most));
         level.piece_cost = std::min(steps / most, 1.0);
         level.round_cost = n * (1 + search_steps(info)) / (kAtOnce * most);
-        level.area_cost =
-            double { 1 } * plane.w * plane.h * directions / kAreaPerCost;
-        level.row_cost = std::min(
-            double { 1 } * level.grid.nbx * level.grid.nby / kRowBlocks, 1.0);
+        const double area = double { 1 } * plane.w * plane.h * directions;
+        level.area_cost = area / kAreaPerCost;
+        level.row_cost = area / kRowAreaPerCost;
+        if (small) {
+            level.round_cost = area / kRoundAreaPerCost;
+        }
         d->most_cost += level.area_cost + level.rounds * level.round_cost +
                         level.row_rounds * level.row_cost +
                         level.pieces * level.piece_cost;
@@ -871,6 +884,7 @@ struct Recorder {
     // that failed.
     std::function<bool(Recorder &)> next {};
     double cost {}; // of this submission so far
+    int batch {};   // the one it belongs to
     std::array<VkBuffer, 2> bound {};
     int bound_info {};
 
@@ -900,9 +914,19 @@ struct Recorder {
                                     or_any(d->scratch[kBins].buffer),
                                     or_any(d->scratch[kSeenVectors].buffer) };
         gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 8);
+        const size_t of_batch = d->infos.size() / d->batches;
         gpu_push_uniform_blocks(*d->gpu, cmd, d->pipeline_layout, 8,
                                 d->info_table.buffer, sizeof(GridInfo), 1,
-                                info * sizeof(GridInfo));
+                                (batch * of_batch + info) * sizeof(GridInfo));
+    }
+
+    // The batch's.
+    int first_direction() const {
+        return batch * d->batch;
+    }
+    int directions() const {
+        return std::min(d->batch,
+                        d->out.geometry.directions - first_direction());
     }
 
     void use(VkPipeline pipeline, const SearchPush & push) const {
@@ -945,13 +969,13 @@ struct Recorder {
     }
 
     bool level(const LevelPlan & plan, bool last) {
-        const int directions = d->out.geometry.directions;
+        const int directions = this->directions();
         SearchPush push { .directions = directions,
                           .finish = plan.first_head + plan.rounds - 1,
                           .turns = plan.small ? kTurns : 0,
                           .progress = static_cast<int32_t>(
                               directions * (1 + (&plan - d->levels.data()))),
-                          .steps = piece_steps(plan.grid.blk) };
+                          .steps = plan.piece_steps };
         // What the last round over lists leaves goes to the rows or, without them, to
         // the serial step.
         const int lists = plan.rounds - plan.row_rounds;
@@ -1018,7 +1042,7 @@ struct Recorder {
     }
 
     bool recalculate(const RecalcPlan & plan, bool first, bool last) {
-        SearchPush push { .directions = d->out.geometry.directions,
+        SearchPush push { .directions = directions(),
                           .to = plan.head,
                           .per_group = Layout::tall(plan.grid.blk).blocks() };
         bind(plan.info, first && from ? from : d->scratch[kVectors].buffer,
@@ -1038,6 +1062,17 @@ struct Recorder {
     }
 
     bool frame() {
+        for (batch = 0; batch < d->batches; ++batch) {
+            if ((batch > 0 && !next(*this)) || !search()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // A batch of directions.
+    bool search() {
+        cost = 0;
         prepare();
         for (size_t l = d->levels.size(); l-- > 0;) {
             if (!level(d->levels[l], l == 0 && d->refine.empty())) {
@@ -1148,7 +1183,8 @@ static const VSFrame * search_frame(SearchData * d, int n,
         d->gpu->api->getGPUPlane(dst, 0, &to)) {
         return fail("a vector frame is not GPU resident");
     }
-    std::vector<VkDeviceAddress> addresses;
+    std::vector<VkDeviceAddress>
+        addresses; // the centre's, then the references'
     for (const VSFrame * f : supers) {
         VSVulkanPlaneInfo info {};
         if (d->gpu->api->getGPUPlane(f, 0, &info)) {
@@ -1167,12 +1203,11 @@ static const VSFrame * search_frame(SearchData * d, int n,
         }
         vsfeel_trace_mark("record");
         GpuBuffer table {};
-        if (auto e = gpu_make_buffer(*d->gpu, core,
-                                     addresses.size() * sizeof(VkDeviceAddress),
-                                     table,
-                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (auto e = gpu_make_buffer(
+                *d->gpu, core, (1 + d->batch) * sizeof(VkDeviceAddress), table,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
             !e.empty()) {
             return "address table: " + e;
         }
@@ -1180,8 +1215,10 @@ static const VSFrame * search_frame(SearchData * d, int n,
         if (table.mapped == nullptr) {
             return "address table is not host visible";
         }
-        std::ranges::copy(addresses,
-                          static_cast<VkDeviceAddress *>(table.mapped));
+        auto * frames = static_cast<VkDeviceAddress *>(table.mapped);
+        frames[0] = addresses[0];
+        std::copy_n(addresses.begin() + 1 + r.first_direction(), r.directions(),
+                    frames + 1);
         store_fence();
         r.cmd = d->gpu->api->gpuExecCommandBuffer(ctx);
         r.frames = table.buffer;
@@ -1202,7 +1239,7 @@ static const VSFrame * search_frame(SearchData * d, int n,
     // No other frame may get between the submissions of one: they share the scratch
     // buffers. A thread waits for its turn before it takes a recording context.
     std::unique_lock<std::mutex> turn(d->frame_lock, std::defer_lock);
-    if (d->most_cost > kMostCost) {
+    if (d->batches > 1 || d->most_cost > kMostCost) {
         turn.lock();
     }
     vsfeel_trace_frame_begin();
@@ -1561,15 +1598,26 @@ static void VS_CC SearchCreate(const VSMap * in, VSMap * out, void * userData,
         d->pipeline_layout = std::get<VkPipelineLayout>(result);
     }
 
+    // A batch is planned like a frame with fewer directions.
+    const MvVectorGeometry & whole = d->out.geometry;
+    const double area = double { 1 } * whole.grid_w * whole.grid_h;
+    d->batches = static_cast<int>(
+        std::ceil(directions / std::max(std::floor(kMostArea / area), 1.0)));
+    d->batch = (directions + d->batches - 1) / d->batches;
+    const auto of_batch = [&](int step) {
+        MvVectorGeometry g = geometry(step);
+        g.directions = d->batch;
+        return g;
+    };
     if (recalculate) {
         args.pelsearch = args.searchparam;
         if (auto e = plan_recalculate(d.get(), grid_of(d->in.geometry),
-                                      geometry(0), true, args);
+                                      of_batch(0), true, args);
             !e.empty()) {
             return set_error(e);
         }
     } else {
-        const MvVectorGeometry finest = geometry(0);
+        const MvVectorGeometry finest = of_batch(0);
         if (finest.grid_w > s.grid_w || finest.grid_h > s.grid_h) {
             return set_error(kSuperTooSmall);
         }
@@ -1594,12 +1642,30 @@ static void VS_CC SearchCreate(const VSMap * in, VSMap * out, void * userData,
         Grid old = d->levels[0].grid;
         args.pelsearch = 2;
         for (int i = 1; i <= refine; ++i) {
-            if (auto e = plan_recalculate(d.get(), old, geometry(i),
+            if (auto e = plan_recalculate(d.get(), old, of_batch(i),
                                           i == refine, args);
                 !e.empty()) {
                 return set_error(e);
             }
             old = d->refine.back().grid;
+        }
+    }
+    // The further batches' vectors lie behind the first one's, in the output and in a
+    // Recalculate's input; everything else they share.
+    const size_t infos = d->infos.size();
+    const int last = refine > 0    ? d->refine.back().info
+                     : recalculate ? 0
+                                   : d->levels[0].info;
+    for (int b = 1; b < d->batches; ++b) {
+        for (size_t i = 0; i < infos; ++i) {
+            GridInfo info = d->infos[i];
+            if (static_cast<int>(i) == last) {
+                info.vec_at += b * d->batch * info.nby * info.vec_pitch;
+            }
+            if (recalculate) {
+                info.old_at += b * d->batch * info.old_nby * info.old_pitch;
+            }
+            d->infos.push_back(info);
         }
     }
     if (d->heads.size() > kHeads) {
