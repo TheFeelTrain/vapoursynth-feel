@@ -6,18 +6,18 @@ Vulkan version of [VapourSynth-BilateralGPU](https://github.com/WolframRhodium/V
 
 ```python
 core.vsfeel.Bilateral(clip clip[,
-    float[] sigma_spatial=3.0,      # spatial blur strength in pixels
-    float[] sigma_color=0.02,       # range threshold for blending; lower keeps more edges
+    float[] sigma_spatial=3.0,      # sigma of the blur in pixels
+    float[] sigma_color=0.02,       # sigma of the value difference; lower keeps more edges
     int[]   radius,                 # window radius in pixels, 1..32767; default: 3 * sigma_spatial
     int     use_shared_memory=1,    # 0 = disable the faster shared-memory path for small windows
     clip    ref,                    # guide clip for weights; values still come from clip
     int     block_x, int block_y,   # GPU work-group size; default: chosen from radius
-    int     fast=0])                # 1 = about 2x faster, slightly less exact
+    int     fast=0])                # 1 = about twice as fast, slightly less exact
 ```
 
 - `sigma_spatial`, `sigma_color`, and `radius` accept one value for all planes or one per plane. If only luma is given for `sigma_spatial`, subsampled chroma is scaled down (`sigma_spatial / sqrt(2)` for 4:2:2, half for 4:2:0).
 - `sigma_color` is relative to the full sample range, so it behaves the same at every bit depth.
-- A plane with a sigma of `0` is skipped.
+- A plane is skipped if either sigma is `0`.
 - `block_x` and `block_y` default to 32x8, or 32x16 when any `radius` is above 12. They affect speed only.
 - `ref` must match the format, dimensions, and frame count of `clip`.
 - Frame time scales with window area: `sigma_spatial=6` takes 3.6x as long as the default.

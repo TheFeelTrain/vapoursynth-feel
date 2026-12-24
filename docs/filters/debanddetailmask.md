@@ -10,10 +10,11 @@ core.vsfeel.DebandDetailMask(clip clip[,
     float[] rxsigma=[50, 200, 350], # Retinex blur sigmas used to lift dark detail first
     float   pf_sigma=1.0,           # prefilter blur against noise, <= 12; 0 = off
     float[] brz=[0.038, 0.068],     # detail and edge thresholds, 0..1; lower = more white
-    int     rg_mode=17])            # RemoveGrain mode for cleaning the mask, 0..28
+    int     rg_mode=17])            # RemoveGrain mode for cleaning the mask, 0..28; 0 = off
 ```
 
 - Accepts gray and YUV clips, including 8- to 15-bit integer clips. Processes luma only and outputs a gray mask at the same bit depth.
+- `brz` takes exactly two values.
 - For `rxsigma`, see `sigma` in [Retinex](retinex.md).
 
 ## Examples

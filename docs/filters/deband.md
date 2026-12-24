@@ -15,7 +15,7 @@ core.vsfeel.Deband(clip clip[,
 
 - `iterations`, `threshold`, `radius`, and `grain` accept one value for all planes or one per plane.
 - `threshold`, `radius`, and `grain` must be 0 or higher (`1000` is the full range for `threshold` and `grain`). Setting `threshold=0` or `radius=0` leaves only grain.
-- Each pass compares a pixel with the average of four samples at random distances and moves it toward that average only if the difference is below `threshold` (so `threshold` is also the largest change). Pass `n` uses `n * radius` and `threshold / n`.
+- Each pass compares a pixel with the average of four samples at random distances and replaces it with that average, unless the difference is above `threshold` (so `threshold` is also the largest change). Pass `n` uses `n * radius` and `threshold / n`.
 - Higher `threshold` removes stronger banding, at the cost of fine detail.
 - Larger `radius` catches wider gradients. Smaller `radius` smooths more strongly.
 - Frame time scales linearly with `iterations`: 4 passes take 4x as long as 1.

@@ -7,7 +7,7 @@ Vulkan version of `awarpsharp` from [vs-jetpack](https://github.com/Jaded-Encodi
 ```python
 core.vsfeel.AWarpSharp(clip clip[,
     clip    mask,                   # custom edge mask; default: built from clip
-    float   thresh=127.5,           # cap on the internal mask, 0..255; lower moves strong edges less; 0 = none
+    float   thresh=127.5,           # cap on the internal mask, 0..255; lower moves strong edges less; 0 = no cap
     int     blur=3,                 # mask blur passes, 0..30
     int[]   depth_h=3,              # horizontal warp strength, -128..127; negative values blur
     int[]   depth_v=depth_h,        # vertical warp strength, -128..127; negative values blur
@@ -16,11 +16,11 @@ core.vsfeel.AWarpSharp(clip clip[,
 ```
 
 - Also accepts 8- to 15-bit integer clips.
-- `depth_h` and `depth_v` accept one value for all planes or one per plane. If only luma is given, subsampled chroma uses half that value.
+- `depth_h` and `depth_v` accept one value per plane. If only luma is given, chroma uses half of it in each subsampled direction: both in 4:2:0, only `depth_h` in 4:2:2.
 - `thresh` uses an 8-bit scale (0 to 255) and applies only to the internal mask, not a supplied `mask`.
 - `mask` must match the format, dimensions, and frame count of `clip`. Alternatively, `clip` can be 4x the width and height of `mask` for higher precision, producing output at the dimensions of `mask`.
 - A supplied `mask` is also blurred by `blur` passes. If your mask is already blurred, set `blur=0`.
-- On 4:4:4 clips, chroma is left unchanged by default, matching `awarpsharp`. Set `mask_first_plane=0` to detect edges on each plane independently.
+- On 4:4:4 clips without a `mask`, chroma is left unchanged by default apart from rounding, matching `awarpsharp`. Set `mask_first_plane=0` to detect edges on each plane independently.
 
 ## Examples
 

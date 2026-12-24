@@ -16,8 +16,8 @@ core.vsfeel.Super(clip clip,
 ```
 
 - Accepts gray and YUV clips.
-- Blocks must be square.
-- `blksize`, `overlap`, and `pad` accept one value or `[horizontal, vertical]`. [Degrain](degrain.md) requires `pad` of at least 10.
+- Blocks must be square, so give `blksize` as one value.
+- `pad` accepts one value or `[horizontal, vertical]`. [Degrain](degrain.md) requires `pad` of at least 10.
 
 ## Examples
 

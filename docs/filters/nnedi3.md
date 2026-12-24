@@ -24,6 +24,8 @@ core.vsfeel.NNEDI3(clip clip, int field[,
 - `_FieldBased` sets field order only for `field=2` and `field=3`. It never overrides `0` or `1`.
 - With `dh=1`, `_Field=0` acts as `field=1`, and `_Field=1` acts as `field=0`.
 
+Compared with vszip: 16-bit output differs by at most 1. vszip's `int16_predictor` does not exist here.
+
 ## Examples
 
 ```python

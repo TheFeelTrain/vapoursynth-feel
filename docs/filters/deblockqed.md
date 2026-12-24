@@ -14,9 +14,9 @@ core.vsfeel.DeblockQED(clip clip[,
     int[]   planes])                # planes to process; default: all
 ```
 
-- `quant`, `alpha`, and `beta` each take `[border, interior]`, not per-plane values.
+- `quant`, `alpha`, and `beta` each take `[border, interior]`, not per-plane values. A single value sets only the border.
 - `chroma_mode=1` deblocks chroma using the border settings. `chroma_mode=2` uses the interior settings.
-- No deblocking occurs where `quant + alpha < 16` or `quant + beta < 16`.
+- `alpha` and `beta` can be negative. The sums `quant + alpha` and `quant + beta` are limited to 0..60, and no deblocking occurs where either is below 16.
 
 ## Examples
 

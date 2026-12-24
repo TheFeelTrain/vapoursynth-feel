@@ -6,9 +6,9 @@ Vulkan version of `fine_sharp` from [vs-jetpack](https://github.com/Jaded-Encodi
 
 ```python
 core.vsfeel.FineSharp(clip clip[,
-    int     mode=0,                 # sharpening mode; 1 sharpens more strongly
+    int     mode=0,                 # 0 or 1; 1 sharpens slightly more
     float   sstr=2.0,               # sharpening strength
-    float   cstr,                   # how much of the added blur is pulled back; default: from sstr
+    float   cstr,                   # how much of the blurred sharpening is subtracted again; default: from sstr
     float   xstr=0.19,              # final XSharpen-style sharpening strength, 0..1
     float   lstr=1.49,              # difference divisor in the sharpening curve, > 0; lower = sharper
     float   pstr=1.272,             # curve inverse exponent, > 0; higher treats differences more evenly

@@ -10,7 +10,7 @@ Filter descriptions, parameters, and examples are in the [documentation](https:/
 # Filters only
 pip install vapoursynth-feel
 
-# With vs-jetpack Python functions
+# With the Python functions (installs vs-jetpack)
 pip install vapoursynth-feel[jetpack]
 ```
 

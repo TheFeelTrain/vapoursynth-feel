@@ -6,12 +6,12 @@ Vulkan version of `dehalo_alpha` from [vs-jetpack](https://github.com/Jaded-Enco
 
 ```python
 core.vsfeel.DehaloAlpha(clip clip[,
-    float[] blur=1.4,               # halo radius, > 0 and <= 7
+    float[] blur=1.4,               # sigma of the blur, > 0 and <= 7; higher for wider halos
     float[] lowsens=50,             # 0..100; higher removes more halos, lower keeps more detail
     float[] highsens=50,            # 0..100; higher keeps more detail
     float   ss=1.5,                 # 1..4; supersampling factor to keep lines smooth; 1 = off
-    float[] darkstr=0,              # dark halo removal strength; 1 = full
-    float[] brightstr=1,            # bright halo removal strength; 1 = full
+    float[] darkstr=0,              # dark halo removal strength, normally 0..1; 1 = full
+    float[] brightstr=1,            # bright halo removal strength, normally 0..1; 1 = full
     int[]   planes=0,               # planes to process; default: luma only
     clip    blurred])               # custom blurred clip instead of internal blur
 ```

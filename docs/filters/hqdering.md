@@ -1,6 +1,6 @@
 # HQDering
 
-Removes ringing artifacts next to lines while leaving the lines themselves and flat areas untouched.
+Removes ringing artifacts next to lines while leaving the lines themselves and the rest of the frame untouched.
 
 Vulkan version of `hq_dering` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by mawen1250.
 
@@ -18,7 +18,7 @@ core.vsfeel.HQDering(clip clip[,
     clip    ref,                    # reference clip for the limits below; default: clip
     float[] dark_thr=12,            # max darkening per pixel, 0..255
     float[] bright_thr=dark_thr/4,  # max brightening per pixel, 0..255
-    float[] elast=2,                # soft limit multiplier: changes past elast * thr are undone
+    float[] elast=2,                # change that is undone, as a multiple of the limit; in between it fades out
     int[]   planes=0])              # planes to process; default: luma only
 ```
 

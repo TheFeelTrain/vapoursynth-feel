@@ -26,6 +26,7 @@ core.vsfeel.AnalyseMany(clip super[,    # prepared clip from Super
 - Raising `mvlambda` produces a smoother vector field in flat or noisy areas, but can miss small moving objects.
 - `thsad` and `badsad` use the same scale as [Degrain](degrain.md)'s `thsad` (SAD per 8x8 block on an 8-bit scale).
 - The final `refine` pass cannot shrink blocks below 8x8.
+- `delta` is the step between the frames, 1 or more: `radius=2, delta=2` searches 2 and 4 frames before and after.
 - `search` and `trymany` currently accept only their default values (`2` and `0`).
 
 ## Examples

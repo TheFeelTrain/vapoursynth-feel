@@ -6,7 +6,7 @@ GPU-accelerated Vulkan filters for VapourSynth. Requires VapourSynth R80 or newe
 # Filters only
 pip install vapoursynth-feel
 
-# Filters and vs-jetpack Python functions
+# With the Python functions (installs vs-jetpack)
 pip install vapoursynth-feel[jetpack]
 ```
 

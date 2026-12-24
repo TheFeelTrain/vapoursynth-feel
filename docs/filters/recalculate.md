@@ -1,6 +1,6 @@
 # Recalculate
 
-Refines motion vectors from [AnalyseMany](analysemany.md) using smaller blocks for finer motion tracking. Using `refine` inside [AnalyseMany](analysemany.md) does the same work faster.
+Refines motion vectors from [AnalyseMany](analysemany.md) or [Analyse](analyse.md) using smaller blocks for finer motion tracking. Using `refine` inside [AnalyseMany](analysemany.md) does the same work faster.
 
 Vulkan version of [MVUtensils](https://github.com/myrsloik/mvutensils) by Fredrik Mellbin, which continues [MVTools](https://github.com/dubhater/vapoursynth-mvtools) by Manao, Fizick, dubhater, and others.
 

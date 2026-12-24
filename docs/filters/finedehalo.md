@@ -1,6 +1,6 @@
 # FineDehalo
 
-Runs [DehaloAlpha](dehaloalpha.md) only within a narrow band around detected lines, leaving both the lines themselves and flat areas untouched.
+Runs [DehaloAlpha](dehaloalpha.md) only within a narrow band around detected lines, leaving both the lines themselves and the rest of the frame untouched.
 
 Vulkan version of `fine_dehalo` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
 

@@ -15,10 +15,10 @@ core.vsfeel.Grainer(clip clip,
     float   sharp,                  # Bicubic sharpness for scaling grain; default: Lanczos
     float[] temporal=[0, 0],        # temporal grain blend: [weight (0..1), radius (0..15)]
     float[] protect_edges=1,        # avoid grain that clips black/white; 0 = off
-    float   protect_edges_blend=0,  # transition range for fading grain near clip limits
+    float   protect_edges_blend=0,  # transition range for fading grain near these limits
     int     protect_neutral_chroma, # 1 = no chroma grain on gray; default: on for YUV
-    float   protect_neutral_chroma_blend, # fade range for neutral chroma; default: 2/255
-    float   luma_scaling,           # reduce grain in bright areas (higher = less); < 0 reduces in dark
+    float   protect_neutral_chroma_blend, # fade range around gray; default: 2 on an 8-bit scale
+    float   luma_scaling,           # reduce grain in bright areas (higher = less); < 0 in dark; 0 = off
     int[]   planes,                 # planes to process; default: all
     int     neutral_out=0,          # 1 = output only the grain on neutral gray
     int     norm_brightness=0,      # 1 = preserve frame average brightness
@@ -37,6 +37,7 @@ core.vsfeel.Grainer(clip clip,
 
 - Also accepts 8- to 15-bit integer clips.
 - `protect_edges` also accepts custom `[low, high]` limits per plane.
+- These limits, `protect_edges_blend`, and `protect_neutral_chroma_blend` use the clip's native sample scale: in 16-bit integer, `256` equals one 8-bit step.
 - If the clip is on the CPU, `gauss` can be faster on CPU because of upload and download overhead. The other grain types are faster on GPU regardless.
 
 ## Examples
