@@ -69,27 +69,28 @@ whose vectors differ from MVUtensils'; "-" was not measured.
 
 | tr=2, blksize=64, refine=3 | CPU | Radeon 8060S / vk | RTX 5090 / vk | RTX 5070 / vk | RTX 3060 / vk | RTX 5070 Ti | RTX 2080 Ti |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| clean | 14.9 | 5.3 / 23.9 | 2.4 / 6.1 | 3.6 / 13.6 | 12.7 / 38.2 | 3.0 | 7.5 |
-| white noise, sigma 1 | 16.3 | 6.6 / 25.8 | 3.3 / 6.4 | 4.6 / 14.6 | 16.0 / 40.3 | 4.0 | 9.8 |
-| white noise, sigma 3 | 26.4 | 10.8 / 42.8 | 5.1 / 9.7 | 7.4 / 25.5 | 26.6 / 69.0 | 6.3 | 15.9 |
-| white noise, sigma 10 | 25.7 | 11.1 / - | 5.6 / 31.9 | 7.9 / 115 | 31.0 / 237 | 6.7 | 17.3 |
-| AV1 grain, sigma 2 | 21.2 | 8.0 / 31.9 | 3.4 / 7.4 | 5.1 / 17.4 | 17.5 / 47.6 | 4.3 | 10.9 |
-| AV1 grain, sigma 4 | 27.3 | 10.8 / 41.4 | 4.9 / 9.2 | 7.1 / 24.2 | 22.7 / 65.3 | 6.0 | 14.5 |
+| clean | 14.9 | 5.1 / 23.9 | 2.2 / 6.1 | 3.4 / 13.6 | 11.9 / 38.2 | 2.9 | 7.1 |
+| white noise, sigma 1 | 16.3 | 6.3 / 25.8 | 3.0 / 6.4 | 4.4 / 14.6 | 14.7 / 40.3 | 3.8 | 9.3 |
+| white noise, sigma 3 | 26.4 | 10.2 / 42.8 | 4.6 / 9.7 | 7.0 / 25.5 | 24.3 / 69.0 | 6.0 | 14.6 |
+| white noise, sigma 10 | 25.7 | 10.7 / - | 5.0 / 31.9 | 7.4 / 115 | 28.4 / 237 | 6.4 | 16.7 |
+| AV1 grain, sigma 2 | 21.2 | 7.6 / 31.9 | 3.1 / 7.4 | 4.7 / 17.4 | 16.2 / 47.6 | 4.1 | 10.2 |
+| AV1 grain, sigma 4 | 27.3 | 9.6 / 41.4 | 4.1 / 9.2 | 6.3 / 24.2 | 20.4 / 65.3 | 5.4 | 13.0 |
 
 | defaults | CPU | Radeon 8060S / vk | RTX 5090 / vk | RTX 5070 / vk | RTX 3060 / vk | RTX 5070 Ti | RTX 2080 Ti |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| clean | 6.7 | 5.1 / 5.1 | 2.5 / 1.5 | 3.5 / 3.4 | 8.9 / 9.7 | 3.0 | 7.0 |
-| white noise, sigma 1 | 7.4 | 8.5 / 6.0 | 4.2 / 1.6 | 5.5 / 3.8 | 15.7 / 10.7 | 4.8 | 10.7 |
-| white noise, sigma 3 | 9.8 | 14.7 / 12.0 | 7.6 / 2.6 | 9.7 / 7.3 | 26.0 / 20.5 | 8.6 | 19.0 |
-| white noise, sigma 10 | 9.6 | 26.6 / - | 16.0 / 15.2 | 19.2 / 49.1 | 46.7 / 98.1 | 17.6 | 37.3 |
-| AV1 grain, sigma 2 | 8.6 | 10.5 / 7.3 | 5.2 / 1.9 | 6.7 / 4.9 | 18.7 / 14.1 | 5.9 | 13.4 |
-| AV1 grain, sigma 4 | 10.3 | 14.7 / 11.7 | 7.4 / 2.5 | 9.6 / 6.9 | 25.8 / 19.1 | 8.6 | 19.3 |
+| clean | 6.7 | 4.4 / 5.1 | 2.0 / 1.5 | 2.9 / 3.4 | 8.7 / 9.7 | 2.5 | 6.0 |
+| white noise, sigma 1 | 7.4 | 7.5 / 6.0 | 3.5 / 1.6 | 4.5 / 3.8 | 14.9 / 10.7 | 4.1 | 9.4 |
+| white noise, sigma 3 | 9.8 | 13.4 / 12.0 | 6.6 / 2.6 | 8.3 / 7.3 | 26.1 / 20.5 | 7.5 | 16.9 |
+| white noise, sigma 10 | 9.6 | 23.8 / - | 14.6 / 15.2 | 17.2 / 49.1 | 46.0 / 98.1 | 15.9 | 34.6 |
+| AV1 grain, sigma 2 | 8.6 | 9.4 / 7.3 | 4.3 / 1.9 | 5.6 / 4.9 | 18.5 / 14.1 | 5.0 | 11.9 |
+| AV1 grain, sigma 4 | 10.3 | 13.0 / 11.7 | 6.4 / 2.5 | 8.3 / 6.9 | 25.3 / 19.1 | 7.4 | 17.5 |
 
-Public clip of 32 frames, 18 of them behind a scene cut. `feel_degrain` is the mean of 3 s, the
-others the middle one of the passes over the clip in 9 s: on the RTX 50 series the driver slows
-down once for 2 to 3 s some 6 s after the start, with noise or without, and the mean of such a
-run is up to 25% higher. The Radeon shares its power with a busy CPU, so its numbers are good to
-about 10%.
+Public clip of 32 frames, 18 of them behind a scene cut. `feel_degrain` is the better of two
+means over 2 s, the others the middle one of the passes over the clip in 9 s: on the RTX 50
+series the driver slows down once for 2 to 3 s some 6 s after the start, with noise or without,
+and the mean of such a run is up to 25% higher. A busy CPU spoils every number: with all cores at
+work the search of a clean frame took 6 to 15 instead of 2.2 ms beside the RTX 5070. The
+Radeon shares its power with the CPU, too, so its numbers are good to about 10%.
 
 GPU time per frame, 1080p 4:2:0 u16, tr=2, blocks 64 refined to 8, public clip:
 

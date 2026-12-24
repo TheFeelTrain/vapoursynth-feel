@@ -432,17 +432,14 @@ uint with_penalty(Sums s, uint share) {
     return s.a + penalty(share, s.a) - (less >> 8);
 }
 
-// This thread's candidates of a step.
+// This thread's candidates of a step, and which of them the windows do not hold.
 #define CANDIDATES 8
-ivec2 candidates[CANDIDATES];
-bool on[CANDIDATES];
 Sums answers[CANDIDATES];
-
 bool missing[CANDIDATES];
 
-// The windows of its block's four cells.
+// The windows of its block's four cells, their centres packed.
 int window_at[4];
-ivec2 window_centre[4];
+uint window_centre[4];
 ivec2 global_motion;
 
 // Adds what the i-th cell's window has at `at` for vector v to a candidate. `other`
@@ -457,7 +454,7 @@ void add_cell(inout Sums sums, int i, int at, ivec2 v, int other) {
     sums.a += w;
     if (CHROMA != 0) {
         const ivec2 d = clamp(towards_zero_half(v) -
-                                  towards_zero_half(window_centre[i] - REACH),
+                                  towards_zero_half(unpack_vector(window_centre[i]) - REACH),
                               ivec2(0), ivec2(CHROMA_SPAN - 1));
         const int k = other < 0 ? d.y * CHROMA_SPAN + d.x : CHROMA_VECTORS + other;
         sums.b += TABLE(window_at[i] + VECTORS + k);
@@ -465,13 +462,13 @@ void add_cell(inout Sums sums, int i, int at, ivec2 v, int other) {
 }
 
 // Looks up candidate c, wherever it leads.
-void look_up(int c) {
-    const ivec2 v = candidates[c];
+void look_up(int c, ivec2 v) {
     const uint last = uint(SPAN - 1);
     const int other = v == ivec2(0) ? 0 : v == global_motion ? 1 : -1;
     Sums sums = Sums(0u, 0u);
+    missing[c] = false;
     [[unroll]] for (int i = 0; i < 4; ++i) {
-        const ivec2 d = v - window_centre[i] + REACH;
+        const ivec2 d = v - unpack_vector(window_centre[i]) + REACH;
         const bool within = uint(d.x) <= last && uint(d.y) <= last;
         missing[c] = missing[c] || (!within && other < 0);
         add_cell(sums, i, within ? d.y * SPAN + d.x : WINDOW + max(other, 0), v,
@@ -480,16 +477,15 @@ void look_up(int c) {
     answers[c] = sums;
 }
 
-// Looks up 8 candidates around `middle`. Their distances are constants, so that
-// neighbouring ones share a load.
-void look_up_around(ivec2 middle, const ivec2 from[CANDIDATES]) {
+// Looks up 8 candidates around `middle`.
+void look_up_around(ivec2 middle, ivec2 from[CANDIDATES]) {
     const uint last = uint(SPAN - 1);
     [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
         answers[c] = Sums(0u, 0u);
         missing[c] = false;
     }
     [[unroll]] for (int i = 0; i < 4; ++i) {
-        const ivec2 d = middle - window_centre[i] + REACH;
+        const ivec2 d = middle - unpack_vector(window_centre[i]) + REACH;
         const ivec2 near = clamp(d, ivec2(-3), ivec2(SPAN + 2));
         const int at = near.y * SPAN + near.x;
         [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
@@ -510,6 +506,14 @@ const ivec2 RING_2[8] = ivec2[](ivec2(-1, -2), ivec2(-1, 2), ivec2(0, -2), ivec2
 const ivec2 RING_2_END[8] = ivec2[](ivec2(-2, 0), ivec2(2, 0), ivec2(-2, 1), ivec2(2, 1),
                                     ivec2(-2, -2), ivec2(-2, 2), ivec2(2, -2),
                                     ivec2(2, 2));
+
+// The offset of a later step's candidate c from the middle.
+ivec2 step_to(int step, int c) {
+    return g.coarse == 0 ? (step == 1 ? HEXAGON_OF_8[c] : RING_1[c])
+           : step == 1   ? RING_1[c]
+           : step == 2   ? RING_2[c]
+                         : RING_2_END[c];
+}
 
 uint spent = 0u; // steps of measuring, the same for the whole group
 
@@ -593,18 +597,19 @@ void measure_pattern(uint pattern, uvec2 centre, uvec2 reference, Place p, ivec2
     if (pattern == FIRST_OF_8) {
         const int at = luma_at(p, v - 1), up = luma_at(p, v - ivec2(0, 1)),
                   left = luma_at(p, v - ivec2(1, 0));
-        // Two vectors apart are 1 sample at pel 2 and 2 samples at pel 1.
+        // At pel 2 these vectors are in three planes, at pel 1 all in one.
         if (g.pel_shift != 0) {
             add_window(mine, reference, at, 2, 2, 1, 1, a);
             add_window(mine, reference, up, 1, 2, 1, 1, b);
             add_window(mine, reference, left, 2, 1, 1, 1, c);
+            luma = uint[](b[0][0], b[1][0], c[0][0], c[0][1], a[0][0], a[1][0], a[0][1],
+                          a[1][1]);
         } else {
-            add_window(mine, reference, at, 2, 2, 2, 2, a);
-            add_window(mine, reference, up, 1, 2, 2, 2, b);
-            add_window(mine, reference, left, 2, 1, 2, 2, c);
+            add_window(mine, reference, at, 3, 2, 1, 2, a);
+            add_window(mine, reference, left, 2, 1, 2, 1, b);
+            luma = uint[](a[0][1], a[1][1], b[0][0], b[0][1], a[0][0], a[1][0], a[0][2],
+                          a[1][2]);
         }
-        luma = uint[](b[0][0], b[1][0], c[0][0], c[0][1], a[0][0], a[1][0], a[0][1],
-                      a[1][1]);
     } else if (pattern == HEXAGON_OF_6) {
         add_window(mine, reference, luma_at(p, v - ivec2(1, 2)), 2, 2, 1, 2, a);
         add_window(mine, reference, luma_at(p, v - ivec2(2, 0)), 2, 1, 2, 1, b);
@@ -693,46 +698,86 @@ void measure_wishes(uint n) {
 }
 
 #ifndef ENTRY_ROWS
-// Fills in the missing answers of the candidates that are on. They are `pattern` around
-// `middle`, all of it within bounds, or SINGLE.
-void measure_missing(Turn t, uint pattern, ivec2 middle) {
-    bool open[CANDIDATES];
-    int left = 0;
-    [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
-        open[c] = on[c] && missing[c];
-        left += int(open[c]);
+// A thread keeps little while it measures: the fewer registers, the more groups run at
+// once, and that is what waiting for memory needs. So a candidate is judged as soon as
+// its sums are known, not in order: `place` is the best one's, and of equal ones the first
+// stays.
+void judge(Search s, int c, ivec2 v, Sums sums, inout Best best, inout int place) {
+    const uint this_cost =
+        distance_cost(s.lambda, s.predictor, v) + with_penalty(sums, uint(PNEW));
+    if (this_cost < best.cost || (this_cost == best.cost && c < place)) {
+        best = Best(v, total(sums), this_cost);
+        place = c;
     }
-    pattern = left > 2 ? pattern : SINGLE;
-    // A round serves WISHES - 7 vectors, if that many are asked for.
-    [[dont_unroll]] for (int go = 0; go <= 8 * GROUP / WISHES; ++go) {
-        int asked[CANDIDATES];
-        [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
-            asked[c] = -1;
-        }
-        if (pattern != SINGLE && left > 0) {
-            const uint n = atomicAdd(wishes, 1u << 16 | 8u), first = n & 0xFFFFu;
-            if (first + 8u <= WISHES) {
-                wish[n >> 16] = uvec3(pack_vector(middle), uint(t.id) | pattern << 28, first);
-                [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
-                    wished_luma[first + c] = 0u;
-                    wished_chroma[first + c] = 0u;
-                    asked[c] = open[c] ? int(first) + c : -1;
-                }
-            } else {
-                atomicMin(granted, n >> 16);
+}
+
+// Looks up a step's candidates and returns a bit for each that has to be measured: of
+// step 0 the starting points, of a later one those around `middle`.
+uint look_up_step(int step, Search s, ivec2 middle, inout Best best, inout int place) {
+    uint open = 0u;
+    if (step == 0) {
+        [[unroll]] for (int c = 0; c < CANDIDATES - 1; ++c) {
+            if (cost[c] != NONE) {
+                look_up(c, unpack_vector(cand[c]));
+                sad[c] = total(answers[c]);
+                open |= uint(missing[c]) << c;
             }
         }
-        [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
-            if (pattern == SINGLE && open[c]) {
-                const uint n = atomicAdd(wishes, 1u << 16 | 1u), first = n & 0xFFFFu;
-                if (first < WISHES) {
-                    wish[n >> 16] = uvec3(pack_vector(candidates[c]), uint(t.id), first);
-                    wished_luma[first] = 0u;
-                    wished_chroma[first] = 0u;
-                    asked[c] = int(first);
-                } else {
-                    atomicMin(granted, n >> 16);
+        return open;
+    }
+    const uint limit = best.cost;
+    const ivec2 from[CANDIDATES] = g.coarse == 0 ? (step == 1 ? HEXAGON_OF_8 : RING_1)
+                                   : step == 1   ? RING_1
+                                   : step == 2   ? RING_2
+                                                 : RING_2_END;
+    look_up_around(middle, from);
+    [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
+        const ivec2 v = middle + from[c];
+        if ((g.coarse != 0 || step != 1 || c < 6) && all(greaterThanEqual(v, s.lo)) &&
+            all(lessThan(v, s.hi)) &&
+            distance_cost(s.lambda, s.predictor, v) < limit) {
+            if (missing[c]) {
+                open |= 1u << c;
+            } else {
+                judge(s, c, v, answers[c], best, place);
+            }
+        }
+    }
+    return open;
+}
+
+// Measures the candidates of `open`. They are `pattern` around `middle`, all of it within
+// bounds, or SINGLE.
+void measure_open(Turn t, int step, Search s, uint open, uint pattern, ivec2 middle,
+                  inout Best best, inout int place) {
+    pattern = bitCount(open) > 2 ? pattern : SINGLE;
+    // A round serves WISHES - 7 vectors, if that many are asked for.
+    [[dont_unroll]] for (int go = 0; go <= 8 * GROUP / WISHES; ++go) {
+        int first = -1; // of its vectors' places
+        if (open != 0u) {
+            const uint n = pattern != SINGLE ? 8u : uint(bitCount(open));
+            const uint at = atomicAdd(wishes, (pattern != SINGLE ? 1u : n) << 16 | n);
+            if ((at & 0xFFFFu) + n <= WISHES) {
+                first = int(at & 0xFFFFu);
+                if (pattern != SINGLE) {
+                    wish[at >> 16] =
+                        uvec3(pack_vector(middle), uint(t.id) | pattern << 28, first);
                 }
+                uint i = 0u;
+                [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
+                    if (uint(c) < n) {
+                        wished_luma[first + c] = 0u;
+                        wished_chroma[first + c] = 0u;
+                    }
+                    if (pattern == SINGLE && (open >> c & 1u) != 0u) {
+                        const uint v = step == 0 ? cand[c]
+                                                 : pack_vector(middle + step_to(step, c));
+                        wish[(at >> 16) + i] = uvec3(v, uint(t.id), uint(first) + i);
+                        ++i;
+                    }
+                }
+            } else {
+                atomicMin(granted, at >> 16);
             }
         }
         sync();
@@ -743,12 +788,19 @@ void measure_missing(Turn t, uint pattern, ivec2 middle) {
         spent += (n * uint(PARTS) + uint(GROUP) - 1u) / uint(GROUP);
         measure_wishes(n);
         sync();
-        [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
-            if (asked[c] >= 0) {
-                answers[c] = sums_of(wished_luma[asked[c]], wished_chroma[asked[c]]);
-                open[c] = false;
-                --left;
+        if (first >= 0) {
+            [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
+                if ((open >> c & 1u) != 0u) {
+                    const Sums sums = sums_of(wished_luma[first], wished_chroma[first]);
+                    if (step == 0) {
+                        sad[c] = total(sums);
+                    } else {
+                        judge(s, c, middle + step_to(step, c), sums, best, place);
+                    }
+                }
+                first += pattern != SINGLE ? 1 : int(open >> c & 1u);
             }
+            open = 0u;
         }
         sync();
         if (gl_LocalInvocationID.x == 0u) {
@@ -756,67 +808,6 @@ void measure_missing(Turn t, uint pattern, ivec2 middle) {
             granted = WISHES;
         }
         sync();
-    }
-}
-
-// The candidates of step 0, the starting points, or of a later one around `middle`, and
-// what the windows hold for them. `far` gets the cost of their distance.
-void propose(int step, bool live, bool moved, ivec2 middle, Search s, uint limit,
-             out uint far[CANDIDATES]) {
-    [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
-        far[c] = 0u;
-        if (step == 0) {
-            candidates[c] = unpack_vector(cand[c]);
-            on[c] = live && cost[c] != NONE;
-            missing[c] = false;
-            if (on[c]) {
-                look_up(c);
-            }
-        }
-    }
-    if (step > 0 && moved) {
-        ivec2 from[CANDIDATES];
-        if (g.coarse == 0) {
-            if (step == 1) {
-                look_up_around(middle, HEXAGON_OF_8);
-                from = HEXAGON_OF_8;
-            } else {
-                look_up_around(middle, RING_1);
-                from = RING_1;
-            }
-        } else if (step == 1) {
-            look_up_around(middle, RING_1);
-            from = RING_1;
-        } else if (step == 2) {
-            look_up_around(middle, RING_2);
-            from = RING_2;
-        } else {
-            look_up_around(middle, RING_2_END);
-            from = RING_2_END;
-        }
-        [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
-            candidates[c] = middle + from[c];
-            far[c] = distance_cost(s.lambda, s.predictor, candidates[c]);
-            on[c] = (g.coarse != 0 || step != 1 || c < 6) &&
-                    all(greaterThanEqual(candidates[c], s.lo)) &&
-                    all(lessThan(candidates[c], s.hi)) && far[c] < limit;
-        }
-    } else if (step > 0) {
-        [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
-            on[c] = false;
-        }
-    }
-}
-
-// Keeps the cheapest of a later step's candidates.
-void judge(uint far[CANDIDATES], inout Best best) {
-    [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
-        if (on[c]) {
-            const uint of_this = far[c] + with_penalty(answers[c], uint(PNEW));
-            if (of_this < best.cost) {
-                best = Best(candidates[c], total(answers[c]), of_this);
-            }
-        }
     }
 }
 #endif
@@ -876,6 +867,19 @@ void main() {
     } else if (starts && at < list.head[pc.from].count) {
         id = int(list.item[uint(pc.from_at) + at]);
     }
+    // In a row every stagger-th block begins, and the next one in the scan a turn later, with
+    // its neighbour's result instead of a guess.
+    int waiting = -1, its_turn = 0;
+    if (first && id >= 0) {
+        const ivec2 b = ivec2(id % g.nbx, id / g.nbx % g.nby);
+        its_turn = (scan_direction(b.y) > 0 ? b.x : g.nbx - 1 - b.x) % pc.stagger;
+        if (its_turn > 0) {
+            waiting = id;
+            id = -1;
+            first = false;
+        }
+    }
+    const int begun = pc.round == 0 ? pc.stagger - 1 : 0; // by this turn all have
     if (id >= 0) {
         count = atomicOr(state[id].stamp, 0u);
     }
@@ -891,7 +895,7 @@ void main() {
     sync();
     [[dont_unroll]] for (int k = 0; k < pc.turns; ++k) {
         const bool live = id >= 0;
-        if (live) {
+        if (live || waiting >= 0) {
             atomicAdd(busy[k & 1], 1u);
         }
         sync();
@@ -912,7 +916,6 @@ void main() {
         s.lane = 0;
         s.at = 0;
         bounds(t.b, s.lo, s.hi);
-        uvec4 used = uvec4(0u);
         if (live) {
             mine = state[t.id];
             last = vectors[t.record];
@@ -920,11 +923,11 @@ void main() {
             const uvec2 above = vectors[t.record - (a.above ? g.vec_pitch : 0)];
             const uvec2 below = state[t.id + (a.below ? g.nbx + a.way : 0)].predicted;
             const uvec2 beyond = vectors[t.record - (a.beyond ? g.vec_pitch - a.way : 0)];
-            used = uvec4(a.before ? side.x : 0u, a.above ? above.x : 0u,
-                         a.beyond ? beyond.x : 0u, 0u);
+            state[t.id].used = uvec4(a.before ? side.x : 0u, a.above ? above.x : 0u,
+                                     a.beyond ? beyond.x : 0u, 0u);
             [[unroll]] for (int i = 0; i < 4; ++i) {
                 const int record = window_of(t.b + ivec2(i & 1, i >> 1), direction);
-                window_centre[i] = unpack_vector(window[record]);
+                window_centre[i] = window[record];
                 window_at[i] = record + 1;
             }
             global_motion = global_vector[direction] << g.pel_shift;
@@ -939,19 +942,17 @@ void main() {
         bool moved = live;
         ivec2 middle = ivec2(0);
         [[dont_unroll]] for (int step = 0; step < steps; ++step) {
-            uint far[CANDIDATES];
-            propose(step, live, moved, middle, s, best.cost, far);
+            int place = -1;
+            uint open = 0u;
+            if (step == 0 ? live : moved) {
+                open = look_up_step(step, s, middle, best, place);
+            }
             const uint pattern = PATTERNS && step > 0 && moved
                                      ? pattern_around(step, middle, s.lo, s.hi)
                                      : SINGLE;
-            measure_missing(t, pattern, middle);
+            measure_open(t, step, s, open, pattern, middle, best, place);
             if (step == 0) {
                 if (live) {
-                    [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
-                        if (on[c]) {
-                            sad[c] = total(answers[c]);
-                        }
-                    }
                     choose_start(t, s, first);
                     moved = note[0].moved;
                     s.predictor = unpack_vector(note[0].predictor);
@@ -960,7 +961,6 @@ void main() {
                 }
                 middle = best.v;
             } else {
-                judge(far, best);
                 middle = g.coarse != 0 ? middle : best.v;
             }
         }
@@ -971,13 +971,6 @@ void main() {
         uvec4 counts = uvec4(0u);
         if (live) {
             bool changed = false;
-            if (first) {
-                state[t.id].fixed_best = mine.fixed_best;
-                state[t.id].fixed_cost = mine.fixed_cost;
-            }
-            state[t.id].start = mine.start;
-            state[t.id].known = mine.known;
-            state[t.id].used = used;
             if (moved) {
                 state[t.id].found = best.sad;
                 state[t.id].cost = best.cost;
@@ -1014,11 +1007,17 @@ void main() {
         }
         first = false;
         id = -1;
+        if (waiting >= 0 && k + 1 == its_turn) {
+            id = waiting;
+            waiting = -1;
+            first = true;
+            count = atomicOr(state[id].stamp, 0u);
+        }
         // A group with much to measure shares the rest of its blocks with others.
-        const bool grainy = k >= EARLY && blocks_now > uint(MANY);
+        const bool grainy = k >= EARLY + begun && blocks_now > uint(MANY);
         const bool enough =
             k + 1 == pc.turns || grainy ||
-            (pc.per_group > 0 && spent > uint(BUDGET) << pc.round);
+            (pc.per_group > 0 && k >= begun && spent > uint(BUDGET) << pc.round);
         if (!enough) {
             // One for this thread, the others for those that have none.
             [[unroll]] for (int i = 0; i < 4; ++i) {
@@ -1096,8 +1095,12 @@ void main() {
 #define WATCH 65536 // the most looks at the row above without work, a safeguard
 #define WIDEST 512 // blocks in a row
 #define EACH (WIDEST / THREADS)
+// The most this search has, and a thread's part of them.
+layout(constant_id = 18) const int ROW = WIDEST;
+const int PLACES = (ROW + THREADS - 1) / THREADS;
 // A thread's part of the tables, times 4 words: COPIED with the longest RECORD.
 #define TABLE_EACH ((AT_A_TIME * 4 * ((141 + 6) / 4) + THREADS - 1) / THREADS)
+const int TABLE_PLACES = (AT_A_TIME * 4 * COPIED + THREADS - 1) / THREADS;
 // By place in scan order.
 shared uint present[WIDEST]; // the row's vectors
 shared uint seen_above[WIDEST], seen_beyond[WIDEST]; // the ones its blocks used
@@ -1125,14 +1128,6 @@ shared uvec2 offers[AT_A_TIME * CANDIDATES]; // a step's SADs and costs
 shared uvec3 results[AT_A_TIME];
 shared uvec2 starts[AT_A_TIME], knowns[AT_A_TIME * 4];
 
-// The offset of a step's candidate c from the middle.
-ivec2 step_to(int step, int c) {
-    if (g.coarse == 0) {
-        return step == 1 ? HEXAGON_OF_8[c] : RING_1[c];
-    }
-    return step == 1 ? RING_1[c] : step == 2 ? RING_2[c] : RING_2_END[c];
-}
-
 shared uint lanes_missing[AT_A_TIME]; // a bit per candidate the tables do not hold
 shared uint pattern_place[AT_A_TIME]; // of its first vector's sums
 
@@ -1147,7 +1142,7 @@ Best search_block(ivec2 b, int id, int direction, bool there) {
     [[unroll]] for (int i = 0; i < 4; ++i) {
         const int n = TEAM * 4 + i;
         window_at[i] = MARGIN + n * COPIED * 4 + (record_of[n] & 3) + 1;
-        window_centre[i] = unpack_vector(tables[window_at[i] - 1]);
+        window_centre[i] = tables[window_at[i] - 1];
     }
     ivec2 v[7];
     v[0] = ivec2(0);
@@ -1182,12 +1177,11 @@ Best search_block(ivec2 b, int id, int direction, bool there) {
         const uint far = distance_cost(fixed_one.w, v[2], u);
         is_on = is_on && (step == 0 || far < best.cost);
         const uint share = step == 0 ? 0u : uint(PNEW);
-        candidates[0] = u;
         missing[0] = false;
         int asked = -1;
         uvec2 mine_now = uvec2(0u, NONE);
         if (is_on) {
-            look_up(0);
+            look_up(0, u);
             if (!missing[0]) {
                 mine_now = uvec2(total(answers[0]), far + with_penalty(answers[0], share));
             }
@@ -1314,7 +1308,7 @@ void main() {
     bool at_work = told != 0u;
     {
         uvec4 used[EACH];
-        [[unroll]] for (int j = 0; j < EACH; ++j) {
+        [[unroll]] for (int j = 0; j < PLACES; ++j) {
             const int place = thread + j * THREADS;
             used[j] = uvec4(0u);
             if (place < g.nbx) {
@@ -1324,7 +1318,7 @@ void main() {
             }
         }
         sync();
-        [[unroll]] for (int j = 0; j < EACH; ++j) {
+        [[unroll]] for (int j = 0; j < PLACES; ++j) {
             const int place = thread + j * THREADS;
             if (place < g.nbx) {
                 seen_above[place] = used[j].y;
@@ -1345,7 +1339,7 @@ void main() {
         // The turn's blocks: the first ones that are due, at most 32 places apart, so
         // that each always has the same thread.
         int start = -1;
-        [[dont_unroll]] for (int w = 0; w < WIDEST / 32 && start < 0; ++w) {
+        [[dont_unroll]] for (int w = 0; w < PLACES && start < 0; ++w) {
             start = due[w] != 0u ? w * 32 + findLSB(due[w]) : -1;
         }
         uint near = 0u;
@@ -1440,13 +1434,13 @@ void main() {
         const ivec2 b = ivec2(way > 0 ? place : g.nbx - 1 - place, y);
         const int id = row * g.nbx + b.x;
         uint above[EACH], beyond[EACH];
-        [[unroll]] for (int j = 0; j < EACH; ++j) {
+        [[unroll]] for (int j = 0; j < PLACES; ++j) {
             const int at = thread + j * THREADS;
             above[j] = up != 0 && at < g.nbx ? vectors[record + way * at - up].x : 0u;
             beyond[j] = 0u;
         }
         if (last_row) {
-            [[unroll]] for (int j = 0; j < EACH; ++j) {
+            [[unroll]] for (int j = 0; j < PLACES; ++j) {
                 const int at = thread + j * THREADS + 1;
                 beyond[j] = at < g.nbx ? vectors[record + way * at - up].x : 0u;
             }
@@ -1463,13 +1457,13 @@ void main() {
                         : 0u;
         }
         uvec4 words[TABLE_EACH];
-        [[unroll]] for (int j = 0; j < TABLE_EACH; ++j) {
+        [[unroll]] for (int j = 0; j < TABLE_EACH && j < TABLE_PLACES; ++j) {
             const int at = thread + j * THREADS, n = at / COPIED;
             words[j] = n < AT_A_TIME * 4 && start >= 0
                            ? window_by_4[record_of[n] / 4 + at - n * COPIED]
                            : uvec4(0u);
         }
-        [[unroll]] for (int j = 0; j < TABLE_EACH; ++j) {
+        [[unroll]] for (int j = 0; j < TABLE_EACH && j < TABLE_PLACES; ++j) {
             const int at = MARGIN + 4 * (thread + j * THREADS);
             if (at < MARGIN + TABLES) {
                 tables[at] = words[j].x;
@@ -1489,7 +1483,7 @@ void main() {
         }
         looked = true;
         // Who has other neighbours above now.
-        [[unroll]] for (int j = 0; j < EACH; ++j) {
+        [[unroll]] for (int j = 0; j < PLACES; ++j) {
             const int at = thread + j * THREADS;
             if (at < g.nbx && !(live && at == place) &&
                 (above[j] != seen_above[at] || beyond[j] != seen_beyond[at])) {

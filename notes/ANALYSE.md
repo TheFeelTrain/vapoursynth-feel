@@ -11,13 +11,13 @@ overlap, `pel` 1 or 2, `search=2`, `trymany=0`; anything else is refused.
 
 | GPU ms per frame, vectors only, 1080p 4:2:0 u16 | Radeon 8060S | RTX 5090 | RTX 5070 Ti | RTX 5070 | RTX 3060 | RTX 2080 Ti |
 |---|---:|---:|---:|---:|---:|---:|
-| tr=1, blocks 16 refined to 8 | 3.9 | 1.7 | 2.2 | 2.4 | 5.4 | 4.7 |
-| the same, white noise of sigma 3 | 11.6 | 6.5 | 7.5 | 8.3 | 21.8 | 16.3 |
-| tr=2, blocks 64 refined to 8 | 4.7 | 2.0 | 2.6 | 3.0 | 8.6 | 6.3 |
-| the same, white noise of sigma 3 | 10.3 | 4.7 | 5.9 | 6.9 | 23.7 | 14.7 |
+| tr=1, blocks 16 refined to 8 | 3.6 | 1.4 | 1.8 | 2.0 | 5.7 | 4.3 |
+| the same, white noise of sigma 3 | 12.1 | 5.9 | 6.7 | 7.3 | 22.3 | 14.7 |
+| tr=2, blocks 64 refined to 8 | 4.3 | 1.7 | 2.4 | 2.8 | 8.9 | 5.8 |
+| the same, white noise of sigma 3 | 10.1 | 4.2 | 5.5 | 6.4 | 22.2 | 13.5 |
 
 Public clip of 32 frames, 18 of them behind a scene cut, `satd=True, mvlambda=100`, one
-request, from timestamps over 28 frames. `DEGRAIN.md` has the whole chain beside a CPU and
+request, from timestamps over 60 frames. `DEGRAIN.md` has the whole chain beside a CPU and
 mvutensilsvk.
 
 ## Implementation
@@ -58,6 +58,9 @@ frames.
 - **Most searches use other kernels**, see below. The ones above serve 8x8 blocks, chroma
   other than 4:2:0, padding below 4, and `searchparam` or `pelsearch` other than 2
   (`is_small()`).
+- **Barriers wait for the lists' counts only before a dispatch that reads one.** Most passes of a
+  quiet frame find nothing to do, and there it is the barriers that take the time: about 4% of a
+  clean clip at blocks 16 on the RTX 5090, 2% on the RTX 5070.
 - **One set of scratch buffers per instance.** A barrier waits for the whole queue, so frames
   could not overlap anyway. One set per frame took 296 instead of 40 MiB at blocks 16 with
   8 requests.
@@ -79,6 +82,17 @@ them only find out that nothing changes, and far too much with grain.
   turns per round; a queue gives further blocks to idle threads. `stamp` counts the
   changes nobody has looked at. Who raises it from 0 has to see to the block, and it goes
   back to 0 only if it did not rise meanwhile, so no change is lost.
+- **A settling thread keeps little while it measures.** What it learned of its block goes to
+  memory at once, and a candidate is judged as soon as its sums are known; of the open ones a bit
+  each is left. That took the kernel from 232 to 161 registers on the RTX 5090 and from 239 to 128
+  on the RTX 3060. More groups fit on the GPU, and others work while one waits for memory: the
+  first round at 16x16 takes 0.69 instead of 0.86 ms in fast motion on the RTX 5070, 1.68 instead
+  of 2.16 on the Radeon.
+- **Blocks start one after the other on the finest level** (`stagger`). All at once, nearly every
+  first turn is for nothing, as the neighbours still have the coarser level's vectors. So in a
+  row every fourth block begins, and the next one in the scan sees its result. The first
+  round takes as long as before, the later ones and the rows have less to do: 5% of a frame after
+  a cut on the RTX 5070 and the Radeon. Coarser levels have few blocks and would only wait.
 - **Vectors outside the windows** are measured by all threads of the group together, 36,000 per
   frame on the public clip at 16x16. From 32x32 up the 6 or 8 vectors of a step are one job
   (`measure_pattern()`): they lie on the same rows, each read and transformed once.
@@ -98,7 +112,18 @@ them only find out that nothing changes, and far too much with grain.
   5.0 instead of 1.8 us. All else is in shared memory, and 8 threads try one candidate each.
 - **Helpers for large blocks.** 32 threads own a row. With blocks of 64 there are 96 more, with
   32 another 32, that only measure: a level has 130 rows, the GPU room for thousands of
-  groups. Sigma 3 at 64x64 on the RTX 5090: 5.1 to 2.2 ms. At 16x16 one subgroup is faster.
+  groups. Sigma 3 at 64x64 on the RTX 5090: 5.1 to 2.2 ms.
+- **At 16x16 the coarser levels have pipelines of their own, with 128 threads to a group** for
+  settling and for rows. After a cut they take most of a frame, nearly all of it spent on vectors
+  outside the tables, and there are too few groups to fill a GPU. On the RTX 5090 settling them
+  takes 1.18 instead of 1.81 ms after a cut and the rows 0.68 instead of 1.33; a clean clip gains
+  11% there and 8% on the RTX 5070. The finest level keeps 64 and 32: with 128
+  for all rows the RTX 5070 is up to 19% slower with grain, the RTX 5090 up to 12% faster. At
+  32x32 it makes no difference.
+- **The width of the widest row is a constant of the pipeline.** Every turn compares the whole row
+  above. With room for 512 blocks where 1080p has 239, the rows took 5.7 instead of 4.9 ms with
+  sigma 3 on the RTX 5090, 5.7 instead of 5.0 on the RTX 5070. On the Radeon and the RTX 3060 the
+  difference is within the scatter.
 - **Rows leave no marks for each other.** A block remembers which vectors of its neighbours it
   used (`used`) and is due when they are others now. Fences between marks and vectors had
   cost more than reading the whole row above.
@@ -137,10 +162,10 @@ The same runs by step, all levels together, on the RTX 5070:
 
 | ms | tables | settling | rows | serial step | refining to 8 | sum |
 |---|---:|---:|---:|---:|---:|---:|
-| tr=1, blocks 16 | 0.45 | 1.30 | 0.47 | 0.05 | 0.10 | 2.4 |
-| the same, sigma 3 | 0.46 | 2.43 | 4.87 | 0.06 | 0.37 | 8.3 |
-| tr=2, blocks 64 | 0.87 | 1.31 | 0.23 | 0.01 | 0.55 | 3.0 |
-| the same, sigma 3 | 0.88 | 2.15 | 2.08 | 0.01 | 1.77 | 6.9 |
+| tr=1, blocks 16 | 0.43 | 1.07 | 0.35 | 0.02 | 0.10 | 2.0 |
+| the same, sigma 3 | 0.44 | 1.94 | 4.43 | 0.03 | 0.37 | 7.3 |
+| tr=2, blocks 64 | 0.86 | 1.17 | 0.17 | 0.01 | 0.53 | 2.8 |
+| the same, sigma 3 | 0.86 | 1.95 | 1.76 | 0.01 | 1.77 | 6.4 |
 
 The longest submissions with white noise of sigma 10, which leaves the most to the late passes:
 
@@ -172,9 +197,9 @@ The longest submissions with white noise of sigma 10, which leaves the most to t
 - **Order on a list matters.** Recalculate's blocks once put themselves on it one by one, so
   neighbours ended up far apart and shared no reads: 0.75 instead of 0.33 ms to 8x8 on the RTX
   5090. Now a group puts its blocks there together, a list per direction.
-- **Creation compiles 3.2 s beside the RTX 5090 and 9.4 s beside the RTX 3060**, whose CPU is slow,
-  at blocks 64 refined to 8, and 1.6 and 3.6 s at the defaults; once per driver and setting,
-  from the cache on disk it takes 0.1 s. Every copy of the comparison adds to it.
+- **Creation compiles 2.9 s beside the RTX 5090 and 7.5 s beside the RTX 3060**, whose CPU is slow,
+  at blocks 64 refined to 8, and 2.3 and 4.8 s at the defaults; once per driver and setting,
+  from the cache on disk it takes 0.1 s. Every copy of the comparison or of the look-ups adds to it.
 
 ## Historical
 
@@ -188,7 +213,9 @@ The longest submissions with white noise of sigma 10, which leaves the most to t
 
 ## Open work
 
-- **Compile time.** The patterns doubled it; settling and rows each hold five of them.
+- **Compile time.** The patterns doubled it; settling and rows each hold five of them. "Coarse
+  level" and the half-pel step as constants of the pipelines take 10 to 15% off each kernel, but
+  at 64x64 they would need two more pipelines.
 - **Search several output frames in one pass.** They would share the waiting of the late
   rounds. A larger radius does the same to the GPU and shows what to expect: the RTX 5090
   takes 1.48 ms for 4 directions and 2.27 for 8, so pairs of frames would run 1.3 times as
@@ -221,6 +248,16 @@ The longest submissions with white noise of sigma 10, which leaves the most to t
 - **16x16: a group owning a fixed tile of blocks:** 12 times the work of a list.
 - **Rows claimed by any idle group** instead of one group each: most claims were lost, and the
   marks they need cost two fences per turn.
+- **Rows at 16x16: other ways to measure less.** Half of a turn or more goes into vectors outside
+  the tables, 2 to 3 times a turn. They are the neighbours' vectors, near nothing a table could be
+  centred on: tables built again around the vectors found so far, just before the rows, miss 7 to
+  17% more. Two parts per thread at once: 13% slower on the RTX 5090, 30% on the RTX 3060, and more
+  on clean footage. 64 threads per row: 14% slower on the RTX 5090.
+- **Rows at 16x16: more blocks per turn.** Simulated, 32 instead of 4 need 390 instead of 616 turns
+  with sigma 3, 526 instead of 1057 with sigma 10 and 113 instead of 162 with film grain, for 2.2,
+  2.7 and 1.4 times the searches. The Radeon and the RTX 3060 have no room for that. Not built.
+- **Settling gives up after 2, 4 or 16 turns instead of 8:** 2 and 4 cost the Radeon up to 15% on
+  clean footage or light noise, 16 is within the scatter.
 - **Rows: what a block measured kept for its next turn:** no gain on either vendor. A changed
   start leads to other vectors.
 - **16x16: windows of 8x8 or 9x9** miss too often or waste a fifth of the steps; **a second window
@@ -235,6 +272,16 @@ The longest submissions with white noise of sigma 10, which leaves the most to t
 - **Recalculate: 16 bytes per load, two tiles beside each other to a thread:** 2.5 times slower on
   the RTX 3060. **Rows kept for the tile below:** within 3%. **Samples unpacked without a
   branch:** nothing.
+- **16x16: all that a far block's later steps can lead to, copied to shared memory first.** One trip
+  instead of one per step, but 5.4 KB per block. Fewer groups fit, and
+  the first round took 0.48 instead of 0.36 ms in fast motion on the RTX 5090, 2.84 instead of
+  1.68 on the Radeon.
+- **16x16: a candidate given up after its upper half.** Only 1 to 3% can be, as after a cut all are
+  about equally bad.
+- **16x16: a memory of the last refinement's sums** has 8 to 16% of what later turns want on the
+  finest level and costs more than that.
+- **16x16: all upper parts measured first,** which lie on fewer rows: up to 3% faster on the
+  Radeon, 1 to 2% slower on the RTX 50 series.
 - **16x16: a first round without measuring, measuring while lookups are in flight, one patch
   after the other to save registers:** no change in total.
 
