@@ -139,6 +139,7 @@ for path in "${paths[@]}"; do
                     add_test tests/test_hysteresis.py
                     add_test tests/test_dering.py ;;
                 mvtools)
+                    add_test tests/test_motion_search.py
                     add_test tests/test_degrain.py ;;
                 repair)
                     add_test tests/test_repair.py
@@ -159,6 +160,7 @@ for path in "${paths[@]}"; do
         pyproject.toml|uv.lock|.python-version|CMakeLists.txt)
             add_shared "$path" ;;
         tests/mv_reference.py)
+            add_test tests/test_motion_search.py
             add_test tests/test_degrain.py ;;
         vsfeel/vsaa.py)
             add_test tests/test_vsaa.py ;;

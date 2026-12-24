@@ -1,5 +1,19 @@
-# Motion filters. The plane layout and the arguments are specialization constants.
-#
+# Motion filters: one module per step and sample type. The grid, the plane layout
+# and the arguments are specialization constants.
+set(VK_MOTION_IO_TYPES "u16" "f16" "f32")
+foreach(io IN LISTS VK_MOTION_IO_TYPES)
+    string(TOUPPER "${io}" io_define)
+    foreach(entry "check" "refine" "predict" "global" "search" "finish")
+        string(TOUPPER "${entry}" entry_define)
+        list(APPEND VK_VARIANTS
+            "motion_${io}_${entry}|${CMAKE_CURRENT_LIST_DIR}/analyse.comp|-DIO_${io_define} -DENTRY_${entry_define}")
+    endforeach()
+    foreach(entry "window" "settle" "rows")
+        string(TOUPPER "${entry}" entry_define)
+        list(APPEND VK_VARIANTS
+            "motion_${io}_${entry}|${CMAKE_CURRENT_LIST_DIR}/analyse_small.comp|-DIO_${io_define} -DENTRY_${entry_define}")
+    endforeach()
+endforeach()
 # Degrain's render kernel exists per sample type and tile: 4x4
 # samples, or 2x2 where half a block of the plane is only 2 wide or high.
 foreach(entry count weight)

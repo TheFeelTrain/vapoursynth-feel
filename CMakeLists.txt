@@ -395,6 +395,7 @@ add_library(vsfeel SHARED
     src/filters/awarp/awarp.cpp
     src/filters/edging/edging.cpp
     src/filters/eedi3/eedi3.cpp
+    src/filters/mvtools/analyse.cpp
     src/filters/nnedi3/nnedi3.cpp
     src/filters/dering/dering.cpp
     src/filters/repair/repair.cpp

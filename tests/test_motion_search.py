@@ -1,0 +1,317 @@
+"""``core.vsfeel.AnalyseMany`` and ``Recalculate`` against MVUtensils, which makes the super clips.
+
+Run from the repository root:  tools/test.sh tests/test_motion_search.py -q
+"""
+
+import numpy as np
+import pytest
+import vapoursynth as vs
+
+import mv_reference as mv
+from conftest import cpu_node, reference_or_skip, transfers
+from harness import make_clip
+
+LENGTH = 6
+
+
+def moving_clip(fmt, width=336, height=208):
+    """A fast pan over the test clip, with a cut to its mirror image in the middle."""
+    clip = make_clip(fmt)
+    frames = [
+        clip.std.CropAbs(width, height, 24 * n, 8 * n)[n]
+        if n < LENGTH // 2
+        else clip.std.FlipHorizontal().std.CropAbs(width, height, 8 * n, 16 * n)[n]
+        for n in range(LENGTH)
+    ]
+    return vs.core.std.Splice(frames)
+
+
+def assert_same_vectors(actual, expected, sad_tolerance=0.0, share=0.0):
+    """Every direction of every frame: the same vectors, the same SADs, nothing where there is no reference."""
+    actual, moved = cpu_node(actual), 0
+    for n in range(LENGTH):
+        got = mv.vectors(actual.get_frame(n))
+        frames = [clip.get_frame(n) for clip in expected]
+        assert list(got) == [f.props["MVUtensilsAnalysisDeltaFrame"] for f in frames]
+        for (delta, a), b in zip(got.items(), map(mv.mvu_vectors, frames), strict=True):
+            where = f"frame {n}, reference {delta:+}"
+            assert (a is None) == (b is None), where
+            if a is None:
+                continue
+            same = (a[0] == b[0]).all(-1)
+            off = np.abs(a[1].astype(np.int64) - b[1])[same]
+            allowed = sad_tolerance * b[1][same] + 2 * (sad_tolerance > 0)
+            assert (off <= allowed).all(), f"{where}: a SAD is off by {off.max()}"
+            moved += (~same).sum()
+            assert moved <= share * same.size * len(expected) * LENGTH, (
+                f"{where}: {(~same).sum()} vectors of {same.size} differ"
+            )
+
+
+# The block sizes have their own thread layouts, the formats their own sample
+# reads. MVUtensils adds floats up in the order that suits the CPU, so f32 SADs
+# differ in their last bits, and 1 vector in 10,000 with them.
+@pytest.mark.parametrize(
+    "fmt,blk,new,args",
+    [
+        ("YUV420P16", 64, 64, {"satd": 1, "thsad": 0}),
+        ("YUV420P16", 64, 32, {"satd": 1}),
+        ("YUV420P16", 32, 16, {"satd": 1, "smooth": 0}),
+        ("YUV420P16", 16, 8, {"satd": 1, "searchparam": 1, "pnew": 0}),
+        ("YUV420P16", 32, 8, {"mvlambda": 20000}),
+        ("YUV420P16", 16, 16, {"satd": 1, "chroma": 0}),
+        ("YUV422P16", 32, 16, {}),
+        ("YUV444P16", 16, 8, {"satd": 1}),
+        ("GRAY16", 32, 16, {"satd": 1, "pel": 1}),
+        ("YUV420PS", 64, 32, {"satd": 1}),
+        ("YUV420PS", 16, 8, {}),
+    ],
+)
+def test_recalculate(fmt, blk, new, args):
+    mvu = reference_or_skip("mvu")
+    args = dict(args)
+    clip, pel = moving_clip(fmt), args.pop("pel", 2)
+    supers = {b: mvu.Super(clip, blksize=b, overlap=b // 2, pel=pel) for b in (blk, new)}
+    old = mvu.AnalyseMany(supers[blk], radius=2, mvlambda=100)
+    args |= {"blksize": new, "overlap": new // 2}
+    expected = mvu.Recalculate(supers[new], old, **args)
+    actual = vs.core.vsfeel.Recalculate(
+        mv.super_from_mvu(supers[blk]), mv.vectors_from_mvu(old), **args
+    )
+    rounding = (2e-6, 1e-3) if fmt == "YUV420PS" else ()
+    assert_same_vectors(actual, expected, *rounding)
+
+
+def flash(clip):
+    """A dark and then a bright picture: blocks bad enough for the wide search."""
+
+    def fill(n, f):
+        out = f.copy()
+        plane = np.asarray(out[0])
+        plane //= 16
+        if n == 2:
+            np.subtract(65535, plane, out=plane)
+        return out
+
+    return clip.std.ModifyFrame(clip, lambda n, f: fill(n, f) if n in (1, 2) else f)
+
+
+# The cut inside the clip needs more rounds than are recorded, so the serial last
+# step runs in every one of these.
+@pytest.mark.parametrize(
+    "fmt,blk,args",
+    [
+        ("YUV420P16", 64, {"satd": 1, "mvlambda": 100, "refine": 3}),
+        ("YUV420P16", 32, {"globalmv": 0, "plevel": 0, "delta": 2, "chroma": 0}),
+        ("YUV420P16", 16, {"satd": 1, "mvlambda": 100}),
+        ("YUV420P16", 16, {"meander": 0, "pnew": 0, "pzero": 200, "pglobal": 30, "lsad": 900}),
+        ("YUV420P16", 16, {"levels": -1, "super_blk": 32}),
+        ("YUV420P16", 16, {"levels": -2, "searchparam": 1, "pelsearch": 5, "plevel": 2}),
+        ("YUV420P16", 8, {"satd": 1, "mvlambda": 100}),
+        ("YUV422P16", 32, {}),
+        ("YUV444P16", 16, {}),
+        ("GRAY16", 16, {"levels": 1, "pel": 1}),
+        ("YUV420PS", 64, {"satd": 1, "mvlambda": 100, "refine": 3}),
+        ("YUV420PS", 16, {}),
+    ],
+)
+def test_analyse(fmt, blk, args):
+    compare_analyse(moving_clip(fmt), blk, args)
+
+
+@pytest.mark.parametrize("blk,args", [(64, {}), (16, {"badsad": 2000, "badrange": 9})])
+def test_wide_search(blk, args):
+    compare_analyse(flash(moving_clip("YUV420P16")), blk, args)
+
+
+# Coarse levels only one block wide whose padding has shrunk to nothing: there the
+# bounds of a vector cross, which shows in portrait pictures first.
+@pytest.mark.parametrize("blk", [32, 16, 8])
+def test_portrait(blk):
+    compare_analyse(moving_clip("YUV420P16", 320, 128).std.Transpose(), blk, {"pad": 2})
+
+
+def compare_analyse(clip, blk, args):
+    mvu = reference_or_skip("mvu")
+    args = dict(args)
+    refine = args.pop("refine", 0)
+    super_args = {"pel": args.pop("pel", 2)}
+    if "pad" in args:
+        super_args["pad"] = args.pop("pad")
+    own = args.pop("super_blk", blk)
+    sup = mvu.Super(clip, blksize=own, overlap=own // 2, **super_args)
+    args |= {"blksize": blk, "overlap": blk // 2}
+    expected = mvu.AnalyseMany(sup, radius=2, **args)
+    steps = {k: v for k, v in args.items() if k in ("satd", "mvlambda", "chroma", "pnew")}
+    for b in (blk >> i for i in range(1, refine + 1)):
+        # mc_degrain's super for each step is padded for that step's blocks.
+        smaller = mvu.Super(clip, blksize=b, overlap=b // 2, **super_args)
+        expected = mvu.Recalculate(smaller, expected, blksize=b, overlap=b // 2, **steps)
+    actual = vs.core.vsfeel.AnalyseMany(mv.super_from_mvu(sup), radius=2, refine=refine, **args)
+    rounding = (2e-6, 1e-3) if clip.format.sample_type == vs.FLOAT else ()
+    assert_same_vectors(actual, expected, *rounding)
+
+
+def assert_equal(a, b):
+    """Two frames' vectors and SADs. The rest of a vector frame is never written."""
+    assert list(a) == list(b)
+    for x, y in zip(a.values(), b.values(), strict=True):
+        assert (x is None) == (y is None)
+        assert x is None or all((p == q).all() for p, q in zip(x, y, strict=True))
+
+
+@pytest.mark.parametrize("blk,refine", [(64, 3), (16, 1)])
+def test_half_equals_float(blk, refine):
+    """MVUtensils has no f16: samples that f16 holds exactly must give what they give as f32."""
+    mvu, vsfeel = reference_or_skip("mvu"), vs.core.vsfeel
+    full = mv.super_from_mvu(mvu.Super(moving_clip("YUV420PS"), blksize=blk, overlap=blk // 2))
+    half = full.resize.Point(format=vs.GRAYH)
+    full = half.resize.Point(format=vs.GRAYS)
+    args = {"radius": 1, "refine": refine, "satd": 1, "mvlambda": 100}
+    a, b = (cpu_node(vsfeel.AnalyseMany(c, **args)) for c in (half, full))
+    for n in range(LENGTH):
+        assert_equal(*(mv.vectors(c.get_frame(n)) for c in (a, b)))
+
+
+@pytest.mark.parametrize("blk,refine", [(64, 3), (16, 1)])
+def test_simultaneous_requests_on_the_gpu(blk, refine):
+    """Frames in flight together share nothing, and nothing passes through the CPU."""
+    core = vs.core
+    clip = core.std.GPUUpload(moving_clip("YUV420P16"))
+    sup = core.vsfeel.Super(clip, blksize=blk, overlap=blk // 2)
+
+    def search():
+        return core.vsfeel.AnalyseMany(sup, radius=2, refine=refine, satd=1, mvlambda=100)
+
+    out, inserted = transfers(search)
+    assert out.gpu_resident and not inserted, inserted
+    alone, together = cpu_node(search()), cpu_node(out)
+    alone = [mv.vectors(alone.get_frame(n)) for n in range(LENGTH)]
+    order = [n % LENGTH for n in range(4 * LENGTH)]
+    for n, future in zip(order, [together.get_frame_async(n) for n in order], strict=True):
+        with future.result(timeout=120) as f:
+            assert_equal(mv.vectors(f), alone[n])
+
+
+def test_noise_in_pieces():
+    """
+    Noise leaves thousands of blocks to the serial step, which takes them in pieces, at
+    this size in several submissions. Frames asked for at once must not get in between.
+    """
+    mvu = reference_or_skip("mvu")
+    blank = vs.core.std.BlankClip(None, 1280, 640, vs.YUV420P16, length=4, keep=True)
+
+    def fill(n, f):
+        f, rng = f.copy(), np.random.default_rng(n)
+        for p in range(3):
+            plane = np.asarray(f[p])
+            plane[:] = rng.integers(0, 65536, plane.shape, np.uint16)
+        return f
+
+    sup = mvu.Super(blank.std.ModifyFrame(blank, fill), blksize=8, overlap=4)
+    args = {"radius": 1, "blksize": 8, "overlap": 4, "satd": 1, "mvlambda": 100}
+    expected = mvu.AnalyseMany(sup, **args)
+    actual = cpu_node(vs.core.vsfeel.AnalyseMany(mv.super_from_mvu(sup), **args))
+    for n, future in enumerate([actual.get_frame_async(n) for n in range(4)]):
+        with future.result(timeout=120) as f:
+            got = mv.vectors(f)
+        assert_equal(got, dict(zip(got, (mv.mvu_vectors(c.get_frame(n)) for c in expected))))
+
+
+@pytest.mark.parametrize(
+    "args,message",
+    [
+        ({"blksize": 4, "overlap": 2}, "blksize"),
+        ({"blksize": [32, 16]}, "blksize"),
+        ({"overlap": 24}, "overlap"),
+        ({"overlap": 8}, "half of"),
+        ({"radius": 0}, "radius"),
+        ({"delta": 0}, "delta"),
+        ({"refine": 3}, "refine"),
+        ({"levels": 9}, "levels"),
+        ({"search": 4}, "search"),
+        ({"trymany": 1}, "trymany"),
+        ({"searchparam": 17}, "searchparam"),
+        ({"pelsearch": 0}, "pelsearch"),
+        ({"badsad": 999}, "badsad"),
+        ({"badrange": 65}, "badrange"),
+        ({"mvlambda": -1}, "mvlambda"),
+        ({"mvlambda": 1 << 30}, "mvlambda"),
+        ({"lsad": 1 << 30}, "lsad"),
+        ({"pnew": 257}, "pnew"),
+        ({"plevel": 3}, "plevel"),
+    ],
+    ids=str,
+)
+def test_rejects(args, message):
+    core = vs.core
+    clip = core.std.BlankClip(format=vs.YUV420P16, width=128, height=128, length=2)
+    sup = core.vsfeel.Super(clip, blksize=32, overlap=16)
+    with pytest.raises(vs.Error, match=message):
+        core.vsfeel.AnalyseMany(sup, **args)
+
+
+def test_other_clips_are_refused():
+    core = vs.core
+    clip = core.std.BlankClip(format=vs.YUV420P16, width=128, height=128, length=2)
+    sup = core.vsfeel.Super(clip, blksize=16, overlap=8)
+    vectors = core.vsfeel.AnalyseMany(sup)
+    small = core.vsfeel.Super(clip.std.CropAbs(64, 64), blksize=16, overlap=8)
+    for call, message in (
+        (lambda: core.vsfeel.AnalyseMany(clip), "Super"),
+        (lambda: core.vsfeel.AnalyseMany(sup.std.CropAbs(sup.width, 64)), "cropped"),
+        (lambda: core.vsfeel.Recalculate(sup, sup), "AnalyseMany"),
+        (lambda: core.vsfeel.Recalculate(sup, vectors[0]), "equally long"),
+        (lambda: core.vsfeel.Recalculate(small, vectors), "another frame size"),
+    ):
+        with pytest.raises(vs.Error, match=message):
+            call()
+
+
+# Such a clip reports no size or no format of its own, so nothing may be made from them.
+@pytest.mark.parametrize("change", [{"format": vs.GRAYS}, {"width": 64}])
+def test_changing_clips_are_refused(change):
+    mvu, core = reference_or_skip("mvu"), vs.core
+    sup = mvu.Super(moving_clip("YUV420P16"), blksize=32, overlap=16)
+    vectors = mv.vectors_from_mvu(mvu.AnalyseMany(sup, radius=1))
+    sup = mv.super_from_mvu(sup)
+
+    def changing(clip):
+        return core.std.Splice([clip, clip.std.BlankClip(**change)], mismatch=True)
+
+    for call in (
+        lambda: core.vsfeel.Analyse(changing(sup)),
+        lambda: core.vsfeel.AnalyseMany(changing(sup)),
+        lambda: core.vsfeel.Recalculate(changing(sup), vectors * 2),
+        lambda: core.vsfeel.Recalculate(sup * 2, changing(vectors)),
+    ):
+        with pytest.raises(vs.Error, match="constant format and size"):
+            call()
+
+
+def test_a_super_that_is_too_small_is_refused():
+    """Larger blocks can reach further than the super is padded; that read would leave its memory."""
+    mvu, vsfeel = reference_or_skip("mvu"), vs.core.vsfeel
+    sup = mvu.Super(moving_clip("YUV420P16", 200, 136), blksize=8, overlap=4)
+    vectors = mv.vectors_from_mvu(mvu.AnalyseMany(sup, radius=1))
+    sup, large = mv.super_from_mvu(sup), {"blksize": 64, "overlap": 32}
+    for call in (
+        lambda: vsfeel.Analyse(sup, **large),
+        lambda: vsfeel.AnalyseMany(sup, **large),
+        lambda: vsfeel.Recalculate(sup, vectors, **large),
+    ):
+        with pytest.raises(vs.Error, match="does not hold all"):
+            call()
+
+
+def test_a_grid_larger_than_the_super_is_refused():
+    """Even where its padding would hold it, as MVUtensils does."""
+    mvu, vsfeel = reference_or_skip("mvu"), vs.core.vsfeel
+    sup = mvu.Super(moving_clip("YUV420P16", 248, 248), blksize=16, overlap=8)
+    large = {"blksize": 64, "overlap": 32}
+    with pytest.raises(vs.Error, match="padding"):
+        mvu.AnalyseMany(sup, **large)
+    sup = mv.super_from_mvu(sup)
+    for search in (vsfeel.Analyse, vsfeel.AnalyseMany):
+        with pytest.raises(vs.Error, match="does not hold all"):
+            search(sup, **large)

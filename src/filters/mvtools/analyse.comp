@@ -1,0 +1,778 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/*
+ * Motion search. Ported from MVUtensils (https://github.com/myrsloik/mvutensils,
+ * version 2 of the GPL or later) by Fredrik Mellbin, which continues MVTools by
+ * Manao, A.G. Balakhnin (Fizick), dubhater and others. Vectors and SADs are
+ * theirs to the last bit.
+ *
+ * A group measures BLOCKS blocks at a time, LANES threads each. A thread holds
+ * a column of HIGH tiles of 4x4 luma samples of its block and the chroma that belongs
+ * to them, and compares them with up to 8 candidate positions, a tile at a time: with
+ * whole blocks in registers, few groups run at once. NVIDIA fetches a load by the
+ * memory rows its 32 threads touch, so the threads stand side by side and stack their
+ * tiles. The threads' sums meet in shared memory. A search is a row of such steps,
+ * and one loop runs them all.
+ *
+ * Most candidates come as a hexagon or a ring, close enough to share most of their
+ * rows. These patterns have code of their own, which reads and transforms each row
+ * once (WITH_WINDOWS): 1.6 times as fast as one candidate after the other. Every
+ * copy of the comparison takes compilers long, so the rest shares a single one, and
+ * the finest level and the coarser ones have a kernel each with only their patterns.
+ *
+ * The serial search takes a block's side, upper and lower diagonal neighbours as
+ * starting points, so each block waits for the one before. Here all blocks start
+ * at once with a guess for their neighbours, the vectors of the coarser level.
+ * Then only those with a neighbour that came out different go again, until none
+ * does: that is the serial scan's own result, as every block has then seen the
+ * vectors it would have seen there.
+ *
+ * ENTRY_PREDICT  a level's vectors from the coarser level's, its first guess
+ * ENTRY_GLOBAL   the coarser level's most common motion
+ * ENTRY_SEARCH   one round over all blocks, or over the listed ones
+ * ENTRY_FINISH   what is left after the last round, in the serial order, and the
+ *                wide search of very bad blocks, which counts them in that order
+ * ENTRY_CHECK    Recalculate, first half: every block of the new grid takes its
+ *                vector from the old grid and measures it. Blocks above the
+ *                threshold go on a list.
+ * ENTRY_REFINE   the listed blocks search around that vector.
+ *
+ * -DIO_U16 / -DIO_F16 / -DIO_F32 selects the sample type. Sums are exact for u16:
+ * floats hold every integer a thread can reach.
+ */
+
+#extension GL_GOOGLE_include_directive : require
+
+#if !defined(ENTRY_PREDICT) && !defined(ENTRY_GLOBAL)
+#define WITH_SAMPLES
+#endif
+#if defined(ENTRY_SEARCH) || defined(ENTRY_FINISH)
+#define WITH_TURNS
+#endif
+#if defined(ENTRY_SEARCH) || defined(ENTRY_REFINE)
+#define WITH_WINDOWS
+#endif
+#if defined(WITH_TURNS) || defined(ENTRY_REFINE)
+#define WITH_SEARCH
+#endif
+
+#include "motion.glsl"
+
+// ---------------------------------------------------------------------------
+// Recalculate
+// ---------------------------------------------------------------------------
+
+#ifdef ENTRY_CHECK
+int towards_zero(int a, int b) { return a < 0 ? -(-a / b) : a / b; }
+
+ivec2 old_vector(int direction, ivec2 b) {
+    const ivec2 q = clamp(b, ivec2(0), ivec2(g.old_nbx - 1, g.old_nby - 1));
+    return unpack_vector(
+        old[g.old_at + (direction * g.old_nby + q.y) * g.old_pitch + q.x].x);
+}
+
+// The old grid's vector at a new block's centre.
+ivec2 carried_over(int direction, ivec2 b) {
+    const ivec2 size = ivec2(g.old_step_x, g.old_step_y);
+    const ivec2 centre = BLK / 2 + b * ivec2(STEP_X, STEP_Y) - g.old_blk / 2;
+    const ivec2 o =
+        ivec2(towards_zero(centre.x, size.x), towards_zero(centre.y, size.y));
+    const ivec2 d = max(centre - o * size, ivec2(0));
+    if (SMOOTH == 0) {
+        return old_vector(direction, o + ivec2(greaterThanEqual(2 * d, size)));
+    }
+    const ivec2 v00 = old_vector(direction, o);
+    const ivec2 v10 = old_vector(direction, o + ivec2(1, 0));
+    const ivec2 v01 = old_vector(direction, o + ivec2(0, 1));
+    const ivec2 v11 = old_vector(direction, o + ivec2(1, 1));
+    const ivec2 top = v00 * size.x + d.x * (v10 - v00);
+    const ivec2 bottom = v01 * size.x + d.x * (v11 - v01);
+    const ivec2 down = d.y * (bottom - top);
+    return ivec2(towards_zero(top.x + towards_zero(down.x, size.y), size.x),
+                 towards_zero(top.y + towards_zero(down.y, size.y), size.x));
+}
+
+shared uint above[4]; // per direction, a bit for each of the group's blocks
+
+// One group per BLOCKS blocks of a row, per row, per 4 directions. The directions
+// share the block's samples, and luma and chroma of all four are added up at once,
+// in the places of 8 candidates.
+void main() {
+    const int block = int(gl_LocalInvocationID.x) / LANES;
+    const int lane = int(gl_LocalInvocationID.x) % LANES;
+    const ivec2 b = ivec2(int(gl_WorkGroupID.x) * BLOCKS + block, gl_WorkGroupID.y);
+    const int first = int(gl_WorkGroupID.z) * 4;
+    ivec2 lo, hi;
+    bounds(b, lo, hi);
+    const Place p = place(b, lane);
+    if (block == 0 && lane < 4) {
+        above[lane] = 0u;
+    }
+    [[unroll]] for (int c = lane; c < 8; c += LANES) {
+        sad[block * 8 + c] = 0u;
+        cost[block * 8 + c] = 0u;
+        luma_of[block * 8 + c] = NONE;
+    }
+    int luma_places[4], chroma_places[4];
+    vec4 luma = vec4(0.0), chroma = vec4(0.0);
+    const bool live = b.x < g.nbx;
+    [[unroll]] for (int i = 0; i < 4; ++i) {
+        const ivec2 v = live && first + i < pc.directions
+                            ? inside(carried_over(first + i, b), lo, hi)
+                            : ivec2(0);
+        luma_places[i] = luma_at(p, v);
+        chroma_places[i] = chroma_at(p, v);
+        if (lane == 0) {
+            cand[block * 8 + i] = pack_vector(v);
+        }
+    }
+    if (live) {
+        [[dont_unroll]] for (int n = 0; n < HIGH; ++n) {
+            vec4 centre[4][GROUPS];
+            load_luma(p, n, centre);
+            [[unroll]] for (int i = 0; i < 4; ++i) {
+                if (first + i < pc.directions) {
+                    luma[i] += compare(centre, frame[1 + first + i],
+                                       luma_places[i] + n * 4 * g.luma_pitch);
+                }
+            }
+        }
+        if (CHROMA != 0) {
+            vec4 centre[MAX_HIGH][4][GROUPS];
+            load_chroma(frame[0], p.chroma, centre);
+            [[unroll]] for (int i = 0; i < 4; ++i) {
+                if (first + i < pc.directions) {
+                    vec4 other[MAX_HIGH][4][GROUPS];
+                    load_chroma(frame[1 + first + i], chroma_places[i], other);
+                    chroma[i] = chroma_sad(centre, other);
+                }
+            }
+        }
+    }
+    [[unroll]] for (int i = 0; i < 4; ++i) {
+        part[(block * 8 + 2 * i) * LANES + lane] = PACK(luma[i]);
+        part[(block * 8 + 2 * i + 1) * LANES + lane] = PACK(chroma[i]);
+    }
+    add_up(block, lane, false, NONE, 0u);
+    if (lane < 4 && b.x < g.nbx && first + lane < pc.directions) {
+        const int row = (first + lane) * g.nby + b.y;
+        const uint both =
+            sad[block * 8 + 2 * lane] + sad[block * 8 + 2 * lane + 1];
+        vectors[g.vec_at + row * g.vec_pitch + b.x] =
+            uvec2(cand[block * 8 + lane], both);
+        if (both > uint(g.thsad)) {
+            atomicOr(above[lane], 1u << block);
+        }
+    }
+    sync();
+    // A list per direction, and the group's blocks one after the other on it:
+    // neighbours read much the same samples.
+    if (gl_LocalInvocationID.x < 4 && above[gl_LocalInvocationID.x] != 0u) {
+        const int direction = int(gl_LocalInvocationID.x);
+        const int to = pc.to + first + direction;
+        const uint n = uint(bitCount(above[direction]));
+        uint at = atomicAdd(list.head[to].count, n);
+        // A group more for every per_group-th block.
+        const uint per_group = uint(pc.per_group);
+        const uint groups = (at + n + per_group - 1u) / per_group -
+                            (at + per_group - 1u) / per_group;
+        if (groups > 0u) {
+            atomicAdd(list.head[to].groups_x, groups);
+        }
+        at += uint((first + direction) * g.nbx * g.nby);
+        const uint id = uint(((first + direction) * g.nby + b.y) * g.nbx + b.x);
+        for (uint left = above[direction]; left != 0u; left &= left - 1u) {
+            list.item[at++] = id + uint(findLSB(left));
+        }
+    }
+}
+#endif
+
+#ifdef ENTRY_REFINE
+// No block waits for another here, so a step measures all of its candidates, luma and
+// chroma, before it compares: with noise most of them come close to the best.
+shared uvec2 parts[8 * THREADS]; // luma and chroma of a candidate, per thread
+
+// Whether a step has a candidate c that can still win, and what its distance costs.
+bool offered(Search s, Step step, int c, int way, Best best, out ivec2 v, out uint far) {
+    const bool there = candidate(step, c, way, best.v, best.v, v);
+    far = distance_cost(s.lambda, s.predictor, v);
+    return there && all(greaterThanEqual(v, s.lo)) && all(lessThan(v, s.hi)) &&
+           far < best.cost;
+}
+
+float chroma_of_vector(Search s, vec4 centre[MAX_HIGH][4][GROUPS], ivec2 v) {
+    vec4 other[MAX_HIGH][4][GROUPS];
+    load_chroma(s.reference, chroma_at(s.place, v), other);
+    return chroma_sad(centre, other);
+}
+
+// This thread's part of the 8 candidates.
+void measure_all(Search s, Step step, int way, Best best, out float luma[8],
+                 out float chroma[8]) {
+    const int pattern = pattern_of(step);
+    const bool whole = is_whole(s, pattern, best.v);
+    vec4 centre[MAX_HIGH][4][GROUPS];
+    if (CHROMA != 0) {
+        load_chroma(frame[0], s.place.chroma, centre);
+    }
+    [[unroll]] for (int c = 0; c < 8; ++c) {
+        luma[c] = 0.0;
+        chroma[c] = 0.0;
+    }
+    if (whole) {
+        if (pattern == RING) {
+            luma_around(s.reference, s.place, best.v, luma);
+        } else {
+            luma_hexagon(s.reference, s.place, best.v, luma);
+        }
+        if (CHROMA != 0 && pattern == RING && SS_W != 0 && SS_H != 0) {
+            // Half as far there are only four vectors, those of the corners.
+            [[unroll]] for (int c = 4; c < 8; ++c) {
+                chroma[c] = chroma_of_vector(s, centre, best.v + ring(1, c));
+            }
+            // The middle one rounds towards zero, to one side or the other.
+            const bvec2 even = equal(best.v & 1, ivec2(0));
+            const bvec2 ahead = equal(even, greaterThanEqual(best.v, ivec2(0)));
+            chroma[0] = ahead.x ? chroma[6] : chroma[4];
+            chroma[1] = ahead.x ? chroma[7] : chroma[5];
+            chroma[2] = ahead.y ? chroma[5] : chroma[4];
+            chroma[3] = ahead.y ? chroma[7] : chroma[6];
+        } else if (CHROMA != 0) {
+            [[unroll]] for (int c = 0; c < 8; ++c) {
+                if (c < 6 || pattern == RING) {
+                    chroma[c] = chroma_of_vector(
+                        s, centre,
+                        best.v + (pattern == RING ? ring(1, c) : HEX[min(c, 5)]));
+                }
+            }
+        }
+        return;
+    }
+    [[dont_unroll]] for (int c = 0; c < 8; ++c) {
+        ivec2 v;
+        uint far;
+        if (offered(s, step, c, way, best, v, far)) {
+            float sum = 0.0;
+            [[dont_unroll]] for (int n = 0; n < HIGH; ++n) {
+                vec4 tile[4][GROUPS];
+                load_luma(s.place, n, tile);
+                sum += compare(tile, s.reference,
+                               luma_at(s.place, v) + n * 4 * g.luma_pitch);
+            }
+            const float more = CHROMA != 0 ? chroma_of_vector(s, centre, v) : 0.0;
+            [[unroll]] for (int k = 0; k < 8; ++k) {
+                luma[k] = k == c ? sum : luma[k];
+                chroma[k] = k == c ? more : chroma[k];
+            }
+        }
+    }
+}
+
+void main() {
+    Search s;
+    s.block = int(gl_LocalInvocationID.x) / LANES;
+    s.lane = int(gl_LocalInvocationID.x) % LANES;
+    s.at = s.block * 8;
+    const uint at = gl_WorkGroupID.x * uint(BLOCKS) + uint(s.block);
+    const bool live = at < list.head[pc.from].count;
+    const int id = live ? int(list.item[uint(pc.from_at) + at]) : 0;
+    const ivec2 b = ivec2(id % g.nbx, id / g.nbx % g.nby);
+    const int record = g.vec_at + id / g.nbx * g.vec_pitch + b.x;
+
+    s.reference = frame[1 + id / (g.nbx * g.nby)];
+    s.place = place(b, s.lane);
+    bounds(b, s.lo, s.hi);
+    const uvec2 start = vectors[record];
+    Best best = Best(unpack_vector(start.x), start.y, start.y);
+    s.predictor = best.v;
+    s.lambda = b.y == 0 ? 0u : uint(g.lambda);
+    int way = -1;
+    Step step = Step(g.range > 1 ? HEXAGON : LAST_RING, 0, 0, g.range, false);
+    [[dont_unroll]] while (step.kind != DONE) {
+        if (live) {
+            float luma[8], chroma[8];
+            measure_all(s, step, way, best, luma, chroma);
+            [[unroll]] for (int c = 0; c < 8; ++c) {
+                parts[(s.at + c) * LANES + s.lane] = uvec2(PACK(luma[c]), PACK(chroma[c]));
+            }
+        }
+        sync();
+        [[unroll]] for (int c = s.lane; c < 8; c += LANES) {
+            SUM_T luma = SUM_T(0), chroma = SUM_T(0);
+            [[unroll]] for (int i = 0; i < LANES; ++i) {
+                const uvec2 more = parts[(s.at + c) * LANES + i];
+                luma += UNPACK(more.x);
+                chroma += UNPACK(more.y);
+            }
+            const uint a = to_sad(luma), b = to_sad(chroma);
+            ivec2 v;
+            uint far;
+            const bool on = live && offered(s, step, c, way, best, v, far);
+            sad[s.at + c] = a + b;
+            cost[s.at + c] = on ? far + a + penalty(PNEW, a) + b + penalty(PNEW, b) : NONE;
+        }
+        sync();
+        int winner = -1;
+        [[unroll]] for (int c = 0; c < 8; ++c) {
+            const uint of_this = cost[s.at + c];
+            if (of_this < best.cost) {
+                best.cost = of_this;
+                winner = c;
+            }
+        }
+        if (winner >= 0) {
+            ivec2 v;
+            candidate(step, winner, way, best.v, best.v, v);
+            best.v = v;
+            best.sad = sad[s.at + winner];
+        }
+        way = winner < 0 ? -1 : step.kind == TURN ? (way + 5 + winner) % 6 : winner;
+        step = next_step(step);
+    }
+    if (live && s.lane == 0) {
+        vectors[record] = uvec2(pack_vector(best.v), best.sad);
+    }
+}
+#endif
+
+// ---------------------------------------------------------------------------
+// Levels
+// ---------------------------------------------------------------------------
+
+#ifdef ENTRY_PREDICT
+// The weights are for an overlap of half a block, where they are whole 16ths.
+void main() {
+    const int id = int(gl_GlobalInvocationID.x);
+    if (id >= g.nbx * g.nby * pc.directions) {
+        return;
+    }
+    const ivec2 b = ivec2(id % g.nbx, id / g.nbx % g.nby);
+    ivec2 v = ivec2(0);
+    uint sad = 0u;
+    if (g.top == 0) {
+        const ivec2 count = ivec2(g.old_nbx, g.old_nby);
+        const ivec2 fine = min(b, ivec2(2 * g.old_nbx - 1, 2 * g.old_nby - 1));
+        const ivec2 odd = fine & 1;
+        const ivec2 to = 2 * odd - 1;
+        const bool edge_x = fine.x == 0 || fine.x == 2 * g.old_nbx - 1;
+        const bool edge_y = fine.y == 0 || fine.y == 2 * g.old_nby - 1;
+        // The nearest block, the one beside, the one above or below, the diagonal.
+        // On the upper and lower edge MVUtensils puts the one beside in the place
+        // of the third and fourth.
+        ivec2 at[4];
+        at[0] = fine / 2;
+        at[1] = at[0] + (edge_x || edge_y ? ivec2(0) : ivec2(to.x, 0));
+        at[2] = at[0] + (edge_y ? ivec2(edge_x ? 0 : to.x, 0) : ivec2(0, to.y));
+        at[3] = at[0] + (edge_y ? ivec2(edge_x ? 0 : to.x, 0)
+                                : ivec2(edge_x ? 0 : to.x, to.y));
+        const ivec2 near = 2 + 2 * odd;
+        const int weight[4] = int[](near.x * near.y, (4 - near.x) * near.y,
+                                    near.x * (4 - near.y),
+                                    (4 - near.x) * (4 - near.y));
+        uint low = 0u;
+        [[unroll]] for (int i = 0; i < 4; ++i) {
+            const uvec2 o = old[g.old_at +
+                                (id / (g.nbx * g.nby) * g.old_nby + at[i].y) *
+                                    g.old_pitch + at[i].x];
+            v += weight[i] * unpack_vector(o.x);
+            sad += uint(weight[i]) * (o.y >> 4);
+            low += uint(weight[i]) * (o.y & 15u);
+        }
+        v >>= 3 - g.pel_shift;
+        sad += low >> 4;
+    }
+    const uvec2 predicted = uvec2(pack_vector(v), sad);
+    if (pc.turns != 0 && id < g.nby * pc.directions) {
+        list.item[pc.row_table + 2 * id] = 0u; // ENTRY_ROWS' table
+        list.item[pc.row_table + 2 * id + 1] = 0u;
+        list.item[pc.row_table + 2 * g.nby * pc.directions + id] = 0u;
+    }
+    state[id].predicted = predicted;
+    state[id].lambda = relaxed_lambda(b.y, sad);
+    state[id].found = 0u;
+    state[id].stamp = pc.turns != 0 ? 1u : 0u; // analyse_small.comp: a turn is due
+    state[id].steps = 0u;
+    vectors[g.vec_at + id / g.nbx * g.vec_pitch + b.x] = predicted;
+}
+#endif
+
+#ifdef ENTRY_GLOBAL
+// One group per direction. The most common x and the most common y, then the mean
+// of the vectors close to both, doubled for the finer level. Up to 64 distinct values
+// MVUtensils keeps the one it met first of those equally common, with more in x or in
+// y the smallest.
+#define AT_ONCE 8 // vectors or bins per thread, so that they wait for memory together
+shared int least[2], largest[2];
+shared uint distinct[2];
+// Per axis, and there for either rule: the votes, then the key that decides.
+shared uint votes[2], key[2][2];
+shared int value_of[2][2];
+shared uint count_near;
+shared int sum_x, sum_y;
+
+void sync_buffers() {
+    memoryBarrierBuffer();
+    memoryBarrierShared();
+    barrier();
+}
+
+ivec2 coarse_vector(int i) {
+    const int row = int(gl_WorkGroupID.x) * g.old_nby + i / g.old_nbx;
+    return unpack_vector(old[g.old_at + row * g.old_pitch + i % g.old_nbx].x);
+}
+
+// The votes for a value; with 2 on top of the axis when it came up first, counted from
+// the end.
+int bin(int axis, int value) {
+    return (int(gl_WorkGroupID.x) * 4 + axis) * g.bins + (value & (g.bins - 1));
+}
+
+void main() {
+    const int lane = int(gl_LocalInvocationID.x);
+    const int direction = int(gl_WorkGroupID.x);
+    const int n = g.old_nbx * g.old_nby;
+    if (lane == 0) {
+        [[unroll]] for (int axis = 0; axis < 2; ++axis) {
+            least[axis] = 0x7FFFFFFF;
+            largest[axis] = -0x7FFFFFFF;
+            distinct[axis] = 0u;
+            votes[axis] = 0u;
+            key[axis][0] = 0xFFFFFFFFu;
+            key[axis][1] = 0xFFFFFFFFu;
+        }
+        count_near = 0u;
+        sum_x = 0;
+        sum_y = 0;
+    }
+    sync_buffers();
+    ivec2 lo = ivec2(0x7FFFFFFF), hi = ivec2(-0x7FFFFFFF);
+    [[dont_unroll]] for (int first = lane; first < n; first += AT_ONCE * THREADS) {
+        ivec2 v[AT_ONCE];
+        [[unroll]] for (int k = 0; k < AT_ONCE; ++k) {
+            v[k] = coarse_vector(min(first + k * THREADS, n - 1));
+        }
+        [[unroll]] for (int k = 0; k < AT_ONCE; ++k) {
+            const int i = first + k * THREADS;
+            if (i < n) {
+                atomicAdd(bins[bin(0, v[k].x)], 1u);
+                atomicAdd(bins[bin(1, v[k].y)], 1u);
+                atomicMax(bins[bin(2, v[k].x)], uint(n - i));
+                atomicMax(bins[bin(3, v[k].y)], uint(n - i));
+                lo = min(lo, v[k]);
+                hi = max(hi, v[k]);
+            }
+        }
+    }
+    [[unroll]] for (int axis = 0; axis < 2; ++axis) {
+        atomicMin(least[axis], lo[axis]);
+        atomicMax(largest[axis], hi[axis]);
+    }
+    sync_buffers();
+    // This thread's best: votes, the first place in the scan, the value of that one, and
+    // the smallest value.
+    uint most[2] = uint[](0u, 0u), place[2] = uint[](0u, 0u);
+    int placed[2] = int[](0, 0), smallest[2] = int[](0, 0);
+    [[unroll]] for (int axis = 0; axis < 2; ++axis) {
+        uint seen = 0u;
+        const int end = largest[axis];
+        [[dont_unroll]] for (int first = least[axis] + lane; first <= end;
+                             first += AT_ONCE * THREADS) {
+            uint c[AT_ONCE], from_end[AT_ONCE];
+            [[unroll]] for (int k = 0; k < AT_ONCE; ++k) {
+                const int value = min(first + k * THREADS, end);
+                c[k] = bins[bin(axis, value)];
+                from_end[k] = bins[bin(2 + axis, value)];
+            }
+            [[unroll]] for (int k = 0; k < AT_ONCE; ++k) {
+                const int value = first + k * THREADS;
+                if (value <= end && c[k] > 0u) {
+                    ++seen;
+                    const uint at = uint(n) - from_end[k];
+                    if (c[k] > most[axis]) {
+                        smallest[axis] = value; // they come in ascending order
+                    }
+                    if (c[k] > most[axis] || (c[k] == most[axis] && at < place[axis])) {
+                        place[axis] = at;
+                        placed[axis] = value;
+                    }
+                    most[axis] = max(most[axis], c[k]);
+                }
+            }
+        }
+        atomicAdd(distinct[axis], seen);
+        atomicMax(votes[axis], most[axis]);
+    }
+    sync_buffers();
+    [[unroll]] for (int axis = 0; axis < 2; ++axis) {
+        if (most[axis] == votes[axis] && most[axis] > 0u) {
+            atomicMin(key[axis][0], place[axis]);
+            atomicMin(key[axis][1], uint(smallest[axis]) + 0x80000000u);
+        }
+    }
+    sync_buffers();
+    [[unroll]] for (int axis = 0; axis < 2; ++axis) {
+        if (most[axis] == votes[axis] && key[axis][0] == place[axis]) {
+            value_of[axis][0] = placed[axis];
+        }
+        // For the next level.
+        [[dont_unroll]] for (int value = least[axis] + lane; value <= largest[axis];
+                             value += THREADS) {
+            bins[bin(axis, value)] = 0u;
+            bins[bin(2 + axis, value)] = 0u;
+        }
+    }
+    sync_buffers();
+    const bool by_value = distinct[0] > 64u || distinct[1] > 64u;
+    const ivec2 mode =
+        by_value ? ivec2(uvec2(key[0][1], key[1][1]) - 0x80000000u)
+                 : ivec2(value_of[0][0], value_of[1][0]);
+    uint near = 0u;
+    ivec2 sum = ivec2(0);
+    [[dont_unroll]] for (int first = lane; first < n; first += AT_ONCE * THREADS) {
+        ivec2 v[AT_ONCE];
+        [[unroll]] for (int k = 0; k < AT_ONCE; ++k) {
+            v[k] = coarse_vector(min(first + k * THREADS, n - 1));
+        }
+        [[unroll]] for (int k = 0; k < AT_ONCE; ++k) {
+            const ivec2 d = v[k] - mode;
+            if (first + k * THREADS < n && all(lessThan(abs(d), ivec2(6)))) {
+                ++near;
+                sum += d;
+            }
+        }
+    }
+    atomicAdd(count_near, near);
+    atomicAdd(sum_x, sum.x);
+    atomicAdd(sum_y, sum.y);
+    sync_buffers();
+    if (lane == 0) {
+        // 2 * (mode + d / count), rounded towards zero.
+        ivec2 mean = 2 * mode;
+        if (count_near > 0u) {
+            const int c = int(count_near);
+            const ivec2 d = 2 * ivec2(sum_x, sum_y) + 16 * c; // not negative
+            mean += d / c - 16;
+            mean += ivec2(lessThan(mean, ivec2(0))) *
+                    ivec2(notEqual(d % c, ivec2(0)));
+        }
+        global_vector[direction] = mean;
+    }
+}
+#endif
+
+#ifdef ENTRY_FINISH
+#define LOOK 4 // blocks a thread looks at per step
+shared uint next_block;
+int spent = 0; // steps, the same for the whole group
+
+void sync_buffers() {
+    memoryBarrierBuffer();
+    memoryBarrierShared();
+    barrier();
+}
+
+// The place of the scan's k-th block.
+int scanned(int k) {
+    const int row = k / g.nbx, x = k % g.nbx;
+    return row * g.nbx + (scan_direction(row) < 0 ? g.nbx - 1 - x : x);
+}
+
+// What a block's SAD has to pass for a wide search: more with every one before it.
+bool is_bad(int block, uint v, uint before) {
+    uint hi, lo;
+    umulExtended(uint(g.badsad), 16u + before, hi, lo);
+    return block > 1 && hi < 16u && v > ((hi << 28) | (lo >> 4));
+}
+
+// analyse_small.comp's blocks remember which vectors of their neighbours they used.
+bool is_stale(int first_id, int block) {
+    if (pc.turns == 0) {
+        return false;
+    }
+    const ivec2 b = ivec2(block % g.nbx, block / g.nbx);
+    const Around a = around(b);
+    const int record = g.vec_at + (first_id / g.nbx + b.y) * g.vec_pitch + b.x;
+    const uvec4 used = state[first_id + block].used;
+    const uint side = vectors[record - (a.before ? a.way : 0)].x;
+    const uint above = vectors[record - (a.above ? g.vec_pitch : 0)].x;
+    const uint beyond = vectors[record - (a.beyond ? g.vec_pitch - a.way : 0)].x;
+    return used.x != (a.before ? side : 0u) || used.y != (a.above ? above : 0u) ||
+           used.z != (a.beyond ? beyond : 0u);
+}
+
+// The place in the scan of the first block from `at` on that has something left to
+// do, or the number of blocks.
+int look_ahead(int first_id, int at, uint bad) {
+    const int blocks = g.nbx * g.nby;
+    const int thread = int(gl_LocalInvocationID.x);
+    const uint due = pc.turns != 0 ? 1u : uint(pc.round + 1);
+    [[dont_unroll]] for (; at < blocks; at += THREADS * LOOK) {
+        ++spent;
+        if (thread == 0) {
+            next_block = NONE;
+        }
+        sync_buffers();
+        [[unroll]] for (int i = 0; i < LOOK; ++i) {
+            const int k = at + thread * LOOK + i;
+            if (k < blocks) {
+                const int b = scanned(k);
+                if (state[first_id + b].stamp >= due || is_stale(first_id, b) ||
+                    is_bad(b, state[first_id + b].found, bad)) {
+                    atomicMin(next_block, uint(k));
+                }
+            }
+        }
+        sync_buffers();
+        const uint next = next_block;
+        sync_buffers();
+        if (next != NONE) {
+            return int(next);
+        }
+    }
+    return blocks;
+}
+#endif
+
+#ifdef WITH_TURNS
+// ENTRY_SEARCH: each group takes BLOCKS blocks of the level or the list.
+// ENTRY_FINISH: one group per direction goes through the whole level in the
+// serial order. Its first LANES threads search, the others only help to look
+// ahead. No block comes up twice, which bounds the loop. After pc.steps steps the next
+// dispatch goes on from there, so that none keeps the GPU for long.
+void main() {
+    Search s;
+    s.block = int(gl_LocalInvocationID.x) / LANES;
+    s.lane = int(gl_LocalInvocationID.x) % LANES;
+    s.at = s.block * 8;
+#ifdef ENTRY_SEARCH
+    const uint at = gl_WorkGroupID.x * uint(BLOCKS) + uint(s.block);
+    const bool first = pc.round == 0;
+    const bool live = at < (first ? uint(g.nbx * g.nby * pc.directions)
+                                  : list.head[pc.from].count);
+    const Turn t = turn(!live   ? 0
+                        : first ? int(at)
+                                : int(list.item[uint(pc.from_at) + at]),
+                        live);
+#else
+    const bool first = false;
+    const int direction = int(gl_WorkGroupID.x);
+    const int first_id = direction * g.nbx * g.nby;
+    const ivec2 so_far = global_vector[pc.progress + direction];
+    uint bad = uint(so_far.y);
+    int at = look_ahead(first_id, so_far.x, bad);
+    [[dont_unroll]] while (at < g.nbx * g.nby && spent < pc.steps) {
+        const int b = scanned(at);
+        const Turn t = turn(first_id + b, s.block == 0);
+        bool wide = false;
+#endif
+    s.reference = frame[1 + t.id / (g.nbx * g.nby)];
+    s.place = place(t.b, s.lane);
+    bounds(t.b, s.lo, s.hi);
+    s.predictor = ivec2(0);
+    s.lambda = 0u;
+    uint steps;
+    const uvec4 memory = recall(t, s.lane, steps);
+    if (s.lane == 0) {
+        read_starting_points(t, s, first);
+    }
+    sync();
+
+    // The first step measures the starting points, the others refine the best.
+    bool moved = false;
+    int way = -1;
+    ivec2 centre = ivec2(0);
+    Best best = Best(ivec2(0), 0u, NONE);
+    Step step = Step(START, 0, 0, g.range, false);
+    [[dont_unroll]] while (step.kind != DONE) {
+#ifdef ENTRY_FINISH
+        ++spent;
+#endif
+        if (step.kind != START) {
+            propose(s, step, moved, way, centre, best);
+        }
+        const ivec2 middle = step.kind == RINGS ? centre : best.v;
+        const int pattern = pattern_of(step);
+        measure(s.reference, s.place, s.block, s.lane, best.cost,
+                step.kind == START ? 0u : PNEW, memory, pattern,
+                moved && is_whole(s, pattern, middle), middle);
+        if (!step.wide) {
+            remember(t, s, steps, step.kind == START || moved);
+            ++steps;
+        }
+        if (step.kind == START) {
+            if (t.live && s.lane == 0) {
+                choose_start(t, s, first);
+            }
+            sync();
+            const Note n = note[s.block];
+            moved = t.live && n.moved;
+            s.predictor = unpack_vector(n.predictor);
+            s.lambda = n.lambda;
+            best = Best(unpack_vector(n.v), n.sad, n.cost);
+            centre = best.v;
+            bool any_moved = false;
+            [[unroll]] for (int i = 0; i < BLOCKS; ++i) {
+                any_moved = any_moved || note[i].moved;
+            }
+            sync();
+            step = Step(!any_moved       ? DONE
+                        : g.coarse != 0 ? RINGS
+                        : g.range > 1   ? HEXAGON
+                                        : LAST_RING,
+                        1, 0, g.range, false);
+        } else {
+            const int winner = pick(s, best);
+            way = winner < 0           ? -1
+                  : step.kind == TURN ? (way + 5 + winner) % 6
+                                      : winner;
+            step = next_step(step);
+        }
+#ifdef ENTRY_FINISH
+        if (step.kind == DONE && !wide) {
+            // The search proper is over; a very bad block gets the wide one.
+            if (s.lane == 0) {
+                if (!moved) {
+                    best = Best(unpack_vector(last.x), last.y, mine.cost);
+                }
+                note[s.block].v = pack_vector(best.v);
+                note[s.block].sad = best.sad;
+                note[s.block].cost = best.cost;
+            }
+            sync();
+            const Note n = note[0];
+            best = Best(unpack_vector(n.v), n.sad, n.cost);
+            sync();
+            wide = true;
+            moved = t.live;
+            if (is_bad(b, best.sad, bad)) {
+                ++bad;
+                step = Step(g.badrange > 0      ? CROSS
+                            : g.pel_shift > 0 ? AGAIN
+                                                : DONE,
+                            0, 0, g.badrange, true);
+            }
+        }
+#endif
+    }
+#ifdef ENTRY_SEARCH
+    if (moved && s.lane == 0) {
+        conclude(t, best);
+    }
+#else
+        if (t.live && s.lane == 0) {
+            store(t, best);
+        }
+        sync_buffers();
+        at = look_ahead(first_id, at + 1, bad);
+    }
+    if (gl_LocalInvocationID.x == 0u) {
+        global_vector[pc.progress + direction] = ivec2(at, bad);
+        if (at < g.nbx * g.nby) {
+            atomicMax(list.head[pc.to].groups_x, uint(pc.directions));
+        }
+    }
+#endif
+}
+#endif
