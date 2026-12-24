@@ -28,7 +28,6 @@ struct Tuning {
     // loses up to 22% with it.
     bool gauss_copy_weights = false;
 
-    bool nnedi3_stage_field = false;
     // The predictor's lanes are neurons with weights of their own instead of
     // pixels: NVIDIA is slow at weights that a whole subgroup shares.
     bool nnedi3_per_neuron = false;
@@ -55,7 +54,6 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver) {
         // Two passes overtake one near a radius of 40 (RTX 5070 Ti Laptop).
         t.gauss_large_threshold = 40;
         t.gauss_copy_weights = true;
-        t.nnedi3_stage_field = true;
         t.nnedi3_per_neuron = true;
         // From Turing to Blackwell (notes/WNNM.md).
         t.wnnm_lane_window = 4096;

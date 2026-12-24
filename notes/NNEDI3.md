@@ -105,7 +105,7 @@ Weights blob `nnedi3_weights.bin` (13,574,928 B, md5 `5c97e25c4a7277d06d3e385137
   dithered flats next to line art then cross the 1.19e-7 threshold (up to 9e-4 off
   in f32, 6 codes).
 - Source and output may be staged per frame (`gpu_stage_plane`,
-  `gpu_stage_field`, `gpu_out_stage_begin`; device table). `field` is registered
+  `gpu_out_stage_begin`; off on every GPU). `field` is registered
   **required** (`:opt` with a null error killed the process); `field>1` doubling
   is guarded by `numFrames > 0`. `dh` needs every plane processed.
 - **Planes run side by side**: all prescreeners, one barrier, all predictors. A
@@ -153,7 +153,8 @@ second of standalone loops, as a share of the same loop with literal weights:
   its predecessor on Turing and 1.5x on Ampere, where it had not been measured.
 - **2026-12-08 — Turing inverts the output copy** (direct +3.5%).
 - **2026-11-23 — staged input is a compact field on NVIDIA** (copy -32%,
-  bit-exact; RDNA3 loses 1.456x to the per-row regions).
+  bit-exact; RDNA3 loses 1.456x to the per-row regions). Removed on
+  2026-12-23: staging lost on every GPU measured with VapourSynth R82.
 - **2026-11-16 — output published through a copy, source staged per frame** on
   an RTX 5060 (+76%, +34% with the former kernels; re-measure with these).
 - **2026-10-12 — R80 scoreboard void** (pre-fix harness).
@@ -205,6 +206,9 @@ second of standalone loops, as a share of the same loop with literal weights:
   same time.
 - **Uniform weights in the order they are used**, or padded rows: no better, some
   orders half as fast.
+- **Statistics row by row in the lane-per-group form**, with NVIDIA's code: 11 lines
+  less and 1.06-1.08x at windows read again for every pass, but 0.92-0.95x at small
+  networks on 8x4 and 8x6, whose window is in registers (Radeon 860M, pscrn=0).
 - **One pipeline for all list lengths in the lane-per-group form**: with the long
   one's subgroups a nearly flat clip is 1.3x slower at 360p and 1.1x at 1080p on a
   Radeon 860M, with the short one's 1080p footage is 1.1x slower.
@@ -218,6 +222,6 @@ Knobs in `nnedi3.cpp`; `VSFEEL_DEBUG`/`VSFEEL_TRACE` global.
   gated on `timestampValidBits`; `VSFEEL_NNEDI3_TSTAMP` alias works). Use a gray
   clip: the planes of others overlap.
   `VSFEEL_NNEDI3_TIMING=1` — host split.
-- `VSFEEL_NNEDI3_STAGE=1|0` (default 0), `VSFEEL_NNEDI3_STAGE_FIELD=1|0` (compact
-  field; needs STAGE), `VSFEEL_NNEDI3_OSTAGE=1|0` (private publish copy; default 0).
+- `VSFEEL_NNEDI3_STAGE=1|0` (private copy of the source; default 0),
+  `VSFEEL_NNEDI3_OSTAGE=1|0` (private publish copy; default 0).
 - `VSFEEL_NNEDI3_PER_NEURON=1|0` — the predictor (needs 32-wide subgroups).

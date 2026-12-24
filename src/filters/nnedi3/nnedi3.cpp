@@ -7,7 +7,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
-#include <mutex>
 #include <numbers>
 #include <optional>
 #include <span>
@@ -354,10 +353,6 @@ struct Nnedi3Plane {
     // The second is for short lists and may be null.
     std::array<VkPipeline, 2> pred_pipelines {};
     int32_t list_elem {}; // the rejected-group list, uint offset into scratch
-    // Source row *indices* of one field, one list per parity, so staging can
-    // copy a field instead of a plane (the byte offset is row_index * stride,
-    // filled per frame). Empty under dh, where the field is the whole plane.
-    std::array<std::vector<int32_t>, 2> stage_rows;
 };
 
 // VSFEEL_NNEDI3_GPUTRACE=<frame>: one warm frame stamps five points into a query
@@ -406,17 +401,6 @@ struct Nnedi3Data {
     // Read the source plane from a private device-local copy per frame (see
     // gpu_stage_plane); off with VSFEEL_NNEDI3_STAGE=0.
     bool stage { true };
-    // Stage only the field's rows instead of the whole plane; off with
-    // VSFEEL_NNEDI3_STAGE_FIELD=0 (default: NVIDIA, see Nnedi3Create).
-    bool stage_field { true };
-    // Byte offsets of one field's rows at that plane's stride, per
-    // [plane][parity]. Built once from the first frame's stride (clip-wide, so
-    // it cannot change) behind a once_flag: the frame path runs on up to eight
-    // threads over one instance, so rebuilding a vector lazily there would be a
-    // data race. VkDeviceSize because a tall narrow plane's row offset can
-    // exceed 2^31 bytes even when its pixel count cannot.
-    std::array<std::array<std::vector<VkDeviceSize>, 2>, 3> stage_offsets;
-    std::array<std::array<std::once_flag, 2>, 3> stage_offsets_once;
     // Publish the output plane through a private copy; off with
     // VSFEEL_NNEDI3_OSTAGE=0.
     bool ostage { true };
@@ -490,8 +474,6 @@ struct Nnedi3Data {
 
 struct Nnedi3Spec {
     int32_t width, rows, peak, pscrn, xdim, ydim, nns, qual, dh;
-    // The staged source buffer is a compact field (field row f at row f).
-    int32_t field_staged;
     uint32_t lanes;
     int32_t pinned;
     uint32_t invocations;
@@ -501,9 +483,9 @@ struct Nnedi3Spec {
     int32_t is_short;
 };
 
-static constexpr std::array<VkSpecializationMapEntry, 19> spec_entries = [] {
-    std::array<VkSpecializationMapEntry, 19> e {};
-    for (uint32_t i = 0; i < 19; ++i) {
+static constexpr std::array<VkSpecializationMapEntry, 18> spec_entries = [] {
+    std::array<VkSpecializationMapEntry, 18> e {};
+    for (uint32_t i = 0; i < 18; ++i) {
         e[i] = { i, i * static_cast<uint32_t>(sizeof(int32_t)),
                  sizeof(int32_t) };
     }
@@ -788,44 +770,13 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
             static_cast<int>(vsapi->getStride(dst, p) / d->elem_bytes);
         rt_lap(kLapBind); // plane fetch, range checks and strides
 
-        // Prescreen and predict both read the source field, in place or
-        // from a private device-local copy; the copy is what makes those reads
-        // fast where the in-place read is the tax (see gpu_stage_field).
-        //
-        // A one-field read only touches every second source row, so the copy
-        // stages exactly the field's rows, compactly: half the bytes of a
-        // whole-plane copy, with the kernels addressing field row f at row f
-        // (FIELD_STAGED). Under dh the field is the plane, so that path stages
-        // whole.
+        // Both kernels read the source in place or from a private device-local
+        // copy (see gpu_stage_plane).
         VkBuffer src_buffer = sp.buffer;
         if (d->stage) {
             GpuBuffer staged {};
-            std::string e;
-            if (d->dh || cfg.stage_rows[parity].empty() || !d->stage_field) {
-                e = gpu_stage_plane(*d->gpu, core, ctx, cmd, sp, staged);
-            } else {
-                // One source row per field row, straight into a compact buffer
-                // of `rows` rows: the shader's FIELD_STAGED addressing then
-                // reads field row f at row f. `rows` regions in one call,
-                // contiguous on the destination side, and the staged buffer is
-                // half a plane instead of a plane.
-                const auto & idx = cfg.stage_rows[parity];
-                const VkDeviceSize row_bytes =
-                    static_cast<VkDeviceSize>(src_stride) * d->elem_bytes;
-                auto & offs = d->stage_offsets[p][parity];
-                std::call_once(d->stage_offsets_once[p][parity], [&] {
-                    offs.resize(idx.size());
-                    for (size_t i = 0; i < idx.size(); ++i) {
-                        offs[i] = static_cast<VkDeviceSize>(idx[i]) * row_bytes;
-                    }
-                });
-                e = gpu_stage_field(
-                    *d->gpu, core, ctx, cmd, sp.buffer,
-                    static_cast<VkDeviceSize>(idx.size()) * row_bytes,
-                    offs.data(), static_cast<uint32_t>(offs.size()), row_bytes,
-                    staged);
-            }
-            if (!e.empty()) {
+            if (auto e = gpu_stage_plane(*d->gpu, core, ctx, cmd, sp, staged);
+                !e.empty()) {
                 return fail("staged source: " + e);
             }
             src_buffer = staged.buffer;
@@ -1168,11 +1119,6 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
         env_flag_or("VSFEEL_NNEDI3_STAGE", vsfeel_stage_default(*d->gpu));
     d->ostage =
         env_flag_or("VSFEEL_NNEDI3_OSTAGE", vsfeel_ostage_default(*d->gpu));
-    // The compact field halves the staged bytes but costs one copy region per
-    // row: a measured NVIDIA win (270-280 -> 182-191 us at 1080p) and an RDNA3
-    // loss (18 -> 228 us), so it comes from the device policy
-    // (src/core/vsfeel_devices.h), not the OS.
-    d->stage_field = vsfeel_tuning(*d->gpu).nnedi3_stage_field;
 
     // Weights: parse the embedded blob, prep, and pack the GPU layouts.
     PsOldWeights ps_old {};
@@ -1197,48 +1143,30 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     // Prescreener weights as vec4s: transposed layer-0 + inline deeper layers;
     // the predictor's biases follow from vec4 70 on, its weights' sums from 326.
     std::vector<float> ps_blob((70 + 2 * 256) * 4);
+    const auto put = [&](int at, const float * from) {
+        std::copy_n(from, 4, &ps_blob[at * 4]);
+    };
+    const auto put_first = [&](const auto & k0, int taps) {
+        for (int i = 0; i < taps * 4; ++i) {
+            ps_blob[i] = k0[i % 4][i / 4];
+        }
+    };
     if (d->pscrn == 1) {
-        for (int k = 0; k < 48; ++k) {
-            for (int n = 0; n < 4; ++n) {
-                ps_blob[k * 4 + n] = ps_old.k0[n][k];
-            }
-        }
+        put_first(ps_old.k0, 48);
+        put(48, ps_old.b0);
+        put(53, ps_old.b1);
+        put(62, ps_old.b2);
         for (int n = 0; n < 4; ++n) {
-            ps_blob[48 * 4 + n] = ps_old.b0[n];
-        }
-        for (int n = 0; n < 4; ++n) {
-            for (int k = 0; k < 4; ++k) {
-                ps_blob[(49 + n) * 4 + k] = ps_old.k1[n][k];
-            }
-        }
-        for (int n = 0; n < 4; ++n) {
-            ps_blob[53 * 4 + n] = ps_old.b1[n];
-        }
-        for (int n = 0; n < 4; ++n) {
-            for (int k = 0; k < 4; ++k) {
-                ps_blob[(54 + n * 2) * 4 + k] = ps_old.k2[n][k];
-                ps_blob[(55 + n * 2) * 4 + k] = ps_old.k2[n][4 + k];
-            }
-        }
-        for (int n = 0; n < 4; ++n) {
-            ps_blob[62 * 4 + n] = ps_old.b2[n];
+            put(49 + n, ps_old.k1[n]);
+            put(54 + n * 2, ps_old.k2[n]);
+            put(55 + n * 2, ps_old.k2[n] + 4);
         }
     } else if (d->pscrn >= 2) {
-        for (int k = 0; k < 64; ++k) {
-            for (int n = 0; n < 4; ++n) {
-                ps_blob[k * 4 + n] = ps_new.k0[n][k];
-            }
-        }
+        put_first(ps_new.k0, 64);
+        put(64, ps_new.b0);
+        put(69, ps_new.b1);
         for (int n = 0; n < 4; ++n) {
-            ps_blob[64 * 4 + n] = ps_new.b0[n];
-        }
-        for (int n = 0; n < 4; ++n) {
-            for (int k = 0; k < 4; ++k) {
-                ps_blob[(65 + n) * 4 + k] = ps_new.k1[n][k];
-            }
-        }
-        for (int n = 0; n < 4; ++n) {
-            ps_blob[69 * 4 + n] = ps_new.b1[n];
+            put(65 + n, ps_new.k1[n]);
         }
     }
 
@@ -1495,13 +1423,6 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
         }
         return std::nullopt;
     };
-    struct Key {
-        int w, rows, pscrn, xdim, ydim, nns, qual;
-    };
-    std::array<Key, 3> keys {};
-    std::array<VkPipeline, 3> pre_pipes {};
-    std::array<std::array<VkPipeline, 2>, 3> pred_pipes {};
-    int n_keys = 0;
     VkDeviceSize list_run = 3 * 32; // the indirect structs come first
 
     for (int plane = 0; plane < fmt.numPlanes; ++plane) {
@@ -1522,20 +1443,6 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
             (static_cast<int64_t>(cfg.width) + 3) / 4 * cfg.rows;
         if (groups >= (int64_t(1) << 28) || cfg.rows < 1 || cfg.width < 1) {
             return set_error("plane geometry out of range.");
-        }
-
-        // Which source rows a one-field read touches, per parity. The byte
-        // offsets need the stride, which is not known until a frame arrives, so
-        // this holds the row indices and the frame path multiplies by the
-        // stride; dh stages whole and leaves both lists empty.
-        if (!d->dh) {
-            for (int par = 0; par < 2; ++par) {
-                auto & rows = cfg.stage_rows[par];
-                rows.resize(static_cast<size_t>(cfg.rows));
-                for (int f = 0; f < cfg.rows; ++f) {
-                    rows[static_cast<size_t>(f)] = 2 * f + par;
-                }
-            }
         }
 
         // One prescreen invocation covers TILE_ROWS groups on top of each other.
@@ -1567,16 +1474,19 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
         cfg.list_elem = static_cast<int32_t>(list_run / 4);
         list_run += static_cast<VkDeviceSize>(groups) * sizeof(uint32_t);
 
-        int ki = 0;
-        for (; ki < n_keys; ++ki) {
-            if (keys[ki].w == cfg.width && keys[ki].rows == cfg.rows &&
-                keys[ki].pscrn == d->pscrn && keys[ki].xdim == d->xdim &&
-                keys[ki].ydim == d->ydim && keys[ki].nns == d->nns &&
-                keys[ki].qual == d->qual) {
-                break;
+        // Planes of the same size share their pipelines. One that is not
+        // processed has no size.
+        const Nnedi3Plane * twin = nullptr;
+        for (int o = 0; o < plane; ++o) {
+            if (d->planes[o].width == cfg.width &&
+                d->planes[o].rows == cfg.rows) {
+                twin = &d->planes[o];
             }
         }
-        if (ki == n_keys) {
+        if (twin) {
+            cfg.pre_pipeline = twin->pre_pipeline;
+            cfg.pred_pipelines = twin->pred_pipelines;
+        } else {
             Nnedi3Spec spec { cfg.width,
                               cfg.rows,
                               d->peak,
@@ -1586,7 +1496,6 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
                               d->nns,
                               d->qual,
                               d->dh ? 1 : 0,
-                              (d->stage && d->stage_field && !d->dh) ? 1 : 0,
                               lanes,
                               pred_subgroup_size != 0 ? 1 : 0,
                               invocations,
@@ -1606,8 +1515,7 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
                 if (std::holds_alternative<std::string>(result)) {
                     return set_error(std::get<std::string>(result));
                 }
-                pre_pipes[n_keys] = std::get<VkPipeline>(result);
-                cfg.pre_pipeline = pre_pipes[n_keys];
+                cfg.pre_pipeline = std::get<VkPipeline>(result);
             }
             for (size_t i = 0; i < (spec.short_list != 0 ? 2 : 1); ++i) {
                 if (i == 1 || direct_short) {
@@ -1624,16 +1532,8 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
                 if (std::holds_alternative<std::string>(result)) {
                     return set_error(std::get<std::string>(result));
                 }
-                pred_pipes[n_keys][i] = std::get<VkPipeline>(result);
-                cfg.pred_pipelines[i] = pred_pipes[n_keys][i];
+                cfg.pred_pipelines[i] = std::get<VkPipeline>(result);
             }
-            keys[n_keys] = { cfg.width, cfg.rows, d->pscrn, d->xdim,
-                             d->ydim,   d->nns,   d->qual };
-            ++n_keys;
-        } else {
-            // A key already built by an earlier plane: share its handles.
-            cfg.pre_pipeline = pre_pipes[ki];
-            cfg.pred_pipelines = pred_pipes[ki];
         }
     }
     d->scratch_bytes = d->use_list ? list_run : 4;
