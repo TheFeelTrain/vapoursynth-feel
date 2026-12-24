@@ -145,7 +145,7 @@ for path in "${paths[@]}"; do
             add_test tests/test_vsaa.py ;;
         vsfeel/*)
             add_test tests/test_python_backend.py ;;
-        AGENTS.md|README.md|CHANGELOG.md|LICENSE)
+        AGENTS.md|README.md|CHANGELOG.md|LICENSE*)
             continue ;;
         .clang-format|.clang-tidy|.editorconfig|.gitignore|.gitattributes)
             continue ;;

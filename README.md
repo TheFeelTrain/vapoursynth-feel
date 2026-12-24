@@ -397,3 +397,7 @@ debanded = core.std.MaskedMerge(core.vsfeel.Deband(src), src, mask, first_plane=
 contra = vsfeel.feel_contrasharp(denoised, src, sharp=fine_sharp)
 sharpened = vsfeel.feel_sharp(clip)
 ```
+
+## License
+
+vapoursynth-feel is free software under the [GPL](LICENSE), version 3 or later. Versions up to 1.5.1 were released under the [MIT license](LICENSE-MIT) and stay available under it.
