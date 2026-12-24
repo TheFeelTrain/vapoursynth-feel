@@ -111,13 +111,17 @@ for path in "${paths[@]}"; do
             add_test tests/test_awarp.py
             add_test tests/test_sharp.py
             add_test tests/test_unsharpen.py
-            add_test tests/test_dehalo.py ;;
+            add_test tests/test_dehalo.py
+            add_test tests/test_grainer.py ;;
         tests/composed_deband_mask.py)
             add_test tests/test_deband_mask.py ;;
         tests/bm3d_oracle.py)
             add_test tests/test_bm3d_matcher.py ;;
         src/core/config.h.in)
             add_test tests/test_build.py ;;
+        src/core/resize.h)
+            add_test tests/test_dehalo.py
+            add_test tests/test_grainer.py ;;
         src/core/*)
             add_shared "$path" ;;
         src/filters/*)
@@ -140,6 +144,9 @@ for path in "${paths[@]}"; do
                 retinex)
                     add_test tests/test_retinex.py
                     add_test tests/test_deband_mask.py ;;
+                deband)
+                    add_test tests/test_deband.py
+                    add_test tests/test_grainer.py ;;
                 hysteresis)
                     add_test tests/test_hysteresis.py
                     add_test tests/test_dering.py ;;

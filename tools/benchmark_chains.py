@@ -61,6 +61,7 @@ REPLACEMENTS = (
     Row("core.vsfeel.FineDehalo(clip, pre_ss=2)", "vsdehalo.fine_dehalo(clip, pre_ss=2)"),
     Row("core.vsfeel.HQDering(clip)", "vsdehalo.hq_dering(clip)"),
     Row("core.vsfeel.Unsharpen(clip)", "vsrgtools.unsharpen(clip)"),
+    Row("core.vsfeel.Grainer(clip, 2)", "vsdeband.Grainer.GAUSS(clip, 2)"),
 )
 FUNCTIONS = (
     Row("vsfeel.feel_aa(clip, supersampler=Point)", "vsaa.based_aa(clip, supersampler=Point)"),

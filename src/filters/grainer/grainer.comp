@@ -1,0 +1,582 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_GOOGLE_include_directive : require
+
+/*
+ * Grainer — vsdeband's Grainer: a layer of grain on neutral grey, scaled, averaged over
+ * frames, taken back where it would do harm, and added to the clip. One pass per plane.
+ *
+ * noise.glsl makes the grain. With SCALED a group makes the part of the layer that its
+ * tile needs, and scales it in shared memory, one axis after the other, as zimg does.
+ * Everything else happens to one sample at a time.
+ *
+ * Two steps need the average of a plane first, which a pass before the last one sums up:
+ * AVERAGE the luma for `luma_scaling`, and with SUMS set this kernel its own grain for
+ * `norm_brightness`.
+ *
+ * Whole samples round after every step where the filters of vs-jetpack do. The values
+ * here are the differences from neutral grey.
+ *
+ * After _apply_grainer of vs-jetpack
+ * (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack, Copyright (c) 2020 -
+ * 2025 Jaded-Encoding-Thaumaturgy, MIT licence), with the noise of vs-noise
+ * (https://github.com/wwww-wwww/vs-noise by w, GPL-3.0-or-later; a fork of HolyWu's
+ * AddNoise, after AddGrain by Tom Barry, Foxyshadis, Firesledge and LaTo INV.) and the
+ * mask of vszip's AdaptiveGrainMask (https://github.com/dnjulek/vapoursynth-zip,
+ * Copyright (c) 2024 Julek, MIT licence).
+ */
+
+#if defined(IO_U8)
+#define WHOLE // numbers
+#define IO_TYPE uint8_t
+#elif defined(IO_U16)
+#define WHOLE
+#define IO_TYPE uint16_t
+#elif defined(IO_F16)
+#define IO_TYPE float16_t
+#else
+#define IO_TYPE float
+#endif
+#if defined(WHOLE)
+#define NUM int
+#else
+#define NUM float
+#endif
+
+// The plane, and how the grain is made. The names with _AT are places in the table.
+layout(constant_id = 0) const int WIDTH = 1920;
+layout(constant_id = 1) const int HEIGHT = 1080;
+layout(constant_id = 2) const int BITS = 16;
+layout(constant_id = 3) const int TYPE = 0; // none of noise.glsl's: no grain
+layout(constant_id = 4) const float STRENGTH = 1.0;
+layout(constant_id = 5) const bool STATIC = false;
+layout(constant_id = 6) const int EVERY = 1; // frames with the same grain
+layout(constant_id = 7) const int SEEDS = 256;
+layout(constant_id = 8) const int SEED_AT = 0;
+layout(constant_id = 9) const int DATA_AT = 0;
+layout(constant_id = 10) const int X_AT = 0;
+layout(constant_id = 11) const int Y_AT = 0;
+layout(constant_id = 12) const int STRIDE = 1920; // of the noise
+layout(constant_id = 13) const bool WIDE = false; // 16 bits of noise, not 8
+layout(constant_id = 14) const int COUNT = 1; // of the alias table's columns
+layout(constant_id = 15) const uint KEY_X = 0;
+layout(constant_id = 16) const uint KEY_Y = 0;
+layout(constant_id = 17) const uint KEY_Z = 0;
+layout(constant_id = 18) const int PLANES = 1; // that PLACEBO counts
+layout(constant_id = 19) const int RANK = 0;
+// Scaling, as up to two times two steps: 0 across, 1 down, 2 not at all.
+layout(constant_id = 20) const int AXIS_0 = 2;
+layout(constant_id = 21) const int AXIS_1 = 2;
+layout(constant_id = 22) const int AXIS_2 = 2;
+layout(constant_id = 23) const int AXIS_3 = 2;
+// What happens to the grain.
+layout(constant_id = 24) const int RADIUS = 1; // frames on either side
+layout(constant_id = 25) const float WEIGHT = 0.0; // of their average; whole: of 32768
+layout(constant_id = 26) const bool CHROMA = false;
+layout(constant_id = 27) const int EDGES = 0; // 1 a limit, 2 with a slope
+layout(constant_id = 28) const float EDGE_SCALE = 0.0; // 1 over the slope
+layout(constant_id = 29) const int COLORS = 0; // spare neutral: 1 YUV, 2 RGB
+layout(constant_id = 30) const bool LUMA = false; // luma_scaling
+layout(constant_id = 31) const float LUMA_SCALING = 0.0;
+layout(constant_id = 32) const int SUBSAMPLED_X = 0;
+layout(constant_id = 33) const int SUBSAMPLED_Y = 0;
+layout(constant_id = 34) const bool SUMS = false;
+layout(constant_id = 35) const bool LEVEL = false; // norm_brightness
+layout(constant_id = 36) const bool ALONE = false; // neutral_out
+layout(constant_id = 37) const int PLANE = 0;
+layout(constant_id = 38) const bool BRIGHT = true; // less grain there, else in the dark
+layout(constant_id = 39) const float PART = 1.0; // of a frame in the average
+layout(constant_id = 40) const int MASK_AT = 0; // table of `share_at` for whole samples
+
+layout(push_constant) uniform PushConstants {
+    int src_stride, dst_stride, luma_stride, chroma_stride;
+    int frame;
+    float low, high; // that the grain must not leave
+    float color_scale; // 1 over the slope
+    int flags; // 1: full range, 2: interlaced
+    // Each step has a scaling table for every place where samples can sit, all of the same
+    // length, one behind the other.
+    int axis_at[4], axis_length[4];
+    int luma_width, luma_height;
+    float site_x, site_y; // of a chroma sample, in luma samples
+    uint sites[6]; // for each frame of grain 5 bits: which table across, and which down
+} pc;
+
+layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
+layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_TYPE dst[]; };
+layout(std430, binding = 2) restrict readonly buffer TableBuf { uint table[]; };
+// The source again: Y, U, V or R, G, B.
+layout(std430, binding = 3) restrict readonly buffer FirstBuf { IO_TYPE first[]; };
+layout(std430, binding = 4) restrict readonly buffer SecondBuf { IO_TYPE second[]; };
+layout(std430, binding = 5) restrict readonly buffer ThirdBuf { IO_TYPE third[]; };
+// Sums of the luma and of each plane's grain, in three parts: groups add 11 bits each to
+// the first two, which can take 2^21 groups.
+layout(std430, binding = 6) restrict buffer SumBuf { uint sums[12]; };
+
+#if defined(WHOLE)
+const int PEAK = (1 << BITS) - 1;
+const int NEUTRAL = 1 << (BITS - 1);
+#endif
+
+// Whole numbers for sums over a group, in two parts: floats are in steps of 2^-18, and in linear
+// light they can be far above 1.
+shared int group_low, group_high;
+
+int sum_part(NUM v) {
+#if defined(WHOLE)
+    return v;
+#else
+    return int(roundEven(clamp(v, -8000.0, 8000.0) * 262144.0));
+#endif
+}
+
+// Adds each lane's part to a sum.
+void add_sum(int at, int part) {
+    if (gl_LocalInvocationIndex == 0) {
+        group_low = 0;
+        group_high = 0;
+    }
+    barrier();
+    atomicAdd(group_low, part & 0xFFFF);
+    atomicAdd(group_high, part >> 16);
+    barrier();
+    if (gl_LocalInvocationIndex == 0) {
+        const int upper = (group_high << 5) + (group_low >> 11);
+        atomicAdd(sums[3 * at], uint(group_low) & 0x7FFu);
+        atomicAdd(sums[3 * at + 1], uint(upper) & 0x7FFu);
+        atomicAdd(sums[3 * at + 2], uint(upper >> 11));
+    }
+}
+
+// The parts are large and cancel out, so they come together as whole numbers.
+float read_sum(int at) {
+    const uint middle = sums[3 * at + 1] + (sums[3 * at] >> 11);
+    const int high = int(sums[3 * at + 2] + (middle >> 11));
+    const uint low = (middle & 0x7FFu) << 11 | (sums[3 * at] & 0x7FFu);
+    precise const float v = float(high) * 4194304.0 + float(low);
+#if defined(WHOLE)
+    return v;
+#else
+    return v / 262144.0;
+#endif
+}
+
+// AdaptiveGrainMask's luma: full range, and only 8 bits of whole samples.
+NUM luma_at(int x, int y) {
+    const NUM v = NUM(first[y * pc.luma_stride + x]);
+#if defined(WHOLE)
+    if ((pc.flags & 1) == 0) {
+        const uint span = 219u << (BITS - 8);
+        const uint above = uint(max(v - (16 << (BITS - 8)), 0));
+        return int(min((above * uint(PEAK) + span / 2u) / span, uint(PEAK)));
+    }
+#endif
+    return v;
+}
+
+#if defined(ENTRY_AVERAGE)
+
+layout(local_size_x = 64) in;
+const int AVERAGE_ROWS = 32;
+
+void main() {
+    const int x = int(gl_GlobalInvocationID.x);
+    const int first_row = int(gl_WorkGroupID.y) * AVERAGE_ROWS;
+    NUM sum = NUM(0);
+    if (x < WIDTH) {
+        for (int y = first_row; y < min(first_row + AVERAGE_ROWS, HEIGHT); ++y) {
+            sum += luma_at(x, y);
+        }
+    }
+    add_sum(0, sum_part(sum));
+}
+
+#else
+
+#include "noise.glsl"
+
+// vszip's mask: how much grain a brightness gets, less the brighter it and the frame are.
+// The power makes much of a small base, and a division may be off a bit.
+float share_at(int x, int y, float power) {
+#if defined(WHOLE)
+    const float base = table_float(MASK_AT + (luma_at(x, y) >> (BITS - 8)));
+#else
+    const float l = clamp(luma_at(x, y), 0.0, 1.0);
+    precise const float v = BRIGHT ? l : 1.0 - l;
+    precise const float curve =
+        fma(v, fma(v, fma(v, fma(v, 18.188, -45.47), 36.624), -9.466), 1.124);
+    precise const float base = clamp(1.0 - v * curve, 0.0, 1.0);
+#endif
+    const float share = base > 0.0 ? clamp(pow(base, power), 0.0, 1.0) : 0.0;
+#if defined(WHOLE)
+    return floor(share * float(PEAK));
+#else
+    return share;
+#endif
+}
+
+// Parts of a mask that std.MaskedMerge gives to the first clip or the second.
+#if defined(WHOLE)
+int masked(int v, int mask) {
+    const int t = v * mask + PEAK / 2;
+    return t >= 0 ? t / PEAK : -((-t + PEAK - 1) / PEAK);
+}
+#else
+float masked(float v, float mask) {
+    return v * mask;
+}
+#endif
+
+// As zimg goes on beyond the picture.
+ivec2 mirrored(ivec2 at, ivec2 size) {
+    const ivec2 inside = mix(at, -1 - at, lessThan(at, ivec2(0)));
+    return clamp(mix(inside, 2 * size - 1 - inside, greaterThanEqual(inside, size)), ivec2(0),
+                 size - 1);
+}
+
+float luma_share(ivec2 at) {
+#if defined(WHOLE)
+    const float scale = 1.0 / float(PEAK);
+#else
+    const float scale = 1.0;
+#endif
+    const float mean =
+        clamp(read_sum(0) * scale / (float(pc.luma_width) * float(pc.luma_height)), 0.0, 1.0);
+    const float power = BRIGHT ? mean * mean * LUMA_SCALING : (1.0 - mean) * (1.0 - mean) * LUMA_SCALING;
+    if (SUBSAMPLED_X + SUBSAMPLED_Y == 0) {
+        return share_at(at.x, at.y, power);
+    }
+    // std.MaskedMerge scales the mask with resize.Bilinear, which takes the fields of an
+    // interlaced frame one by one.
+    const int nx = 1 << SUBSAMPLED_X, ny = 1 << SUBSAMPLED_Y;
+    const int fields = (pc.flags & 2) != 0 ? 2 : 1;
+    const int field = at.y % fields;
+    const float site_y = pc.site_y + 0.5 * float(field * (ny - 1));
+    const ivec2 size = ivec2(pc.luma_width, pc.luma_height / fields);
+    float sum = 0.0, weights = 0.0;
+    for (int y = -ny; y < 2 * ny; ++y) {
+        const float down = 1.0 - abs(float(y) + 0.5 - site_y) / float(ny);
+        for (int x = -nx; x < 2 * nx; ++x) {
+            const float across = 1.0 - abs(float(x) + 0.5 - pc.site_x) / float(nx);
+            if (down > 0.0 && across > 0.0) {
+                const ivec2 from =
+                    mirrored(ivec2(at.x, at.y / fields) * ivec2(nx, ny) + ivec2(x, y), size);
+                sum += down * across * share_at(from.x, from.y * fields + field, power);
+                weights += down * across;
+            }
+        }
+    }
+    return sum / weights;
+}
+
+// a * b + c, rounded once, as akarin's Expr does it. An fma may become two operations.
+float fused(float a, float b, float c) {
+    precise const float product = a * b;
+    const float a_high = uintBitsToFloat(floatBitsToUint(a) & 0xFFFFF000u);
+    const float b_high = uintBitsToFloat(floatBitsToUint(b) & 0xFFFFF000u);
+    precise const float a_low = a - a_high, b_low = b - b_high;
+    precise const float lost =
+        ((a_high * b_high - product) + a_high * b_low + a_low * b_high) + a_low * b_low;
+    precise const float sum = product + c;
+    precise const float added = sum - product;
+    precise const float rest = (product - (sum - added)) + (c - added);
+    precise const float v = sum + (rest + lost);
+    return v;
+}
+
+// How neutral a colour is, as a mask. Expr makes x - x * a of (1 - a) * x.
+float neutral_mask(ivec2 at) {
+    const int i = at.y * pc.chroma_stride + at.x;
+#if defined(WHOLE)
+    const float grey = float(NEUTRAL), most = float(PEAK);
+#else
+    const float grey = 0.0, most = 1.0;
+#endif
+    const float b = float(NUM(second[i])), c = float(NUM(third[i]));
+    if (COLORS == 2) {
+        const float a = float(NUM(first[at.y * pc.luma_stride + at.x]));
+        return a == b && a == c ? most : 0.0;
+    }
+    if (pc.color_scale == 0.0) {
+        return b == grey && c == grey ? most : 0.0;
+    }
+    precise const float u = min(abs(b - grey) * pc.color_scale, 1.0);
+    precise const float v = min(abs(c - grey) * pc.color_scale, 1.0);
+    const float share = fused(-u, most, most);
+    return fused(-v, share, share);
+}
+
+NUM edge_protected(NUM d, NUM source) {
+    const float s = float(source), size = abs(float(d));
+    if (EDGES == 1) {
+        precise const float below = s - size, above = s + size;
+        return below < pc.low || above > pc.high ? NUM(0) : d;
+    }
+    // vs-jetpack subtracts the lowest value twice, which counts for the chroma of floats.
+#if defined(WHOLE)
+    const float lowest = 0.0;
+#else
+    const float lowest = CHROMA ? -0.5 : 0.0;
+#endif
+    precise const float below = (s - size - lowest - pc.low) * EDGE_SCALE;
+    precise const float limit = pc.high * EDGE_SCALE, reached = -(s + size + lowest);
+    const float share = clamp(min(below, fused(reached, EDGE_SCALE, limit)), 0.0, 1.0);
+#if defined(WHOLE)
+    return int(roundEven(fused(share, float(d), float(NEUTRAL)))) - NEUTRAL;
+#else
+    return share * d;
+#endif
+}
+
+// `mine` is the grain of this frame, `sum` that of all frames that `temporal` looks at.
+NUM blended(NUM mine, NUM sum) {
+    if (RADIUS == 0) {
+        return mine;
+    }
+#if defined(WHOLE)
+    const int bias = CHROMA ? 0 : NEUTRAL;
+    precise const float mean = float(sum + bias * (2 * RADIUS + 1)) * PART;
+    return mine + (((int(roundEven(mean)) - bias - mine) * int(WEIGHT) + 16384) >> 15);
+#else
+    return mine + (sum * PART - mine) * WEIGHT;
+#endif
+}
+
+NUM protect(NUM d, ivec2 at) {
+    const NUM source = NUM(src[at.y * pc.src_stride + at.x]);
+    if (TYPE == SOURCE) {
+#if defined(WHOLE)
+        return source - NEUTRAL;
+#else
+        return source;
+#endif
+    }
+    if (EDGES != 0) {
+        d = edge_protected(d, source);
+    }
+    return d;
+}
+
+// Less the average of the plane. vs-jetpack has it as a float from 0 to 1, whose last bit
+// can decide how all samples round.
+NUM levelled(NUM d) {
+    const float mean = read_sum(1 + PLANE) / (float(WIDTH) * float(HEIGHT));
+#if defined(WHOLE)
+    const float above = (mean + 0.5) / float(PEAK); // grey
+    const int exponent = int(floatBitsToUint(0.5 + above) >> 23) - 127;
+    const float steps = uintBitsToFloat(uint(clamp(150 - exponent, 1, 254)) << 23);
+    precise const float shift = roundEven(above * steps) / steps * float(PEAK + 1);
+    precise const float v = float(NEUTRAL + d) - shift;
+    return held(int(roundEven(v)) - NEUTRAL);
+#else
+    return d - mean;
+#endif
+}
+
+void finish(NUM d, ivec2 at) {
+    if (LEVEL) {
+        d = levelled(d);
+    }
+#if defined(WHOLE)
+    if (COLORS != 0) {
+        d = masked(d, PEAK - int(roundEven(neutral_mask(at))));
+    }
+    if (LUMA) {
+        d = masked(d, int(roundEven(luma_share(at))));
+    }
+    const int v = (ALONE ? NEUTRAL : int(src[at.y * pc.src_stride + at.x])) + d;
+    dst[at.y * pc.dst_stride + at.x] = IO_TYPE(clamp(v, 0, PEAK));
+#else
+    if (COLORS != 0) {
+        d -= d * neutral_mask(at);
+    }
+    if (LUMA) {
+        d *= luma_share(at);
+    }
+    dst[at.y * pc.dst_stride + at.x] =
+        IO_TYPE((ALONE ? 0.0 : NUM(src[at.y * pc.src_stride + at.x])) + d);
+#endif
+}
+
+#if defined(SCALED)
+
+const int LANES = 256;
+const int TILE = 39; // samples of the plane, each way
+// Of the layer that go into them, at most: for n samples in a row, a step that does not
+// shrink reads up to n + 5, and there are two steps along an axis.
+const int SIDE = TILE + 10;
+const int KEPT = RADIUS > 0 ? TILE * TILE : 1;
+layout(local_size_x = LANES) in;
+shared NUM layer[2 * SIDE * SIDE];
+shared NUM own[KEPT];
+shared NUM total[KEPT];
+
+const int TAPS = 6;
+int lane = int(gl_LocalInvocationIndex);
+
+int axis_of(int step) {
+    return step == 0 ? AXIS_0 : step == 1 ? AXIS_1 : step == 2 ? AXIS_2 : AXIS_3;
+}
+
+// Where the scaling table of a step is for the `k`-th frame of grain. Its entries are the
+// first sample and the weights.
+int table_at(int step, int k) {
+    const uint site = pc.sites[k / 6] >> (5 * (k % 6));
+    return pc.axis_at[step] +
+           int(axis_of(step) == 0 ? site & 1u : site >> 1 & 15u) * pc.axis_length[step];
+}
+
+// Shares out lines of `size` samples: a lane has the sample x of every `lines`-th line,
+// from the line y on.
+bool share_out(int size, out int x, out int y, out int lines) {
+    lines = LANES / size;
+    y = lane / size;
+    x = lane - y * size;
+    return y < lines;
+}
+
+// One step of scaling: from the samples `from` on to `to` up to `end`.
+void scale(int step, int entries, ivec2 from, ivec2 to, ivec2 end, int source, int target) {
+    const int axis = axis_of(step);
+    const int along = axis == 0 ? 1 : SIDE, beside = axis == 0 ? SIDE : 1;
+    const bool last = (step & 1) != 0 || axis_of(step | 1) == 2; // of a call of resize
+    int at, line, lines;
+    if (share_out(end[axis] - to[axis], at, line, lines)) {
+        const int e = entries + (to[axis] + at) * (TAPS + 1);
+        const int start = source + (int(table[e]) - from[axis]) * along;
+        NUM weights[TAPS];
+        [[unroll]] for (int k = 0; k < TAPS; ++k) {
+#if defined(WHOLE)
+            weights[k] = int(table[e + 1 + k]);
+#else
+            weights[k] = table_float(e + 1 + k);
+#endif
+        }
+        const int count = end[1 - axis] - to[1 - axis];
+        for (; line < count; line += lines) {
+            NUM sum = NUM(0);
+            [[unroll]] for (int k = 0; k < TAPS; ++k) {
+                sum += weights[k] * layer[start + k * along + line * beside];
+            }
+#if defined(WHOLE)
+            if (BITS == 8) {
+                // In 16 bits
+                const int wide = (step & 1) == 0 ? sum * 256 : sum;
+                const int v = clamp((wide + 8192) >> 14, -32768, 32767);
+                sum = last ? held(int(roundEven(float(v) / 256.0))) : v;
+            } else {
+                sum = held((sum + 8192) >> 14);
+            }
+#endif
+            layer[target + at * along + line * beside] = sum;
+        }
+    }
+    barrier();
+}
+
+void main() {
+    const ivec2 start = ivec2(gl_WorkGroupID.xy) * TILE;
+    ivec2 from[5], end[5]; // of the samples before each step
+    from[4] = start;
+    end[4] = min(start + TILE, ivec2(WIDTH, HEIGHT));
+    const ivec2 size = end[4] - start;
+    int source = 0;
+    for (int k = 0; k <= 2 * RADIUS; ++k) {
+        int entries[4];
+        [[unroll]] for (int step = 3; step >= 0; --step) {
+            from[step] = from[step + 1];
+            end[step] = end[step + 1];
+            entries[step] = table_at(step, k);
+            const ivec2 first = entries[step] + from[step + 1] * (TAPS + 1);
+            const ivec2 last = entries[step] + (end[step + 1] - 1) * (TAPS + 1);
+            if (axis_of(step) == 0) {
+                from[step].x = int(table[first.x]);
+                end[step].x = int(table[last.x]) + TAPS;
+            } else if (axis_of(step) == 1) {
+                from[step].y = int(table[first.y]);
+                end[step].y = int(table[last.y]) + TAPS;
+            }
+        }
+        const ivec2 needed = end[0] - from[0];
+        int x, line, lines;
+        if (share_out(needed.x, x, line, lines)) {
+            for (; line < needed.y; line += lines) {
+                layer[line * SIDE + x] = grain(from[0] + ivec2(x, line), pc.frame + k);
+            }
+        }
+        barrier();
+        source = 0;
+        [[unroll]] for (int step = 0; step < 4; ++step) {
+            if (axis_of(step) != 2) {
+                scale(step, entries[step], from[step], from[step + 1], end[step + 1], source,
+                      SIDE * SIDE - source);
+                source = SIDE * SIDE - source;
+            }
+        }
+        if (RADIUS > 0) {
+            for (int i = lane; i < TILE * TILE; i += LANES) {
+                const NUM v = layer[source + i / TILE * SIDE + i % TILE];
+                total[i] = k == 0 ? v : total[i] + v;
+                if (k == RADIUS) {
+                    own[i] = v;
+                }
+            }
+            barrier();
+        }
+    }
+    int part = 0;
+    for (int i = lane; i < TILE * TILE; i += LANES) {
+        const ivec2 at = ivec2(i % TILE, i / TILE);
+        if (at.x < size.x && at.y < size.y) {
+            NUM d;
+            if (RADIUS > 0) {
+                d = blended(own[i], total[i]);
+            } else {
+                d = layer[source + at.y * SIDE + at.x];
+            }
+            d = protect(d, start + at);
+            if (SUMS) {
+                part += sum_part(d);
+            } else {
+                finish(d, start + at);
+            }
+        }
+    }
+    if (SUMS) {
+        add_sum(1 + PLANE, part);
+    }
+}
+
+#else
+
+layout(local_size_x = 32, local_size_y = 8) in;
+
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    int part = 0;
+    if (at.x < WIDTH && at.y < HEIGHT) {
+        NUM mine = NUM(0), sum = NUM(0);
+        for (int k = 0; k <= 2 * RADIUS; ++k) {
+            const NUM v = grain(at, pc.frame + k);
+            sum += v;
+            if (k == RADIUS) {
+                mine = v;
+            }
+        }
+        const NUM d = protect(blended(mine, sum), at);
+        if (SUMS) {
+            part = sum_part(d);
+        } else {
+            finish(d, at);
+        }
+    }
+    if (SUMS) {
+        add_sum(1 + PLANE, part);
+    }
+}
+
+#endif
+#endif

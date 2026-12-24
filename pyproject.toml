@@ -66,6 +66,7 @@ dev = [
     "vapoursynth-znedi3>=3.3",
     "vapoursynth-nssfactory",
     "vapoursynth-mvutensils>=11",
+    "vsnoise>=1.3",
 ]
 
 lint = [
