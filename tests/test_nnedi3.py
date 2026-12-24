@@ -701,26 +701,13 @@ def test_nnedi3_rejects_dh_over_int32_height():
 
 
 def test_nnedi3_staged_input_matches_the_in_place_path(clip_yuv420p16, monkeypatch):
-    """Staging a field compactly must not move a code.
-
-    The compact copy changes the shader's row mapping (FIELD_STAGED), so all
-    three addressing modes have to agree; YUV covers the per-plane row lists,
-    whose chroma rows differ from luma's.
-    """
+    """Staging the source must not move a code."""
     params = dict(field=3, nsize=0, nns=4, qual=2)
     arms = {}
-    # Both staging arms are forced: the default follows the vendor, so neither
-    # may rely on the machine the test happens to run on.
-    for name, stage, stage_field in (
-        ("in_place", "0", "0"),
-        ("whole_plane", "1", "0"),
-        ("compact_field", "1", "1"),
-    ):
+    for name, stage in (("in_place", "0"), ("whole_plane", "1")):
         monkeypatch.setenv("VSFEEL_NNEDI3_STAGE", stage)
-        monkeypatch.setenv("VSFEEL_NNEDI3_STAGE_FIELD", stage_field)
         arms[name] = _run(clip_yuv420p16, **params)
     monkeypatch.delenv("VSFEEL_NNEDI3_STAGE", raising=False)
-    monkeypatch.delenv("VSFEEL_NNEDI3_STAGE_FIELD", raising=False)
     for n in (0, 7, 23):
         frames = {name: clip.get_frame(n) for name, clip in arms.items()}
         for p in range(frames["in_place"].format.num_planes):

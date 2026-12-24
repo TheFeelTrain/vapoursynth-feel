@@ -1212,51 +1212,6 @@ inline std::string gpu_stage_plane(const GPUDevice & g, VSCore * core,
                            out, extra_usage);
 }
 
-// Compact-field staging: copy `count` source rows, given by byte offset, into a
-// destination of exactly `count` rows at the same row pitch. A one-field read
-// only touches every second source row, so staging the whole plane copies twice
-// the bytes it needs; the destination is contiguous, so a kernel reading field
-// row f at row f reaches it without the 2x row walk.
-//
-// `src_rows` holds each source row's byte offset and `row_bytes` one row's
-// payload. The destination offsets are derived, so a caller cannot leave a gap a
-// field read would then land on.
-inline std::string gpu_stage_field(const GPUDevice & g, VSCore * core,
-                                   VSGPUExecContext * ctx, VkCommandBuffer cmd,
-                                   VkBuffer src, VkDeviceSize dst_bytes,
-                                   const VkDeviceSize * src_rows,
-                                   uint32_t count, VkDeviceSize row_bytes,
-                                   GpuBuffer & out,
-                                   VkBufferUsageFlags extra_usage = 0) {
-    if (count == 0) {
-        return {};
-    }
-    if (auto e =
-            gpu_frame_buffer(g, core, ctx, dst_bytes, out,
-                             VK_BUFFER_USAGE_TRANSFER_DST_BIT | extra_usage);
-        !e.empty()) {
-        return e;
-    }
-    // One region per row: the source rows are one stride apart, and only the
-    // destination side is contiguous. Still one vkCmdCopyBuffer2.
-    std::vector<VkBufferCopy2> regions(count);
-    for (uint32_t i = 0; i < count; ++i) {
-        VkBufferCopy2 & r = regions[i];
-        r.sType = VK_STRUCTURE_TYPE_BUFFER_COPY_2;
-        r.srcOffset = src_rows[i];
-        r.dstOffset = static_cast<VkDeviceSize>(i) * row_bytes;
-        r.size = row_bytes;
-    }
-    VkCopyBufferInfo2 info {};
-    info.sType = VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2;
-    info.srcBuffer = src;
-    info.dstBuffer = out.buffer;
-    info.regionCount = static_cast<uint32_t>(regions.size());
-    info.pRegions = regions.data();
-    g.vk->vkCmdCopyBuffer2(cmd, &info);
-    return {};
-}
-
 // Whether a filter stages its input by default. Each filter keeps its own
 // VSFEEL_<FILTER>_STAGE switch on top; VSFEEL_STAGE sets the default for every
 // filter at once and is already folded in here.

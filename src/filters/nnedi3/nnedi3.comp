@@ -18,9 +18,9 @@
  * samples serve four 8x6 windows. The predictor comes in two forms, by how the
  * device likes to read its weights (there, and in notes/NNEDI3.md).
  *
- * The kernels read the source frame plane at its own row pitch (or a field the
- * host staged compactly, FIELD_STAGED), field row f mapping to source row
- * DH ? f : 2f+parity, and write interpolated row r to output row 2r+1-parity.
+ * The kernels read the source plane at its own row pitch, field row f mapping to
+ * source row DH ? f : 2f+parity, and write interpolated row r to output row
+ * 2r+1-parity.
  *
  * The prescreener and the cubic accumulate `precise` in the references' order,
  * which leaves only its divisions to the driver: a score within one rounding step
@@ -29,15 +29,19 @@
  * exactly on load and narrows once on store.
  */
 
+// WIDEN: a stored value as the float type T, integers by way of I.
 #if defined(IO_U16)
 #define IO_TYPE uint16_t
 #define IO_VEC4 u16vec4
+#define WIDEN(T, I, v) T(I(v))
 #elif defined(IO_F16)
 #define IO_TYPE float16_t
 #define IO_VEC4 f16vec4
+#define WIDEN(T, I, v) T(v)
 #else
 #define IO_TYPE float
 #define IO_VEC4 vec4
+#define WIDEN(T, I, v) T(v)
 #endif
 
 layout(constant_id = 0) const int WIDTH = 1920;
@@ -51,17 +55,15 @@ layout(constant_id = 7) const int QUAL = 1;
 // dh doubles the height: the whole source plane is the field, otherwise the
 // field is every second source row starting at pc.parity.
 layout(constant_id = 8) const int DH = 0;
-// The host staged exactly the field's rows: field row f sits at row f.
-layout(constant_id = 9) const int FIELD_STAGED = 0;
 // The predictor's subgroup size, the device's own, and whether the driver
 // guarantees it. A SPIR-V 1.6 module may run at another size otherwise.
-layout(constant_id = 10) const uint LANES = 32u;
-layout(constant_id = 11) const int PINNED = 1;
-layout(constant_id = 15) const uint WORKGROUP_GROUPS = 64u;
+layout(constant_id = 9) const uint LANES = 32u;
+layout(constant_id = 10) const int PINNED = 1;
+layout(constant_id = 14) const uint WORKGROUP_GROUPS = 64u;
 // Where a second predictor pays, one with more subgroups per group of pixels, it
 // serves the lists of up to SHORT_LIST groups. At most one of the two has work.
-layout(constant_id = 16) const uint SHORT_LIST = 0u;
-layout(constant_id = 17) const uint SHORT_WORKGROUP_GROUPS = 64u;
+layout(constant_id = 15) const uint SHORT_LIST = 0u;
+layout(constant_id = 16) const uint SHORT_WORKGROUP_GROUPS = 64u;
 
 const int GROUPS_X = (WIDTH + 3) / 4;
 // The source in fours: a stride is a multiple of four samples, and every window
@@ -95,18 +97,13 @@ layout(push_constant) uniform PushConstants {
 // Window samples repeat the field's edges. A row is its first group of four.
 int fieldRow(int f) {
     f = clamp(f, 0, ROWS - 1);
-    return ((DH != 0 || FIELD_STAGED != 0) ? f : 2 * f + pc.parity) *
-        (pc.src_stride / 4);
+    return (DH != 0 ? f : 2 * f + pc.parity) * (pc.src_stride / 4);
 }
 
 // Samples 4 * g to 4 * g + 3 of a row.
 vec4 fieldAt(int row, int g) {
     const int i = row + clamp(g, 0, GROUPS_X - 1);
-#if defined(IO_U16)
-    vec4 v = vec4(ivec4(fieldBuf[i]));
-#else
-    vec4 v = vec4(fieldBuf[i]);
-#endif
+    vec4 v = WIDEN(vec4, ivec4, fieldBuf[i]);
     if (g < 0)
         v = v.xxxx;
     if (g >= GROUPS_X - 1) {
@@ -303,14 +300,14 @@ void main() {
 
 #elif defined(ENTRY_PREDICT)
 
-layout(local_size_x_id = 12) in;
-layout(constant_id = 12) const uint INVOCATIONS = 128u;
+layout(local_size_x_id = 11) in;
+layout(constant_id = 11) const uint INVOCATIONS = 128u;
 // PER_NEURON: neurons of a lane. Else pairs of neurons a lane takes together.
-layout(constant_id = 13) const int STEP = 2;
+layout(constant_id = 12) const int STEP = 2;
 // Subgroups that share a group's neurons (not PER_NEURON).
-layout(constant_id = 14) const int SLICES = 1;
+layout(constant_id = 13) const int SLICES = 1;
 // Whether this is the predictor for short lists (not PER_NEURON).
-layout(constant_id = 18) const int SHORT = 0;
+layout(constant_id = 17) const int SHORT = 0;
 
 layout(std430, binding = 3) readonly restrict buffer Weights { vec4 pdW[]; };
 
@@ -663,11 +660,7 @@ shared mat2x4 part[INVOCATIONS * QUAL];
 // the wide windows have no registers for a row of them.
 float inputAt(int row, int x) {
     const int i = row * 4 + clamp(col0 * 4 + 1 + x, 0, WIDTH - 1);
-#if defined(IO_U16)
-    return float(int(keptBuf[i])) - origin;
-#else
-    return float(keptBuf[i]) - origin;
-#endif
+    return WIDEN(float, int, keptBuf[i]) - origin;
 }
 
 // BODY(sample x of row y) for every row y of the window.
