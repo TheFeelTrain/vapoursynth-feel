@@ -173,6 +173,13 @@ Lessons from porting DFTTest and NLMeans that go beyond the method above:
   host load, then **harness memory** (the bimodal rule below). Same-session
   pairs stay fair through all of it; grade on those, and lengthen the run before
   trusting an absolute number.
+- **Do not let frames of one filter share a submission.** It gains 1.4x to 2.1x on
+  a single light filter (RTX 5090, 16 requests), but a frame that queues at every
+  filter loses its back-to-back run through a chain, and with it the cache:
+  GaussBlur, Repair, GaussBlur at 1080p on an RTX 5060 fell to 0.72x in f32 and
+  0.85x in 16-bit 4:2:0, even with one frame per submission. Smaller batches,
+  priority for frames inside a chain and sharing only at the first filter did not
+  help (2026-12-24).
 - **A GPU filter's fps carries the chain's transfers unless the output side is
   dropped, which is the benchmark's default.** vspipe's output node is a CPU
   node, so left alone the core downloads a GPU-resident output — a per-frame

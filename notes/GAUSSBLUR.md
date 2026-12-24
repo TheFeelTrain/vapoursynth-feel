@@ -1,7 +1,7 @@
 # GaussBlur — notes
 
 Status: **shipped on the R80 GPU API**. The core owns every transfer; the filter
-owns its pipelines, one weights table and one exec pool. A radius up to 80
+owns its pipelines, one weights buffer and one exec pool. A radius up to 80
 (sigma 27; 40 on NVIDIA) takes **one pass** without a scratch buffer, wider kernels take
 **two passes** through a float buffer. u16 and f32 are bit-exact against vszipcl
 at every sigma; f16 is stored half around f32 arithmetic and may land on the
@@ -48,9 +48,17 @@ of one column) and `blur_tile_rows` (rows of a tile in shared memory).
 - **Two passes**: the horizontal tile has 8 rows, fewer when the borders no longer
   fit, and then fewer lanes. They also run at small sigma where the single pass'
   tile does not fit the device, which on 16 KiB is any but a narrow plane.
-- **Frame path**: all input copies, one barrier, every plane's first pass, one
-  barrier if any plane has a second. Identical planes share pipelines but never
-  scratch, which would race.
+- **Weights are uniform buffers**, one block per plane setting, picked by a
+  specialization constant. A block holds a radius up to 8191. `weights()` reads
+  them in one of three ways, chosen at creation:
+  - directly: Radeon, and NVIDIA's two passes;
+  - through a register, NVIDIA's single pass: a uniform value in every multiply-add
+    is slow on Ampere (0.82x of storage at sigma 10 on an RTX 3060). A Radeon 8060S
+    loses up to 22% this way (`gauss_copy_weights` in the device table);
+  - from storage on lavapipe, which crashes on a uniform load in a subgroup without
+    an active thread (Mesa 26.2.4, 26.3.3 and main; storage loads are guarded).
+- **Frame path**: every plane's first pass, one barrier if any plane has a second.
+  Identical planes share pipelines but never scratch, which would race.
 - Stores are groups of four samples, so the last one of a row may reach into its
   padding. The pitch is a multiple of 32 bytes, so it never leaves the row.
 
@@ -66,6 +74,17 @@ of one column) and `blur_tile_rows` (rows of a tile in shared memory).
   arithmetic counts more, and 12 is up to 7% faster.
 - **The wide tile is about border columns.** At radius 59, 256 columns blur 1.9
   columns per output column and 512 blur 1.3: 112 → 93 us (u16, sigma 20).
+- **Uniform weights help where the arithmetic counts.** GPU time against the same
+  kernels with the weights in storage, 1080p, u16 / f32 (2026-12-24):
+
+  | sigma | 1.5 | 4 | 6 | 10 | 20 (two passes) |
+  |---|---|---|---|---|---|
+  | RTX 5070 Ti Laptop | 0.99 / 0.99 | 1.09 / 1.06 | 1.17 / 1.24 | 1.62 / 1.54 | 1.12 / 1.09 |
+  | RTX 2080 Ti | 1.04 / 1.04 | 1.09 / 1.10 | 1.20 / 1.13 | 1.22 / 1.18 | 1.05 / 0.99 |
+  | RTX 3060 | 1.08 / 1.02 | 1.04 / 1.06 | 1.15 / 1.08 | 0.98 / 1.07 | 1.06 / 1.06 |
+
+  In fps on the laptop, 8 requests: 1.40 / 1.34 at sigma 10. A Radeon 8060S is
+  level from sigma 0.5 to 20.
 - **Large sigma is arithmetic.** At sigma 56 the two passes need 1.4 G
   multiply-adds; at one per lane and cycle the 8060S takes 194 us and the kernels
   about 210. Dual-issue code (32-lane subgroups, 80% paired) was not faster.
@@ -99,10 +118,10 @@ Bench: `MANGOHUD=0 uv run tools/benchmark.py --filter gaussblur
 
 ## Open work
 
-- NVIDIA below GB20x is unmeasured with these kernels. On an RTX 5070 Ti Laptop
-  two passes are 5% slower at radius 36 and 6-8% faster at 48; on a 5090 the two
+- Where two passes overtake one is unmeasured on NVIDIA below GB20x. On an RTX 5070
+  Ti Laptop two passes are 5% slower at radius 36 and 6-8% faster at 48; on a 5090 the two
   are level at 60 (1080p) and two passes win by 8% at 2160p. One pass loses
-  12-27% at 90 on both. Without the input copy the 5090 gains 12-61%.
+  12-27% at 90 on both.
 - Two passes between sigma 27 and 45 are still partly memory-bound. Running them
   in bands whose scratch stays in the L2 cache is untried.
 - A half-resolution mode like vszip's would be the next step at large sigma. It
@@ -114,13 +133,15 @@ Bench: `MANGOHUD=0 uv run tools/benchmark.py --filter gaussblur
 - **12, 20 or 24 rows per column** instead of 16: within 2% at sigma 56.
 - **Half scratch** (-25%): see Historical.
 - **A branch per tap** in the convolution: it blocks load pipelining.
+- **Weights broadcast once per subgroup**: 0.08x on an RTX 3060, 0.4x on an RTX 5070
+  Ti Laptop, both at sigma 10.
+- **12 samples per lane in the narrow tile** on NVIDIA: 0.90x to 1.11x of 4 samples
+  from sigma 1.5 to 10, no pattern (RTX 5070 Ti Laptop).
 
 ## Debug env vars
 
 - `VSFEEL_GAUSS_TIMING=1` — host stages at destruction (summed over concurrent
   frames: read as split, not absolute).
-- `VSFEEL_GAUSS_STAGE=1|0` (off by default; `VSFEEL_STAGE` global) — input copy.
-  `VSFEEL_GAUSS_OSTAGE=1` (off by default) — output copy.
 - `VSFEEL_GAUSS_GPUTRACE=<n>` / `VSFEEL_GAUSS_GPUTRACE_RANGE=<n>` (default 100/40;
   in-CB stamps, printed at destruction; 0 disables; needs timestamp bits). `k0` is
   the single or the vertical pass, `k1` the horizontal one. Planes overlap.

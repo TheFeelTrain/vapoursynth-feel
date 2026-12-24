@@ -42,18 +42,31 @@ layout(constant_id = 4) const int ROWS = 8;
 layout(constant_id = 5) const int LANES = 32;
 layout(constant_id = 6) const int COLS = 12;
 layout(constant_id = 7) const int TILE_VEC4 = 97;
+layout(constant_id = 8) const int TABLE = 0; // which weights
+layout(constant_id = 9) const int WEIGHT_READ = 0; // see weights()
 
 const int RAD = KLEN / 2;
 
-layout(std430, binding = 0) readonly buffer WtBuf { vec4 wt[]; };
-layout(std430, binding = 1) readonly buffer SrcBuf { IO_TYPE src[]; };
-layout(std430, binding = 2) writeonly buffer DstBuf { IO_TYPE4 dst[]; };
-layout(std430, binding = 3) buffer TmpBuf { float tmp[]; };
+layout(std430, binding = 0) readonly buffer SrcBuf { IO_TYPE src[]; };
+layout(std430, binding = 1) writeonly buffer DstBuf { IO_TYPE4 dst[]; };
+layout(std430, binding = 2) buffer TmpBuf { float tmp[]; };
+// The same weights twice, see weights().
+const int TABLE_VEC4 = 4096;
+layout(std430, binding = 3) readonly buffer WtStorage { vec4 stored[]; };
+layout(std140, binding = 4) uniform WtBuf { vec4 wt[TABLE_VEC4]; } tables[3];
 
 layout(push_constant) uniform PushConstants {
     int tmp_base; // first float of this plane's part of tmp
-    int wt_base;  // first vec4 of its weights
 } pc;
+
+// 1 adds 0 to the index in a way the compiler cannot see through. NVIDIA then
+// loads the weight into a register first; reading it from the buffer in every
+// multiply-add is slow on Ampere. 2 is lavapipe, which has no guard for a uniform
+// load without an active thread (still so in Mesa main).
+vec4 weights(int i) {
+    if (WEIGHT_READ == 2) return stored[TABLE * TABLE_VEC4 + i];
+    return tables[TABLE].wt[i + WEIGHT_READ * int(gl_GlobalInvocationID.x >> 31)];
+}
 
 int mirror(int i, int dim) {
     i = abs(i);
@@ -67,7 +80,7 @@ int mirror(int i, int dim) {
 #define TAPS(s, N, a, b, live)                                                 \
     [[unroll]] for (int t = 0; t < N; t += 4)                                  \
         if (t < live) {                                                        \
-            const vec4 w = wt[pc.wt_base + ((k + t) >> 2)];                    \
+            const vec4 w = weights((k + t) >> 2);                              \
             [[unroll]] for (int i = 0; i < 4; ++i)                             \
                 if (t + i < live)                                              \
                     [[unroll]] for (int j = 0; j < N; ++j)                     \
