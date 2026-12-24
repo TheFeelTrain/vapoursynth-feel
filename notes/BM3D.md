@@ -256,8 +256,8 @@ Current-frame mechanisms only; superseded numbers live (at most) in Historical.
   cost 6-7% at r=1 with two frames in flight.
 - **What the matcher's time goes on** (RTX 5070, r=0, each left out): the block's own two
   loads a row 24%, the tile's five 21%, shifting 13%, lists 7%, half the multiply-adds 3%.
-- **Equal distances must stay out of its lists**: they took a third of it on a constant
-  frame. A tile with keys behind both lists' last must be better: 1.2-1.4x in fps there.
+- **Equal distances must stay out of its lists**, a third of it on a constant frame, and a
+  search ends once only zeros could enter: 1.6-2.0x in fps there, 0-1% lost on heavy grain.
 - **A load costs NVIDIA one lookup per cache line its 32 lanes touch**, 8-9 lines with one
   lane per block. In a neighbour frame every block has its own window and nothing coalesces.
 - **The second window is mostly the first again**: 10-40 of its 81 origins are new over
@@ -505,9 +505,8 @@ fixes are visible in `src/` and pinned by tests.
 - **Offering the split's lists a tile's best candidate first.** 230-290 passes through them
   a warp become 100-160, but each is dearer: +4-5% matcher time on real grain on an RTX
   2080 Ti (-4 to -8% on a 3060). Checking the ten again after each pass is worse still.
-- **Ending the split's search once a list is full of zeros.** Constant frames 1.5-2.0x
-  instead of 1.2-1.4x, but the test before each tile costs any other picture 1% of the
-  matcher on Blackwell; testing after the tile costs 2%.
+- **Testing for the end of the split's search after a tile, not before the next.** It
+  wastes one tile a search and costs other pictures 2% of the matcher instead of 1%.
 - **Workgroups 64/128/256**: -0.8 to -1.5% on an RTX 5060, 32 stays. (The estimation
   launch in Implementation starts at two waves and clamps by device; that is a
   different knob.)

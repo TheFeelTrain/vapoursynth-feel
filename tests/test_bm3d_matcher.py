@@ -239,6 +239,8 @@ CASES = [
     ("flatr0", "flat", 3, 16, 16, {"radius": 0}),
     ("flatps1", "flat", 3, 16, 16, {"ps_num": 1}),
     ("flatps8", "flat", 3, 16, 16, {"ps_num": 8}),
+    # A window of three columns: one tile is not enough to know the frame's count.
+    ("flatcorner", "flat", 3, 24, 24, {"ps_range": 2, "ps_num": 1}),
     ("levels", "levels", 0, 16, 16, {}),
     ("levelsr3", "levels", 6, 8, 16, {"radius": 3}),
 ]

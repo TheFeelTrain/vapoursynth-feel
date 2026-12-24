@@ -227,21 +227,24 @@ float pick(const float err[TILE], int c) {
     return (c & 8) != 0 ? v[8] : low;
 }
 
-// Offers the origins of the tile at (x, y) whose bit is set in `valid` to both
-// lists.
-void offer(const float err[TILE], uint valid, int x, int y) {
+// The bits of the largest error with which a tile's origins still enter one of the
+// lists, if `first` is the key of its first one. At an equal error the smaller key
+// wins, so a tile behind the last of either list has to be better: one step less,
+// and errors order like their bits. In a flat area all are equal and would go through
+// the lists, one by one. Negative if nothing with this or a larger key can enter.
+int entry(int first) {
     const float worst = min(tail_err[TAIL - 1], bound);
     float limit = worst;
-    const int first = frame_key + y * STRIDE + x;
     int last = tail_key[TAIL - 1];
     [[unroll]] for (int k = 0; k < MAX_SEEDS; ++k) {
         limit = RADIUS > 0 && k == PS_NUM - 1 ? max(worst, best_err[k]) : limit;
         last = RADIUS > 0 && k == PS_NUM - 1 ? max(last, best_key[k]) : last;
     }
-    // At an equal error the smaller key wins, so a tile behind the last of either
-    // list has to be better: one step less, and errors order like their bits. In a
-    // flat area all are equal and would go through the lists, one by one.
-    const int most = floatBitsToInt(limit) - (first > last ? 1 : 0);
+    return floatBitsToInt(limit) - (first > last ? 1 : 0);
+}
+
+// Offers the origins of a tile whose bit is set in `valid` to both lists.
+void offer(const float err[TILE], uint valid, int first, int most) {
     uint pass = 0u;
     uint todo = 0u;
     [[unroll]] for (int c = 0; c < TILE; ++c) {
@@ -369,6 +372,7 @@ void main() {
         const ivec4 w = window(on && searching ? pack_xy(o.x, o.y) : -1, BM_RANGE);
         const int cols = (w.z - w.x + TILE) / TILE;
         const int rows = w.w - w.y + 1;
+        const int below = (w.w - o.y + 1) * cols;
         for (int it = lane; it < rows * cols; it += LANES) {
             const int r = it / cols + o.y - w.y;
             const int from = w.x + it % cols * TILE;
@@ -377,9 +381,15 @@ void main() {
             const int x = max(min(from, STRIDE - TILE - 7), 0);
             const int y = w.y + (r >= rows ? r - rows : r);
             const uint self = y == o.y ? span(o.x - x, o.x - x) : 0u;
+            const int most = entry(y * STRIDE + x);
+            if (most < 0 && found > TAIL) {
+                // Only the rows above still have smaller keys.
+                it = (it < below ? below + ((below + lane) & 1) : rows * cols) - LANES;
+                continue;
+            }
             float err[TILE];
             distances(ref, centre + y * STRIDE + x, err);
-            offer(err, span(from - x, w.z - x) & ~self, x, y);
+            offer(err, span(from - x, w.z - x) & ~self, y * STRIDE + x, most);
         }
     }
     share_frame();
@@ -421,9 +431,14 @@ void main() {
         for (int it = lane; it < own; it += LANES) {
             const int x = left + it % cols * TILE;
             const int y = w0.y + it / cols;
+            const int first = frame_key + y * STRIDE + x;
+            const int most = entry(first);
+            if (most < 0 && found > TAIL) {
+                break;
+            }
             float err[TILE];
             distances(ref, frame_at + y * STRIDE + x, err);
-            offer(err, first_seen(0, x, y), x, y);
+            offer(err, first_seen(0, x, y), first, most);
         }
 
         ivec3 tile;
@@ -477,7 +492,8 @@ void main() {
                 [[unroll]] for (int c = 0; c < TILE; ++c) {
                     err[c] = pool_err[(first + k - base) * TILE + c];
                 }
-                offer(err, first_seen(tile.z, tile.x, tile.y), tile.x, tile.y);
+                const int at = frame_key + tile.y * STRIDE + tile.x;
+                offer(err, first_seen(tile.z, tile.x, tile.y), at, entry(at));
             }
             barrier();
         }
