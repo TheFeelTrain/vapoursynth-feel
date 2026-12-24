@@ -47,6 +47,7 @@ struct SearchSpec {
     int32_t rows;
     int32_t remember;
     int32_t together;
+    int32_t threads; // a group's, ENTRY_SETTLE's and ENTRY_ROWS'
 };
 
 // SearchSpec's `together`.
@@ -82,6 +83,7 @@ struct SearchPush {
     int32_t per_group;
     int32_t turns;
     int32_t progress, steps;
+    int32_t blocks;
     int32_t rows, row_groups, row_table;
 };
 
@@ -93,13 +95,16 @@ struct ListHead {
 // The shader's Block.
 constexpr VkDeviceSize kBlockBytes = 24 * sizeof(uint32_t);
 constexpr int kSeen = 32; // SEEN, 4 words each
-// analyse_small.comp's RECORD, if PACKED and if not, and MARGIN, in words, a
-// thread's turns in a round, and LATER_BLOCKS.
+// analyse_small.comp's RECORD, if PACKED and if not, and MARGIN, in words, and a
+// thread's turns in a round.
 constexpr int kWindowWords = 103;
 constexpr int kLargeWindowWords = 141;
 constexpr int kWindowMargin = 64;
 constexpr int kTurns = 32;
-constexpr int kLaterBlocks = 8;
+// The blocks its groups start with, more in a first round that has enough of them for
+// this many groups.
+constexpr int kFewBlocks = 8;
+constexpr int kGroups = 1024;
 // ENTRY_ROWS: its WIDEST, a row's turns in a round, its rounds, and those of
 // ENTRY_SETTLE before them.
 constexpr int kWidest = 512;
@@ -136,9 +141,10 @@ struct LevelPlan {
     int info {}; // its GridInfo
     uint32_t predict_groups {}, search_groups {};
     int rounds {};
-    int first_head {}; // one for every step after the first round
-    int row_rounds {}; // the last of them, analyse_small.comp's ENTRY_ROWS
-    int pieces { 1 };  // of ENTRY_FINISH, enough for any picture
+    int first_blocks {}; // in a group of the first round
+    int first_head {};   // one for every step after the first round
+    int row_rounds {};   // the last of them, analyse_small.comp's ENTRY_ROWS
+    int pieces { 1 };    // of ENTRY_FINISH, enough for any picture
     // See kMostCost: a round over blocks, one over rows, a piece, a pass over all pixels.
     double round_cost {}, row_cost {}, piece_cost {}, area_cost {};
     bool small {}; // analyse_small.comp's
@@ -467,14 +473,14 @@ static const Kernel kSettle {
     { { { motion_u16_settle_spv, motion_u16_settle_spv_size },
         { motion_f16_settle_spv, motion_f16_settle_spv_size },
         { motion_f32_settle_spv, motion_f32_settle_spv_size } } },
-    { .x = kThreads, .shared_bytes = 4116 },
+    { .x = kThreads, .shared_bytes = 6680 },
     32
 };
 static const Kernel kRows {
     { { { motion_u16_rows_spv, motion_u16_rows_spv_size },
         { motion_f16_rows_spv, motion_f16_rows_spv_size },
         { motion_f32_rows_spv, motion_f32_rows_spv_size } } },
-    { .x = 32, .shared_bytes = 17140 },
+    { .x = 32, .shared_bytes = 17300 },
     32
 };
 static const Kernel kFinish {
@@ -498,13 +504,17 @@ static std::string add_pipeline(SearchData * d, const Kernel & kernel,
         entries[i] = { i, i * uint32_t { sizeof(int32_t) }, sizeof(int32_t) };
     }
     const Module & module = kernel.module[d->sample_type];
+    GpuWorkgroup workgroup = kernel.workgroup;
+    if (&kernel == &kRows || &kernel == &kSettle) {
+        workgroup.x = static_cast<uint32_t>(spec.threads);
+    }
     const auto result = gpu_create_pipeline(
         *d->gpu, module.code, module.size, d->pipeline_layout, entries.data(),
         &spec, n, sizeof(spec), "motion",
-        d->gpu->has_subgroup_size(kernel.subgroup, kernel.workgroup.x)
+        d->gpu->has_subgroup_size(kernel.subgroup, workgroup.x)
             ? kernel.subgroup
             : 0,
-        kernel.workgroup);
+        workgroup);
     if (std::holds_alternative<std::string>(result)) {
         return std::get<std::string>(result);
     }
@@ -607,14 +617,19 @@ static int rounds_for(const Grid & grid, bool small, int directions) {
 }
 
 // A driver resets a GPU whose submission runs for some seconds, and grain or noise can
-// leave ENTRY_FINISH every block. So it stops after kPieceSteps, about 0.1 s on an RTX
-// 3060, which is what all costs count in, and a frame that could pass kMostCost goes in
-// several submissions.
+// leave ENTRY_FINISH every block. So it stops after piece_steps(), about 0.1 s on an RTX
+// 3060 or a Radeon 8060S, which is what all costs count in, and a frame that could pass
+// kMostCost goes in several submissions.
 constexpr int kPieceSteps = 20000;
 constexpr double kMostCost = 5.0;
 constexpr double kAtOnce = 1000.0;   // blocks a round works on
 constexpr double kRowBlocks = 1e4;   // of a level whose rows take kRowTurns
 constexpr double kAreaPerCost = 5e8; // samples times directions
+
+// With blocks of 64 a step takes the Radeon more than twice as long as with 16.
+static int piece_steps(int blk) {
+    return blk > 32 ? kPieceSteps / 2 : kPieceSteps;
+}
 
 // How many steps a block's search has at most, without the wide one.
 static double search_steps(const GridInfo & g) {
@@ -722,7 +737,12 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
 
         const int64_t n =
             int64_t { level.grid.nbx } * level.grid.nby * directions;
-        const int per_group = small ? kThreads : layout.blocks();
+        // Few to a group on a small level: what one has to measure, the others cannot
+        // help with, and after a cut that is a lot.
+        level.first_blocks = small ? static_cast<int>(std::clamp<int64_t>(
+                                         n / kGroups, kFewBlocks, kThreads))
+                                   : layout.blocks();
+        const int per_group = level.first_blocks;
         level.predict_groups =
             static_cast<uint32_t>((n + kThreads - 1) / kThreads);
         level.search_groups =
@@ -734,10 +754,10 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
         level.rounds = rows ? kListRounds + kRowRounds
                             : rounds_for(level.grid, small, directions);
         const double steps = finish_steps(info, to, d->sample_type != 0);
-        level.pieces = static_cast<int>(std::ceil(steps / kPieceSteps));
-        level.piece_cost = std::min(steps / kPieceSteps, 1.0);
-        level.round_cost =
-            n * (1 + search_steps(info)) / (kAtOnce * kPieceSteps);
+        const double most = piece_steps(to.blk_x);
+        level.pieces = static_cast<int>(std::ceil(steps / most));
+        level.piece_cost = std::min(steps / most, 1.0);
+        level.round_cost = n * (1 + search_steps(info)) / (kAtOnce * most);
         level.area_cost =
             double { 1 } * plane.w * plane.h * directions / kAreaPerCost;
         level.row_cost = std::min(
@@ -777,6 +797,10 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
     }
     for (const auto & [kernel, pipeline, together] : wanted) {
         spec.together = together;
+        // More for large blocks, which take long to measure.
+        spec.threads = &kernel == &kSettle
+                           ? (to.blk_x > 16 ? 2 * kThreads : kThreads)
+                           : 2 * to.blk_x;
         if (auto e = add_pipeline(d, kernel, spec, pipeline); !e.empty()) {
             return e;
         }
@@ -927,7 +951,7 @@ struct Recorder {
                           .turns = plan.small ? kTurns : 0,
                           .progress = static_cast<int32_t>(
                               directions * (1 + (&plan - d->levels.data()))),
-                          .steps = kPieceSteps };
+                          .steps = piece_steps(plan.grid.blk) };
         // What the last round over lists leaves goes to the rows or, without them, to
         // the serial step.
         const int lists = plan.rounds - plan.row_rounds;
@@ -957,7 +981,7 @@ struct Recorder {
             barrier();
         }
         const int per_group =
-            plan.small ? kLaterBlocks : Layout(plan.grid.blk).blocks();
+            plan.small ? kFewBlocks : Layout(plan.grid.blk).blocks();
         for (int k = 0; k < plan.rounds; ++k) {
             push.round = k;
             push.from = plan.first_head + k - 1;
@@ -968,6 +992,7 @@ struct Recorder {
             if (!make_room(k < lists ? plan.round_cost : plan.row_cost)) {
                 return false;
             }
+            push.blocks = k == 0 ? plan.first_blocks : per_group;
             if (k == 0) {
                 run(search, push, plan.search_groups);
             } else if (k < lists) {

@@ -102,6 +102,7 @@ def flash(clip):
     "fmt,blk,args",
     [
         ("YUV420P16", 64, {"satd": 1, "mvlambda": 100, "refine": 3}),
+        ("YUV420P16", 64, {"pel": 1, "pelsearch": 2, "satd": 1}),
         ("YUV420P16", 32, {"globalmv": 0, "plevel": 0, "delta": 2, "chroma": 0}),
         ("YUV420P16", 16, {"satd": 1, "mvlambda": 100}),
         ("YUV420P16", 16, {"meander": 0, "pnew": 0, "pzero": 200, "pglobal": 30, "lsad": 900}),

@@ -47,7 +47,14 @@ layout(constant_id = 16) const int TOGETHER = NONE_TOGETHER;
 #ifndef THREADS
 #define THREADS 64
 #endif
+#if defined(ENTRY_ROWS) || defined(ENTRY_SETTLE)
+// More for large blocks, which take long to measure.
+layout(constant_id = 17) const int GROUP = THREADS;
+layout(local_size_x_id = 17) in;
+#else
+#define GROUP THREADS
 layout(local_size_x = THREADS) in;
+#endif
 
 #define SIDE (BLK / 4)
 #ifdef ONE_BLOCK_EACH
@@ -135,6 +142,7 @@ layout(push_constant) uniform PushConstants {
     int per_group; // blocks a group of the next step takes, 0 if that has no list
     int turns; // a thread's in analyse_small.comp's rounds
     int progress, steps; // ENTRY_FINISH: its place in global_vector[], and its limit
+    int blocks; // each of its groups starts with
     int rows, row_groups; // the head of ENTRY_ROWS' first round, and its groups
     int row_table; // where in list.item that has its table
 } pc;
