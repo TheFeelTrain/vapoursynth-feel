@@ -259,8 +259,11 @@ times as fast.
 - **Compile time.** The patterns doubled it; the rows hold five of them. "Coarse level" and the
   half-pel step as constants of the pipelines take 10 to 15% off that kernel, but at 64x64 they
   would need another one.
-- **Noise at blocks of 16.** At `feel_degrain`'s defaults a fast CPU or mvutensilsvk can be
-  quicker, see the tables in `DEGRAIN.md`. Nearly all of the time goes into the rows.
+- **Noise at blocks of 16.** At `feel_degrain`'s defaults a fast CPU is quicker than the RTX 50
+  series only with noise of sigma 10, but quicker than the RTX 3060, the RTX 2080 Ti and the
+  Radeon with grain of sigma 2 already. mvutensilsvk is quicker with noise up to sigma 4, and
+  beside the RTX 5090 on a clean clip as well. See the tables in `DEGRAIN.md`. Nearly all of the
+  time goes into the rows.
 - Overlaps other than half, `pel=4`, the other values of `search`, and `trymany`.
 
 ## Do not retry
