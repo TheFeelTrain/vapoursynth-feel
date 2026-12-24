@@ -909,6 +909,28 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
             std::min(push_desc.maxPushDescriptors, GPU_MAX_BINDINGS);
     }
 
+    VkPhysicalDeviceProperties2 unit_props {};
+    unit_props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    if (device_extension_present(vk, handles.physicalDevice,
+                                 VK_NV_SHADER_SM_BUILTINS_EXTENSION_NAME)) {
+        VkPhysicalDeviceShaderSMBuiltinsPropertiesNV sm {};
+        sm.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SM_BUILTINS_PROPERTIES_NV;
+        unit_props.pNext = &sm;
+        vk->vkGetPhysicalDeviceProperties2(handles.physicalDevice, &unit_props);
+        dev->compute_units = std::max(1u, sm.shaderSMCount);
+    } else if (device_extension_present(
+                   vk, handles.physicalDevice,
+                   VK_AMD_SHADER_CORE_PROPERTIES_EXTENSION_NAME)) {
+        VkPhysicalDeviceShaderCorePropertiesAMD cu {};
+        cu.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CORE_PROPERTIES_AMD;
+        unit_props.pNext = &cu;
+        vk->vkGetPhysicalDeviceProperties2(handles.physicalDevice, &unit_props);
+        dev->compute_units =
+            std::max(1u, cu.shaderEngineCount * cu.shaderArraysPerEngineCount *
+                             cu.computeUnitsPerShaderArray);
+    }
+
     // Test knobs: lower the reported compute limits so the small-device paths can
     // be exercised on a GPU that has room for everything (a build for a 16 KiB /
     // 128-invocation device is otherwise untestable here). They only ever clamp
@@ -934,6 +956,10 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
         cap > 0 &&
         static_cast<uint32_t>(cap) < dev->limits.maxComputeWorkGroupCount[1]) {
         dev->limits.maxComputeWorkGroupCount[1] = static_cast<uint32_t>(cap);
+    }
+    if (const int cap = env_int("VSFEEL_LIMIT_COMPUTE_UNITS", 0);
+        cap > 0 && static_cast<uint32_t>(cap) < dev->compute_units) {
+        dev->compute_units = static_cast<uint32_t>(cap);
     }
     if (const int cap = env_int("VSFEEL_LIMIT_STORAGE_RANGE", 0);
         cap > 0 &&

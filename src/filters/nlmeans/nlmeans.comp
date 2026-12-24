@@ -1,7 +1,7 @@
 #version 450
 
 /*
- * NLMeans (KNLMeansCL-style spatio-temporal non-local means) in one dispatch.
+ * NLMeans (KNLMeansCL-style spatio-temporal non-local means) in one kernel.
  * The weights follow the vszipcl/vszipcu reference kernels.
  *
  * A workgroup owns a TW x TH tile of output pixels and goes through every
@@ -69,6 +69,7 @@ layout(constant_id = 12) const int TW = 28;
 layout(constant_id = 13) const int TH = 32;
 layout(constant_id = 14) const int REACH = 2; // offsets per block: 2*REACH+1 squared
 layout(constant_id = 15) const int SHARE = 1;
+layout(constant_id = 16) const int CUT = 0; // the frame goes out in parts
 
 #define THREADS 128
 #define HN 16 // columns per row-pass thread
@@ -106,6 +107,7 @@ layout(std430, binding = 0) readonly buffer Table { Plane plane[]; };
 #define OUTPUT (CLIPS * CHANNELS * LAYERS)
 
 layout(push_constant) uniform PushConstants {
+    ivec2 first; // first tile of this part
     int reach_d; // temporal reach of this frame, min(d, n)
 } pc;
 
@@ -284,8 +286,12 @@ float weight(float sum) {
 
 void main() {
     const int lid = int(gl_LocalInvocationID.x);
-    const int gx = int(gl_WorkGroupID.x) * TW;
-    const int gy = int(gl_WorkGroupID.y) * TH;
+    // vkCmdDispatchBase would do this too, but NVIDIA's driver 580 can take a cached
+    // pipeline that was made without its flag, and then every part lands on the
+    // first. CUT also spares whole frames the sum, which costs an RTX 1%.
+    const ivec2 tile = ivec2(gl_WorkGroupID.xy) + (CUT != 0 ? pc.first : ivec2(0));
+    const int gx = tile.x * TW;
+    const int gy = tile.y * TH;
 
     // Row pass: this thread's row and the first of its HN+2s columns.
     const bool row_on = lid < HH * SEGS;

@@ -1,9 +1,9 @@
 # NLMeans — notes
 
-Status: **shipped as one fused dispatch per frame.** The whole search runs inside
-the workgroup: no window copy, no weight ring, no accumulator buffers, no sweep
-tables, and no state between frames. One kernel per sample type (u16, f16, f32);
-everything else is a specialization constant.
+Status: **shipped as one fused kernel, dispatched in parts for large searches.**
+The whole search runs inside the workgroup: no window copy, no weight ring, no
+accumulator buffers, no sweep tables, and no state between frames. One kernel per
+sample type (u16, f16, f32); everything else is a specialization constant.
 
 1080p, `a=2 s=4`, fps of the split kernels before / this one / vszip 25, medians of 3
 (RTX 5070 Ti Laptop, driver 615.78.08; Radeon 8060S, Mesa 26.2.4):
@@ -51,6 +51,20 @@ geometry.
   samples came out 6 codes wrong (RTX 5070 Ti Laptop).
 - The average sums `w * (sample - centre)` and adds the centre at the end. Summing
   `w * sample` one offset at a time drifted on flat areas (15 codes at `a=64`).
+- A frame is one submission up to 2^29 samples of the search per compute unit
+  (at 1080p luma `a=8 d=1` still is on a Radeon 860M with 8, `a=16 d=1` on an RTX
+  5070 Ti Laptop with 46). Beyond that it goes out some rows of tiles at a time, or
+  parts of a row, so that no driver takes it for a hang. A push constant
+  names the first tile. `CUT` keeps it out of the kernel for whole frames, where the
+  sum costs the RTX 1%.
+- The longest submission on the 860M: 0.21 s at 1080p and 2160p up to `a=32`, where
+  a whole frame takes up to 8.6 s, and 0.67 s for one plane at `a=64 d=8 s=8`.
+- The size follows the compute units because a GPU with fewer than four tiles for
+  each is not full: with one the frame takes 2x to 3x as long, with two 1.1x to 1.3x.
+  Cutting costs the RTX 8% (`a=32 d=4`, `a=64 d=4`) to 32% (`a=64 d=8`, two each).
+- A tile is the smallest submission. Creation refuses the searches whose tables
+  outgrew 64 MiB before the fused kernel (`a=64` from `d=9` on), because one tile of
+  them takes the 860M half a second with one plane, and longer with more.
 - The first `d` frames search only the layers that exist before them, on both
   sides, and past the last frame the last one repeats. Both follow the reference.
 
@@ -97,15 +111,13 @@ to f32 rounded once.
   neighbour. The row pass is under half the time and only its temporal half would
   go; the estimate is 1.2x at `d>=1`, for per-frame partial sums in video memory
   and state that a seek has to rebuild.
-- A frame is one submission. `a=64` at 1080p with `d>0` takes seconds on small
-  GPUs, as it always did; the dispatch can now be cut by tile rows without extra
-  state.
-- Creation refuses the searches whose sweep tables outgrew their 64 MiB budget
-  before the fused kernel (`a=64` from `d=9` on), because of that submission. With
-  the dispatch cut up, the refusal can go.
 
 ## Do not retry
 
+- **`vkCmdDispatchBase` for the parts of a frame**: NVIDIA's driver 580 (RTX 3060)
+  leaves the pipeline's dispatch-base flag out of its cache key. With a cached
+  pipeline that lacks it, every part lands on the first tiles and the rest of the
+  frame stays empty. Driver 595 is right.
 - **Reading far samples from the planes in place**: see Performance; 2.4x slower
   at `a=8`.
 - **A staged tile of floats for 16-bit clips**: no unpacking or realigning, but

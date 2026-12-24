@@ -451,6 +451,9 @@ struct GPUDevice {
     // that key a device fact by part.
     uint32_t vendor_id {};
     uint32_t device_id {};
+    // AMD's compute units or NVIDIA's SMs, for how much work fills the GPU. 8, a
+    // small one, where no extension tells.
+    uint32_t compute_units { 8 };
     uint32_t queue_family {};
     // VkQueueFamilyProperties::timestampValidBits for the core's compute queue
     // family. Zero means a vkCmdWriteTimestamp2 there is invalid usage, so the
