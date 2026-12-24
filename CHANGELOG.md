@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- The license is now the GPL, version 3 or later, because `feel_deblock` and the coming `feel_degrain` are based on GPL filters. Versions up to 1.5.1 stay under the MIT license.
 - Most filters are much faster at 1080p, depending on the GPU and the settings:
   - WNNM 2.5x to 7x, most with `group_size` above 8
   - NLMeans 2x to 3x on NVIDIA GPUs and 4x to 9x on AMD GPUs
