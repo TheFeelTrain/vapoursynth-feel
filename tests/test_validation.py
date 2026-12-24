@@ -79,6 +79,9 @@ FILTERS = [
     "DebandMask_u8",
     "DebandMask_f16",
     "DebandMask_f32",
+    "DeblockQED",
+    "DeblockQED_f16",
+    "DeblockQED_f32",
     "WNNM",
     "WNNM_u16",
     "WNNM_f16",
@@ -272,6 +275,12 @@ _SCRIPT = textwrap.dedent(f"""\
         g8 = core.resize.Point(gs, format=vs.GRAY8)
         clips = dict(DebandMask=g16, DebandMask_u8=g8, DebandMask_f16=gh, DebandMask_f32=gs)
         node = feel_deband_mask(clips[name])
+    elif name.startswith("DeblockQED"):
+        # Mixed and plain planes, of a picture that ends inside a block.
+        fmt = dict(DeblockQED=vs.YUV420P16, DeblockQED_f16=vs.YUV420PH, DeblockQED_f32=vs.YUV420PS)
+        yuv = core.resize.Bicubic(src, 634, 354, format=vs.YUV420PS)
+        yuv = core.resize.Point(yuv, format=fmt[name])
+        node = core.vsfeel.DeblockQED(yuv, chroma_mode=1)
     elif name == "WNNM":
         node = core.vsfeel.WNNM(gs, sigma=3.0, radius=0)
     elif name == "WNNM_u16":
@@ -341,6 +350,7 @@ def test_validation_layer_smoke(filter_name):
         ("Deband", {}),
         ("Repair", {}),
         ("Retinex", {}),
+        ("DeblockQED", {}),
     ],
 )
 def test_variable_format_clips_are_rejected(filter_name, kwargs):

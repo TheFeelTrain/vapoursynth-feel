@@ -1,9 +1,8 @@
-"""Tests for ``vsfeel.feel_deblock``, the GPU-resident ``vsdenoise.deblock_qed``.
+"""Tests for ``core.vsfeel.DeblockQED`` and ``vsfeel.feel_deblock``.
 
-The oracle is ``deblock_qed`` itself, which needs the Deblock and DCTFilter
-plugins as references. Both arms run the same expressions and mask; the GPU
-arm swaps in Deblock R10 and DCTFilter r4, which are within one integer code
-and 1e-7 in float of the reference.
+The oracle is ``vsdenoise.deblock_qed``, with Deblock and zsmooth's DCTFilter on
+the CPU. Block borders are Deblock's own output and have to be the same. Inside,
+the DCT step rounds a sum that comes out slightly differently in each FFT.
 """
 
 # The optional oracle is imported through require_optional, which must run
@@ -29,10 +28,7 @@ from vsdenoise import deblock_qed
 
 from vsfeel import feel_deblock
 
-# The two GPU plugins are within one integer code of their CPU references and
-# 1e-7 in float; the expressions and mask are identical.
-INT_TOL = 1.0
-FLOAT_TOL = 1e-6
+FLOAT_TOL = 1.5e-7
 
 
 def _read(node, n=0, p=0):
@@ -42,15 +38,29 @@ def _read(node, n=0, p=0):
     fmt = node.format
     if fmt.sample_type is vs.FLOAT:
         dtype = np.float16 if fmt.bits_per_sample == 16 else np.float32
-    elif fmt.bits_per_sample == 8:
-        dtype = np.uint8
     else:
         dtype = np.uint16
     return plane(node.get_frame(n), p, dtype=dtype).astype(np.float64)
 
 
-def _diff(a, b, n=0, p=0):
-    return np.abs(_read(a, n, p) - _read(b, n, p))
+def _assert_same(clip, frames=(0,), **kwargs):
+    ref, out = deblock_qed(clip, **kwargs), feel_deblock(clip, **kwargs)
+    assert out.gpu_resident
+    assert (out.width, out.height) == (clip.width, clip.height)
+    is_float = clip.format.sample_type is vs.FLOAT
+
+    for p in range(clip.format.num_planes):
+        for n in frames:
+            want, got = _read(ref, n, p), _read(out, n, p)
+            diff = np.abs(want - got)
+            assert diff.max() <= (FLOAT_TOL if is_float else 1), (p, n)
+            if kwargs.get("interlaced"):  # Every row is the mean of two.
+                continue
+            y, x = np.indices(diff.shape)
+            border = (y % 8 % 7 == 0) | (x % 8 % 7 == 0)
+            assert not diff[border].any(), (p, n)
+            if not is_float:
+                assert np.count_nonzero(diff) <= 0.005 * diff.size, (p, n)
 
 
 CASES = [
@@ -60,12 +70,17 @@ CASES = [
     ("luma-only", {"planes": 0}),
     ("chroma-only", {"planes": [1, 2]}),
     ("strengths", {"quant": (20, 30), "alpha": (2, 1), "beta": (3, 4)}),
-    ("all-planes", {"planes": [0, 1, 2]}),
+    ("strongest", {"quant": (60, 60)}),
+    ("off", {"quant": (10, 10)}),
+    ("no-strengths", {"quant": (None, 30), "alpha": (None, None), "beta": (4, None)}),
+    ("offsets-out-of-range", {"quant": (26, 50), "alpha": (-3, 20), "beta": (30, -60)}),
+    ("interlaced", {"interlaced": True}),
+    ("interlaced-chroma-mode-2", {"interlaced": True, "chroma_mode": 2}),
 ]
 
 
 def test_feel_deblock_is_resident(clip_yuv420p16):
-    """The whole chain stays on the device, including the padded DCT."""
+    """The only transfer is the upload."""
     out, transfers = _transfers(lambda: feel_deblock(clip_yuv420p16))
     assert out.gpu_resident
     assert transfers == []
@@ -83,66 +98,48 @@ def test_feel_deblock_accepts_a_resident_clip(clip_yuv420p16):
     assert transfers == []
 
 
-@pytest.mark.parametrize("name,kwargs", CASES, ids=[c[0] for c in CASES])
-def test_feel_deblock_matches_reference(clip_yuv420p16, name, kwargs):
-    """Every parameter path matches deblock_qed within one integer code."""
-    ref = deblock_qed(clip_yuv420p16, **kwargs)
-    out = feel_deblock(clip_yuv420p16, **kwargs)
-
-    assert out.gpu_resident, name
-    for p in range(clip_yuv420p16.format.num_planes):
-        for n in (0, 1):
-            assert _diff(ref, out, n, p).max() <= INT_TOL, (name, p, n)
+@pytest.mark.parametrize("kwargs", [c[1] for c in CASES], ids=[c[0] for c in CASES])
+def test_feel_deblock_matches_reference(clip_yuv420p16, kwargs):
+    _assert_same(clip_yuv420p16, frames=(0, 1), **kwargs)
 
 
-def test_feel_deblock_matches_reference_float(clip_yuv420ps):
-    """32-bit float matches within float rounding noise."""
-    ref = deblock_qed(clip_yuv420ps)
-    out = feel_deblock(clip_yuv420ps)
-
-    assert out.gpu_resident
-    for p in range(clip_yuv420ps.format.num_planes):
-        assert _diff(ref, out, 0, p).max() <= FLOAT_TOL, p
+@pytest.mark.parametrize("kwargs", [{}, {"chroma_mode": 1}, {"interlaced": True}])
+def test_feel_deblock_matches_reference_float(clip_yuv420ps, kwargs):
+    _assert_same(clip_yuv420ps, **kwargs)
 
 
-def test_feel_deblock_matches_reference_gray(clip_gray16):
-    """Gray has no chroma join, and the mask covers only its one plane."""
-    ref = deblock_qed(clip_gray16)
-    out = feel_deblock(clip_gray16)
-
-    assert out.gpu_resident
-    assert _diff(ref, out).max() <= INT_TOL
-
-
-def test_feel_deblock_matches_reference_interlaced(clip_yuv420p16):
-    """Interlaced doubles the height and Box-downscales back, on the GPU."""
-    ref = deblock_qed(clip_yuv420p16, interlaced=True)
-    out = feel_deblock(clip_yuv420p16, interlaced=True)
-
-    assert out.gpu_resident
-    assert (out.width, out.height) == (clip_yuv420p16.width, clip_yuv420p16.height)
-    for p in range(clip_yuv420p16.format.num_planes):
-        assert _diff(ref, out, 0, p).max() <= INT_TOL, p
-
-
+# Whole blocks, pictures that end inside a block of 8 or of 4, less than a block,
+# and the last column of a workgroup.
+@pytest.mark.parametrize("fmt", [vs.GRAY16, vs.GRAYS, vs.YUV420P16], ids=lambda f: f.name)
 @pytest.mark.parametrize(
     "width,height",
-    [(638, 358), (642, 362), (650, 352)],
+    [
+        (638, 358),
+        (642, 362),
+        (650, 352),
+        (112, 112),
+        (120, 122),
+        (18, 10),
+        (12, 20),
+        (8, 8),
+        (4, 4),
+    ],
 )
-def test_feel_deblock_odd_dimensions(clip_yuv420p16, width, height):
-    """Non-multiple-of-8 sizes still pad, DCT and crop like the reference."""
-    clip = vs.core.resize.Point(clip_yuv420p16, width=width, height=height, format=vs.YUV420P16)
-    ref = deblock_qed(clip)
-    out = feel_deblock(clip)
-
-    assert out.gpu_resident
-    assert (out.width, out.height) == (width, height)
-    for p in range(clip.format.num_planes):
-        assert _diff(ref, out, 0, p).max() <= INT_TOL, p
+def test_feel_deblock_sizes(clip_yuv420p16, fmt, width, height):
+    clip = clip_yuv420p16[0].resize.Point(
+        width,
+        height,
+        fmt,
+        src_left=(640 - width) // 2,
+        src_top=(360 - height) // 2,
+        src_width=width,
+        src_height=height,
+    )
+    _assert_same(clip)
 
 
 def test_feel_deblock_rejects_8bit():
-    """8-bit is refused early, like every core filter and the other wrappers."""
+    """8-bit is refused, like in every other filter."""
     clip = source_clip()
     with pytest.raises(Exception, match="input bitdepth"):
         feel_deblock(clip)
@@ -150,18 +147,35 @@ def test_feel_deblock_rejects_8bit():
         feel_deblock(clip, interlaced=True)
 
 
-def test_feel_deblock_half_float(clip_yuv420ph):
-    """Half float is a GPU-only depth here; it stays resident and changes pixels."""
-    out = feel_deblock(clip_yuv420ph)
-    downloaded = vs.core.std.GPUDownload(clip=out)
-    assert out.gpu_resident
-    assert out.format == clip_yuv420ph.format
+@pytest.mark.parametrize("interlaced", [False, True])
+def test_feel_deblock_half_float(clip_yuv420ps, interlaced):
+    """Deblock has no half float on the CPU, so this compares with 32 bit.
 
-    for p in range(clip_yuv420ph.format.num_planes):
-        got = plane(downloaded.get_frame(0), p, dtype=np.float16)
-        src = plane(clip_yuv420ph.get_frame(0), p, dtype=np.float16)
-        assert np.isfinite(got.astype(np.float32)).all(), p
-        assert not np.array_equal(got, src), p
+    Rounding can move a sample over a threshold, which few may do.
+    """
+    half = vs.core.resize.Point(clip_yuv420ps, format=vs.YUV420PH)
+    wide = vs.core.resize.Point(half, format=vs.YUV420PS)
+    out = feel_deblock(half, interlaced=interlaced)
+    ref = feel_deblock(wide, interlaced=interlaced)
+    assert out.gpu_resident
+    assert out.format == half.format
+
+    for p in range(3):
+        assert np.mean(np.abs(_read(out, 0, p) - _read(ref, 0, p)) > 2**-11) <= 0.0005, p
+
+
+@pytest.mark.parametrize(
+    "kwargs,match",
+    [
+        ({"quant": 61}, "quant"),
+        ({"quant": [20, -1]}, "quant"),
+        ({"chroma_mode": 3}, "chroma_mode"),
+        ({"planes": 1}, "plane"),
+    ],
+)
+def test_deblock_qed_rejects(clip_gray16, kwargs, match):
+    with pytest.raises(vs.Error, match=match):
+        vs.core.vsfeel.DeblockQED(clip_gray16, **kwargs)
 
 
 def test_feel_deblock_chroma_passthrough(clip_yuv420p16):

@@ -131,6 +131,24 @@ Each setting can be set once for all planes, or separately for each plane.
 
 When porting from vs-placebo, check `planes`. There it is a bit mask that defaults to luma only, so `planes=1` means luma. Here it is a list of plane numbers that defaults to all planes, so on a YUV clip `planes=1` means U and luma only is `planes=0`.
 
+### DeblockQED
+
+Vulkan version of [VapourSynth-Deblock](https://github.com/HolyWu/VapourSynth-Deblock) by HolyWu, as used in vs-jetpack's `deblock_qed`. Original Avisynth version by Manao and Fizick.
+
+Strongly compressed video falls apart into visible squares of 8x8 pixels. This filter [smooths the edges](https://en.wikipedia.org/wiki/Deblocking_filter) between them where the step is small enough to come from the compression, and leaves larger steps alone, because those are part of the picture. The pixels along the edges are smoothed directly. The inside of a square is only shifted softly to fit its new edges, so detail there is kept.
+
+```python
+core.vsfeel.DeblockQED(clip clip[,
+    int[]   quant=[24, 26],         # strength at the edges and inside, 0..60
+    int[]   alpha=[1, 1],           # added to quant for the largest step to smooth, and for how much a pixel may change
+    int[]   beta=[2, 2],            # added to quant for how smooth both sides of an edge must be
+    int     chroma_mode=0,          # 0 = chroma like luma, 1 or 2 = plain deblocking with the first or the second strength
+    int     interlaced=0,           # 1 = every frame is a single field
+    int[]   planes])                # planes to process; default: all
+```
+
+Nothing happens where `quant` plus `alpha`, or `quant` plus `beta`, is below 16.
+
 ### DFTTest
 
 Vulkan version of [VapourSynth-DFTTest](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-DFTTest) by HolyWu. Original Avisynth version by tritical.
@@ -386,7 +404,7 @@ aa = vsfeel.feel_aa(clip, supersampler=vsfeel.NNEDI3())
 # fine_dehalo with the mask, blurs, and resizes on the GPU
 dehaloed = vsfeel.feel_dehalo(clip, pre_ss=2)
 
-# deblock_qed with Deblock, DCTFilter, and its expressions on the GPU
+# deblock_qed, all of it in core.vsfeel.DeblockQED
 deblocked = vsfeel.feel_deblock(clip)
 
 # deband_detail_mask, so a GPU deband can be merged without leaving the GPU
