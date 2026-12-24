@@ -35,6 +35,7 @@ AA_PARAMS = dict(alpha=0.125, beta=0.25, gamma=40.0, vthresh=(12.0, 24.0, 4.0))
 
 
 def _reference(clip, **kwargs):
+    kwargs.setdefault("postfilter", dict(fast=1))  # feel_aa's, instead of the exact Bilateral
     with vsfeel.Backend():
         return based_aa(clip, antialiaser=EEDI3(**AA_PARAMS, backend=vsfeel.Backend), **kwargs)
 

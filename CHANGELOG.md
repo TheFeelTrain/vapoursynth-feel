@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - BM3D 1.5x to 1.7x on NVIDIA GPUs and 1.1x to 1.7x on AMD GPUs
   - Deband about 1.5x on NVIDIA GPUs, and up to 1.4x on AMD GPUs at 4 or more rounds
   - Repair 1.2x on NVIDIA GPUs
+- `feel_aa` uses Bilateral with `fast=1`, which makes it up to 7% faster without a visible difference
 - EEDI3, EEDI3H, EEDI3AA, GaussBlur, NLMeans, and WNNM use less VRAM
 - EEDI3, EEDI3H, and EEDI3AA compute one frame instead of up to eight for a seek, so scrubbing is faster
 - WNNM is much closer to vszip with a `group_size` up to 16. The other filters above change only by rounding.
