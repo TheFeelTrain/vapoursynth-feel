@@ -6,3 +6,10 @@
 .md-sidebar .md-nav__link {
   padding-block: 0.2rem;
 }
+
+/* Numbers stay on one line, and seven cards fit beside each other. */
+.md-typeset table:not([class]) :is(th, td)[style*="right"] {
+  min-width: 0;
+  padding-inline: 0.5rem;
+  white-space: nowrap;
+}
