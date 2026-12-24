@@ -1,9 +1,9 @@
 """Unit tests for core.vsfeel.NLMeans.
 
 The committed tests/bigbuckbunny_360p_grain.mp4 clip (real 360p content with
-baked-in grain) is used as the input. The noise content makes every parameter axis observable: NLM must
-actually alter it, and any misindexing of the padded window or sweep tables
-shows up as a large diff against the reference implementation.
+baked-in grain) is used as the input. The noise content makes every parameter
+axis observable: NLM must actually alter it, and any misindexing of the search
+window shows up as a large diff against the reference implementation.
 
 Half is a storage width in the same f32 pipeline (the window samples are half,
 every weight, accumulator and LDS tile stays f32, and the finish store narrows
@@ -199,8 +199,8 @@ def test_parameter_changes_output_f16(clip_grayh, kwargs_a, kwargs_b):
 # accumulate more), landing at <= 4.4e-6 across all configs and all special
 # paths (UV/RGB joint, rclip guide, cropped stride, a=64, d=16); the rest of
 # the surface is <= 1e-6. The bound keeps 2.3x headroom over the worst
-# measurement while still catching real misindexing (O(0.1..1) errors) and a
-# return of the reduced-precision weight ring (which measured 2.1e-3 at a=64).
+# measurement while still catching real misindexing (O(0.1..1) errors) and
+# reduced-precision weights (which measured 2.1e-3 at a=64).
 NLMEANS_REF_TOL = 1e-5
 
 # Half vs vszipcl's half output: both sides run the same f32 weight/accumulator
@@ -328,11 +328,8 @@ def test_spatial_matches_knlmvk_f16(clip_grayh, kwargs):
     assert worst <= F16_TOL, f"max diff vs knlmvk {kwargs}: {worst}"
 
 
-# Positive maxima of the three radii (a=64, s=8, d=16): the m=0..2
-# sweep-table variants and run-group boundaries the a<=4 / d<=2 sweep misses.
-# Every entry is at the shared NLMEANS_REF_TOL now: the f32 weight ring holds
-# the whole surface at <= 4.4e-6 (measured). d=16 with s=8 and a=64 together is
-# omitted: it hard-recovers the GPU.
+# Positive maxima of the three radii (a=64, s=8, d=16), which the a<=4 / d<=2
+# sweep misses. d=16 and a=64 together are refused.
 POSITIVE_MAX_CASES = [
     # (kwargs, bound, measured)
     ({"d": 0, "a": 64}, NLMEANS_REF_TOL, 7.2e-7),
@@ -341,7 +338,6 @@ POSITIVE_MAX_CASES = [
     ({"d": 0, "s": 8, "a": 64, "h": 3.0}, NLMEANS_REF_TOL, 4.10e-6),
     ({"d": 16}, NLMEANS_REF_TOL, 1.55e-6),
     ({"d": 16, "s": 8}, NLMEANS_REF_TOL, 1.43e-6),
-    # d=16 together with a=64 is omitted: it hard-recovers the GPU.
 ]
 
 
@@ -357,7 +353,6 @@ POSITIVE_MAX_U16_CASES = [
     # (kwargs, bound, measured codes)
     ({"d": 16}, 1.0, 1),
     ({"d": 16, "s": 8}, 1.0, 1),
-    # d=16 with a=64 omitted for the same reason as the f32 list.
     ({"d": 0, "a": 64}, 1.0, 1),
     ({"d": 0, "s": 8, "a": 64}, 1.0, 1),
     ({"d": 0, "a": 64, "h": 3.0}, 1.0, 1),
@@ -448,7 +443,7 @@ def test_yuv_channels_uv_matches_reference_f32(clip_yuv420ps):
 # The luma sweeps above only exercise 1 channel; the u16 'UV' path was once
 # broken while every other depth/channel-count combination stayed correct, so
 # the 2-channel sweep must run at EVERY depth. Parameter list mirrors
-# REFERENCE_CASES. Tolerances measured on this clip with the f32 weight ring:
+# REFERENCE_CASES. Tolerances measured on this clip:
 #   - f32: worst 2.4e-7 across the sweep (f32 accumulation order), bound
 #     NLMEANS_REF_TOL as for the luma sweep.
 #   - u16: worst 1 code (integer rounding + f32 order on the subsampled
@@ -547,10 +542,10 @@ def test_wref0_low_h_is_finite_f16(clip_grayh):
                 assert np.isfinite(got).all(), f"h={h} wmode={wmode} n={n}"
 
 
-def test_wref0_flushed_ring_returns_centre_sample(clip_grays, clip_gray16, clip_grayh):
-    """A fully flushed weight ring must return the centre sample exactly.
+def test_wref0_without_weights_returns_centre_sample(clip_grays, clip_gray16, clip_grayh):
+    """With every weight at zero the centre sample must come back exactly.
 
-    wref=0 with a small h drives every tap's weight below the ring's range
+    wref=0 with a small h drives every tap's weight below the f32 range
     (wmode 0, measured: bit-exact from h <= 0.1) or truncates every weight to
     zero (wmode 1-3), so the total weight is 0 and the finish must fall back to
     the centre sample instead of evaluating 0/0. The reference cannot bound
@@ -793,8 +788,8 @@ def test_parallel_load_deterministic_f16(clip_grayh):
 
 @pytest.mark.parametrize("d", [2, 16])
 def test_frame_request_order_matches_serial(d):
-    """The window ring shares tiles across frames, so the request order must not
-    change the pixels: six orders graded exactly against the serial run."""
+    """The request order must not change the pixels: six orders graded exactly
+    against the serial run."""
     assert_temporal_order_consistent("NLMeans", {"d": d}, tol=0.0, timeout=300)
 
 
@@ -922,6 +917,7 @@ def test_f16_is_f32_rounded_joint(clip_rgbh):
         (dict(d=17), r"must be 0\.\.16"),
         (dict(a=0), r"must be 1\.\.64"),
         (dict(a=65), r"must be 1\.\.64"),
+        (dict(a=64, d=9), r"too large for one GPU submission; lower \"a\" or \"d\""),
         (dict(s=-1), r"must be 0\.\.8"),
         (dict(s=9), r"must be 0\.\.8"),
         (dict(h=0), r"must be finite and > 0"),
@@ -1009,20 +1005,28 @@ def test_reject_rclip_format_mismatch(clip_grays, clip_gray16):
         _run(clip_grays, d=0, rclip=clip_gray16)
 
 
-def test_window_larger_than_old_slot_pool_runs():
-    """A window larger than the removed 512 MiB slot pool must now run.
+@pytest.mark.parametrize(
+    ("fmt", "color", "args"),
+    [
+        (vs.GRAY16, [60000], dict(d=0, a=64)),
+        (vs.GRAY16, [51400], dict(d=2, a=16)),
+        (vs.YUV444PS, [0.3, -0.2, 0.1], dict(d=16, channels="YUV")),
+    ],
+)
+def test_flat_area_is_unchanged(fmt, color, args):
+    """However many equal samples are averaged, the sum must not drift.
 
-    The old design kept its own padded slot pool and rejected any config whose
-    full window did not fit 512 MiB (1080p f32 YUV444 d=16 was the minimal
-    case). Under the R80 GPU API the temporal frames live in the core's GPU
-    frame cache and the per-frame scratch is transient, so the same *shape*
-    must create and evaluate. The geometry is shrunk to keep the test cheap;
-    the noise-clip d=16 case above already covers correctness.
+    The rim is left out: like the reference, the search counts some of the
+    pixels outside the picture as black.
     """
-    core = vs.core
-    src = core.std.BlankClip(None, 320, 240, vs.YUV444PS, length=20, color=[0.5, 0.5, 0.5])
-    out = _run(src, channels="YUV", d=16)
-    assert out.get_frame(16) is not None
+    src = vs.core.std.BlankClip(None, 160, 144, fmt, length=20, color=color)
+    rim = args.get("a", 2) + 4
+    got, want = _run(src, **args).get_frame(16), src.get_frame(16)
+    for p in range(src.format.num_planes):
+        a, b = (_plane(f, p)[rim:-rim, rim:-rim] for f in (got, want))
+        assert np.array_equal(a, b), (
+            f"plane {p}: up to {np.abs(a - b.astype(np.float64)).max()} off"
+        )
 
 
 def test_cpu_and_gpu_input_match(clip_grays):
@@ -1062,80 +1066,3 @@ def test_reject_rclip_shorter_than_the_requested_frame(clip_grays):
     short = vs.core.std.Trim(clip_grays, length=2)
     with pytest.raises(vs.Error, match="rclip"):
         _run(clip_grays, d=0, h=1.5, rclip=short)
-
-
-def test_nlmeans_staged_input_matches_the_in_place_path(clip_yuv420p16, monkeypatch):
-    """The staged window is a byte copy, so the output must not move."""
-    monkeypatch.setenv("VSFEEL_NLMEANS_STAGE", "0")
-    in_place = _run(clip_yuv420p16, d=2, channels="UV")
-    monkeypatch.setenv("VSFEEL_NLMEANS_STAGE", "1")
-    staged = _run(clip_yuv420p16, d=2, channels="UV")
-    monkeypatch.delenv("VSFEEL_NLMEANS_STAGE", raising=False)
-    for n in (0, 7, 23):
-        for p in (1, 2):
-            assert np.array_equal(
-                _plane(in_place.get_frame(n), p), _plane(staged.get_frame(n), p)
-            ), (n, p)
-
-
-def test_nlmeans_pair_tiles_match_the_scalar_path(clip_yuv420p16, clip_yuv420ph, monkeypatch):
-    """Packing U,V into one element is a storage change only, so output is exact."""
-    params = dict(d=2, channels="UV")
-    for clip in (clip_yuv420p16, clip_yuv420ph):
-        monkeypatch.setenv("VSFEEL_NLMEANS_PAIR", "0")
-        scalar = _run(clip, **params)
-        monkeypatch.setenv("VSFEEL_NLMEANS_PAIR", "1")
-        pair = _run(clip, **params)
-        for n in (0, 7, 23):
-            for p in (1, 2):
-                assert np.array_equal(
-                    _plane(scalar.get_frame(n), p), _plane(pair.get_frame(n), p)
-                ), (clip.format.name, n, p)
-    monkeypatch.delenv("VSFEEL_NLMEANS_PAIR", raising=False)
-
-
-def test_nlmeans_weight_preload_matches_the_scalar_reload(clip_yuv420p16, clip_rgbs, monkeypatch):
-    """The phase-3 register preload is a reindexing, so output must be exact.
-
-    It is NVIDIA-gated, so this pins the preload path on every GPU.
-    """
-    for clip, params in (
-        (clip_yuv420p16, dict(d=2, channels="UV")),
-        (clip_rgbs, dict(d=2, channels="RGB")),
-    ):
-        monkeypatch.setenv("VSFEEL_NLMEANS_WEIGHT_PRELOAD", "0")
-        scalar = _run(clip, **params)
-        monkeypatch.setenv("VSFEEL_NLMEANS_WEIGHT_PRELOAD", "1")
-        preload = _run(clip, **params)
-        for n in (0, 7, 23):
-            for p in range(clip.format.num_planes):
-                assert np.array_equal(
-                    _plane(scalar.get_frame(n), p), _plane(preload.get_frame(n), p)
-                ), (clip.format.name, n, p)
-    monkeypatch.delenv("VSFEEL_NLMEANS_WEIGHT_PRELOAD", raising=False)
-
-
-def test_nlmeans_two_thread_path_matches_the_scalar_path(
-    clip_yuv420p16, clip_yuv420ph, clip_rgbs, monkeypatch
-):
-    """The pair-of-pixels accumulation is a reindexing only, so output is exact.
-
-    Covers u16 luma (scalar window, one channel), u16 UV (packed window), f16 UV
-    (the narrowed store) and f32 RGB (scalar window, 3-channel).
-    """
-    for clip, params in (
-        (clip_yuv420p16, dict(d=2, channels="Y")),
-        (clip_yuv420p16, dict(d=2, channels="UV")),
-        (clip_yuv420ph, dict(d=2, channels="UV")),
-        (clip_rgbs, dict(d=2, channels="RGB")),
-    ):
-        monkeypatch.setenv("VSFEEL_NLMEANS_PAIR_X2", "0")
-        scalar = _run(clip, **params)
-        monkeypatch.setenv("VSFEEL_NLMEANS_PAIR_X2", "1")
-        pair = _run(clip, **params)
-        for n in (0, 7, 23):
-            for p in range(clip.format.num_planes):
-                assert np.array_equal(
-                    _plane(scalar.get_frame(n), p), _plane(pair.get_frame(n), p)
-                ), (clip.format.name, n, p)
-    monkeypatch.delenv("VSFEEL_NLMEANS_PAIR_X2", raising=False)

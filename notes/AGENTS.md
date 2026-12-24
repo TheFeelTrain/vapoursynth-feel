@@ -144,11 +144,11 @@ and gets one line here, not a section per note.
 - `assert_temporal_order_consistent(filter, params, tol, nframes=...)` — runs the
   node in six frame-request orders (forward/reverse/far/interleave/scramble/
   revisit) on a fresh instance each and compares to the serial run, under the
-  subprocess timeout. Temporal caches (DFTTest slots, NLMeans tiles, BM3D
+  subprocess timeout. Temporal caches (DFTTest slots, BM3D
   ring/res) are order-sensitive by construction and sequential `get_frame` never
   re-requests an in-flight frame, so this is the request pattern vspipe actually
   produces. `nframes=1/2` builds the short-clip cases. Tolerance is 0 for the
-  slot/tile caches; BM3D uses 1e-5 because its atomicAdd aggregation has a
+  slot caches; BM3D uses 1e-5 because its atomicAdd aggregation has a
   ~3e-8 ordering floor.
 - `source_clip()` / the `nframes` spec field — every clip a test or comparison
   subprocess builds from the committed 300-frame file must be trimmed to

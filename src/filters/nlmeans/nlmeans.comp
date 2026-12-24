@@ -1,1015 +1,423 @@
 #version 450
 
 /*
- * NLMeans (KNLMeansCL-style spatio-temporal non-local means), ported from the
- * vszipcl/vszipcu reference kernels and running on the R80 GPU API. One .comp
- * file, three entry points selected at build time:
+ * NLMeans (KNLMeansCL-style spatio-temporal non-local means) in one dispatch.
+ * The weights follow the vszipcl/vszipcu reference kernels.
  *
- *   -DENTRY_COMPOSE  nlCompose     one pass over the temporal window: every
- *                                  source/guide frame plane is copied into its
- *                                  zero-padded tile in one device-local buffer
- *   -DENTRY_WEIGHT   nlmWeight     patch-distance + separable box-sum + weight
- *   -DENTRY_ACC      nlmAccumulation +q/-q accumulation, applying the final
- *                                  weighted average on the last sweep (pc3)
+ * A workgroup owns a TW x TH tile of output pixels and goes through every
+ * offset q of the search window in every frame of the temporal window. The
+ * accumulators stay in registers from the first offset to the last, and all
+ * that passes between threads is in shared memory, so no weight and no partial
+ * sum reaches video memory. Per frame and block of offsets:
  *
- * -DIO_U16 / -DIO_F16 / -DIO_F32 selects the io element type. A half element is
- * a storage width, not a precision: the window, weights, accumulators and LDS
- * tiles stay the types the reference's own kernels use (f32 for everything but
- * the window), a half widens exactly on load and narrows once on the finish
- * store with OpFConvert's round-to-nearest-even, i.e. the reference's
- * vstore_half_rte. Everything fixed per instance
- * (dims, strides, pad, d/a/s, ref mode, channels, wmode, wref) arrives as
- * specialization constants so each pipeline compiles to its cheapest form.
+ *   stage    copy what these offsets can reach of the far frame, zeros outside
+ *            the picture (the reference's border).
  *
- * Why the compose pass: the sweep indexes a guide/source plane per (channel,
- * temporal layer), and those layers are separate VkBuffers. Reaching them
- * through buffer references costs 64-bit address arithmetic on every one of the
- * kernel's many loads (measured ~+44% ACO instructions, ~-10% fps on the
- * chroma-only benchmark). Copying the window once per frame into one
- * device-local buffer lets the sweep use 32-bit offsets into a single storage
- * buffer instead, which is what the pre-R80 kernels did; the copy is a few
- * percent of the frame and also gives the zero border back for free.
+ * and then per offset, one field of patch distances:
  *
- * Do not reorder/re-associate: math, tap order, zero-border and the
- * q-batched sweep order are part of the result (see reference nlmeans.cu).
+ *   rows     one thread per (row, 16 columns): squared differences of the
+ *            16+2s pixels it needs, box-summed across into 16 row sums.
+ *   columns  one thread per (column, 8 rows): reads 8+2s row sums, box-sums
+ *            them down, takes the weights and adds the far pixels, each as its
+ *            difference from the centre pixel, so a flat area keeps its value
+ *            however many offsets there are.
+ *
+ * Both box sums cut their window at a block edge: a suffix of one block plus a
+ * prefix of the next (van Herk). That is about 3 additions per output instead
+ * of 2s, and nothing is subtracted, so no error carries from pixel to pixel.
+ *
+ * Within one frame the distances for q and -q are one field, shifted by q. With
+ * SHARE the row pass covers the tile plus that shift, both sides read it and
+ * only half the offsets run. The margin costs more than it saves at a larger
+ * radius or with other frames in the search, so the host sets SHARE at d=0 only.
+ *
+ * A distance counts zero where the reference pixel of its pair is outside the
+ * picture: the tile's own pixel for frames before this one and for the first
+ * half of the centre frame's offsets, the far pixel for the others, which are
+ * the reference's mirrored sides.
+ *
+ * -DIO_U16 / -DIO_F16 / -DIO_F32 selects the sample type. All arithmetic is
+ * f32; u16 stays in code units until the store.
  */
 
-#if !defined(IO_U16) && !defined(IO_F32) && !defined(IO_F16)
-#define IO_U16 1
-#endif
-
-// the weight ring is f32 regardless of the io depth (see WeightBuf below)
 #extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
 #extension GL_EXT_buffer_reference : require
 
 #if defined(IO_U16)
-#define PEAK       65535.0f
-#define VTYPE      uint16_t
+#define VTYPE uint16_t
 #elif defined(IO_F16)
-#define PEAK       1.0f
-#define VTYPE      float16_t
+#define VTYPE float16_t
 #else
-#define PEAK       1.0f
-#define VTYPE      float
+#define VTYPE float
 #endif
 
-// Pair tiles pack the two chroma channels of one (clip, layer) into one 32-bit
-// element. A packed uint keeps the load a single 32-bit access without needing
-// shaderInt16 or f16 arithmetic types; f32 has no pair module (2xLDG.32 is
-// already one LDG.64 there, and 8-byte elements would change the layout).
-#if defined(NLM_PAIR) && !defined(IO_F32)
-#define PAIR_UINT 1
+layout(constant_id = 0) const int WIDTH = 640;
+layout(constant_id = 1) const int HEIGHT = 360;
+layout(constant_id = 2) const int STRIDE = 640; // plane pitch, elements
+layout(constant_id = 3) const int NLM_D = 1;
+layout(constant_id = 4) const int NLM_A = 2;
+layout(constant_id = 5) const int NLM_S = 4;
+layout(constant_id = 6) const int CHANNELS = 1;
+layout(constant_id = 7) const int RGB = 0; // red-weighted distance
+layout(constant_id = 8) const int WMODE = 0;
+layout(constant_id = 9) const float WREF = 1.0;
+// Turns a patch's summed squared differences into the weight's exponent.
+layout(constant_id = 10) const float NORM = 1.0;
+layout(constant_id = 11) const int CLIPS = 1; // 2 with a guide clip
+layout(constant_id = 12) const int TW = 28;
+layout(constant_id = 13) const int TH = 32;
+layout(constant_id = 14) const int REACH = 2; // offsets per block: 2*REACH+1 squared
+layout(constant_id = 15) const int SHARE = 1;
+
+#define THREADS 128
+#define HN 16 // columns per row-pass thread
+#define VN 8  // rows per column-pass thread
+
+#define TAPS (2 * NLM_S)
+#define MARGIN (SHARE * NLM_A)
+#define HW (TW + 2 * MARGIN)    // row sums per row
+#define HH (TH + MARGIN + TAPS) // rows of row sums
+#define SEGS (HW / HN)
+#define LAYERS (2 * NLM_D + 1)
+#define SIDE (2 * NLM_A + 1)
+#define BLOCK (2 * REACH + 1)
+#define BLOCKS ((SIDE + BLOCK - 1) / BLOCK)
+
+#if defined(IO_F32)
+#define PER_WORD 1
+#else
+#define PER_WORD 2
 #endif
+// The staged tile in words. A row starts on a whole word of the plane, and one
+// word more than the samples need lets a row pass read across an odd offset.
+#define FAR_W ((HW + TAPS + 2 * REACH + 1) / PER_WORD + 1)
+#define FAR_H (HH + 2 * REACH)
+#define FAR_TILE (FAR_W * FAR_H)
 
-layout(constant_id = 0)  const int VI_DIM_X = 640;
-layout(constant_id = 1)  const int VI_DIM_Y = 360;
-layout(constant_id = 2)  const int STRIDE = 640;   // source plane pitch, elements
-layout(constant_id = 3)  const int PSTRIDE = 656;  // padded tile pitch
-layout(constant_id = 4)  const int PH = 364;       // padded tile height
-layout(constant_id = 5)  const int PAD = 2;
-layout(constant_id = 6)  const int NLM_S = 4;
-layout(constant_id = 7)  const int NLM_D = 1;
-layout(constant_id = 8)  const int NLM_REF = 0;
-layout(constant_id = 9)  const int NLM_CHANNELS = 1;
-layout(constant_id = 10) const int WMODE = 0;
-layout(constant_id = 11) const float WREF = 1.0;
-layout(constant_id = 12) const float H2_INV_NORM = 1.0;
-// window tile offset of the guide half: 0 when the guide is the source clip,
-// NLM_CHANNELS*(2*NLM_D+1) when rclip is given
-layout(constant_id = 13) const int GUIDE_OFF = 0;
-// Zero for the compose pass's pad/tail. A literal there folds to
-// OpConstant %ushort, which needs Int16 (shaderInt16) -- outside the device
-// baseline, and spirv-val rejects the module for it. A spec constant stays a
-// 32-bit value, so the store is an OpUConvert instead (as in to_vtype).
-layout(constant_id = 14) const float PAD_ZERO = 0.0;
-// Phase 3's row mapping: 1 preloads the hsum window and gives each thread
-// consecutive rows, 0 re-loads the window per output row (the RDNA3 default;
-// the preload measured 18-22% slower there).
-layout(constant_id = 15) const int WEIGHT_PRELOAD = 1;
-// Padded window slots: a ring of SLOTS tiles per (clip, channel) keyed by frame
-// number, so a frame composes only the layers it does not share with the frames
-// still in the ring. A power of two so layer -> slot is an AND, and at least
-// 4*NLM_D + 1 + the exec depth so no slot is rewritten while a submission still
-// reads it.
-layout(constant_id = 16) const int SLOTS = 1;
+layout(local_size_x = THREADS) in;
 
-#define LAYERS     (2*NLM_D+1)
-#define TILE_ELEMS (PSTRIDE*PH)
-#define U4_LAYER   (STRIDE*VI_DIM_Y)
-// Temporal layer `l` of the current window: the ring base (pc4) advances with
-// the frame number, so layer 0 of the window lives in slot pc4 and layer l in
-// (pc4 + l) & (SLOTS-1). Channel `c` (or the packed U/V pair, c = 0) sits in
-// its own band of SLOTS tiles.
-#define WIN_TILE(c, l) ((((c)*SLOTS) + ((pc.pc4 + (l)) & (SLOTS-1)))*TILE_ELEMS)
-
-layout(local_size_x = 32, local_size_y = 8, local_size_z = 1) in;
-
-/* A source/guide frame plane, named by the compose pass only. */
-layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer ImgRef {
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Plane {
     VTYPE v[];
 };
-layout(std430, binding = 0) readonly buffer AddrBuf { ImgRef img[]; } addr;
-/* The padded temporal window: clips*C*LAYERS tiles of TILE_ELEMS elements. */
-#if defined(PAIR_UINT)
-layout(std430, binding = 1) buffer Window { uint u1[]; };
-#else
-layout(std430, binding = 1) buffer Window { VTYPE u1[]; };
-#endif
-layout(std430, binding = 2) writeonly buffer Dst0 { VTYPE d0[]; };
-layout(std430, binding = 3) writeonly buffer Dst1 { VTYPE d1[]; };
-layout(std430, binding = 4) writeonly buffer Dst2 { VTYPE d2[]; };
-layout(std430, binding = 5) readonly buffer WQBuf { int wq[]; };
-layout(std430, binding = 6) readonly buffer AQBuf { int aq[]; };
-// Weights are f32 like the reference's u4a. An f16 ring (x4096 to dodge the
-// subnormal cliff) halves the sweep-ring traffic but quantises every weight to
-// 2^-11 relative, which on real content drifts the weighted average by up to
-// ~2e-3 f32 / ~180 codes u16 at a=64: the f32 ring holds the whole
-// comparison surface at <=1 LSB for ~7% (measured, jpbd 1080p UV16 d=2).
-layout(std430, binding = 7) buffer WeightBuf { float u4a[]; };
-layout(std430, binding = 8) buffer AccBuf { float u2[]; };
-layout(std430, binding = 9) buffer MaxBuf { float u5[]; };
-
-// Two pixels per thread (PAIR_X2): the scalar bindings stay for the arbitrary
-// parity reads, and paired views alias the same bindings for aligned pairs.
-#if defined(PAIR_X2)
-layout(std430, binding = 7) readonly buffer WeightBufV { vec2 u4a2[]; };
-layout(std430, binding = 8) buffer AccBufV { vec2 u2v[]; };
-layout(std430, binding = 9) buffer MaxBufV { vec2 u5v[]; };
-#if defined(IO_F32)
-layout(std430, binding = 2) writeonly buffer Dst0V { vec2 d0v[]; };
-layout(std430, binding = 3) writeonly buffer Dst1V { vec2 d1v[]; };
-layout(std430, binding = 4) writeonly buffer Dst2V { vec2 d2v[]; };
-#else
-layout(std430, binding = 2) writeonly buffer Dst0V { uint d0v[]; };
-layout(std430, binding = 3) writeonly buffer Dst1V { uint d1v[]; };
-layout(std430, binding = 4) writeonly buffer Dst2V { uint d2v[]; };
-#endif
-#endif
+// Source planes channel by channel, layer by layer; the guide's; the outputs.
+layout(std430, binding = 0) readonly buffer Table { Plane plane[]; };
+#define GUIDE ((CLIPS - 1) * CHANNELS * LAYERS)
+#define OUTPUT (CLIPS * CHANNELS * LAYERS)
 
 layout(push_constant) uniform PushConstants {
-    int pc0;
-    int pc1;
-    int pc2;
-    int pc3;   /* acc: last sweep round -> apply the finish transform */
-    int pc4;   /* window ring base: slot of temporal layer 0 of this frame */
+    int reach_d; // temporal reach of this frame, min(d, n)
 } pc;
 
-#if defined(PAIR_UINT)
-// One packed (channel 0, channel 1) pair. The widening and the `precise`
-// multiply match load_u1's scalar path per component.
-vec2 load_pair(int idx) {
-    const uint p = u1[idx];
-#if defined(IO_F16)
-    return unpackHalf2x16(p);   // half -> float is exact
+shared float sums[HW * HH];
+// The guide's tile when there is one, then the source's.
+shared uint far_tile[CLIPS * CHANNELS * FAR_TILE];
+
+#if defined(IO_U16)
+// The code as a float plus 2^23: one bit operation instead of a conversion, and
+// the difference of two is exact.
+float raise(uint c) { return uintBitsToFloat(c | 0x4B000000u); }
+#define ZERO 8388608.0
+#define SPLIT(w) vec2(raise((w) & 0xFFFFu), raise((w) >> 16))
+#define UNIT (1.0 / 65535.0)
 #else
-    precise float lo = float(int(p & 0xffffu)) * (1.0f / 65535.0f);
-    precise float hi = float(int(p >> 16)) * (1.0f / 65535.0f);
-    return vec2(lo, hi);
+#define ZERO 0.0
+#define SPLIT(w) unpackHalf2x16(w)
+#define UNIT 1.0
+#endif
+
+bool inside(int x, int y) {
+    return x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT;
+}
+
+// A sample, u16 in code units.
+float value(int p, int x, int y) {
+#if defined(IO_U16)
+    return float(uint(plane[p].v[y * STRIDE + x]));
+#else
+    return float(plane[p].v[y * STRIDE + x]);
 #endif
 }
 
-#else
-float load_u1(int idx) {
+float value_or_zero(int p, int x, int y) {
+    const float s =
+        value(p, clamp(x, 0, WIDTH - 1), clamp(y, 0, HEIGHT - 1));
+    return inside(x, y) ? s : 0.0;
+}
+
+// PER_WORD samples from (x, y) on, packed, zeros outside the picture.
+uint packed_or_zero(int p, int x, int y) {
 #if defined(IO_F32)
-    return u1[idx];
+    return floatBitsToUint(value_or_zero(p, x, y));
 #elif defined(IO_F16)
-    return float(u1[idx]);   // half -> float is exact
+    return packHalf2x16(
+        vec2(value_or_zero(p, x, y), value_or_zero(p, x + 1, y)));
 #else
-    // One `precise` multiply: without `precise` the batched interior path folds
-    // the scale into the sample difference ((a-b)*k instead of a*k - b*k),
-    // which rounds differently, so a pixel's weight depended on which tile
-    // computed it. One operation, pinned, keeps every path bit-identical.
-    precise float v = float(int(u1[idx])) * (1.0f / 65535.0f);
-    return v;
+    return uint(value_or_zero(p, x, y)) | (uint(value_or_zero(p, x + 1, y)) << 16);
 #endif
 }
-#endif
 
-VTYPE to_vtype(float v) {
+// Channel c's share of a pixel's distance. RGB leans on red by its brightness,
+// which `red` carries from channel 0 to 2.
+float channel(int c, float a, float b, inout float red) {
+    const float t = a - b;
+    if (RGB == 0) {
+        return t * t;
+    }
+    if (c == 0) {
+        // `precise`, or the NVIDIA compiler adds a and b first and loses the
+        // sum's last bit.
+        precise const float both = (a - ZERO) + (b - ZERO);
+        red = both * (UNIT / 6.0);
+    }
+    const float k = c == 0 ? 2.0 / 3.0 + red : c == 1 ? 4.0 / 3.0 : 1.0 - red;
+    return k * (t * t);
+}
+
+// o[i] = v[i] + ... + v[i + 2s] for i < n, in blocks of g outputs, g <= 2s.
+#define BOX(n, g, o, v) \
+    [[unroll]] for (int b = 0; b < n; b += g) { \
+        float suffix[g]; \
+        suffix[g - 1] = v[b + g - 1]; \
+        [[unroll]] for (int k = g - 2; k >= 0; --k) \
+            suffix[k] = v[b + k] + suffix[k + 1]; \
+        float prefix = v[b + g]; \
+        [[unroll]] for (int k = g + 1; k <= 16; ++k) \
+            if (k <= TAPS) prefix += v[b + k]; \
+        o[b] = suffix[0] + prefix; \
+        [[unroll]] for (int k = 1; k < g; ++k) { \
+            prefix += v[b + TAPS + k]; \
+            o[b + k] = suffix[k] + prefix; \
+        } \
+    }
+#define BOX_SUM(n, o, v) \
+    if (NLM_S >= 4) { \
+        BOX(n, 8, o, v) \
+    } else if (NLM_S >= 2) { \
+        BOX(n, 4, o, v) \
+    } else if (NLM_S == 1) { \
+        BOX(n, 2, o, v) \
+    } else { \
+        [[unroll]] for (int k = 0; k < n; ++k) o[k] = v[k]; \
+    }
+
+float weight(float sum) {
+    const float arg = sum * NORM;
+    if (WMODE == 0) {
+        return exp2(arg); // NORM carries -log2(e)
+    }
+    float w = max(1.0 - arg, 0.0);
+    if (WMODE >= 2) {
+        w *= w;
+    }
+    if (WMODE == 3) {
+        w *= w;
+        w *= w;
+    }
+    return w;
+}
+
+// The far row's HN+2s samples from the tile's word `line` on, starting at
+// sample `at`.
 #if defined(IO_F32)
-    return v;
-#elif defined(IO_F16)
-    // OpFConvert narrows with round-to-nearest-even (declared by
-    // tools/spirv_rte_half.py) and no saturation, i.e. vstore_half_rte
-    return float16_t(v);
+#define LOAD_FAR(b, line, at) \
+    [[unroll]] for (int k = 0; k < HN + 16; ++k) \
+        if (k < HN + TAPS) b[k] = uintBitsToFloat(far_tile[(line) + (at) + k]);
 #else
-    // Reference: convert_ushort_sat_rte(v * 65535). Clamp before narrowing so
-    // a value just above 1 cannot wrap to 0; roundEven is RNE like the
-    // reference's saturating conversion.
-    return uint16_t(uint(clamp(roundEven(v * PEAK), 0.0f, PEAK)));
+#define LOAD_FAR(b, line, at) \
+    const bool odd = ((at) & 1) != 0; \
+    uint w = far_tile[(line) + ((at) >> 1)]; \
+    [[unroll]] for (int k = 0; k < (HN + 16) / 2; ++k) \
+        if (k < HN / 2 + NLM_S) { \
+            const uint next = far_tile[(line) + ((at) >> 1) + k + 1]; \
+            const vec2 pair = SPLIT(odd ? (w >> 16) | (next << 16) : w); \
+            b[2 * k] = pair.x; \
+            b[2 * k + 1] = pair.y; \
+            w = next; \
+        }
 #endif
-}
 
-// A weight ring can still flush every tap to zero at low h with wref=0 (and
-// the reference emits NaN there); fall back to the centre sample instead of
-// evaluating 0/0.
-float finish_sample(float ctr, float m, float acc, float accw) {
-    const float den = m + accw;
-    return den > 0.0f ? (ctr*m + acc) / den : ctr;
-}
+// The steps that go channel by channel. They are macros because a driver may
+// keep an array in memory when a loop over it survives compilation, and the
+// front end does not unroll a loop whose body is an `if` around another loop.
+#define EACH_CHANNEL(DO) \
+    DO(0) \
+    if (CHANNELS > 1) { DO(1) } \
+    if (CHANNELS > 2) { DO(2) }
 
-#ifdef ENTRY_COMPOSE
+#define LOAD_NEAR(c) \
+    [[unroll]] for (int k = 0; k < HN + 16; ++k) \
+        if (k < HN + TAPS) \
+            near[c * (HN + 16) + k] = \
+                ZERO + value_or_zero(GUIDE + c * LAYERS + NLM_D, rx + k, ry);
 
-// One thread per padded tile element: interior elements copy the plane, the
-// PAD margin (and the PSTRIDE tail) is zero, which is the zero border the
-// sweep's OOB candidate/cell reads rely on.
-void main() {
-    const int px = int(gl_GlobalInvocationID.x);
-    const int py = int(gl_GlobalInvocationID.y);
-    if (px >= PSTRIDE || py >= PH) return;
-    const int tile = int(gl_WorkGroupID.z);
-#if defined(PAIR_UINT)
-    const int clip = tile / LAYERS;
-    const int layer = tile % LAYERS;
-    const int band = clip; /* one packed tile per (clip, layer) */
-#else
-    const int band = tile / LAYERS; /* clip*NLM_CHANNELS + channel */
-    const int layer = tile % LAYERS;
-    const int clip = band / NLM_CHANNELS;
-#endif
-    // Only the layers whose slot does not already hold their frame are
-    // composed; the rest of the ring is the previous frames' tiles. One 64-bit
-    // mask per clip: the layer count reaches 33 at d=16.
-    const uint mask_lo = uint(clip != 0 ? pc.pc2 : pc.pc0);
-    const uint mask_hi = uint(clip != 0 ? pc.pc3 : pc.pc1);
-    const uint bit = layer < 32 ? (mask_lo >> uint(layer))
-                               : (mask_hi >> uint(layer - 32));
-    if ((bit & 1u) == 0u) {
-        return;
+#define LOAD_CENTRE(c) \
+    [[unroll]] for (int i = 0; i < VN; ++i) \
+        centre[c * VN + i] = \
+            ZERO + value_or_zero(c * LAYERS + NLM_D, cx, cy + i);
+
+#define DISTANCE(c) { \
+        float b[HN + 16]; \
+        LOAD_FAR(b, c * FAR_TILE + (row + dy) * FAR_W, lead + seg * HN + dx) \
+        [[unroll]] for (int k = 0; k < HN + 16; ++k) \
+            if (k < HN + TAPS) { \
+                const float t = \
+                    channel(c, near[c * (HN + 16) + k], b[k], red[k]); \
+                dist[k] = c == 0 ? t : dist[k] + t; \
+            } \
     }
-    const int idx =
-        (band*SLOTS + ((pc.pc4 + layer) & (SLOTS-1)))*TILE_ELEMS + py*PSTRIDE + px;
-    if (px >= PAD && px < PAD + VI_DIM_X && py >= PAD && py < PAD + VI_DIM_Y) {
-#if defined(PAIR_UINT)
-        const int src = (py - PAD)*STRIDE + (px - PAD);
-        const int base = clip*NLM_CHANNELS*LAYERS + layer;
-#if defined(IO_F16)
-        u1[idx] = packHalf2x16(vec2(float(addr.img[base].v[src]),
-                                    float(addr.img[base + LAYERS].v[src])));
+
+#if defined(IO_U16)
+#define NARROW(r) uint16_t(uint(clamp(roundEven(r), 0.0, 65535.0)))
 #else
-        u1[idx] = uint(addr.img[base].v[src]) |
-                  (uint(addr.img[base + LAYERS].v[src]) << 16);
+#define NARROW(r) VTYPE(r)
 #endif
-#else
-        u1[idx] = addr.img[tile].v[(py - PAD)*STRIDE + (px - PAD)];
-#endif
-    } else {
-#if defined(PAIR_UINT)
-        u1[idx] = 0u;
-#else
-        u1[idx] = to_vtype(PAD_ZERO);
-#endif
-    }
-}
-
-#endif /* ENTRY_COMPOSE */
-
-#ifdef ENTRY_WEIGHT
-
-// Workgroup tile geometry: 48 output rows per workgroup, whose tile needs
-// 20,480 B at s=8 — inside the 32 KiB of workgroup memory vsfeel designs for.
-#define BX        32
-#define BY        8
-#define VRT_RESULT 6
-// Exact per-instance LDS sizing: NLM_S is a specialization constant, so the
-// pipeline allocates precisely what this instance needs (occupancy). Even
-// strides like the OpenCL reference (gfx11 has no bank-conflict penalty here).
-#define DIST_W (BX + 2*NLM_S)
-// Padded row stride: the vec4 box-sum loads need a 16-byte-aligned row.
-#define DIST_WP ((DIST_W + 3) & ~3)
-#define HSUM_W (BX)
-
-shared float dist[VRT_RESULT*BY + 2*NLM_S][DIST_WP];
-shared float hsum[VRT_RESULT*BY + 2*NLM_S][HSUM_W];
-
-#if defined(PAIR_UINT)
-vec2 load_guide_pair(int base, int idx) { return load_pair(base + idx); }
-// Only NLM_REF==1 reaches a pair module; the other REF branches still compile.
-float load_guide(int base, int idx) { return load_guide_pair(base, idx).x; }
-#else
-float load_guide(int base, int idx) { return load_u1(base + idx); }
-#endif
-
-/* Joint multi-channel patch distance for the center pixel (xx,y) vs the
- * candidate (xx+qx, y+qy). aK/bK are the element bases of channel K's padded
- * tiles for the reference / candidate layer; the +-PAD margin of each tile
- * realizes the zero border. Constants and operand order match the reference
- * nlm_pix_dist exactly. The REF branches fold per pipeline. */
-float nlm_pix_dist(int a0, int a1, int a2, int b0, int b1, int b2,
-                   int xx, int y, int qx, int qy) {
-    const int rc = (y+PAD)*PSTRIDE + (xx+PAD);
-    const int cc = (y+qy+PAD)*PSTRIDE + (xx+qx+PAD);
-    if (NLM_REF == 0) {          /* LUMA */
-        const float d0 = load_guide(a0, rc) - load_guide(b0, cc);
-        return 3.0f * (d0 * d0);
-    } else if (NLM_REF == 1) {   /* CHROMA (U,V) */
-#if defined(PAIR_UINT)
-        const vec2 pa = load_guide_pair(a0, rc);
-        const vec2 pb = load_guide_pair(b0, cc);
-        const float du = pa.x - pb.x;
-        const float dv = pa.y - pb.y;
-#else
-        const float du = load_guide(a0, rc) - load_guide(b0, cc);
-        const float dv = load_guide(a1, rc) - load_guide(b1, cc);
-#endif
-        return 1.5f * (du*du + dv*dv);
-    } else if (NLM_REF == 2) {   /* YUV (4:4:4 only) */
-        const float dy = load_guide(a0, rc) - load_guide(b0, cc);
-        const float du = load_guide(a1, rc) - load_guide(b1, cc);
-        const float dv = load_guide(a2, rc) - load_guide(b2, cc);
-        return dy*dy + du*du + dv*dv;
-    } else {                     /* RGB */
-        const float ar = load_guide(a0, rc), br = load_guide(b0, cc);
-        const float dr = ar - br;
-        const float dg = load_guide(a1, rc) - load_guide(b1, cc);
-        const float db = load_guide(a2, rc) - load_guide(b2, cc);
-        const float m_red = (ar + br) / 6.0f;
-        return (2.0f/3.0f + m_red) * (dr*dr) + (4.0f/3.0f) * (dg*dg) + (1.0f - m_red) * (db*db);
-    }
-}
-
-// Add one union tap to the outputs whose window holds it. k >= 4: the head's
-// triangular taps are already added, so only the trailing three are partial.
-void hsum_add(inout float s0, inout float s1, inout float s2, inout float s3,
-              float x, int k, int twoS) {
-    if (k <= twoS) {
-        s0 += x;
-        s1 += x;
-        s2 += x;
-        s3 += x;
-    } else if (k == twoS + 1) {
-        s1 += x;
-        s2 += x;
-        s3 += x;
-    } else if (k == twoS + 2) {
-        s2 += x;
-        s3 += x;
-    } else {
-        s3 += x;
-    }
-}
-
-// Add a full middle vec4 (relative taps 4..) to all four outputs.
-void hsum_all(inout float s0, inout float s1, inout float s2, inout float s3,
-              vec4 v) {
-    s0 += v.x;
-    s0 += v.y;
-    s0 += v.z;
-    s0 += v.w;
-    s1 += v.x;
-    s1 += v.y;
-    s1 += v.z;
-    s1 += v.w;
-    s2 += v.x;
-    s2 += v.y;
-    s2 += v.z;
-    s2 += v.w;
-    s3 += v.x;
-    s3 += v.y;
-    s3 += v.z;
-    s3 += v.w;
-}
+// Every weight can underflow at a low h with wref=0: keep the pixel then.
+#define STORE(c) \
+    [[unroll]] for (int i = 0; i < VN; ++i) \
+        if (cy + i < HEIGHT) { \
+            const float den = WREF * peak[i] + total[i]; \
+            const float s = centre[c * VN + i] - ZERO; \
+            plane[OUTPUT + c].v[(cy + i) * STRIDE + cx] = \
+                NARROW(den > 0.0 ? s + acc[c * VN + i] / den : s); \
+        }
 
 void main() {
-    // Q-batched: workgroup z picks the pass whose (t,qx,qy,qz,slot) row comes
-    // from the create()-time sweep table wq (stride-8 rows).
-    const int prow = (pc.pc0 + int(gl_WorkGroupID.z)) * 8;
-    const int t = wq[prow+0], qx = wq[prow+1], qy = wq[prow+2], qz = wq[prow+3];
-    const int slot = wq[prow+4];
+    const int lid = int(gl_LocalInvocationID.x);
+    const int gx = int(gl_WorkGroupID.x) * TW;
+    const int gy = int(gl_WorkGroupID.y) * TH;
 
-    // guide tile bases for layers t (reference) and t+qz (candidate)
-    const int gb = GUIDE_OFF * TILE_ELEMS;
-    const int a0 = gb + WIN_TILE(0, t),            b0 = gb + WIN_TILE(0, t+qz);
-#if defined(PAIR_UINT)
-    const int a1 = a0, b1 = b0, a2 = a0, b2 = b0;
-#else
-    const int a1 = gb + WIN_TILE(1, t),            b1 = gb + WIN_TILE(1, t+qz);
-    const int a2 = gb + WIN_TILE(2, t),            b2 = gb + WIN_TILE(2, t+qz);
-#endif
+    // Row pass: this thread's row and the first of its HN+2s columns.
+    const bool row_on = lid < HH * SEGS;
+    const int row = lid / SEGS, seg = lid % SEGS;
+    const int rx = gx - MARGIN - NLM_S + seg * HN;
+    const int ry = gy - NLM_S + row;
+    // Column pass: this thread's column and the first of its VN rows.
+    const bool col_on = lid < TW * (TH / VN);
+    const int col = lid % TW, first = lid / TW * VN;
+    const int cx = gx + col, cy = gy + first;
 
-    const int lx = int(gl_LocalInvocationID.x);
-    const int ly = int(gl_LocalInvocationID.y);
-    const int gx0 = int(gl_WorkGroupID.x) * BX;
-    const int gy0 = int(gl_WorkGroupID.y) * (VRT_RESULT*BY);
-
-#undef DIST_CELL
-#define DIST_CELL(RY, CX) { \
-    const int xx_c = gx0 - NLM_S + (CX); \
-    const int yy_c = gy0 - NLM_S + (RY); \
-    dist[RY][CX] = (xx_c >= 0 && xx_c < VI_DIM_X && yy_c >= 0 && yy_c < VI_DIM_Y) \
-                   ? nlm_pix_dist(a0, a1, a2, b0, b1, b2, xx_c, yy_c, qx, qy) : 0.0f; }
-
-    // uniform per-invocation test: is this workgroup's whole tile+halo region
-    // (reference AND candidate) inside the frame? Then the zero-border
-    // predicate per cell can be dropped entirely.
-    const bool interior =
-        gx0 - NLM_S >= 0 && gx0 + BX + NLM_S <= VI_DIM_X &&
-        gx0 - NLM_S + qx >= 0 && gx0 + BX + NLM_S + qx <= VI_DIM_X &&
-        gy0 - NLM_S >= 0 && gy0 + VRT_RESULT*BY + NLM_S <= VI_DIM_Y &&
-        gy0 - NLM_S + qy >= 0 && gy0 + VRT_RESULT*BY + NLM_S + qy <= VI_DIM_Y;
-
-    // 1) per-pixel distance over the tile + halo; OOB -> 0.0f (zero border).
-    if (interior) {
-        // The interior predicate guarantees the whole tile+halo (ref AND cand
-        // extents incl. the qx/qy shift) is inside the frame, so every cell
-        // here is in-bounds: the per-cell bounds checks are dead and dropped.
-        // Keep both cells' loads batched for ILP (splitting them regresses).
-        for (int ry_g2 = ly; ry_g2 < VRT_RESULT*BY + 2*NLM_S; ry_g2 += BY) {
-            const int yy_c = gy0 - NLM_S + ry_g2;
-            const int br = (yy_c+PAD)*PSTRIDE + gx0 - NLM_S + PAD;
-            const int bc = (yy_c+qy+PAD)*PSTRIDE + gx0 - NLM_S + qx + PAD;
-            // each thread covers up to two columns; batch the loads of both
-            const int cx_a = lx;
-            const bool two = lx < 2*NLM_S;
-            const int cx_b = two ? lx + BX : cx_a;
-            const int rc_a2 = br + cx_a, cc_a2 = bc + cx_a;
-            const int rc_b2 = br + cx_b, cc_b2 = bc + cx_b;
-#if defined(PAIR_UINT)
-            // Pair modules are selected for NLM_REF==1 only: one 32-bit load
-            // per side instead of two scalar loads.
-            const vec2 pa0 = load_guide_pair(a0, rc_a2);
-            const vec2 pb0 = load_guide_pair(b0, cc_a2);
-            const vec2 pa1 = load_guide_pair(a0, rc_b2);
-            const vec2 pb1 = load_guide_pair(b0, cc_b2);
-            const float du0 = pa0.x - pb0.x, dv0 = pa0.y - pb0.y;
-            const float du1 = pa1.x - pb1.x, dv1 = pa1.y - pb1.y;
-            const float va = 1.5f * (du0*du0 + dv0*dv0);
-            const float vb = 1.5f * (du1*du1 + dv1*dv1);
-#else
-            const float ar0 = load_guide(a0, rc_a2), br0 = load_guide(b0, cc_a2);
-            const float ar1 = load_guide(a0, rc_b2), br1 = load_guide(b0, cc_b2);
-            float va, vb;
-            if (NLM_REF == 0) {
-                const float d0 = ar0 - br0, d1 = ar1 - br1;
-                va = 3.0f * (d0 * d0);
-                vb = 3.0f * (d1 * d1);
-            } else if (NLM_REF == 1) {
-                const float au0 = load_guide(a1, rc_a2), bu0 = load_guide(b1, cc_a2);
-                const float au1 = load_guide(a1, rc_b2), bu1 = load_guide(b1, cc_b2);
-                const float du0 = ar0 - br0, dvv0 = au0 - bu0;
-                const float du1 = ar1 - br1, dvv1 = au1 - bu1;
-                va = 1.5f * (du0*du0 + dvv0*dvv0);
-                vb = 1.5f * (du1*du1 + dvv1*dvv1);
-            } else if (NLM_REF == 2) {
-                const float au0 = load_guide(a1, rc_a2), bu0 = load_guide(b1, cc_a2);
-                const float av0 = load_guide(a2, rc_a2), bv0 = load_guide(b2, cc_a2);
-                const float au1 = load_guide(a1, rc_b2), bu1 = load_guide(b1, cc_b2);
-                const float av1 = load_guide(a2, rc_b2), bv1 = load_guide(b2, cc_b2);
-                const float ddy0 = ar0 - br0, ddu0 = au0 - bu0, ddv0 = av0 - bv0;
-                const float ddy1 = ar1 - br1, ddu1 = au1 - bu1, ddv1 = av1 - bv1;
-                va = ddy0*ddy0 + ddu0*ddu0 + ddv0*ddv0;
-                vb = ddy1*ddy1 + ddu1*ddu1 + ddv1*ddv1;
-            } else {
-                const float au0 = load_guide(a1, rc_a2), bu0 = load_guide(b1, cc_a2);
-                const float av0 = load_guide(a2, rc_a2), bv0 = load_guide(b2, cc_a2);
-                const float au1 = load_guide(a1, rc_b2), bu1 = load_guide(b1, cc_b2);
-                const float av1 = load_guide(a2, rc_b2), bv1 = load_guide(b2, cc_b2);
-                const float dr0 = ar0 - br0, dg0 = au0 - bu0, db0 = av0 - bv0;
-                const float dr1 = ar1 - br1, dg1 = au1 - bu1, db1 = av1 - bv1;
-                const float mr0 = (ar0 + br0) / 6.0f, mr1 = (ar1 + br1) / 6.0f;
-                va = (2.0f/3.0f + mr0)*(dr0*dr0) + (4.0f/3.0f)*(dg0*dg0) + (1.0f - mr0)*(db0*db0);
-                vb = (2.0f/3.0f + mr1)*(dr1*dr1) + (4.0f/3.0f)*(dg1*dg1) + (1.0f - mr1)*(db1*db1);
-            }
-#endif
-            dist[ry_g2][cx_a] = va;
-            if (two) dist[ry_g2][cx_b] = vb;
-        }
-    } else {
-        // The border path walks every tile row (not a fixed chunk count), so
-        // the tile height can change without leaving the halo rows unwritten.
-        for (int ry_g2 = ly; ry_g2 < VRT_RESULT*BY + 2*NLM_S; ry_g2 += BY) {
-            DIST_CELL(ry_g2, lx)
-            if (lx < 2*NLM_S) {
-                DIST_CELL(ry_g2, lx + BX)
-            }
-        }
-    }
-#undef DIST_CELL
-    barrier();
-    // 2) horizontal box-sum: hsum[ry][lx] = sum dist[ry][lx..lx+2S] (ascending x).
-    // For s >= 2 one thread emits four adjacent outputs from their 2S+4-tap
-    // union: the first vec4 is triangular, the full vec4s feed all four and the
-    // tail's last three taps are partial. Every sum still adds its taps in
-    // ascending x, so the result is bit-identical; s=0/1 keep the scalar loop.
-    if (NLM_S >= 2) {
-        const int c = (lx & 7) * 4;
-        const int twoS = 2 * NLM_S;
-        for (int ry = (lx >> 3) + ly * 4; ry < VRT_RESULT*BY + twoS;
-             ry += 32) {
-            float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
-            vec4 v = vec4(dist[ry][c + 0], dist[ry][c + 1],
-                          dist[ry][c + 2], dist[ry][c + 3]);
-            s0 += v.x;
-            s0 += v.y;
-            s0 += v.z;
-            s0 += v.w;
-            s1 += v.y;
-            s1 += v.z;
-            s1 += v.w;
-            s2 += v.z;
-            s2 += v.w;
-            s3 += v.w;
-            // Straight-line full vec4s: the spec-constant bounds fold, so k is
-            // a constant in each specialized module (s <= 8 needs three).
-            int k = 4;
-            if (7 <= twoS) {
-                v = vec4(dist[ry][c + 4], dist[ry][c + 5],
-                         dist[ry][c + 6], dist[ry][c + 7]);
-                hsum_all(s0, s1, s2, s3, v);
-                k = 8;
-            }
-            if (11 <= twoS) {
-                v = vec4(dist[ry][c + 8], dist[ry][c + 9],
-                         dist[ry][c + 10], dist[ry][c + 11]);
-                hsum_all(s0, s1, s2, s3, v);
-                k = 12;
-            }
-            if (15 <= twoS) {
-                v = vec4(dist[ry][c + 12], dist[ry][c + 13],
-                         dist[ry][c + 14], dist[ry][c + 15]);
-                hsum_all(s0, s1, s2, s3, v);
-                k = 16;
-            }
-            v = vec4(dist[ry][c + k], dist[ry][c + k + 1],
-                     dist[ry][c + k + 2], dist[ry][c + k + 3]);
-            hsum_add(s0, s1, s2, s3, v.x, k + 0, twoS);
-            hsum_add(s0, s1, s2, s3, v.y, k + 1, twoS);
-            hsum_add(s0, s1, s2, s3, v.z, k + 2, twoS);
-            hsum_add(s0, s1, s2, s3, v.w, k + 3, twoS);
-            if (k + 4 <= twoS + 3) {
-                vec2 w = vec2(dist[ry][c + k + 4], dist[ry][c + k + 5]);
-                hsum_add(s0, s1, s2, s3, w.x, k + 4, twoS);
-                hsum_add(s0, s1, s2, s3, w.y, k + 5, twoS);
-            }
-            hsum[ry][c + 0] = s0;
-            hsum[ry][c + 1] = s1;
-            hsum[ry][c + 2] = s2;
-            hsum[ry][c + 3] = s3;
-        }
-    } else {
-        for (int ry = ly; ry < VRT_RESULT*BY + 2*NLM_S; ry += BY) {
-            float sh = 0.0f;
-            for (int i = 0; i <= 2*NLM_S; ++i) sh += dist[ry][lx + i];
-            hsum[ry][lx] = sh;
-        }
-    }
-    barrier();
-    // 3) vertical box-sum + weight transform, VRT_RESULT output rows per
-    // thread. WEIGHT_PRELOAD gives each thread a consecutive run of rows and
-    // preloads the 2S+VRT_RESULT hsum values once (-74% LDS loads per entry at
-    // s=4, neutral at s=0); the scalar reload walks BY-strided rows. Each
-    // output still adds its taps in ascending hsum row, so the result is
-    // bit-identical.
-    const int x = gx0 + lx;
-    if (x >= VI_DIM_X) return;
-    if (WEIGHT_PRELOAD != 0) {
-        float hw[2 * NLM_S + VRT_RESULT];
-        const int row0 = ly * VRT_RESULT;
-        for (int j = 0; j < 2 * NLM_S + VRT_RESULT; ++j) {
-            hw[j] = hsum[row0 + j][lx];
-        }
-        int y = gy0 + row0;
-        for (int r = 0; r < VRT_RESULT; ++r, ++y) {
-            if (y >= VI_DIM_Y) return;
-            float sum = 0.0f;
-            for (int i = 0; i <= 2*NLM_S; ++i) sum += hw[r + i];
-            const float arg = sum * H2_INV_NORM;
-            float w;
-            if (WMODE == 0) {
-                w = exp(-arg);
-            } else if (WMODE == 1) {
-                w = max(1.0f - arg, 0.0f);            // fdimf(1, arg)
-            } else if (WMODE == 2) {
-                float c = max(1.0f - arg, 0.0f); w = c*c;
-            } else {
-                float c = max(1.0f - arg, 0.0f); c = c*c; c = c*c; w = c*c;
-            }
-            u4a[slot*U4_LAYER + y*STRIDE + x] = w;
-        }
-    } else {
-        int y = gy0 + ly, lc = ly;
-        for (int r = 0; r < VRT_RESULT; ++r, y += BY, lc += BY) {
-            if (y >= VI_DIM_Y) return;
-            float sum = 0.0f;
-            for (int i = 0; i <= 2*NLM_S; ++i) sum += hsum[lc + i][lx];
-            const float arg = sum * H2_INV_NORM;
-            float w;
-            if (WMODE == 0) {
-                w = exp(-arg);
-            } else if (WMODE == 1) {
-                w = max(1.0f - arg, 0.0f);            // fdimf(1, arg)
-            } else if (WMODE == 2) {
-                float c = max(1.0f - arg, 0.0f); w = c*c;
-            } else {
-                float c = max(1.0f - arg, 0.0f); c = c*c; c = c*c; w = c*c;
-            }
-            u4a[slot*U4_LAYER + y*STRIDE + x] = w;
-        }
-    }
-}
-
-#endif /* ENTRY_WEIGHT */
-
-#ifdef ENTRY_ACC
-
-#if defined(PAIR_UINT)
-vec2 load_src_pair(int base, int idx) { return load_pair(base + idx); }
-// Pair modules are selected for NLM_REF==1 only; the dead scalar branch
-// compiles against the first component.
-float load_src(int base, int idx) { return load_src_pair(base, idx).x; }
-#else
-float load_src(int base, int idx) { return load_u1(base + idx); }
-#endif
-
-#if !defined(PAIR_X2)
-void main() {
-    const int x = int(gl_GlobalInvocationID.x);
-    const int y = int(gl_GlobalInvocationID.y);
-    if (x >= VI_DIM_X || y >= VI_DIM_Y) return;
-    const int g = y*STRIDE + x;
-    const int cx = x+PAD, cy = y+PAD;
-    const int gpad = cy*PSTRIDE + cx;
-    const int q_base = pc.pc0, nb = pc.pc1;
-    // first batch starts from constants (replaces u2/u5 zero-fills)
-    const bool first = pc.pc2 != 0;
-    // source tile base of channel c, centre temporal layer
-    const int s0 = WIN_TILE(0, NLM_D);
-    const int s1 = WIN_TILE(1, NLM_D);
-    const int s2 = WIN_TILE(2, NLM_D);
-
-    float u5v = first ? 1.1920929e-7f : u5[g];
-    // Accumulate both +q and -q per entry: weight(p,p+q)==weight(p,p-q).
-    // Per pixel the loop walks the batch's q's in sweep order (rows of the
-    // aq table: qx, qy, qz, center slot, mirror slot).
-    if (NLM_CHANNELS == 1) {
-        float acc0 = first ? 0.0f : u2[2*g], accw = first ? 0.0f : u2[2*g+1];
-        for (int b = 0; b < nb; ++b) {
-            const int r = (q_base + b) * 8;
-            const int qx = aq[r+0], qy = aq[r+1], qz = aq[r+2];
-            const int sc = aq[r+3], sm = aq[r+4];
-            const float u4 = u4a[sc*U4_LAYER + g];
-            const int xm = x-qx, ym = y-qy;
-            const float u4_mq = (xm < 0 || xm >= VI_DIM_X || ym < 0 || ym >= VI_DIM_Y)
-                                ? 0.0f : u4a[sm*U4_LAYER + ym*STRIDE + xm];
-            u5v = max(u4, max(u4_mq, u5v));
-            const int qps = qy*PSTRIDE + qx;
-            const float pq0 = load_src(WIN_TILE(0, NLM_D+qz), gpad + qps);
-            const float mq0 = load_src(WIN_TILE(0, NLM_D-qz), gpad - qps);
-            acc0 += (u4*pq0) + (u4_mq*mq0);
-            accw += (u4 + u4_mq);
-        }
-        if (pc.pc3 != 0) {
-            const float m = WREF * u5v;
-            d0[g] = to_vtype(finish_sample(load_src(s0, gpad), m, acc0, accw));
-        } else {
-            u2[2*g] = acc0; u2[2*g+1] = accw;
-        }
-    } else if (NLM_CHANNELS == 2) {
-        float acc0 = first ? 0.0f : u2[3*g];
-        float acc1 = first ? 0.0f : u2[3*g+1];
-        float accw = first ? 0.0f : u2[3*g+2];
-        for (int b = 0; b < nb; ++b) {
-            const int r = (q_base + b) * 8;
-            const int qx = aq[r+0], qy = aq[r+1], qz = aq[r+2];
-            const int sc = aq[r+3], sm = aq[r+4];
-            const float u4 = u4a[sc*U4_LAYER + g];
-            const int xm = x-qx, ym = y-qy;
-            const float u4_mq = (xm < 0 || xm >= VI_DIM_X || ym < 0 || ym >= VI_DIM_Y)
-                                ? 0.0f : u4a[sm*U4_LAYER + ym*STRIDE + xm];
-            u5v = max(u4, max(u4_mq, u5v));
-            const int qps = qy*PSTRIDE + qx;
-#if defined(PAIR_UINT)
-            const vec2 pq = load_src_pair(WIN_TILE(0, NLM_D+qz), gpad + qps);
-            const vec2 mq = load_src_pair(WIN_TILE(0, NLM_D-qz), gpad - qps);
-            acc0 += (u4*pq.x) + (u4_mq*mq.x);
-            acc1 += (u4*pq.y) + (u4_mq*mq.y);
-#else
-            const float pq0 = load_src(WIN_TILE(0, NLM_D+qz), gpad + qps);
-            const float mq0 = load_src(WIN_TILE(0, NLM_D-qz), gpad - qps);
-            const float pq1 = load_src(WIN_TILE(1, NLM_D+qz), gpad + qps);
-            const float mq1 = load_src(WIN_TILE(1, NLM_D-qz), gpad - qps);
-            acc0 += (u4*pq0) + (u4_mq*mq0);
-            acc1 += (u4*pq1) + (u4_mq*mq1);
-#endif
-            accw += (u4 + u4_mq);
-        }
-        if (pc.pc3 != 0) {
-            const float m = WREF * u5v;
-#if defined(PAIR_UINT)
-            const vec2 c = load_src_pair(s0, gpad);
-            d0[g] = to_vtype(finish_sample(c.x, m, acc0, accw));
-            d1[g] = to_vtype(finish_sample(c.y, m, acc1, accw));
-#else
-            d0[g] = to_vtype(finish_sample(load_src(s0, gpad), m, acc0, accw));
-            d1[g] = to_vtype(finish_sample(load_src(s1, gpad), m, acc1, accw));
-#endif
-        } else {
-            u2[3*g] = acc0; u2[3*g+1] = acc1; u2[3*g+2] = accw;
-        }
-    } else {
-        float acc0 = first ? 0.0f : u2[4*g];
-        float acc1 = first ? 0.0f : u2[4*g+1];
-        float acc2 = first ? 0.0f : u2[4*g+2];
-        float accw = first ? 0.0f : u2[4*g+3];
-        for (int b = 0; b < nb; ++b) {
-            const int r = (q_base + b) * 8;
-            const int qx = aq[r+0], qy = aq[r+1], qz = aq[r+2];
-            const int sc = aq[r+3], sm = aq[r+4];
-            const float u4 = u4a[sc*U4_LAYER + g];
-            const int xm = x-qx, ym = y-qy;
-            const float u4_mq = (xm < 0 || xm >= VI_DIM_X || ym < 0 || ym >= VI_DIM_Y)
-                                ? 0.0f : u4a[sm*U4_LAYER + ym*STRIDE + xm];
-            u5v = max(u4, max(u4_mq, u5v));
-            const int qps = qy*PSTRIDE + qx;
-            const float pq0 = load_src(WIN_TILE(0, NLM_D+qz), gpad + qps);
-            const float mq0 = load_src(WIN_TILE(0, NLM_D-qz), gpad - qps);
-            const float pq1 = load_src(WIN_TILE(1, NLM_D+qz), gpad + qps);
-            const float mq1 = load_src(WIN_TILE(1, NLM_D-qz), gpad - qps);
-            const float pq2 = load_src(WIN_TILE(2, NLM_D+qz), gpad + qps);
-            const float mq2 = load_src(WIN_TILE(2, NLM_D-qz), gpad - qps);
-            acc0 += (u4*pq0) + (u4_mq*mq0);
-            acc1 += (u4*pq1) + (u4_mq*mq1);
-            acc2 += (u4*pq2) + (u4_mq*mq2);
-            accw += (u4 + u4_mq);
-        }
-        if (pc.pc3 != 0) {
-            const float m = WREF * u5v;
-            d0[g] = to_vtype(finish_sample(load_src(s0, gpad), m, acc0, accw));
-            d1[g] = to_vtype(finish_sample(load_src(s1, gpad), m, acc1, accw));
-            d2[g] = to_vtype(finish_sample(load_src(s2, gpad), m, acc2, accw));
-        } else {
-            u2[4*g] = acc0; u2[4*g+1] = acc1; u2[4*g+2] = acc2; u2[4*g+3] = accw;
-        }
-    }
-    u5[g] = u5v;
-}
-#endif
-
-// Two pixels per thread (PAIR_X2): the scalar bindings stay for the arbitrary
-// parity view; pair views alias the same bindings for aligned pairs.
-#if defined(PAIR_X2)
-// Pack two 16-bit outputs into one dword, same rounding as to_vtype.
-// Pack two u16 outputs into one dword, same rounding as to_vtype (f16 uses
-// scalar to_vtype stores above).
-uint pack_v2(float v0, float v1) {
-    // Step 1: convert_ushort_sat_rte(v * 65535), RNE, then narrow.
-    return uint(uint(clamp(roundEven(v0 * PEAK), 0.0f, PEAK))) |
-           (uint(uint(clamp(roundEven(v1 * PEAK), 0.0f, PEAK))) << 16);
-}
-float mirror_w(int sm, int ym, int xm) {
-    return (xm < 0 || xm >= VI_DIM_X || ym < 0 || ym >= VI_DIM_Y)
-               ? 0.0f
-               : u4a[sm*U4_LAYER + ym*STRIDE + xm];
-}
-void main() {
-    const int x = 2 * int(gl_GlobalInvocationID.x);
-    const int y = int(gl_GlobalInvocationID.y);
-    if (x >= VI_DIM_X || y >= VI_DIM_Y) return;
-    const int g = y*STRIDE + x; // even; VI_DIM_X and STRIDE are even here
-    const int cx = x+PAD, cy = y+PAD;
-    const int gpad = cy*PSTRIDE + cx;
-    const int q_base = pc.pc0, nb = pc.pc1;
-    const bool first = pc.pc2 != 0;
-    const int s0 = WIN_TILE(0, NLM_D);
-    const int s1 = WIN_TILE(1, NLM_D);
-    const int s2 = WIN_TILE(2, NLM_D);
-
-    vec2 u5vv;
-    if (first) {
-        u5vv = vec2(1.1920929e-7f);
-    } else {
-        u5vv = u5v[g >> 1];
+    // The centre frame's side of every distance.
+    float near[3 * (HN + 16)];
+    if (row_on) {
+        EACH_CHANNEL(LOAD_NEAR)
     }
 
-    if (NLM_CHANNELS == 1) {
-        vec2 a, b;
-        if (first) {
-            a = vec2(0.0f);
-            b = vec2(0.0f);
-        } else {
-            a = u2v[g];
-            b = u2v[g + 1];
-        }
-        for (int bIdx = 0; bIdx < nb; ++bIdx) {
-            const int r = (q_base + bIdx) * 8;
-            const int qx = aq[r+0], qy = aq[r+1], qz = aq[r+2];
-            const int sc = aq[r+3], sm = aq[r+4];
-            const vec2 sc4 = u4a2[(sc*U4_LAYER + g) >> 1];
-            const int xm0 = x-qx, xm1 = xm0+1, ym = y-qy;
-            const float u4_mq0 = mirror_w(sm, ym, xm0);
-            const float u4_mq1 = mirror_w(sm, ym, xm1);
-            u5vv.x = max(sc4.x, max(u4_mq0, u5vv.x));
-            u5vv.y = max(sc4.y, max(u4_mq1, u5vv.y));
-            const int qps = qy*PSTRIDE + qx;
-            const int q0 = WIN_TILE(0, NLM_D+qz), q1 = WIN_TILE(0, NLM_D-qz);
-            const float pq0 = load_src(q0, gpad + qps);
-            const float mq0 = load_src(q1, gpad - qps);
-            const float pq1 = load_src(q0, gpad + qps + 1);
-            const float mq1 = load_src(q1, gpad - qps + 1);
-            a.x += (sc4.x*pq0) + (u4_mq0*mq0);
-            a.y += (sc4.x + u4_mq0);
-            b.x += (sc4.y*pq1) + (u4_mq1*mq1);
-            b.y += (sc4.y + u4_mq1);
-        }
-        if (pc.pc3 != 0) {
-            const float m0 = WREF * u5vv.x, m1 = WREF * u5vv.y;
+    // The pixels this thread computes, and what the search adds to them.
+    float centre[3 * VN];
+    if (col_on) {
+        EACH_CHANNEL(LOAD_CENTRE)
+    }
+    float acc[3 * VN], total[VN], peak[VN];
+    [[unroll]] for (int i = 0; i < VN; ++i) {
+        [[unroll]] for (int c = 0; c < 3; ++c) acc[c * VN + i] = 0.0;
+        total[i] = 0.0;
+        peak[i] = 1.1920929e-7;
+    }
+
+    // Whether everything this tile can compare lies inside the picture.
+    const int nx = gx - MARGIN - NLM_S, ny = gy - NLM_S;
+    const bool safe = min(nx, ny) >= NLM_A && nx + HW + TAPS + NLM_A <= WIDTH &&
+                      ny + HH + NLM_A <= HEIGHT;
+
+    for (int u = -pc.reach_d; u <= pc.reach_d; ++u) {
+        for (int block = 0; block < BLOCKS * BLOCKS; ++block) {
+            // The block's middle offset; the only block's is zero.
+            const int mx = (block % BLOCKS) * BLOCK + REACH - NLM_A;
+            const int my = (block / BLOCKS) * BLOCK + REACH - NLM_A;
+            // The tile's first sample, and how far into a word it is.
+            const int fx = gx - MARGIN - NLM_S - REACH + mx;
+            const int fy = gy - NLM_S - REACH + my;
+            const int lead = fx & (PER_WORD - 1);
+            barrier();
+            for (int t = 0; t < CLIPS * CHANNELS; ++t) {
+                // The guide's channels come first.
+                const int p = ((t + (CLIPS - 1) * CHANNELS) %
+                               (CLIPS * CHANNELS)) * LAYERS + NLM_D + u;
+                for (int i = lid; i < FAR_TILE; i += THREADS)
+                    far_tile[t * FAR_TILE + i] = packed_or_zero(
+                        p, fx - lead + (i % FAR_W) * PER_WORD, fy + i / FAR_W);
+            }
+
+            const int offsets = (BLOCK * BLOCK) >> SHARE;
+            for (int e = 0; e < offsets; ++e) {
+                const int dx = e % BLOCK, dy = e / BLOCK; // from the tile's corner
+                const int qx = mx - REACH + dx, qy = my - REACH + dy;
+                if (BLOCKS > 1 && (qx > NLM_A || qy > NLM_A)) continue;
+                const int order = qy * SIDE + qx;
+                if (u == 0 && order == 0) continue;
+                const bool far_ref = u > 0 || (u == 0 && order > 0);
+
+                barrier();
+                if (row_on) {
+                    float dist[HN + 16], red[HN + 16];
+                    EACH_CHANNEL(DISTANCE)
+                    if (!safe) {
+                        [[unroll]] for (int k = 0; k < HN + 16; ++k)
+                            if (k < HN + TAPS)
+                                if (!(far_ref ? inside(rx + k + qx, ry + qy)
+                                              : inside(rx + k, ry)))
+                                    dist[k] = 0.0;
+                    }
+                    float o[HN];
+                    BOX_SUM(HN, o, dist)
+                    [[unroll]] for (int k = 0; k < HN; ++k)
+                        sums[row * HW + seg * HN + k] = o[k];
+                }
+                barrier();
+                if (col_on) {
+                    for (int side = 0; side <= SHARE; ++side) {
+                        // The second side is the shared field, shifted by q.
+                        const int sx = side == 0 ? qx : -qx;
+                        const int sy = side == 0 ? qy : -qy;
+                        const int base =
+                            MARGIN + col + first * HW -
+                            (side == 0 ? 0 : qx + qy * HW);
+                        float v[VN + 16], o[VN];
+                        [[unroll]] for (int k = 0; k < VN + 16; ++k)
+                            if (k < VN + TAPS) v[k] = sums[base + k * HW];
+                        BOX_SUM(VN, o, v)
+                        const int px =
+                            lead + MARGIN + NLM_S + REACH + col + sx - mx;
+                        const int cell =
+                            (CLIPS - 1) * CHANNELS * FAR_TILE +
+                            (NLM_S + REACH + first + sy - my) * FAR_W +
+                            (px >> (PER_WORD - 1));
+                        [[unroll]] for (int i = 0; i < VN; ++i) {
+                            float w = weight(o[i]);
+                            // The reference has no weight for a mirrored pixel
+                            // outside, but counts the +q side's as black.
+                            if (!safe && (side == 1 || far_ref) &&
+                                !inside(cx + sx, cy + i + sy))
+                                w = 0.0;
+                            [[unroll]] for (int c = 0; c < 3; ++c)
+                                if (c < CHANNELS) {
+                                    const uint t =
+                                        far_tile[cell + c * FAR_TILE + i * FAR_W];
 #if defined(IO_F32)
-            d0v[g >> 1] = vec2(finish_sample(load_src(s0, gpad), m0, a.x, a.y),
-                               finish_sample(load_src(s0, gpad+1), m1, b.x, b.y));
-#elif defined(IO_F16)
-            d0[g] = to_vtype(finish_sample(load_src(s0, gpad), m0, a.x, a.y));
-            d0[g + 1] =
-                to_vtype(finish_sample(load_src(s0, gpad+1), m1, b.x, b.y));
+                                    const float s = uintBitsToFloat(t);
 #else
-            d0v[g >> 1] = pack_v2(finish_sample(load_src(s0, gpad), m0, a.x, a.y),
-                                  finish_sample(load_src(s0, gpad+1), m1, b.x, b.y));
-#endif
-        } else {
-            u2v[g] = a;
-            u2v[g + 1] = b;
-        }
-    } else if (NLM_CHANNELS == 2) {
-        vec2 a, b, c;
-        if (first) {
-            a = vec2(0.0f);
-            b = vec2(0.0f);
-            c = vec2(0.0f);
-        } else {
-            a = u2v[(3*g) >> 1];       // floats 3g, 3g+1: acc0/acc1 p0
-            b = u2v[((3*g) >> 1) + 1]; // 3g+2, 3g+3: accw p0, acc0 p1
-            c = u2v[((3*g) >> 1) + 2]; // 3g+4, 3g+5: acc1/accw p1
-        }
-        for (int bIdx = 0; bIdx < nb; ++bIdx) {
-            const int r = (q_base + bIdx) * 8;
-            const int qx = aq[r+0], qy = aq[r+1], qz = aq[r+2];
-            const int sc = aq[r+3], sm = aq[r+4];
-            const vec2 sc4 = u4a2[(sc*U4_LAYER + g) >> 1];
-            const int xm0 = x-qx, xm1 = xm0+1, ym = y-qy;
-            const float u4_mq0 = mirror_w(sm, ym, xm0);
-            const float u4_mq1 = mirror_w(sm, ym, xm1);
-            u5vv.x = max(sc4.x, max(u4_mq0, u5vv.x));
-            u5vv.y = max(sc4.y, max(u4_mq1, u5vv.y));
-            const int qps = qy*PSTRIDE + qx;
-#if defined(PAIR_UINT)
-            const vec2 pqA = load_src_pair(WIN_TILE(0, NLM_D+qz), gpad + qps);
-            const vec2 mqA = load_src_pair(WIN_TILE(0, NLM_D-qz), gpad - qps);
-            const vec2 pqB = load_src_pair(WIN_TILE(0, NLM_D+qz), gpad + qps + 1);
-            const vec2 mqB = load_src_pair(WIN_TILE(0, NLM_D-qz), gpad - qps + 1);
-            a.x += (sc4.x*pqA.x) + (u4_mq0*mqA.x);
-            a.y += (sc4.x*pqA.y) + (u4_mq0*mqA.y);
-            b.y += (sc4.y*pqB.x) + (u4_mq1*mqB.x);
-            c.x += (sc4.y*pqB.y) + (u4_mq1*mqB.y);
+                                    const uint h =
+                                        (px & 1) != 0 ? t >> 16 : t & 0xFFFFu;
+#if defined(IO_U16)
+                                    const float s = raise(h);
 #else
-            const float pq0 = load_src(WIN_TILE(0, NLM_D+qz), gpad + qps);
-            const float mq0 = load_src(WIN_TILE(0, NLM_D-qz), gpad - qps);
-            const float pq1 = load_src(WIN_TILE(1, NLM_D+qz), gpad + qps);
-            const float mq1 = load_src(WIN_TILE(1, NLM_D-qz), gpad - qps);
-            const float pq2 = load_src(WIN_TILE(0, NLM_D+qz), gpad + qps + 1);
-            const float mq2 = load_src(WIN_TILE(0, NLM_D-qz), gpad - qps + 1);
-            const float pq3 = load_src(WIN_TILE(1, NLM_D+qz), gpad + qps + 1);
-            const float mq3 = load_src(WIN_TILE(1, NLM_D-qz), gpad - qps + 1);
-            a.x += (sc4.x*pq0) + (u4_mq0*mq0);
-            a.y += (sc4.x*pq1) + (u4_mq0*mq1);
-            b.y += (sc4.y*pq2) + (u4_mq1*mq2);
-            c.x += (sc4.y*pq3) + (u4_mq1*mq3);
-#endif
-            b.x += (sc4.x + u4_mq0);
-            c.y += (sc4.y + u4_mq1);
-        }
-        if (pc.pc3 != 0) {
-            const float m0 = WREF * u5vv.x, m1 = WREF * u5vv.y;
-#if defined(PAIR_UINT)
-            const vec2 cA = load_src_pair(s0, gpad);
-            const vec2 cB = load_src_pair(s0, gpad + 1);
-#else
-            const float c00 = load_src(s0, gpad), c01 = load_src(s0, gpad + 1);
-            const float c10 = load_src(s1, gpad), c11 = load_src(s1, gpad + 1);
-#endif
-#if defined(IO_F32)
-#if defined(PAIR_UINT)
-            d0v[g >> 1] = vec2(finish_sample(cA.x, m0, a.x, b.x),
-                               finish_sample(cB.x, m1, b.y, c.y));
-            d1v[g >> 1] = vec2(finish_sample(cA.y, m0, a.y, b.x),
-                               finish_sample(cB.y, m1, c.x, c.y));
-#else
-            d0v[g >> 1] = vec2(finish_sample(c00, m0, a.x, b.x),
-                               finish_sample(c01, m1, b.y, c.y));
-            d1v[g >> 1] = vec2(finish_sample(c10, m0, a.y, b.x),
-                               finish_sample(c11, m1, c.x, c.y));
-#endif
-#elif defined(IO_F16)
-#if defined(PAIR_UINT)
-            d0[g] = to_vtype(finish_sample(cA.x, m0, a.x, b.x));
-            d0[g + 1] = to_vtype(finish_sample(cB.x, m1, b.y, c.y));
-            d1[g] = to_vtype(finish_sample(cA.y, m0, a.y, b.x));
-            d1[g + 1] = to_vtype(finish_sample(cB.y, m1, c.x, c.y));
-#else
-            d0[g] = to_vtype(finish_sample(c00, m0, a.x, b.x));
-            d0[g + 1] = to_vtype(finish_sample(c01, m1, b.y, c.y));
-            d1[g] = to_vtype(finish_sample(c10, m0, a.y, b.x));
-            d1[g + 1] = to_vtype(finish_sample(c11, m1, c.x, c.y));
-#endif
-#else
-#if defined(PAIR_UINT)
-            d0v[g >> 1] = pack_v2(finish_sample(cA.x, m0, a.x, b.x),
-                                  finish_sample(cB.x, m1, b.y, c.y));
-            d1v[g >> 1] = pack_v2(finish_sample(cA.y, m0, a.y, b.x),
-                                  finish_sample(cB.y, m1, c.x, c.y));
-#else
-            d0v[g >> 1] = pack_v2(finish_sample(c00, m0, a.x, b.x),
-                                  finish_sample(c01, m1, b.y, c.y));
-            d1v[g >> 1] = pack_v2(finish_sample(c10, m0, a.y, b.x),
-                                  finish_sample(c11, m1, c.x, c.y));
+                                    const float s = unpackHalf2x16(h).x;
 #endif
 #endif
-        } else {
-            u2v[(3*g) >> 1] = a;
-            u2v[((3*g) >> 1) + 1] = b;
-            u2v[((3*g) >> 1) + 2] = c;
-        }
-    } else {
-        vec2 a, b, c, d;
-        if (first) {
-            a = vec2(0.0f);
-            b = vec2(0.0f);
-            c = vec2(0.0f);
-            d = vec2(0.0f);
-        } else {
-            a = u2v[2*g]; // floats 4g, 4g+1: acc0/acc1 p0
-            b = u2v[2*g+1]; // 4g+2, 4g+3: acc2/accw p0
-            c = u2v[2*g+2]; // 4g+4, 4g+5: acc0/acc1 p1
-            d = u2v[2*g+3]; // 4g+6, 4g+7: acc2/accw p1
-        }
-        for (int bIdx = 0; bIdx < nb; ++bIdx) {
-            const int r = (q_base + bIdx) * 8;
-            const int qx = aq[r+0], qy = aq[r+1], qz = aq[r+2];
-            const int sc = aq[r+3], sm = aq[r+4];
-            const vec2 sc4 = u4a2[(sc*U4_LAYER + g) >> 1];
-            const int xm0 = x-qx, xm1 = xm0+1, ym = y-qy;
-            const float u4_mq0 = mirror_w(sm, ym, xm0);
-            const float u4_mq1 = mirror_w(sm, ym, xm1);
-            u5vv.x = max(sc4.x, max(u4_mq0, u5vv.x));
-            u5vv.y = max(sc4.y, max(u4_mq1, u5vv.y));
-            const int qps = qy*PSTRIDE + qx;
-            const int q0 = WIN_TILE(0, NLM_D+qz), q1 = WIN_TILE(0, NLM_D-qz);
-            const int q2 = WIN_TILE(1, NLM_D+qz), q3 = WIN_TILE(1, NLM_D-qz);
-            const int q4 = WIN_TILE(2, NLM_D+qz), q5 = WIN_TILE(2, NLM_D-qz);
-            const float pq0 = load_src(q0, gpad + qps);
-            const float mq0 = load_src(q1, gpad - qps);
-            const float pq1 = load_src(q2, gpad + qps);
-            const float mq1 = load_src(q3, gpad - qps);
-            const float pq2 = load_src(q4, gpad + qps);
-            const float mq2 = load_src(q5, gpad - qps);
-            const float pq3 = load_src(q0, gpad + qps + 1);
-            const float mq3 = load_src(q1, gpad - qps + 1);
-            const float pq4 = load_src(q2, gpad + qps + 1);
-            const float mq4 = load_src(q3, gpad - qps + 1);
-            const float pq5 = load_src(q4, gpad + qps + 1);
-            const float mq5 = load_src(q5, gpad - qps + 1);
-            a.x += (sc4.x*pq0) + (u4_mq0*mq0);
-            a.y += (sc4.x*pq1) + (u4_mq0*mq1);
-            b.x += (sc4.x*pq2) + (u4_mq0*mq2);
-            c.x += (sc4.y*pq3) + (u4_mq1*mq3);
-            c.y += (sc4.y*pq4) + (u4_mq1*mq4);
-            d.x += (sc4.y*pq5) + (u4_mq1*mq5);
-            b.y += (sc4.x + u4_mq0);
-            d.y += (sc4.y + u4_mq1);
-        }
-        if (pc.pc3 != 0) {
-            const float m0 = WREF * u5vv.x, m1 = WREF * u5vv.y;
-            const float c00 = load_src(s0, gpad), c01 = load_src(s0, gpad + 1);
-            const float c10 = load_src(s1, gpad), c11 = load_src(s1, gpad + 1);
-            const float c20 = load_src(s2, gpad), c21 = load_src(s2, gpad + 1);
-#if defined(IO_F32)
-            d0v[g >> 1] = vec2(finish_sample(c00, m0, a.x, b.y),
-                               finish_sample(c01, m1, c.x, d.y));
-            d1v[g >> 1] = vec2(finish_sample(c10, m0, a.y, b.y),
-                               finish_sample(c11, m1, c.y, d.y));
-            d2v[g >> 1] = vec2(finish_sample(c20, m0, b.x, b.y),
-                               finish_sample(c21, m1, d.x, d.y));
-#elif defined(IO_F16)
-            d0[g] = to_vtype(finish_sample(c00, m0, a.x, b.y));
-            d0[g + 1] = to_vtype(finish_sample(c01, m1, c.x, d.y));
-            d1[g] = to_vtype(finish_sample(c10, m0, a.y, b.y));
-            d1[g + 1] = to_vtype(finish_sample(c11, m1, c.y, d.y));
-            d2[g] = to_vtype(finish_sample(c20, m0, b.x, b.y));
-            d2[g + 1] = to_vtype(finish_sample(c21, m1, d.x, d.y));
-#else
-            d0v[g >> 1] = pack_v2(finish_sample(c00, m0, a.x, b.y),
-                                  finish_sample(c01, m1, c.x, d.y));
-            d1v[g >> 1] = pack_v2(finish_sample(c10, m0, a.y, b.y),
-                                  finish_sample(c11, m1, c.y, d.y));
-            d2v[g >> 1] = pack_v2(finish_sample(c20, m0, b.x, b.y),
-                                  finish_sample(c21, m1, d.x, d.y));
-#endif
-        } else {
-            u2v[2*g] = vec2(a.x, a.y);
-            u2v[2*g+1] = vec2(b.x, b.y);
-            u2v[2*g+2] = vec2(c.x, c.y);
-            u2v[2*g+3] = vec2(d.x, d.y);
+                                    acc[c * VN + i] +=
+                                        w * (s - centre[c * VN + i]);
+                                }
+                            total[i] += w;
+                            peak[i] = max(peak[i], w);
+                        }
+                    }
+                }
+            }
         }
     }
-    u5v[g >> 1] = u5vv;
+
+    if (col_on && cx < WIDTH) {
+        EACH_CHANNEL(STORE)
+    }
 }
-#endif
-#endif /* ENTRY_ACC */

@@ -89,9 +89,8 @@ All filters share an inline (zero-overhead, C++20) plumbing layer in
   into the core plane. Use it only where the stores are not coalesced (it lost
   7% on coalesced `col2im` stores and won up to 76% on strided ones), and
   commit after the last write. Off by default (`VSFEEL_OSTAGE`).
-- **Device data lives in two data headers**: `src/core/vsfeel_devices.h` holds
-  the measured speed choices per GPU; `src/core/vsfeel_cache_sizes.h` is the
-  exact-device last-level cache catalogue. A `Tuning` starts with the safe
+- **Device data lives in one data header**: `src/core/vsfeel_devices.h` holds
+  the measured speed choices per GPU. A `Tuning` starts with the safe
   defaults and `tuning_for()` lists what each GPU family changes. To add a
   choice, add a field with a safe default, set it for the families that measured
   a win, and read its `VSFEEL_*` override in `vsfeel_tuning()` (`vsfeel.cpp`).
@@ -142,7 +141,7 @@ a shared template needs a **unique name per filter** (`Bm3dStream`, never
 the linker COMDAT-fold one instantiation over the others and corrupt in-flight
 resources. It stands for any shared template a filter instantiates.
 
-**What stays per-filter:** frame caches (DFTTEST slots, NLMeans tiles, BM3D
+**What stays per-filter:** frame caches (DFTTEST slots, BM3D
 estimate/source rings), shaders + launch config, sync choreography and cache
 sizing. Never a command pool, timeline or fence of your own.
 
