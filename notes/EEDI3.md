@@ -16,10 +16,15 @@ Benchmark (`--filter eedi3`, the README's config; field=3, mdis=20, vcheck=2):
 | f16 | 2167 | 242 | 8.96x |
 | f32 | 2019 | 345 | 5.86x |
 
-- **Batch size (`VSFEEL_EEDI3_BATCH`): as many frames as `vram/12` holds, up to 16**
-  — a third of the core's quarter-limit in-flight budget (EEDI3AA plans fewer from
-  the same cap). The 2026-10 byte targets planned 2 frames at 2160p and cost 45%
-  there and 5.7% at 1080p f32; those knees are stale on this build.
+- **Batch size: as many frames as `vram/12` holds, up to 16** — a third of the core's
+  quarter-limit in-flight budget (EEDI3AA plans fewer from the same cap) — **and fewer
+  while the copies are the limit** (`FrameBatches::follow`, 2026-12-24). fps as a share of
+  vszip's, clip and mask uploaded and the output downloaded (field=0, 1080p u16, 16
+  requests), with full batches / now / always single frames:
+
+  | RTX 5090 | 5070 | 2080 Ti | Radeon 8060S |
+  |---|---|---|---|
+  | 0.82 / 0.96 / 0.96 | 0.80 / 0.98 / 0.99 | 0.77 / 0.98 / 1.00 | 1.36 / 1.82 / 1.45 |
 - **Radeon 8060S with the 2026-12-23 kernels** (same benchmark, medians of 2, vszip
   25 is the fastest rival there; EEDI3AA runs at 2x the source size):
 
@@ -121,6 +126,15 @@ sub-frames) and reuses `ENTRY_COMPOSE` with a `comp_fuse` constant.
   random access stay unbatched. The invariants are in the code comment above it.
   Inside a run a request still asks for inputs a full batch past its own frame:
   asking for the block alone starved a slow CPU filter above (-29% at 8 threads).
+- **A batch between CPU filters makes the two copies take turns**: nothing can be downloaded
+  until all 16 inputs are up, then everything comes at once, and the GPU has work 5% of the
+  time (RTX 5090). More CPU threads do not help. So `follow` halves the batch while the GPU is idle
+  and three or more requests wait, and doubles it when the GPU always has two submissions
+  more. One or two requests keep the full batch, which computes ahead (1.1-1.7x).
+  **Only if the clip's node is the core's `GPUUpload`** (`getNodeName`; the core inserts it for a
+  CPU clip). If a later VapourSynth names it differently, batches stay full, with the same picture,
+  and `test_eedi3_family_batches_follow_the_load` fails. Behind GPU filters smaller batches ask
+  for too few frames: BasedAA fell to 0.5x (RTX 5090, 4 requests), so it never adapts.
 - `d->width_pipes` deduplicates per-width pipelines.
 - **Staging (NVIDIA)**: on NVIDIA the clip, sclip and mask planes are copied
   device-side once per batch into private storage (`gpu_stage_plane`); EEDI3H
@@ -269,16 +283,9 @@ survive. Superseded detail is deleted, not archived.
   Output is unchanged. On a Radeon 8060S the one `pbt` load of the walk now skips
   the first-level cache (+1.8% GPU time at 1080p).
 - **2026-11-18 — jobs sharing a plane in one submission share its staged copy
-  (+18% EEDI3, +10% EEDI3AA, 1080p16).** Field doubling halves `sn` across a
-  pair, and the AA chain stages the same source planes for both vertical
-  sub-passes, so a batch re-copied the same planes twice; a per-submission map
-  from the plane's buffer handle to its staged copy now stages each plane at
-  most once per submission (see Implementation). Output bit-identical. The plain
-  bandwidth saving is only ~3-6 MB/frame; on an RX 7900 XTX with staging on it
-  is +0.8%/+4.4% (spread-dominated), so it is not NVIDIA-specific. The rest of
-  the RTX 5060 gain is unattributed — believed allocator/VRAM relief on an 8 GB
-  part near its limit (ABBA `--gpu-cache-mb 4096 --cache-frames 400`), this
-  machine's number, not a portable constant.
+  (+18% EEDI3, +10% EEDI3AA, 1080p16, RTX 5060; +0.8%/+4.4% on an RX 7900 XTX).** A
+  per-submission map from the plane's buffer to its staged copy stages each plane once.
+  The bandwidth saved is only 3-6 MB per frame; the rest of the gain is unattributed.
 - **2026-11-16 — the clip's planes are staged per batch (+23%, 1080p16).** On an
   RTX 5060 the pads' in-place reads measured several times slower than a private
   copy, so each frame's planes, sclip and mask are staged first (EEDI3H stays in
@@ -288,10 +295,6 @@ survive. Superseded detail is deleted, not archived.
   (see Implementation).
 - **2026-10-18 — f16 as a storage-only third io depth** (see Implementation).
   Full half arithmetic was rejected (ALU-issue bound; the DP does not pack).
-- **2026-10-12 — the banner's table is re-measured; the old numbers are void.**
-  u16 472/56, EEDI3H 471/52, hp 198/48 and the "470.4 → 469.6 fps" pair used the
-  pre-fix harness; the banner's ablation now measures the transfer-bound frame
-  directly.
 - **2026-10-03 — hp (half-pel search), bit-exact against eedi3vk2.** `hp` was an
   accepted no-op in eedi3m ("only full pel is implemented"); eedi3vk2, vszip and
   vszipcl implement it, so vsfeel does too (see Implementation for the shape).
@@ -302,16 +305,10 @@ survive. Superseded detail is deleted, not archived.
   nrad=3 at mdis ≥ 25 (1.19e-7, the parallel vcheck's Jacobi residual). hp costs
   2.3x the full-pel row.
 - **2026-10-02 — f32 bit-exactness (cost/relax/vcheck `precise` + k-order re-sum).**
-  On real content f32 lost its ~1 ulp band to DP argmin flips (up to 4.9e-2);
-  missing `precise` qualifiers let ACO contract the expressions into FMAs an ulp
-  off, and the rolling sums were accumulated incrementally where the reference
-  re-sums the ring in k order (`orderedSum`). Both fixed (see `eedi3.comp`
-  comments); the ring re-sum costs −1.2% (inside the run spread).
-- **Undefined packed-pbt read in the K=2 DP loop**: the paired predecessor byte
-  was stored during the per-direction loop and read the not-yet-initialized
-  second delta. No perf change.
-- **The row kernel's subgroup requirements are checked, not assumed** (see
-  Implementation), else a pipeline the driver may mis-execute.
+  Without `precise` ACO contracts the expressions into FMAs an ulp off, and sums kept
+  incrementally differ from the reference's k order: DP argmin flips up to 4.9e-2. The
+  re-sum costs 1.2%.
+- **The row kernel's subgroup requirements are checked, not assumed** (see Implementation).
 
 ### Pre-round-14 — the benchmark's mask was broken
 
@@ -606,6 +603,10 @@ non-obvious traps are repeated here.)
 
 ## Do not retry
 
+- **Telling uploads by the frame or by the time they take** (`FrameBatches::follow`): only cards
+  without a large PCIe window (RTX 2080 Ti) give an uploaded frame a semaphore, waits of 0.5-1.5 ms
+  for uploads meet up to 0.5 for frames on the card, and as a share of the time between
+  submissions the two overlap.
 - **A cheaper column in `ENTRY_ROW`** (2026-12-24, all bit-identical). The cost windows are two
   thirds of the pass on an RTX 5070 Ti, and instructions count there, not loads. Two u16 rows
   in one word, 26 loads instead of 66: 3-9% slower. u16 costs as whole numbers: 2-11% slower on
@@ -675,9 +676,8 @@ non-obvious traps are repeated here.)
   design; the GPU-cost ablation ladder.
 - `VSFEEL_EEDI3_VPARA` — vcheck form: 0 = serial row walk (A/B control), 1..6 =
   parallel with that many Jacobi steps. Default 6 (bit-exact on the test surface).
-- `VSFEEL_EEDI3_BATCH` — most output frames recorded per submission (default: what
-  `limit/12` holds, 1..8: 8 at 1080p and at 2160p for EEDI3, 7 for 2160p
-  EEDI3AA, 4 for 2160p YUV420 AA). Accepts 1..8; `=1` is the A/B control.
+- `VSFEEL_EEDI3_BATCH` — always this many frames per submission, 1..16 (default: up to what
+  `limit/12` holds, following the load, which `VSFEEL_EEDI3_TRACE` prints).
 - `VSFEEL_EEDI3_SCRATCH_MB` — overrides that cap in MiB, which is how a sweep
   asks what a smaller device would plan; `VSFEEL_EEDI3_TRACE` prints the cap,
   its source and the plan.

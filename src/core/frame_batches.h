@@ -12,6 +12,8 @@
 
 #include <VapourSynth4.h>
 
+#include "vsfeel.h"
+
 // Output frames computed together, in one submission, for the filters whose single
 // frame has too few workgroups to fill a GPU. The core exposes ONE compute queue, and
 // every barrier of a submission waits for the submissions before it, so frames only
@@ -33,8 +35,9 @@
 //    their run is forgotten, past three batches' worth, or with the filter.
 class FrameBatches {
   public:
-    int size { 4 };
+    int size { 4 };        // the most frames in a batch
     int last_frame { -1 }; // last valid output frame index, -1 if unknown
+    bool adapts { false }; // batches may get smaller, see follow()
 
     // arInitial: return frame `n` if a batch already computed it, else set the
     // range [first, last] this request may compute. It asks for the inputs of
@@ -42,7 +45,7 @@ class FrameBatches {
     VSFrame * plan(const int n, int & first, int & last, int & ahead,
                    const VSAPI * vsapi) {
         first = last = ahead = n;
-        if (size == 1 || last_frame < 0) {
+        if (!batched()) {
             return nullptr; // unknown length: never request past the end
         }
         std::vector<VSFrame *> stale;
@@ -90,16 +93,18 @@ class FrameBatches {
             // A repeated frame was served before, so it is alone again. From there
             // on every frame has one block, whichever request comes first.
             if (n >= run->from && !repeat) {
-                const int block = n / size * size;
+                const int now = std::min(adapted, size);
+                const int block = n / now * now;
                 first = std::max(run->from, block);
-                last = std::min(block + size - 1, last_frame);
-                ahead = std::min(n + size - 1, last_frame);
+                last = std::min(block + now - 1, last_frame);
+                ahead = std::min(n + now - 1, last_frame);
             }
             // Six of the last eight frames: more than a lone seek through a
             // frame-doubling or a five-frame temporal filter asks for.
             if (run->from == INT_MAX && std::popcount(run->seen & 0xFF) >= 6) {
                 run->from = run->head + 1;
             }
+            waiting += hit == nullptr;
         }
         for (VSFrame * f : stale) {
             vsapi->freeFrame(f);
@@ -111,6 +116,7 @@ class FrameBatches {
     // alone, so that only the ones that need the bad input fail.
     void forget_run(const int n) {
         std::lock_guard guard(cache_lock);
+        waiting -= batched();
         for (Run & r : runs) {
             if (n >= r.from && n <= r.head) {
                 r.from = INT_MAX;
@@ -125,6 +131,7 @@ class FrameBatches {
     // means the caller owns the claim, which `first` and `last` now hold.
     VSFrame * take_or_claim(const int n, int & first, int & last) {
         std::unique_lock lock(cache_lock);
+        waiting -= batched();
         cache_cv.wait(lock, [&] { return cache_has(n) || !claimed(n); });
         if (VSFrame * frame = take(n)) {
             return frame;
@@ -140,6 +147,57 @@ class FrameBatches {
         last = grow(last, 1);
         claims.emplace_back(first, last);
         return nullptr;
+    }
+
+    // After a submission, which `pool` signals with `value`: how many frames the next
+    // batches take. Returns that number if it changed, else 0.
+    //
+    // A batch starts when all its inputs are there. If they come from the CPU and the
+    // output goes back there, the two copies then take turns while the GPU has nothing
+    // to do, and single frames are up to 1.3 times as fast. So batches get smaller
+    // while the GPU is idle and requests wait for uploads, and larger again when the
+    // GPU always has two submissions more to do. With one or two requests at a time a
+    // batch computes ahead, and is up to 1.7 times as fast as single frames.
+    //
+    // Only for filters whose clip the core uploads for them (`adapts`). Frames from
+    // another GPU filter are waited for as well, but that filter needs the many
+    // requests of a full batch, and frames in video memory cost no copy.
+    int follow(const GPUDevice & g, VSGPUExecPool * pool,
+               const uint64_t value) {
+        if (!adapts || !batched()) {
+            return 0;
+        }
+        uint64_t done = 0;
+        g.vk->vkGetSemaphoreCounterValue(
+            g.device,
+            g.api->getGPUTimelineSemaphore(g.api->gpuExecPoolTimeline(pool)),
+            &done);
+        std::lock_guard guard(cache_lock);
+        alone = waiting > 1 ? 0 : alone < 63 ? alone + 1 : 32;
+        if (done + 2 < value) { // two or more earlier ones are not finished
+            trend = std::max(trend, 0) + 1;
+        } else if (done + 1 >= value && alone < 32) { // none
+            trend = std::min(trend, 0) - 1;
+        } else {
+            trend = 0;
+        }
+        const int before = adapted = std::min(adapted, size);
+        if (trend <= -std::max(adapted, 8)) {
+            adapted = std::max(adapted / 2, 1);
+            trend = 0;
+        } else if (trend >= 4 || alone % 32 == 31) {
+            adapted = std::min(adapted * 2, size);
+            trend = 0;
+        }
+        if (adapted > before) {
+            // The larger blocks start behind the last smaller one that was asked for.
+            for (Run & r : runs) {
+                if (r.from != INT_MAX) {
+                    r.from = std::max(r.from, (r.head / before + 1) * before);
+                }
+            }
+        }
+        return adapted == before ? 0 : adapted;
     }
 
     void release_claim(const int first, const int last) {
@@ -201,6 +259,10 @@ class FrameBatches {
         uint64_t used {}; // request counter at the last match, 0 = free slot
     };
 
+    bool batched() const {
+        return size > 1 && last_frame >= 0;
+    }
+
     bool cache_has(const int n) const {
         for (const auto & e : cache) {
             if (e.first == n) {
@@ -235,6 +297,11 @@ class FrameBatches {
     std::vector<std::pair<int, int>> claims; // ranges being recorded
     std::array<Run, 4> runs {};              // recent playback positions
     uint64_t requests {};
-    std::mutex cache_lock;
+    int adapted { INT_MAX }; // frames in a batch at the moment, if not `size`
+    int waiting {};          // requests that wait for their inputs
+    int alone { 32 }; // submissions since three requests waited together, to 63
+    int trend {};     // submissions in a row that ask for larger batches (> 0)
+                      // or smaller ones (< 0)
+    std::mutex cache_lock; // guards everything private
     std::condition_variable cache_cv;
 };

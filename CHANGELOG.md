@@ -55,6 +55,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `feel_aa` uses Bilateral with `fast=1`, which makes it up to 7% faster without a visible difference
 - EEDI3, EEDI3H, GaussBlur, NLMeans, and WNNM use less VRAM
 - EEDI3, EEDI3H, and EEDI3AA compute one frame instead of up to eight for a seek, so scrubbing is faster
+- EEDI3, EEDI3H, and EEDI3AA are up to 1.3x faster between CPU filters, because uploads and downloads no longer wait for each other
 - BM3D, WNNM, NNEDI3, EEDI3, EEDI3H, EEDI3AA, GaussBlur, HQDering, and DebandDetailMask start up to 5x faster the first time on a GPU, before its driver has cached them
 - WNNM is much closer to vszip with a `group_size` up to 16. The other filters above change only by rounding.
 - BM3D picks the same blocks on every NVIDIA GPU, which changes small patches of the output on Turing, Ampere, and Ada
