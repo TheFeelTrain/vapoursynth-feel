@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -23,18 +24,26 @@ using namespace std::string_literals;
 //
 // vsmasktools.retinex(fast=True) on the luma plane, in one submission.
 // retinex.comp describes the passes; the host only builds zimg's filter tables
-// and lays out the scratch.
+// and lays out the scratch. DebandMask is the same with three passes more.
 
 // The tile of the passes that visit every sample, see TILE_LOCAL.
 constexpr int kTile = 64;
 // StatBuf in retinex.comp: 12 words, then the coarse and the fine counters.
 constexpr VkDeviceSize kStatBytes = 4 * (12 + 2048 + 2 * 640);
+constexpr uint32_t kBindings = 8;
+// Lanes per group of DebandMask's passes, and its widest blur to each side.
+constexpr int kMaskLanes = 128;
+constexpr int kMaxRadius = 36;
 
 struct RetinexSpec {
     int32_t width, height, src_stride, dst_stride;
     int32_t blurs, taps, columns, rows_base, part_base, parts;
     uint32_t rank_lo, rank_hi;
     int32_t slots, down_table;
+    float peak;
+    int32_t words, radius, weights;
+    float scale, threshold;
+    int32_t results, cases, mode;
 };
 
 struct RetinexPush {
@@ -61,10 +70,15 @@ enum RetinexKernel {
     kRows,
     kReduce,
     kSelect,
+    kEdges, // from here DebandMask's own
+    kDetail,
+    kClean,
     kKernels
 };
 
 struct RetinexData {
+    const char * name { "Retinex" };
+    bool mask {}; // DebandMask
     VSNode * node {};
     const VSVideoInfo * vi {};
     VSVideoInfo out_vi {}; // the luma plane as Gray
@@ -77,6 +91,11 @@ struct RetinexData {
     // Per blur: the downscale's rows, its columns, the upscaled rows.
     std::array<std::vector<RetinexStep>, 3> steps;
     VkDeviceSize work_bytes {}; // per-frame scratch
+    VkDeviceSize stat_bytes { kStatBytes };
+    // DebandMask: Retinex's input, and its output if the frame cannot take it.
+    VkDeviceSize blurred_bytes {}, evened_bytes {};
+    std::array<uint32_t, 3> mask_x {}; // groups of each of its passes
+    uint32_t mask_y {};
     GpuBuffer table {};
     VSGPUExecPool * pool {};
 
@@ -220,7 +239,7 @@ static const VSFrame * VS_CC RetinexGetFrame(int n, int activationReason,
     }
 
     const VSFrame * src =
-        vsfeel_get_frame(vsapi, n, d->node, frameCtx, "Retinex",
+        vsfeel_get_frame(vsapi, n, d->node, frameCtx, d->name,
                          "the source frame could not be fetched", d->gpu.get());
     if (!src) {
         return nullptr;
@@ -238,8 +257,8 @@ static const VSFrame * VS_CC RetinexGetFrame(int n, int activationReason,
         if (ctx) {
             d->gpu->api->gpuExecAbandon(ctx);
         }
-        vsfeel_trace_error("Retinex", n, message, d->gpu.get());
-        vsapi->setFilterError(("Retinex: " + message).c_str(), frameCtx);
+        vsfeel_trace_error(d->name, n, message, d->gpu.get());
+        vsapi->setFilterError((d->name + ": "s + message).c_str(), frameCtx);
         vsapi->freeFrame(dst);
         vsapi->freeFrame(src);
         return nullptr;
@@ -265,8 +284,15 @@ static const VSFrame * VS_CC RetinexGetFrame(int n, int activationReason,
     }
     GpuBuffer work {};
     GpuBuffer stat {};
-    for (const auto & [buffer, bytes] :
-         { std::pair { &work, d->work_bytes }, { &stat, kStatBytes } }) {
+    GpuBuffer blurred {};
+    GpuBuffer evened {};
+    for (const auto & [buffer, bytes] : { std::pair { &work, d->work_bytes },
+                                          { &stat, d->stat_bytes },
+                                          { &blurred, d->blurred_bytes },
+                                          { &evened, d->evened_bytes } }) {
+        if (bytes == 0) {
+            continue;
+        }
         if (auto e = gpu_frame_buffer(*d->gpu, core, ctx, bytes, *buffer);
             !e.empty()) {
             return fail("scratch buffer: " + e);
@@ -275,9 +301,16 @@ static const VSFrame * VS_CC RetinexGetFrame(int n, int activationReason,
 
     vsfeel_trace_mark("record");
     VkCommandBuffer cmd = d->gpu->api->gpuExecCommandBuffer(ctx);
-    const VkBuffer buffers[6] { sp.buffer,       dp.buffer,   work.buffer,
-                                d->table.buffer, stat.buffer, d->table.buffer };
-    gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 6);
+    const VkBuffer buffers[kBindings] { d->mask ? blurred.buffer : sp.buffer,
+                                        d->evened_bytes ? evened.buffer
+                                                        : dp.buffer,
+                                        work.buffer,
+                                        d->table.buffer,
+                                        stat.buffer,
+                                        d->table.buffer,
+                                        sp.buffer,
+                                        dp.buffer };
+    gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, kBindings);
 
     const auto dispatch = [&](RetinexKernel kernel, uint32_t x, uint32_t y,
                               const RetinexPush & push = {}) {
@@ -293,6 +326,10 @@ static const VSFrame * VS_CC RetinexGetFrame(int n, int activationReason,
         }
     };
 
+    if (d->mask) {
+        dispatch(kEdges, d->mask_x[0], d->mask_y);
+        gpu_barrier(*d->gpu, cmd);
+    }
     dispatch(kStat, d->grid_x, d->grid_y);
     gpu_barrier(*d->gpu, cmd);
     dispatch(kReduce, 1, 1);
@@ -311,6 +348,12 @@ static const VSFrame * VS_CC RetinexGetFrame(int n, int activationReason,
     dispatch(kSelect, 1, 1, { .fine = 1 });
     gpu_barrier(*d->gpu, cmd);
     dispatch(kApply, d->grid_x, d->grid_y);
+    if (d->mask) {
+        gpu_barrier(*d->gpu, cmd);
+        dispatch(kDetail, d->mask_x[1], d->mask_y);
+        gpu_barrier(*d->gpu, cmd);
+        dispatch(kClean, d->mask_x[2], d->mask_y);
+    }
 
     d->gpu->api->gpuExecReadsFrame(ctx, src);
     d->gpu->api->gpuExecWritesPlane(ctx, dst, 0);
@@ -340,18 +383,20 @@ static void VS_CC RetinexFree(void * instanceData,
     delete d;
 }
 
-static void VS_CC RetinexCreate(const VSMap * in, VSMap * out,
-                                [[maybe_unused]] void * userData, VSCore * core,
-                                const VSAPI * vsapi) {
+// With `userData`: DebandMask.
+static void VS_CC RetinexCreate(const VSMap * in, VSMap * out, void * userData,
+                                VSCore * core, const VSAPI * vsapi) {
 
     auto d { std::make_unique<RetinexData>() };
+    d->mask = userData != nullptr;
+    d->name = d->mask ? "DebandMask" : "Retinex";
 
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node);
 
     auto set_error = [&](const std::string & error_message) {
-        vsfeel_trace_error("Retinex", -1, error_message, d->gpu.get());
-        vsapi->mapSetError(out, ("Retinex: " + error_message).c_str());
+        vsfeel_trace_error(d->name, -1, error_message, d->gpu.get());
+        vsapi->mapSetError(out, (d->name + ": "s + error_message).c_str());
         vsapi->freeNode(d->node);
     };
 
@@ -362,10 +407,12 @@ static void VS_CC RetinexCreate(const VSMap * in, VSMap * out,
     const auto & fmt = d->vi->format;
     const int bits = fmt.bitsPerSample;
     const bool is_float = fmt.sampleType == stFloat;
-    if (!(bits == 16 || (is_float && bits == 32)) ||
+    if (!(bits == 16 || (is_float && bits == 32) || (d->mask && bits < 16)) ||
         (fmt.colorFamily != cfGray && fmt.colorFamily != cfYUV)) {
         return set_error(
-            "input bitdepth must be u16 (16-bit integer), f16 or f32 (16/32-bit float), Gray/YUV.");
+            "input bitdepth must be "s +
+            (d->mask ? "8 to 16-bit integer" : "u16 (16-bit integer)") +
+            ", f16 or f32 (16/32-bit float), Gray/YUV.");
     }
     const int w = d->vi->width;
     const int h = d->vi->height;
@@ -407,6 +454,77 @@ static void VS_CC RetinexCreate(const VSMap * in, VSMap * out,
                                         static_cast<double>(thr));
     }
 
+    // DebandMask: the blurs, the thresholds and RemoveGrain's results.
+    struct Pass {
+        int32_t radius {}, weights {};
+        float scale {}, threshold {};
+    };
+    std::array<Pass, 3> passes {}; // EDGES, DETAIL, CLEAN
+    std::vector<uint32_t> values;  // all weights, then the results
+    int32_t results = 0;
+    int32_t cases = 0;
+    int mode = 0;
+    if (d->mask) {
+        constexpr std::array names { "pf_weights", "weights", "table" };
+        std::array<int, 3> count {};
+        for (int i = 0; i < 3; ++i) {
+            count[i] = std::max(vsapi->mapNumElements(in, names[i]), 0);
+        }
+        for (int i = 0; i < 2; ++i) {
+            Pass & pass = passes[i];
+            pass.radius = count[i] / 2;
+            if (count[i] % 2 != 0 || pass.radius > kMaxRadius) {
+                return set_error(
+                    "\""s + names[i] +
+                    "\" must be an even number of weights, up to " +
+                    std::to_string(2 * kMaxRadius) + " (a sigma of 12).");
+            }
+            if (std::min(w, h) < pass.radius + 12) {
+                return set_error("the frame is too small for the blur.");
+            }
+        }
+        cases = count[2] / 2;
+        if (count[2] != 2 << 9 && count[2] != 2 << 18) {
+            return set_error("\"table\" must have 2 * 2^9 or 2 * 2^18 values.");
+        }
+        if (vsapi->mapNumElements(in, "thr") != 2) {
+            return set_error("\"thr\" must have two values.");
+        }
+        for (int i = 0; i < 3; ++i) {
+            // 8 bit clips are blurred in floats.
+            const bool whole = !is_float && (bits > 8 || i == 2);
+            float sum = 0.0f;
+            (i == 2 ? results : passes[i].weights) =
+                static_cast<int32_t>(values.size());
+            for (int k = 0; k < count[i]; ++k) {
+                const float v = static_cast<float>(
+                    vsapi->mapGetFloat(in, names[i], k, nullptr));
+                if (!std::isfinite(v) || (whole && (v < 0.0f || v > 65535.0f ||
+                                                    v != std::floor(v)))) {
+                    return set_error("\""s + names[i] + "\" must have " +
+                                     (whole ? "whole numbers from 0 to 65535."
+                                            : "finite values."));
+                }
+                sum += v;
+                values.push_back(whole ? static_cast<uint32_t>(v)
+                                       : std::bit_cast<uint32_t>(v));
+            }
+            if (i == 2) {
+                break;
+            }
+            // A sum of 16 bit samples has to fit in 31 bits.
+            if (count[i] > 0 && (!(sum > 0.0f) || (whole && sum > 32768.0f))) {
+                return set_error("\""s + names[i] +
+                                 "\" must have a positive sum, up to 32768 for "
+                                 "integer clips.");
+            }
+            passes[i].scale = 1.0f / sum;
+            passes[i].threshold = static_cast<float>(
+                vsapi->mapGetFloat(in, "thr", 1 - i, nullptr));
+        }
+        mode = vsapi->mapGetIntSaturated(in, "rg_mode", 0, nullptr);
+    }
+
     {
         const auto result = get_gpu_device(core, vsapi);
         if (std::holds_alternative<std::string>(result)) {
@@ -420,15 +538,16 @@ static void VS_CC RetinexCreate(const VSMap * in, VSMap * out,
 
     int src_stride[3] {};
     int dst_stride[3] {};
+    const int bytes = fmt.bytesPerSample;
     for (const auto & [format, strides] :
          { std::pair { &fmt, src_stride },
            { &d->out_vi.format, dst_stride } }) {
-        if (auto e = vsfeel_probe_strides(vsapi, core, *format, w, bits / 8,
-                                          strides);
+        if (auto e =
+                vsfeel_probe_strides(vsapi, core, *format, w, bytes, strides);
             !e.empty()) {
             return set_error(e);
         }
-        if (auto e = vsfeel_plane_range_error(strides[0], h, bits / 8, *d->gpu,
+        if (auto e = vsfeel_plane_range_error(strides[0], h, bytes, *d->gpu,
                                               "the plane");
             !e.empty()) {
             return set_error(e);
@@ -566,8 +685,41 @@ static void VS_CC RetinexCreate(const VSMap * in, VSMap * out,
             static_cast<uint32_t>(add_table(table, b.up_x, w, taps));
     }
 
+    int64_t words = 0;
+    if (d->mask) {
+        for (Pass & pass : passes) {
+            pass.weights += static_cast<int32_t>(table.size());
+        }
+        results += static_cast<int32_t>(table.size());
+        table.insert(table.end(), values.begin(), values.end());
+
+        // CLEAN reads the marks 7 rows beyond the frame.
+        d->mask_y = static_cast<uint32_t>((h + 7 + 31) / 32);
+        words = static_cast<int64_t>(d->mask_y + 1) * w;
+        d->stat_bytes += static_cast<VkDeviceSize>(2 * words) * 4;
+        const VkDeviceSize column =
+            static_cast<VkDeviceSize>(h) * std::max(bytes, 2);
+        d->blurred_bytes = column * src_stride[0];
+        d->evened_bytes = bytes == 1 ? column * dst_stride[0] : 0;
+        for (const VkDeviceSize size :
+             { d->stat_bytes, d->blurred_bytes, d->evened_bytes }) {
+            if (auto e =
+                    vsfeel_frame_scratch_error(size, *d->gpu, "the scratch");
+                !e.empty()) {
+                return set_error(e);
+            }
+        }
+        const std::array<int, 3> halo { std::max(passes[0].radius, 3),
+                                        passes[1].radius + 5, 7 };
+        for (int i = 0; i < 3; ++i) {
+            const int columns_out = kMaskLanes - 2 * halo[i];
+            d->mask_x[i] =
+                static_cast<uint32_t>((w + columns_out - 1) / columns_out);
+        }
+    }
+
     {
-        const auto result = gpu_push_set_layout(*d->gpu, 6);
+        const auto result = gpu_push_set_layout(*d->gpu, kBindings);
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }
@@ -585,6 +737,9 @@ static void VS_CC RetinexCreate(const VSMap * in, VSMap * out,
     const auto & max_grid = d->gpu->limits.maxComputeWorkGroupCount;
     std::vector<RetinexStep> grids { { .grid_x = d->grid_x,
                                        .grid_y = d->grid_y } };
+    for (const uint32_t x : d->mask_x) {
+        grids.push_back({ .grid_x = x, .grid_y = d->mask_y });
+    }
     for (const auto & stage : d->steps) {
         grids.insert(grids.end(), stage.begin(), stage.end());
     }
@@ -616,6 +771,11 @@ static void VS_CC RetinexCreate(const VSMap * in, VSMap * out,
         .rank_hi = total - 1 - skip[1],
         .slots = all_slots / 4,
         .down_table = static_cast<int32_t>(down_table / 4),
+        .peak = is_float ? 1.0f : static_cast<float>((1 << bits) - 1),
+        .words = static_cast<int32_t>(words),
+        .results = results,
+        .cases = cases,
+        .mode = mode,
     };
     std::array<VkSpecializationMapEntry, sizeof(spec) / 4> entries {};
     for (uint32_t i = 0; i < entries.size(); ++i) {
@@ -668,15 +828,59 @@ static void VS_CC RetinexCreate(const VSMap * in, VSMap * out,
           { retinex_reduce_spv, retinex_reduce_spv_size, reduce },
           { retinex_select_spv, retinex_select_spv_size, select } }
     };
-    const auto & io_kernels = plane_kernels[!is_float ? 0 : bits == 16 ? 1 : 2];
-    for (size_t k = 0; k < kKernels; ++k) {
-        const Kernel & kernel = k < io_kernels.size()
-                                    ? io_kernels[k]
-                                    : work_kernels[k - io_kernels.size()];
+    constexpr GpuWorkgroup edges { .x = kMaskLanes, .shared_bytes = 21520 };
+    constexpr GpuWorkgroup edges_u16 { .x = kMaskLanes, .shared_bytes = 11280 };
+    constexpr GpuWorkgroup detail { .x = kMaskLanes, .shared_bytes = 22528 };
+    constexpr GpuWorkgroup detail_u16 { .x = kMaskLanes,
+                                        .shared_bytes = 11264 };
+    constexpr GpuWorkgroup clean { .x = kMaskLanes, .shared_bytes = 3408 };
+    const std::array<std::array<Kernel, 3>, 4> mask_kernels {
+        std::array<Kernel, 3> {
+            { { retinex_u8_edges_spv, retinex_u8_edges_spv_size, edges },
+              { retinex_u8_detail_spv, retinex_u8_detail_spv_size, detail },
+              { retinex_u8_clean_spv, retinex_u8_clean_spv_size, clean } } },
+        std::array<Kernel, 3> {
+            { { retinex_u16_edges_spv, retinex_u16_edges_spv_size, edges_u16 },
+              { retinex_u16_detail_spv, retinex_u16_detail_spv_size,
+                detail_u16 },
+              { retinex_u16_clean_spv, retinex_u16_clean_spv_size, clean } } },
+        std::array<Kernel, 3> {
+            { { retinex_f16_edges_spv, retinex_f16_edges_spv_size, edges },
+              { retinex_f16_detail_spv, retinex_f16_detail_spv_size, detail },
+              { retinex_f16_clean_spv, retinex_f16_clean_spv_size, clean } } },
+        std::array<Kernel, 3> {
+            { { retinex_f32_edges_spv, retinex_f32_edges_spv_size, edges },
+              { retinex_f32_detail_spv, retinex_f32_detail_spv_size, detail },
+              { retinex_f32_clean_spv, retinex_f32_clean_spv_size, clean } } }
+    };
+    const int io = !is_float ? 0 : bits == 16 ? 1 : 2;
+    std::vector<Kernel> kernels { plane_kernels[io].begin(),
+                                  plane_kernels[io].end() };
+    kernels.insert(kernels.end(), work_kernels.begin(), work_kernels.end());
+    if (d->mask) {
+        const auto & own = mask_kernels[bits == 8 ? 0 : io + 1];
+        kernels.insert(kernels.end(), own.begin(), own.end());
+    }
+    for (size_t k = 0; k < kernels.size(); ++k) {
+        const Kernel & kernel = kernels[k];
+        RetinexSpec own = spec;
+        if (k >= kEdges) {
+            const Pass & pass = passes[k - kEdges];
+            own.radius = pass.radius;
+            own.weights = pass.weights;
+            own.scale = pass.scale;
+            own.threshold = pass.threshold;
+            // The planes in between have the strides that Retinex has.
+            if (k == kEdges) {
+                own.dst_stride = own.src_stride;
+            } else {
+                own.src_stride = own.dst_stride;
+            }
+        }
         const auto result = gpu_create_pipeline(
             *d->gpu, kernel.code, kernel.size, d->pipeline_layout,
-            entries.data(), &spec, static_cast<uint32_t>(entries.size()),
-            sizeof(spec), "retinex", 0, kernel.workgroup);
+            entries.data(), &own, static_cast<uint32_t>(entries.size()),
+            sizeof(own), "retinex", 0, kernel.workgroup);
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }
@@ -700,15 +904,16 @@ static void VS_CC RetinexCreate(const VSMap * in, VSMap * out,
     RetinexData * data = d.release();
     VSFilterDependency deps[1] = { { data->node, rpStrictSpatial } };
     VSNode * result = vsapi->createVideoFilterEx2(
-        "Retinex", &data->out_vi, RetinexGetFrame, RetinexFree, fmParallel,
+        data->name, &data->out_vi, RetinexGetFrame, RetinexFree, fmParallel,
         ffGPUOutput, deps, 1, data, core);
     if (result == nullptr) {
         // The core returns nullptr without running the free callback when the
         // node constructor throws, so release the instance through it here.
-        vsfeel_trace_error("Retinex", -1, "filter creation failed",
+        const std::string message = data->name + ": filter creation failed"s;
+        vsfeel_trace_error(data->name, -1, "filter creation failed",
                            data->gpu.get());
         RetinexFree(data, core, vsapi);
-        vsapi->mapSetError(out, "Retinex: filter creation failed");
+        vsapi->mapSetError(out, message.c_str());
         return;
     }
     vsapi->mapConsumeNode(out, "clip", result, maAppend);
@@ -725,4 +930,17 @@ void vsfeel_register_retinex(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "lower_thr:float:opt;"
                              "upper_thr:float:opt;",
                              "clip:vnode:gpu;", RetinexCreate, nullptr, plugin);
+    // What vsfeel.feel_deband_mask calls, which computes the last five.
+    static bool mask = true;
+    vspapi->registerFunction("DebandMask",
+                             "clip:vnode:gpu;"
+                             "sigma:float[]:opt;"
+                             "lower_thr:float:opt;"
+                             "upper_thr:float:opt;"
+                             "weights:float[];"
+                             "thr:float[];"
+                             "rg_mode:int;"
+                             "table:float[];"
+                             "pf_weights:float[]:opt:empty;",
+                             "clip:vnode:gpu;", RetinexCreate, &mask, plugin);
 }
