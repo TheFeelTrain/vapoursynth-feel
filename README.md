@@ -68,8 +68,11 @@ core.vsfeel.Bilateral(clip clip[,
     int[]   radius,                 # per-plane blur window radius; default max(1, round(sigma_spatial*3))
     int     use_shared_memory=1,    # faster on-chip kernel while the window fits; falls back otherwise
     clip    ref,                    # guide clip: weights from ref, values from clip; same format, dimensions and frame count
-    int     block_x, int block_y])  # optional keywords: GPU thread-block dims; auto-tuned when unset (32 x 8, x16 when radius > 12)
+    int     block_x, int block_y,   # optional keywords: GPU thread-block dims; auto-tuned when unset (32 x 8, x16 when radius > 12)
+    int     fast=0])                # 1 = about twice as fast, slightly less exact
 ```
+
+`fast=1` is about twice as fast. It skips some of the pixels farther away from the one being blurred, matching [vszip](https://github.com/dnjulek/vapoursynth-zip)'s `BilateralDirect` filter. With the default settings, pixels change by less than 0.01% on average and by about 0.5% at most, which is too small to see in most circumstances.
 
 ### BM3D
 

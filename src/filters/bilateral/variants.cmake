@@ -15,5 +15,7 @@ foreach(io IN LISTS VK_BILATERAL_IO_TYPES)
         # plane the reference filters plain can still run this kernel.
         "bilateral_shared_${io}_clip|${CMAKE_CURRENT_LIST_DIR}/bilateral_shared.comp|-DIO_${io_define} -DCOLS2 -DCLIP_BORDERS"
         "bilateral_shared_${io}_clip_x1|${CMAKE_CURRENT_LIST_DIR}/bilateral_shared.comp|-DIO_${io_define} -DCLIP_BORDERS"
-        "bilateral_plain_${io}|${CMAKE_CURRENT_LIST_DIR}/bilateral_plain.comp|-DIO_${io_define}")
+        "bilateral_plain_${io}|${CMAKE_CURRENT_LIST_DIR}/bilateral_plain.comp|-DIO_${io_define}"
+        # fast=1, tiled or not
+        "bilateral_fast_${io}|${CMAKE_CURRENT_LIST_DIR}/bilateral_fast.comp|-DIO_${io_define}")
 endforeach()

@@ -33,6 +33,7 @@ FILTERS = [
     "Bilateral_f16",
     "Bilateral_f16_plain",
     "Bilateral_x1",
+    "Bilateral_fast",
     "GaussBlur",
     "GaussBlurLarge",
     "GaussBlur_f16",
@@ -118,6 +119,8 @@ _SCRIPT = textwrap.dedent(f"""\
         # The cap must be in place before the plugin creates its device.
         os.environ["VSFEEL_LIMIT_SHARED_MEMORY"] = "24576"
         node = core.vsfeel.Bilateral(gs, sigma_spatial=8.0, sigma_color=0.15)
+    elif name == "Bilateral_fast":
+        node = core.vsfeel.Bilateral(g16, sigma_spatial=3.0, sigma_color=0.05, fast=1)
     elif name == "GaussBlur":
         node = core.vsfeel.GaussBlur(gs, sigma=2.0)
     elif name == "GaussBlurLarge":

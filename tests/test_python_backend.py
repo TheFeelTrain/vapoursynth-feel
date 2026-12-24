@@ -61,6 +61,15 @@ def test_bilateral_runs_via_jetpack(clip_grays):
     assert np.isfinite(frame_to_ndarray(out.get_frame(0))).all()
 
 
+def test_bilateral_passes_fast_via_jetpack(clip_grays):
+    args = dict(sigmaS=3.0, sigmaR=0.02, backend=_backend())
+    out = [cpu_node(bilateral(clip_grays, **args, **kw)) for kw in ({}, dict(fast=1))]
+    direct = clip_grays.vsfeel.Bilateral(sigma_spatial=3.0, sigma_color=0.02, fast=1)
+    exact, fast, direct = (frame_to_ndarray(n.get_frame(0)) for n in (*out, cpu_node(direct)))
+    assert np.array_equal(fast, direct)
+    assert not np.array_equal(fast, exact)
+
+
 def test_nl_means_runs_via_jetpack(clip_grays):
     out = cpu_node(nl_means(clip_grays, h=1.2, tr=1, a=2, s=4, backend=_backend()))
     assert np.isfinite(frame_to_ndarray(out.get_frame(0))).all()
