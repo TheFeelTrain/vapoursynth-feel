@@ -1013,7 +1013,9 @@ def test_parallel_frames_reuse_their_neighbours_search():
     assert proc.returncode == 0, proc.stderr[-2000:]
     cached = [int(v) for v in re.findall(r"cached (\d) of 3 folds", proc.stderr)]
     assert len(cached) == 200
-    assert sum(cached) >= 1.5 * 200, sum(cached) / 200
+    # Measured on two cards: at least 1.39 as it is, at most 1.07 with the frames in random
+    # order and 1.25 with the newest first.
+    assert sum(cached) >= 1.3 * 200, sum(cached) / 200
 
 
 _PER_BUFFER_LIMIT_SCRIPT = r"""
