@@ -54,8 +54,16 @@ to 0.3% of the pixels of a 360p frame: its GPU filters treat what lies outside i
 
 Known differences to `based_aa` with vs-jetpack's plugins (nnedi3vk or znedi3, vszip's EEDI3,
 the exact Bilateral), 3 frames in 16 bit and f32: 79% to 92% of the masked pixels are equal, 99.1%
-within 16 codes, the largest is 229 of 65535, and there is no shift. They come from the rounding of
-NNEDI3, the choice between directions that cost the same, and the fast Bilateral.
+within 16 codes, and there is no shift. They come from the rounding of NNEDI3, the choice between
+directions that cost the same, and the fast Bilateral.
+
+The largest differences are above one step of 8-bit video (257 of 65535). Luma of 4 frames of a
+360p clip in 16 bit, all pixels:
+
+| `based_aa`'s postfilter | Largest | Above one step | Mean |
+|---|---:|---:|---:|
+| the exact Bilateral | 291 | 0.0002% | 0.32 |
+| its own, vszip's BilateralRecursive | 452 | 0.0082% | 2.14 |
 
 ### Tests
 
