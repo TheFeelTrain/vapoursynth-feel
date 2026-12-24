@@ -51,6 +51,9 @@ process:
 | vsfeel | **1619** | **1013** | **748** | **1419** | **894** | **687** |
 | vszip 25 (Vulkan) | 1515 | 926 | 671 | 1298 | 814 | 624 |
 
+RTX 5090 (driver 620.85), the same at r=1 / 2 and final r=1 / 2: **4287 / 2980 / 3734 /
+2800** against vszip's 3864 / 2856 / 3471 / 2605.
+
 vszip does less there: it keeps two candidates per neighbour frame, not eight, and
 drops a second window that starts within two pixels of the first.
 
@@ -192,10 +195,8 @@ here are in the code; this section records only what a reader cannot infer.
   creation rejects a config whose bound exceeds `UINT32_MAX` in uint64, so no
   `shaderInt64` variant is needed (comment in `bm3d.cpp`).
 - **Fused or split comes from `src/core/vsfeel_devices.h`.** AMD on RADV runs the
-  fused kernel, everything else the split pair.
-  Turing, Ampere, Ada and the RTX 5060 run the pair unmeasured since the rewrite. On a
-  5070 Ti the pair is 1.42x the fused kernel at r=0 and 1.35x at r=2; on a Radeon 8060S
-  it takes 1.05-1.13 of the fused kernel's old time at r=0, 0.98-1.12 at r=2.
+  fused kernel, everything else the split pair: 1.35-1.9x the fused one on a 5070 Ti,
+  3.5-5x on an RTX 3060.
 - **Radius 0 reads 32-bit float input planes in place**, with either kernel. Against a
   copy: +5% for the basic and +9% for the final estimate on a 5070 Ti Laptop, +4% and
   +7-8% on an RTX 5060 and an RTX 3060, 12% and 24% less GPU time a frame on a Radeon
@@ -214,6 +215,12 @@ here are in the code; this section records only what a reader cannot infer.
   `extractor_exp` in [0, 127], `th_mse` finite and non-negative (saturated to
   `FLT_MAX` when it does not fit a float, raised to `FLT_TRUE_MIN` when a positive
   value underflows — spec constant 17).
+- **The split matches the next centre beside this one's filter.** A request leaves those
+  groups for the next one, in one of two handoffs, for even and odd centres. It needs one
+  source frame more (`n+2r+1`), which a request only asks for if another is waiting, or was
+  when the one before it came, and never again once it failed. The clear stops at the
+  centre's window, because the next one's newest slot still holds the frame about to be
+  normalized. If the budget does not hold two handoffs an entry, all share one as before.
 - **Submission.** Everything records through the exec pool; the filter owns no pool,
   timeline or fence, and one submission holds a frame. Cross-frame handoff is one
   full pipeline barrier at its start. R80 API: `clip:vnode:gpu` in/out with `ffGPUOutput`;
@@ -223,12 +230,9 @@ here are in the code; this section records only what a reader cannot infer.
 
 Current-frame mechanisms only; superseded numbers live (at most) in Historical.
 
-- **The limits on a 5070 Ti Laptop, 1080p.** The matching rules ask for 356 distances a
-  block at r=0 and about 4 x 92 more at r=2. Their arithmetic alone takes 127 of the
-  split matcher's 310 us and 258 of 855, so a matcher without any other cost would give
-  1.6x a frame at r=0 and 2.2x at r=2. Splitting every load in two costs 1-2% and 8-13%.
-  Nothing idles: r=0 takes 1125k cycles a frame under load, its passes alone 1135k.
-  Compare cycles there and not times, because the 80 W limit moves the clock.
+- **The matching rules set a floor** (5070 Ti Laptop, 1080p): 356 distances a block at r=0
+  and about 4 x 92 more at r=2, whose arithmetic alone is 127 of the split matcher's 310 us
+  and 258 of 855. Compare cycles there and not times: the 80 W limit moves the clock.
 - **Where the fused kernel's time goes** (Radeon 8060S, 1080p, r=0; priced by leaving
   parts out, instruction counts mislead): ranking 220 us, exact distances 70-90, filter
   180, of which 80-90 are the atomic adds. At r=2 the filter is 270-320 of 1070-1290 us,
@@ -244,23 +248,19 @@ Current-frame mechanisms only; superseded numbers live (at most) in Historical.
   kernel's time, r=2 0.89. Room of 1/255 around a block's range makes that 1.24 and 1.05,
   1/1023 costs real footage 2-3%. Flat frames take 1.05 and 0.69; there it matters that
   equal distances stay in raster order, so the first zeros end the search.
-- **Against the fused kernel before it** (GPU time a frame, 8060S, 1080p, two clips):
-  0.71-0.83 at r=0, 0.70-0.76 at r=1 and r=2, 0.76-0.82 for the final estimate, 0.58-0.73
-  at `block_step=4`, 0.77-0.86 for 4:2:0. A joint 4:4:4 entry only gets to 0.93-0.96: the
-  search was a quarter to 40% of its frame, the filter runs once per plane, and each more
-  plane now costs more (226 instead of 180 us at r=0). The CAS build takes 0.89 at r=0 and
-  0.79 at r=2.
-- **On NVIDIA the old matcher was bound by loads**, 22-27 source loads and 16 patch
-  reads per candidate, 77% of the frame at r=2. Now 5.6 vec4 loads. What is left at
-  r=2 is arithmetic 56%, loads 32%, list updates 11% (each priced by doubling it);
-  at r=0 loads and lists are free and the issue rate binds.
-- **A load costs NVIDIA one lookup per cache line its 32 lanes touch.** One lane per
-  block spreads them 32 bytes apart, 8-9 lines, and scalar loads then made the same
-  arithmetic 1.6x slower than the old kernel. In a neighbour frame every block has
-  its own window, so nothing coalesces there.
-- **The second window is mostly the first again**: 10-40 of its 81 origins are new
-  over six clips, but a warp pays for its worst block. The pool gave 0.81x → 0.64x of
-  the old matcher at r=2.
+- **The matcher's longest warp decides on a large chip.** One takes 36 / 82 / 117 us at
+  r=0 / 1 / 2 however small the frame (RTX 5070), and a 1080p frame has 2040: 44 per SM on
+  a 5070 Ti Laptop, 12 on an RTX 5090. A 5070 at 1024x576 has the 5090's load.
+- **Filter beside matcher, not behind it, in fps** (1080p f32, r=1 / 2, final r=1 / 2): RTX
+  5090 1.10 / 1.09 / 1.11 / 1.12, 5070 Ti 1.16 / 1.15 / 1.13 / 1.13, 5070 1.10 / 1.11 / 1.05
+  / 1.06. The passes wait for different parts of the GPU. Basic into final gains 8-13%.
+- **What the matcher's time goes on** (RTX 5070, r=0, each left out in turn): the block's own
+  two loads a row 24%, the tile's five 21%, shifting the samples into place 13%, the lists
+  7%. Leaving out half the multiply-adds saves 3%.
+- **A load costs NVIDIA one lookup per cache line its 32 lanes touch**, 8-9 lines with one
+  lane per block. In a neighbour frame every block has its own window and nothing coalesces.
+- **The second window is mostly the first again**: 10-40 of its 81 origins are new over
+  six clips, but a warp pays for its worst block, hence the pool.
 - **The split pair keeps no array in private memory, and must not start to.**
   NVIDIA's driver 620 leaves the filter's short loops alone and puts the 64 values
   they index into memory: 640 bytes a lane on an RTX 5090, 15-50% slower than the
@@ -316,6 +316,19 @@ Dead ends and superseded mechanisms only. One or two bullets each; the replaceme
 is named. Correctness-only rounds with no surviving mechanism are omitted — their
 fixes are visible in `src/` and pinned by tests.
 
+- **2026-12-24 — lost on the way to filter beside matcher**, all with the same groups:
+  - Four lanes a block, for warps half as long: 0.96-0.97 of the fps at r=1 and r=2 on an
+    RTX 5090, 0.75-0.87 on an RTX 2080 Ti.
+  - Unrolling the matcher's eight rows in the centre frame: 13% off the pass at r=0 on an
+    RTX 5070, nothing at r=2, 16-37% slower on an RTX 2080 Ti.
+  - Tiles of twelve from an aligned sample on, which need no shifting: 10% off at r=0, 11%
+    slower at r=2, where fewer second windows fit in with the first.
+  - Neighbour windows from the middle row out, and limits from a tile's two best before it is
+    inserted: within 1%.
+  - Reading the temporal window's source planes in place, by address: basic -1 to +2%, final
+    0 to +2% on an RTX 5070 and 5070 Ti. Skipping the copy without replacing it had promised
+    7-9%, but a ring that never changes fetches no new frame either.
+  - One accumulator slot more, so that clear and copy run beside the last normalize: under 1%.
 - **2026-12-24 — the fused kernel gets its present search.** Before it, a lane walked four
   rows of candidates at once with exact distances. Lost on the way, all on a Radeon
   8060S at 1080p, two clips, against the old fused kernel's time unless said otherwise:
@@ -329,6 +342,16 @@ fixes are visible in `src/` and pinned by tests.
   - A filter with fewer operations (the transforms' factors folded into one): equal at
     r=0, 3-5% faster at r=2, but coefficients at the threshold flip and move 0.07% of
     the samples by up to 3e-4.
+- **Against the fused kernel before it** (GPU time a frame, 8060S, 1080p, two clips):
+  0.71-0.83 at r=0, 0.70-0.76 at r=1 and r=2, 0.76-0.82 for the final estimate, 0.58-0.73
+  at `block_step=4`, 0.77-0.86 for 4:2:0. A joint 4:4:4 entry only gets to 0.93-0.96: the
+  search was a quarter to 40% of its frame, the filter runs once per plane, and each more
+  plane now costs more (226 instead of 180 us at r=0). The CAS build takes 0.89 at r=0 and
+  0.79 at r=2.
+- **On NVIDIA the old matcher was bound by loads**, 22-27 source loads and 16 patch
+  reads per candidate, 77% of the frame at r=2. Now 5.6 vec4 loads. What is left at
+  r=2 is arithmetic 56%, loads 32%, list updates 11% (each priced by doubling it);
+  at r=0 loads and lists are free and the issue rate binds.
 - **2026-12-23 — an 8-bit lower bound before each distance loses on NVIDIA.** Only 9-20
   of about 360 centre origins can still enter a group once a good one is known. Bounding
   all of them with `dotPacked4x8` took half of the split matcher's time (r=0, 5070 Ti
