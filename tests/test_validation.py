@@ -101,6 +101,15 @@ FILTERS = [
     "Hysteresis",
     "Hysteresis_u8",
     "Hysteresis_f32",
+    "FineSharp",
+    "FineSharp_u8",
+    "FineSharp_f16",
+    "FineSharp_f32",
+    "ContraSharp",
+    "ContraSharp_u8",
+    "ContraSharp_f16",
+    "ContraSharp_f32",
+    "ContraSharp_fine",
     "WNNM",
     "WNNM_u16",
     "WNNM_f16",
@@ -325,6 +334,14 @@ _SCRIPT = textwrap.dedent(f"""\
         g8 = core.resize.Point(gs, format=vs.GRAY8)
         edges = core.std.Prewitt(dict(Hysteresis=g16, Hysteresis_u8=g8, Hysteresis_f32=gs)[name])
         node = core.vsfeel.Hysteresis(core.std.Median(edges), edges)
+    elif name.startswith(("FineSharp", "ContraSharp")):
+        fmt = dict(u8=vs.GRAY8, f16=vs.GRAYH, f32=vs.GRAYS).get(name.split("_")[-1], vs.GRAY16)
+        gray = core.resize.Point(gs, format=fmt)
+        if name.startswith("Fine"):
+            node = core.vsfeel.FineSharp(gray)
+        else:
+            flt = core.std.Convolution(gray, [1] * 9)
+            node = core.vsfeel.ContraSharp(flt, gray, fine=name.endswith("fine"))
     elif name == "WNNM":
         node = core.vsfeel.WNNM(gs, sigma=3.0, radius=0)
     elif name == "WNNM_u16":
@@ -398,6 +415,7 @@ def test_validation_layer_smoke(filter_name):
         ("EdgeCleaner", {}),
         ("HQDering", {}),
         ("Hysteresis", {}),
+        ("FineSharp", {}),
     ],
 )
 def test_variable_format_clips_are_rejected(filter_name, kwargs):

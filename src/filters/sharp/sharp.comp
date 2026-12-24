@@ -1,0 +1,370 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_GOOGLE_include_directive : require
+
+/*
+ * FineSharp and ContraSharp — vsrgtools.fine_sharp and contrasharpening, each in one
+ * pass per plane.
+ *
+ * FINE:
+ *   soft   = binomial blur and median of the source over 3x3, or the other way round
+ *   sharp  = source + a curve of (source - soft)
+ *   equal  = sharp + the blurred part that this added, times `cstr`, taken away again
+ *   xsharp = equal + 9.9 * (equal - its 3x3 mean), limited by Repair's mode 12, of
+ *            which `xstr` is merged in
+ * CONTRA, for a filtered clip and the source it was made from:
+ *   sharp  = given, or the filtered clip with spots damped, against its blur
+ *   limit  = what sharpening adds, clamped by Repair to what the filter removed
+ *   out    = filtered + the smaller of the two
+ *
+ * Both are by Didée, for Avisynth. Ported from vs-jetpack
+ * (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack, Copyright (c) 2020 - 2025
+ * Jaded-Encoding-Thaumaturgy), BoxBlur (https://github.com/dnjulek/vapoursynth-zip,
+ * Copyright (c) 2024 Julek) and zsmooth (https://github.com/adworacz/zsmooth,
+ * Copyright (c) 2024 Austin Dworaczyk Wiltshire). All have the MIT licence, whose text
+ * is the same as in this repository's LICENSE-MIT.
+ *
+ * A lane works on a column: steps along it stay in its registers, steps across go
+ * through shared memory. The blurs of whole numbers mirror with the edge sample
+ * repeated, so a tile takes mirrored input and computes the samples outside like those
+ * inside. The median, Repair and the 3x3 mean of floats do not repeat it, see `turns`.
+ *
+ * Whole numbers match the reference to the last bit. Its curve is a table, as it
+ * depends on a difference only: sharp.cpp fills it with the reference's own steps.
+ */
+
+#define PAIR vec2 // a sample and the one below it
+#define DIST(a, b) abs((a) - (b))
+#define MOST       PAIR(3.4e38)
+#define ROUND(v)   (v)
+#if defined(IO_U8)
+#define WHOLE // numbers
+#define IO_TYPE uint8_t
+#define TOP     PAIR(EXPRESSION ? 3.4e38 : 255.0)
+#define BOTTOM  PAIR(0.0)
+#elif defined(IO_U16)
+#define WHOLE
+#define IO_TYPE uint16_t
+#define TOP     PAIR(EXPRESSION ? 3.4e38 : 65535.0)
+#define BOTTOM  PAIR(0.0)
+#else
+#if defined(IO_F16)
+#define IO_TYPE float16_t
+#else
+#define IO_TYPE float
+#endif
+#define TOP     PAIR(EXPRESSION ? 3.4e38 : CHROMA ? 0.5 : 1.0)
+#define BOTTOM  PAIR(EXPRESSION ? -3.4e38 : CHROMA ? -0.5 : 0.0)
+#endif
+
+layout(constant_id = 0) const int WIDTH = 1920;
+layout(constant_id = 1) const int HEIGHT = 1080;
+layout(constant_id = 2) const int STRIDE = 1920;
+layout(constant_id = 3) const float PEAK = 65535.0;
+layout(constant_id = 4) const float HALF = 32768.0; // no difference, 0 for floats
+layout(constant_id = 5) const bool CHROMA = false; // float from -0.5 to 0.5
+layout(constant_id = 6) const bool CONTRA = false; // after FINE
+layout(constant_id = 7) const bool GIVEN = false; // the sharpened clip, without FINE
+layout(constant_id = 8) const bool OVERSHOOT = true;
+layout(constant_id = 9) const int MODE = 3; // of ContraSharp's Repair
+layout(constant_id = 10) const bool MEDIAN_FIRST = false;
+layout(constant_id = 11) const bool CURVE = true; // which steps FINE has
+layout(constant_id = 12) const bool EQUAL = true;
+layout(constant_id = 13) const int MERGE = 6226; // of 32768, xsharp's share
+layout(constant_id = 14) const float SHARE = 0.19; // the same for floats
+layout(constant_id = 15) const float EQUALIZE = 0.9; // cstr, for floats
+layout(constant_id = 16) const float CURVE_SCALE = 0.671; // the curve, for floats
+layout(constant_id = 17) const float CURVE_POWER = 0.786;
+layout(constant_id = 18) const float LOW_DAMP = 2.1;
+layout(constant_id = 19) const float HIGH_DAMP = 0.01;
+// vs-jetpack has expressions for ContraSharp's Repair as soon as one plane has a mode
+// above 24. They repeat the edge sample, and their costs have no upper end.
+layout(constant_id = 20) const bool EXPRESSION = false;
+
+layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
+layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_TYPE dst[]; };
+layout(std430, binding = 2) restrict readonly buffer BeforeBuf { IO_TYPE before[]; }; // CONTRA
+layout(std430, binding = 3) restrict readonly buffer GivenBuf { IO_TYPE given[]; };
+// Whole numbers: the curve for every difference, as floats, then what EQUAL makes of
+// every difference from -PEAK on. Floats: only the strength.
+layout(std430, binding = 4) restrict readonly buffer TableBuf { float table[]; };
+
+#if defined(WHOLE)
+#define ROUNDED(v) floor((v) + 0.5)
+#define EVEN(v)    roundEven(v) // as the core's Convolution rounds
+#define NUMBER(v)  float(uint(v))
+#define LIMITED(v) clamp(v, 0.0, PEAK)
+#else
+#define ROUNDED(v) (v)
+#define EVEN(v)    (v)
+#define NUMBER(v)  float(v)
+#define LIMITED(v) (v)
+#endif
+
+const int LANES = 128;
+#if defined(SHARP_FINE)
+const bool FINE = true;
+const int HALO = 4;
+#else
+const bool FINE = false;
+const int HALO = 2;
+#endif
+const int OUT = 16;
+const int ROWS = OUT + 2 * HALO;
+layout(local_size_x = LANES) in;
+
+#include "../repair/mirror.glsl"
+#include "../repair/repair_modes.glsl"
+#include "../repair/tile.glsl"
+#include "../repair/window.glsl"
+
+// The binomial blur of rows `first` to `last`: down, then across, both rounded.
+void soften(inout float v[ROWS], int first, int last) {
+    float above = v[first - 1];
+    [[unroll]] for (int i = first; i <= last; ++i) {
+        const float own = v[i];
+        v[i] = EVEN((above + 2.0 * own + v[i + 1]) * 0.25);
+        above = own;
+    }
+    const int from = first & ~1, to = (last + 2) & ~1;
+    share(v, from, to);
+    [[unroll]] for (int i = from; i < to; i += 2) {
+        const PAIR p = EVEN((across(i, -1) + 2.0 * PAIR(v[i], v[i + 1]) + across(i, 1)) * 0.25);
+        v[i] = p.x;
+        v[i + 1] = p.y;
+    }
+}
+
+void order(inout float a, inout float b) {
+    const float low = min(a, b);
+    b = max(a, b);
+    a = low;
+}
+
+float middle(float a, float b, float c) {
+    return max(min(a, b), min(max(a, b), c));
+}
+
+// The median over 3x3 of rows `first` to `last`, mirrored without the edge sample.
+void despot(inout float v[ROWS], int first, int last, int y, ivec2 sides, const bool inner) {
+    share(v, 0, ROWS);
+    float columns[3][ROWS];
+    columns[1] = v;
+    [[unroll]] for (int i = 0; i < ROWS; i += 2) {
+        const PAIR left = across(i, sides.x), right = across(i, sides.y);
+        columns[0][i] = left.x;
+        columns[0][i + 1] = left.y;
+        columns[2][i] = right.x;
+        columns[2][i + 1] = right.y;
+    }
+    [[unroll]] for (int i = first; i <= last; ++i) {
+        const int up = !inner && turns(y + i, -1, HEIGHT) ? 1 : -1;
+        const int down = !inner && turns(y + i, 1, HEIGHT) ? -1 : 1;
+        float low[3], mid[3], high[3];
+        [[unroll]] for (int k = 0; k < 3; ++k) {
+            low[k] = up > 0 ? columns[k][i + 1] : columns[k][i - 1];
+            mid[k] = columns[k][i];
+            high[k] = down > 0 ? columns[k][i + 1] : columns[k][i - 1];
+            order(low[k], mid[k]);
+            order(mid[k], high[k]);
+            order(low[k], mid[k]);
+        }
+        v[i] = middle(max(max(low[0], low[1]), low[2]), middle(mid[0], mid[1], mid[2]),
+                      min(min(high[0], high[1]), high[2]));
+    }
+}
+
+// The source with the curve of its difference to `soft` added.
+float curved(float x, float soft) {
+#if defined(WHOLE)
+    const float d = x - soft, add = table[int(abs(d))];
+    precise const float sum = x + (d < 0.0 ? -add : add);
+    return EVEN(LIMITED(sum));
+#else
+    const float d = (x - soft) * 256.0, size = abs(d), square = d * d;
+    if (size == 0.0) {
+        return x;
+    }
+    return x + pow(size * CURVE_SCALE, CURVE_POWER) * (d / (size + HIGH_DAMP)) *
+        (square / (square + LOW_DAMP)) * table[0];
+#endif
+}
+
+// x + 9.9 * (x - mean), to a whole number. 9.9 as a float is 10380902 / 2^20, and the
+// reference rounds the sum to a float before it rounds to a whole number.
+PAIR overshot(PAIR x, PAIR mean) {
+#if defined(WHOLE)
+    const ivec2 d = ivec2(x - mean), a = d * 2534, b = d * 1638; // 2534 * 4096 + 1638
+    const ivec2 rest = ((a & 255) << 12) + b;
+    ivec2 n = ivec2(x) + (a >> 8) + (rest >> 20);
+    const ivec2 past = (rest & 0xFFFFF) - 0x80000; // against a half, of 2^20
+    // As far around the half the float is the half itself, which goes to the even one.
+    const ivec2 tie = (ivec2(1) << max(findMSB(clamp(n, 1, 65535)), 3)) >> 4;
+    n += mix(ivec2(greaterThan(past, ivec2(0))), n & 1, lessThanEqual(abs(past), tie));
+    return PAIR(clamp(n, ivec2(0), ivec2(PEAK)));
+#else
+    return x + (x - mean) * 9.9;
+#endif
+}
+
+PAIR merged(PAIR a, PAIR b) {
+#if defined(WHOLE)
+    const ivec2 from = ivec2(a);
+    return MERGE == 32768 ? b : PAIR(from + (((ivec2(b) - from) * MERGE + 16384) >> 15));
+#else
+    return a + (b - a) * SHARE;
+#endif
+}
+
+// `inner`: the tile is inside the frame, so all about the edges drops out.
+void run(ivec2 corner, const bool inner) {
+    const int x = corner.x + lane;
+    const int y = corner.y;
+    const int column = inner ? x : mirror(x, WIDTH);
+    const ivec2 sides = ivec2(!inner && turns(x, -1, WIDTH) ? 1 : -1,
+                              !inner && turns(x, 1, WIDTH) ? -1 : 1);
+
+    float own[ROWS];
+    [[unroll]] for (int i = 0; i < ROWS; ++i) {
+        own[i] = NUMBER(src[(inner ? y + i : mirror(y + i, HEIGHT)) * STRIDE + column]);
+    }
+    float sharp[ROWS] = own;
+
+    if (FINE && CURVE) {
+        float soft[ROWS] = own;
+        if (MEDIAN_FIRST) {
+            despot(soft, 1, ROWS - 2, y, sides, inner);
+            soften(soft, 2, ROWS - 3);
+        } else {
+            soften(soft, 1, ROWS - 2);
+            despot(soft, 2, ROWS - 3, y, sides, inner);
+        }
+        [[unroll]] for (int i = 2; i < ROWS - 2; ++i) {
+            sharp[i] = curved(own[i], soft[i]);
+        }
+    }
+    if (FINE && EQUAL) {
+        float added[ROWS];
+        [[unroll]] for (int i = 0; i < ROWS; ++i) {
+            const float d = i < 2 || i >= ROWS - 2 ? 0.0 : own[i] - sharp[i];
+#if defined(WHOLE)
+            added[i] = table[2 * int(PEAK) + 1 + int(d)];
+#else
+            added[i] = d * EQUALIZE;
+#endif
+        }
+        soften(added, 3, ROWS - 4);
+        [[unroll]] for (int i = 3; i < ROWS - 3; ++i) {
+            sharp[i] = LIMITED(sharp[i] + added[i] - HALF);
+        }
+    }
+    if (!FINE && !GIVEN) {
+        // The filtered clip with its spots damped, against the blur of that.
+        float soft[ROWS] = own, calm[ROWS] = own;
+        soften(soft, 1, ROWS - 2);
+        despot(calm, 1, ROWS - 2, y, sides, inner);
+        [[unroll]] for (int i = 1; i < ROWS - 1; ++i) {
+            sharp[i] = middle(own[i], soft[i], calm[i]);
+        }
+        soft = sharp;
+        soften(soft, 2, ROWS - 3);
+        [[unroll]] for (int i = 2; i < ROWS - 2; ++i) {
+            sharp[i] = LIMITED(sharp[i] - soft[i] + HALF);
+        }
+    }
+
+    PAIR result[OUT / 2];
+    [[unroll]] for (int n = 0; n < OUT / 2; ++n) {
+        const int i = HALO + 2 * n;
+        result[n] = PAIR(sharp[i], sharp[i + 1]);
+    }
+    if (FINE && OVERSHOOT) {
+#if defined(WHOLE)
+        const ivec2 near = ivec2(-1, 1);
+#else
+        const ivec2 near = sides;
+#endif
+        share(sharp, HALO - 2, ROWS - HALO + 2);
+        float mean[ROWS];
+        [[unroll]] for (int i = HALO - 2; i < ROWS - HALO + 2; i += 2) {
+            const PAIR sum = across(i, near.x) + PAIR(sharp[i], sharp[i + 1]) + across(i, near.y);
+            const PAIR third = ROUNDED(sum * (1.0 / 3.0));
+            mean[i] = third.x;
+            mean[i + 1] = third.y;
+        }
+        // The driver unrolls this. Here it would only make the plugin bigger.
+        for (int n = 0; n < OUT / 2; ++n) {
+            const int i = HALO + 2 * n;
+            const Border at = border(y + i, inner);
+            PAIR above = PAIR(mean[i - 1], mean[i]), below = PAIR(mean[i + 1], mean[i + 2]);
+#if !defined(WHOLE)
+            const PAIR first = above;
+            above = mix(above, below, at.top);
+            below = mix(below, first, at.bottom);
+#endif
+            const PAIR sum = above + PAIR(mean[i], mean[i + 1]) + below;
+            const Window w = window(sharp, i, sides, at);
+            const PAIR over = overshot(result[n], ROUNDED(sum * (1.0 / 3.0)));
+            result[n] = merged(result[n], repaired(12, w, over));
+        }
+    }
+
+    const bool limits = CONTRA || !FINE;
+    if (limits) {
+        // What the filter took away.
+        float gone[ROWS];
+        [[unroll]] for (int i = HALO - 2; i < ROWS - HALO + 2; ++i) {
+            const int at = (inner ? y + i : mirror(y + i, HEIGHT)) * STRIDE + column;
+            gone[i] = LIMITED(NUMBER(before[at]) - own[i] + HALF);
+        }
+        share(gone, HALO - 2, ROWS - HALO + 2);
+        for (int n = 0; n < OUT / 2; ++n) {
+            const int i = HALO + 2 * n;
+            const Border none = Border(bvec2(false), bvec2(false));
+            const Window w = window(gone, i, EXPRESSION ? ivec2(-1, 1) : sides,
+                                    EXPRESSION ? none : border(y + i, inner));
+            const PAIR from = PAIR(own[i], own[i + 1]);
+            PAIR add = result[n];
+            if (GIVEN) {
+                const ivec2 rows = (inner ? ivec2(y + i, y + i + 1)
+                                          : ivec2(mirror(y + i, HEIGHT), mirror(y + i + 1, HEIGHT))) *
+                    STRIDE + column;
+                add = PAIR(NUMBER(given[rows.x]), NUMBER(given[rows.y]));
+            }
+            if (FINE || GIVEN) {
+                add = LIMITED(add - from + HALF);
+            }
+            const PAIR limit = repaired(MODE, w, add) - HALF;
+            add -= HALF;
+            result[n] = LIMITED(from + mix(add, limit, lessThan(abs(limit), abs(add))));
+        }
+    }
+
+    if (lane < HALO || lane >= LANES - HALO || x >= WIDTH) {
+        return;
+    }
+    [[unroll]] for (int n = 0; n < OUT / 2; ++n) {
+        const int row = y + HALO + 2 * n;
+        if (!inner && row >= HEIGHT) {
+            break;
+        }
+#if defined(WHOLE)
+        const uvec2 stored = uvec2(result[n]);
+#else
+        const PAIR stored = result[n];
+#endif
+        dst[row * STRIDE + x] = IO_TYPE(stored.x);
+        if (inner || row + 1 < HEIGHT) dst[(row + 1) * STRIDE + x] = IO_TYPE(stored.y);
+    }
+}
+
+void main() {
+    const ivec2 corner = ivec2(gl_WorkGroupID.xy) * ivec2(LANES - 2 * HALO, OUT) - HALO;
+    if (corner.x >= 0 && corner.x + LANES <= WIDTH && corner.y >= 0 && corner.y + ROWS <= HEIGHT) {
+        run(corner, true);
+    } else {
+        run(corner, false);
+    }
+}

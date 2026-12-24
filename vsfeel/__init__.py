@@ -34,12 +34,6 @@ is the same idea for the supersampler, running ``core.vsfeel.NNEDI3``.
 
 It is the same graph with every stage on the GPU, so only the input upload
 and the output download move between CPU and GPU.
-
-So do ``vsrgtools.contrasharpening`` and ``vsrgtools.fine_sharp``:
-
-    contra = vsfeel.feel_contrasharp(denoised, src, sharp=fine_sharp)
-
-If ``sharp`` is ``fine_sharp``, it runs on the GPU too, so nothing moves back to the CPU.
 """
 
 from .backend import Backend, FeelBackend
@@ -50,9 +44,7 @@ __all__ = [
     "EEDI3",
     "NNEDI3",
     "feel_aa",
-    "feel_contrasharp",
     "feel_dehalo",
-    "feel_sharp",
 ]
 
 
@@ -65,8 +57,4 @@ def __getattr__(name: str):  # pragma: no cover - thin lazy re-export
         from .dehalo import feel_dehalo
 
         return feel_dehalo
-    if name in ("feel_contrasharp", "feel_sharp"):
-        from . import contra
-
-        return getattr(contra, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

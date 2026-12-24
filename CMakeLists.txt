@@ -200,7 +200,7 @@ endif()
 # here, and CMake does not depend on a configure-time glob refresh.
 set(VK_VARIANTS)
 foreach(filter awarp bilateral bm3d box deband deblock dering dfttest edging eedi3 gaussblur
-        hysteresis nlmeans nnedi3 repair retinex wnnm)
+        hysteresis nlmeans nnedi3 repair retinex sharp wnnm)
     include("${VSFEEL_SRC_DIR}/filters/${filter}/variants.cmake")
 endforeach()
 
@@ -397,6 +397,7 @@ add_library(vsfeel SHARED
     src/filters/dering/dering.cpp
     src/filters/repair/repair.cpp
     src/filters/retinex/deband_mask.cpp
+    src/filters/sharp/sharp.cpp
     src/filters/retinex/retinex.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/spirv_binaries.h"
     "${CMAKE_CURRENT_BINARY_DIR}/spirv_hash.h"

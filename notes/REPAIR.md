@@ -42,14 +42,6 @@ graph pays the download; ratios are kernel-vs-CPU, not a tuning target).
 clip is the input shifted by one frame, so the two reads hit different buffers
 (passing `Repair(clip, clip)` aliased one buffer and inflated every absolute).
 
-| 1080p, 10-frame loop (200 outputs), single vspipe window | vsfeel | reference | ratio |
-|---|---:|---:|---:|
-| `feel_contrasharp(sharp=fine_sharp)`, u16 YUV420P16 | 1554 | 162 | 9.6x |
-| `feel_contrasharp` (default mode 3), u16 YUV420P16 | 1610 | 275 | 5.9x |
-
-Those two predate the border/tree kernel rounds in Historical, so their vsfeel
-side is conservative; three single-window runs, not graded medians.
-
 ## Implementation
 
 `src/filters/repair/repair.cpp` and `src/filters/repair/repair.comp`. A thread
@@ -139,13 +131,6 @@ for two or three roundings per pair.
   `shaderFloat16`, which is optional, so it means a second kernel.
 - 8-bit and 10/12-bit input is refused, like every other vsfeel filter. The
   selection is depth-agnostic, so this is a variant-table question.
-- `std.Median` replicates at the edge where zsmooth's median mirrors, so the
-  contrasharpening chains differ inside a 1-2 px ring. A median kernel would
-  remove that ring; this kernel cannot — different operator.
-- The `|limit| < |diff|` switch in `contrasharpening` turns a one-code
-  difference in a pre-sharpened clip into a visible one at tied pixels, which is
-  why `feel_sharp` is within two codes rather than exact: one-pass 3x3 mean
-  against vszip's two-pass box blur.
 
 ## Debug env vars
 

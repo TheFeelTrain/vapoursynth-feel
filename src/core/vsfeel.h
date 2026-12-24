@@ -1876,5 +1876,6 @@ void vsfeel_register_edging(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_eedi3(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_nnedi3(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_repair(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
+void vsfeel_register_sharp(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_retinex(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_wnnm(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
