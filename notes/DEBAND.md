@@ -199,8 +199,10 @@ RTX 2080 Ti as many do.
   Laptop, and darker (Implementation).
 - **Taps through a sampled image**, filled by a copy per frame: no gain over today's
   kernel on the Radeon 8060S, 1.1x to 3.9x slower on the RTX 5070 Ti Laptop.
-- **Taps from shared memory** (the neighbourhood staged per group): 1.7x to 3x
-  slower on the Radeon 8060S at one round, 1.3x to 1.7x at four.
+- **Taps from shared memory** (a 64x64 tile per group of 32x32, 16-bit elements, filled 16 bytes
+  at a time). One round, radius 16, u16: 1.78x on the RTX 2080 Ti, 1.1x to 1.2x on the 5070, 5070 Ti
+  and 5090, but 0.99x on the 3060 (f32 0.93x) and 0.81x on the Radeon 8060S. Hence not built in.
+  At four rounds an earlier form was 1.3x to 1.7x slower on the Radeon.
 - **Several samples per thread on AMD**: 4% slower at one round, 60% at four.
 
 ## Debug env vars
