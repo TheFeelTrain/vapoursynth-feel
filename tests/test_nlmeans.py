@@ -49,7 +49,7 @@ def _run(clip, **kwargs):
     return cpu_node(vs.core.vsfeel.NLMeans(clip, **kwargs))
 
 
-def _ref_compare(fmt, frames, params, planes=None, guide=None, crop=None):
+def _ref_compare(fmt, frames, params, planes=None, guide=None, crop=None, env=None):
     """Worst diff vs vszipcl over ``frames`` (subprocess; skips if absent).
 
     ``fmt`` is a format name understood by ``conftest.REFERENCE_SCRIPT``;
@@ -67,7 +67,7 @@ def _ref_compare(fmt, frames, params, planes=None, guide=None, crop=None):
         guide_kwarg="rclip",
         crop=crop,
     )
-    return reference_compare(spec)["maxdiff"]
+    return reference_compare(spec, env=env)["maxdiff"]
 
 
 # --- basic behaviour ---------------------------------------------------------
@@ -371,6 +371,13 @@ def test_matches_reference_positive_maxima_u16(clip_gray16, kwargs, bound, measu
     assert worst <= bound, (
         f"max LSB diff vs vszipcl {kwargs}: {worst} (bound {bound}, was {measured})"
     )
+
+
+@pytest.mark.parametrize("d", [0, 1], ids=["rows", "parts-of-a-row"])
+def test_frame_in_several_submissions_matches_reference_u16(clip_gray16, d):
+    """A large search cuts the frame up, here for a GPU with one compute unit."""
+    env = {"VSFEEL_LIMIT_COMPUTE_UNITS": "1"}
+    assert _ref_compare("gray16", (0, 11), dict(d=d, a=64), env=env) <= 1.0
 
 
 # f16 mirror of the positive maxima. The bound is F16_TOL, not a measured

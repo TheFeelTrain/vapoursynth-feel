@@ -31,8 +31,9 @@ namespace {
 //
 // NLMeans reads the core's GPU resident source (and guide) planes and writes the
 // output frame's planes in place: `vnode:gpu` in, `vnode:gpu` out with
-// ffGPUOutput. One dispatch does the whole frame (see nlmeans.comp), so nothing
-// persists between frames and no scratch is allocated.
+// ffGPUOutput. One dispatch does the whole frame (see nlmeans.comp), or a run of
+// its tiles where the search is so large that a driver could take the frame for a
+// hang. Nothing persists between frames and no scratch is allocated.
 
 struct NLMeansSpecData {
     int32_t width;
@@ -51,9 +52,15 @@ struct NLMeansSpecData {
     int32_t tile_h;
     int32_t reach; // offsets per staged tile: 2*reach+1 squared
     int32_t share; // one distance field for q and -q, at d=0 only
+    int32_t cut;   // the frame goes out in parts
 };
 
-static constexpr std::array<VkSpecializationMapEntry, 16> spec_entries { {
+struct NLMeansPush {
+    int32_t first[2]; // first tile of the part
+    int32_t layers;   // temporal reach of the frame
+};
+
+static constexpr std::array<VkSpecializationMapEntry, 17> spec_entries { {
     { 0, 0, sizeof(int32_t) },
     { 1, 4, sizeof(int32_t) },
     { 2, 8, sizeof(int32_t) },
@@ -70,6 +77,7 @@ static constexpr std::array<VkSpecializationMapEntry, 16> spec_entries { {
     { 13, 52, sizeof(int32_t) },
     { 14, 56, sizeof(int32_t) },
     { 15, 60, sizeof(int32_t) },
+    { 16, 64, sizeof(int32_t) },
 } };
 
 // The workgroup of nlmeans.comp: THREADS, HN and VN there.
@@ -140,6 +148,8 @@ struct NLMeansData {
         height {}; // processed lattice dims (chroma-subsampled for UV)
     int stride {}; // plane stride in elements
     Tile tile;
+    int grid_x {}, grid_y {}; // tiles in the frame
+    int step_x {}, step_y {}; // tiles in one submission, see NLMeansCreate
 
     std::shared_ptr<GPUDevice> gpu;
     VkDescriptorSetLayout set_layout {};
@@ -215,87 +225,16 @@ static VkDeviceAddress plane_address(const GPUDevice & gpu, VkBuffer buffer) {
 // Frame processing
 // ---------------------------------------------------------------------------
 
-static const VSFrame * nlmeans_gpu_frame(NLMeansData * d, int n,
-                                         VSFrameContext * frameCtx,
-                                         VSCore * core, const VSAPI * vsapi) {
+// Records and submits the tiles from (x, y) on, as many as one submission takes.
+// Returns what went wrong, or nothing.
+static std::string nlmeans_submit(NLMeansData * d, int n, int x, int y,
+                                  const std::vector<const VSFrame *> & frames,
+                                  const std::vector<const VSFrame *> & rframes,
+                                  VSFrame * dst, VSCore * core) {
 
     const int C = d->channels;
     const int L = 2 * d->d + 1;
     const int plane0 = d->plane0;
-    const int numPlanes = d->vi->format.numPlanes;
-    const int nf = d->vi->numFrames;
-
-    // frames[l] is the frame at clamp(n - d + l, 0, nf-1). The kernel only reads
-    // layers [d-m, d+m], m = min(d, n), so it never sees the frames clamped at
-    // the start; carrying them keeps the table full and the indexing simple.
-    std::vector<const VSFrame *> frames(L);
-    std::vector<const VSFrame *> rframes(d->has_ref ? L : 0);
-    for (int l = 0; l < L; ++l) {
-        const int idx = std::clamp(n - d->d + l, 0, nf - 1);
-        frames[l] = vsfeel_get_frame(
-            vsapi, idx, d->node, frameCtx, "NLMeans",
-            "a temporal source frame could not be fetched", d->gpu.get());
-        if (!frames[l]) {
-            for (int u = 0; u <= l; ++u) {
-                vsapi->freeFrame(frames[u]);
-                if (d->has_ref) {
-                    vsapi->freeFrame(rframes[u]);
-                }
-            }
-            return nullptr;
-        }
-        if (d->has_ref) {
-            rframes[l] = vsfeel_get_frame(
-                vsapi, idx, d->ref_node, frameCtx, "NLMeans",
-                "a temporal reference frame could not be fetched",
-                d->gpu.get());
-            if (!rframes[l]) {
-                for (int u = 0; u <= l; ++u) {
-                    vsapi->freeFrame(frames[u]);
-                    vsapi->freeFrame(rframes[u]);
-                }
-                return nullptr;
-            }
-        }
-    }
-    const VSFrame * center = frames[d->d];
-
-    bool all_process = true;
-    for (int p = 0; p < numPlanes; ++p) {
-        all_process &= d->process[p];
-    }
-
-    auto cleanup_frames = [&] {
-        for (int l = 0; l < L; ++l) {
-            vsapi->freeFrame(frames[l]);
-            if (d->has_ref) {
-                vsapi->freeFrame(rframes[l]);
-            }
-        }
-    };
-
-    // Unprocessed planes ride along from the center frame, keeping their own
-    // producer pairs; everything processed is written by this submission.
-    // newVideoFrame2 infers residency from the plane sources, so a frame with no
-    // source plane at all has to come from newGPUVideoFrame.
-    const int pl[] = { 0, 1, 2 };
-    const VSFrame * fr[] = { d->process[0] ? nullptr : center,
-                             d->process[1] ? nullptr : center,
-                             d->process[2] ? nullptr : center };
-    VSFrame * dst =
-        all_process
-            ? d->gpu->api->newGPUVideoFrame(&d->vi->format, d->vi->width,
-                                            d->vi->height, center, core)
-            : vsapi->newVideoFrame2(&d->vi->format, d->vi->width, d->vi->height,
-                                    fr, pl, center, core);
-    if (!dst) {
-        vsfeel_trace_error("NLMeans", n, "failed to allocate the output frame",
-                           d->gpu.get());
-        vsapi->setFilterError("NLMeans: failed to allocate the output frame",
-                              frameCtx);
-        cleanup_frames();
-        return nullptr;
-    }
 
     auto t0 = d->host_timing ? std::chrono::steady_clock::now()
                              : std::chrono::steady_clock::time_point {};
@@ -305,20 +244,13 @@ static const VSFrame * nlmeans_gpu_frame(NLMeansData * d, int n,
     char errbuf[512] {};
     VSGPUExecContext * ctx =
         d->gpu->api->gpuExecAcquire(d->pool_owned, errbuf, sizeof(errbuf));
-    auto fail = [&](const std::string & message) -> const VSFrame * {
-        if (ctx) {
-            d->gpu->api->gpuExecAbandon(ctx);
-            ctx = nullptr;
-        }
-        vsfeel_trace_error("NLMeans", n, message, d->gpu.get());
-        vsapi->setFilterError(("NLMeans: " + message).c_str(), frameCtx);
-        vsapi->freeFrame(dst);
-        cleanup_frames();
-        return nullptr;
-    };
     if (!ctx) {
-        return fail("could not acquire a recording context: "s + errbuf);
+        return "could not acquire a recording context: "s + errbuf;
     }
+    auto fail = [&](const std::string & message) {
+        d->gpu->api->gpuExecAbandon(ctx);
+        return message;
+    };
     auto t1 = d->host_timing ? std::chrono::steady_clock::now()
                              : std::chrono::steady_clock::time_point {};
 
@@ -378,12 +310,11 @@ static const VSFrame * nlmeans_gpu_frame(NLMeansData * d, int n,
                                   d->pipeline);
     // The first frames search only the layers that exist before them, on both
     // sides, like the reference.
-    const int32_t layers = std::min(d->d, n);
-    gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &layers,
-                       sizeof(layers));
+    const NLMeansPush push { .first = { x, y }, .layers = std::min(d->d, n) };
+    gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &push, sizeof(push));
     d->gpu->vk->vkCmdDispatch(
-        cmd, static_cast<uint32_t>((d->width + d->tile.w - 1) / d->tile.w),
-        static_cast<uint32_t>((d->height + d->tile.h - 1) / d->tile.h), 1);
+        cmd, static_cast<uint32_t>(std::min(d->step_x, d->grid_x - x)),
+        static_cast<uint32_t>(std::min(d->step_y, d->grid_y - y)), 1);
     auto t2 = d->host_timing ? std::chrono::steady_clock::now()
                              : std::chrono::steady_clock::time_point {};
 
@@ -417,9 +348,8 @@ static const VSFrame * nlmeans_gpu_frame(NLMeansData * d, int n,
     uint64_t signaled = 0;
     const int submit_error =
         d->gpu->api->gpuExecSubmit(ctx, &signaled, errbuf, sizeof(errbuf));
-    ctx = nullptr; // consumed either way
-    if (submit_error) {
-        return fail("submit failed: "s + errbuf);
+    if (submit_error) { // the context is consumed either way
+        return "submit failed: "s + errbuf;
     }
     auto t3 = d->host_timing ? std::chrono::steady_clock::now()
                              : std::chrono::steady_clock::time_point {};
@@ -434,6 +364,104 @@ static const VSFrame * nlmeans_gpu_frame(NLMeansData * d, int n,
         d->ht_record_ns += ns(t1, t2);
         d->ht_submit_ns += ns(t2, t3);
         d->ht_total_ns += ns(t0, t3);
+    }
+    return {};
+}
+
+static const VSFrame * nlmeans_gpu_frame(NLMeansData * d, int n,
+                                         VSFrameContext * frameCtx,
+                                         VSCore * core, const VSAPI * vsapi) {
+
+    const int L = 2 * d->d + 1;
+    const int numPlanes = d->vi->format.numPlanes;
+    const int nf = d->vi->numFrames;
+
+    // frames[l] is the frame at clamp(n - d + l, 0, nf-1). The kernel only reads
+    // layers [d-m, d+m], m = min(d, n), so it never sees the frames clamped at
+    // the start; carrying them keeps the table full and the indexing simple.
+    std::vector<const VSFrame *> frames(L);
+    std::vector<const VSFrame *> rframes(d->has_ref ? L : 0);
+    for (int l = 0; l < L; ++l) {
+        const int idx = std::clamp(n - d->d + l, 0, nf - 1);
+        frames[l] = vsfeel_get_frame(
+            vsapi, idx, d->node, frameCtx, "NLMeans",
+            "a temporal source frame could not be fetched", d->gpu.get());
+        if (!frames[l]) {
+            for (int u = 0; u <= l; ++u) {
+                vsapi->freeFrame(frames[u]);
+                if (d->has_ref) {
+                    vsapi->freeFrame(rframes[u]);
+                }
+            }
+            return nullptr;
+        }
+        if (d->has_ref) {
+            rframes[l] = vsfeel_get_frame(
+                vsapi, idx, d->ref_node, frameCtx, "NLMeans",
+                "a temporal reference frame could not be fetched",
+                d->gpu.get());
+            if (!rframes[l]) {
+                for (int u = 0; u <= l; ++u) {
+                    vsapi->freeFrame(frames[u]);
+                    vsapi->freeFrame(rframes[u]);
+                }
+                return nullptr;
+            }
+        }
+    }
+    const VSFrame * center = frames[d->d];
+
+    bool all_process = true;
+    for (int p = 0; p < numPlanes; ++p) {
+        all_process &= d->process[p];
+    }
+
+    auto cleanup_frames = [&] {
+        for (int l = 0; l < L; ++l) {
+            vsapi->freeFrame(frames[l]);
+            if (d->has_ref) {
+                vsapi->freeFrame(rframes[l]);
+            }
+        }
+    };
+
+    // Unprocessed planes ride along from the center frame, keeping their own
+    // producer pairs; the kernel writes every processed plane.
+    // newVideoFrame2 infers residency from the plane sources, so a frame with no
+    // source plane at all has to come from newGPUVideoFrame.
+    const int pl[] = { 0, 1, 2 };
+    const VSFrame * fr[] = { d->process[0] ? nullptr : center,
+                             d->process[1] ? nullptr : center,
+                             d->process[2] ? nullptr : center };
+    VSFrame * dst =
+        all_process
+            ? d->gpu->api->newGPUVideoFrame(&d->vi->format, d->vi->width,
+                                            d->vi->height, center, core)
+            : vsapi->newVideoFrame2(&d->vi->format, d->vi->width, d->vi->height,
+                                    fr, pl, center, core);
+    if (!dst) {
+        vsfeel_trace_error("NLMeans", n, "failed to allocate the output frame",
+                           d->gpu.get());
+        vsapi->setFilterError("NLMeans: failed to allocate the output frame",
+                              frameCtx);
+        cleanup_frames();
+        return nullptr;
+    }
+
+    for (int y = 0; y < d->grid_y; y += d->step_y) {
+        for (int x = 0; x < d->grid_x; x += d->step_x) {
+            const auto e =
+                nlmeans_submit(d, n, x, y, frames, rframes, dst, core);
+            if (!e.empty()) {
+                vsfeel_trace_error("NLMeans", n, e, d->gpu.get());
+                vsapi->setFilterError(("NLMeans: " + e).c_str(), frameCtx);
+                vsapi->freeFrame(dst);
+                cleanup_frames();
+                return nullptr;
+            }
+        }
+    }
+    if (d->host_timing) {
         d->ht_n.fetch_add(1, std::memory_order_relaxed);
     }
 
@@ -570,9 +598,9 @@ static void VS_CC NLMeansCreate(const VSMap * in, VSMap * out,
         return set_error("\"a\" must be 1..64.");
     }
 
-    // A frame is one submission, and a driver resets a GPU that takes too long
-    // over one. This refuses the searches that were refused when they needed
-    // tables, from 2^21 table rows on: at a=64 every d above 8.
+    // A frame goes out in tiles (see step_x), and one tile takes a small GPU too
+    // long if the search is larger than this. The bound is 2^21 rows of the tables
+    // the search once needed: at a=64 every d above 8.
     const int64_t window = (2LL * aa + 1) * (2 * aa + 1);
     if ((dd + 1) * (window - 1) + 3 * window * dd * (dd + 1) / 2 > 1 << 21) {
         return set_error("a search of " +
@@ -717,6 +745,23 @@ static void VS_CC NLMeansCreate(const VSMap * in, VSMap * out,
         return set_error("\"a\" and \"s\" need more workgroup memory than this "
                          "device has.");
     }
+    d->grid_x = (d->width - 1) / d->tile.w + 1;
+    d->grid_y = (d->height - 1) / d->tile.h + 1;
+    // A driver resets a GPU that spends seconds on one submission, so a large
+    // search goes out some rows of tiles at a time, or parts of a row. Each compute
+    // unit gets 2^29 samples of the search, or one tile if that is more. That
+    // takes a Radeon 860M 0.1 to 0.25 s, and 0.7 s where a tile is that large.
+    const int64_t per_tile = window * (2 * dd + 1) * d->channels *
+                             (d->has_ref ? 2 : 1) * d->tile.w * d->tile.h;
+    const int64_t tiles =
+        d->gpu->compute_units * (((int64_t { 1 } << 29) - 1) / per_tile + 1);
+    // Even shares of n that are no larger than most.
+    const auto share = [](int n, int64_t most) {
+        const int64_t parts = (n - 1) / most + 1;
+        return static_cast<int>((n - 1) / parts + 1);
+    };
+    d->step_x = share(d->grid_x, tiles);
+    d->step_y = share(d->grid_y, std::max<int64_t>(tiles / d->grid_x, 1));
 
     // The reference scales a patch's distance by 255^2 / (3*h*h*(2*s+1)^2) and
     // each channel by 3 (Y), 1.5 (UV) or 1. The kernel differences u16 in code
@@ -749,7 +794,9 @@ static void VS_CC NLMeansCreate(const VSMap * in, VSMap * out,
                                  .tile_w = d->tile.w,
                                  .tile_h = d->tile.h,
                                  .reach = d->tile.reach,
-                                 .share = d->tile.share };
+                                 .share = d->tile.share,
+                                 .cut = d->step_x < d->grid_x ||
+                                        d->step_y < d->grid_y };
 
     {
         const auto result = gpu_push_set_layout(*d->gpu, 1);
@@ -760,7 +807,7 @@ static void VS_CC NLMeansCreate(const VSMap * in, VSMap * out,
     }
     {
         const auto result =
-            gpu_pipeline_layout(*d->gpu, d->set_layout, sizeof(int32_t));
+            gpu_pipeline_layout(*d->gpu, d->set_layout, sizeof(NLMeansPush));
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }
