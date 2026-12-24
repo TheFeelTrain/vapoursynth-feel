@@ -487,7 +487,7 @@ def test_benchmark_chains_tables(monkeypatch, capsys):
     assert len(rows) == len(chains.REPLACEMENTS) + len(chains.FUNCTIONS) - 1
     cell = "`1000 / 250 (4.00x)`"
     assert rows[0] == (
-        '| <span title="core.vsfeel.DebandMask(clip)">DebandMask</span> '
+        '| <span title="core.vsfeel.DebandDetailMask(clip)">DebandDetailMask</span> '
         '| <span title="vsdeband.deband_detail_mask(clip)">deband_detail_mask</span> '
         f"| {cell} | {cell} |"
     )

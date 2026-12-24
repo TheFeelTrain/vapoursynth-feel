@@ -131,14 +131,14 @@ Each setting can be set once for all planes, or separately for each plane.
 
 When porting from vs-placebo, check `planes`. There it is a bit mask that defaults to luma only, so `planes=1` means luma. Here it is a list of plane numbers that defaults to all planes, so on a YUV clip `planes=1` means U and luma only is `planes=0`.
 
-### DebandMask
+### DebandDetailMask
 
 Vulkan version of `deband_detail_mask` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy.
 
 Debanding smooths soft gradients, but it takes fine texture for banding, too. This mask shows where to leave the picture alone: it is white on edges and on detail, also in dark areas where detail is faint, and black everywhere else. Use it to put the original picture back over the debanded one, as in the [example below](#replacing-vs-jetpack-calls).
 
 ```python
-core.vsfeel.DebandMask(clip clip[,
+core.vsfeel.DebandDetailMask(clip clip[,
     float   sigma=1.0,              # size of the detail to find, above 0 and up to 12
     float[] rxsigma=[50, 200, 350], # blur sizes of the Retinex that brightens faint detail first, see there
     float   pf_sigma=1.0,           # blur against noise before that, up to 12; 0 = none
@@ -475,7 +475,7 @@ deblocked = core.vsfeel.DeblockQED(clip, quant=[24, 26])
 
 # mask = vsdeband.deband_detail_mask(clip)  (its pf_sigma=None is pf_sigma=0 here)
 # debanded = core.std.MaskedMerge(vsdeband.placebo_deband(clip), clip, mask, first_plane=True)
-mask = core.vsfeel.DebandMask(clip)
+mask = core.vsfeel.DebandDetailMask(clip)
 debanded = core.vsfeel.Deband(clip, iterations=4, grain=0)
 debanded = core.std.MaskedMerge(debanded, clip, mask, first_plane=True)
 

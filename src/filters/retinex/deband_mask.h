@@ -2,7 +2,7 @@
 
 #include <vector>
 
-// What DebandMask's passes need from the host.
+// What DebandDetailMask's passes need from the host.
 
 // The widest blur's radius, at a sigma of 12.
 constexpr int kMaskMaxRadius = 36;

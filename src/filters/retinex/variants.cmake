@@ -1,4 +1,4 @@
-# Retinex and DebandMask: the passes that read or write a frame plane exist per
+# Retinex and DebandDetailMask: the passes that read or write a frame plane exist per
 # element type, the ones between the filter's own buffers once.
 foreach(io u8 u16 f16 f32)
     string(TOUPPER "${io}" io_define)

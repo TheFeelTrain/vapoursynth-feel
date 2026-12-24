@@ -54,7 +54,7 @@ FILTERS = [
     "Box",
     "Deband",
     "Retinex",
-    "DebandMask",
+    "DebandDetailMask",
     "DeblockQED",
     "EdgeCleaner",
     "HQDering",
@@ -88,7 +88,7 @@ CORE.max_cache_size = 64
 
 NAMES = ["Bilateral", "GaussBlur", "DFTTest", "NLMeans", "BM3D",
          "EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Box", "Deband",
-         "Retinex", "DebandMask", "DeblockQED", "EdgeCleaner", "HQDering"]
+         "Retinex", "DebandDetailMask", "DeblockQED", "EdgeCleaner", "HQDering"]
 
 # u16-input predictors; the rest take gs
 _WIDE = ("EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Deband")
@@ -109,7 +109,7 @@ _KWARGS = {
     "Box": {"width": 32, "height": 32},
     "Deband": {"iterations": 2},
     "Retinex": {},
-    "DebandMask": {},
+    "DebandDetailMask": {},
     "DeblockQED": {},
     "EdgeCleaner": {"smode": 1},
     "HQDering": {},
