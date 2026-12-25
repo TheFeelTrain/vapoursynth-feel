@@ -15,7 +15,11 @@ pip install vapoursynth-feel[jetpack]
 Unless a page states otherwise, every filter accepts 16-bit integer, 16-bit float, and 32-bit float clips and rejects other bit depths. Convert other clips first, for example 8-bit 4:2:0:
 
 ```python
+# 16-bit integer
 clip = core.resize.Point(clip, format=vs.YUV420P16)
+
+# 32-bit float
+clip = core.resize.Point(clip, format=vs.YUV420PS)
 ```
 
 ```python
@@ -28,13 +32,14 @@ clip = depth(clip, 16)  # or 32 for float
 ## Filters
 
 - **Denoising:** [BM3D](filters/bm3d.md), [DFTTest](filters/dfttest.md), [NLMeans](filters/nlmeans.md), [WNNM](filters/wnnm.md)
-- **Motion (MVUtensils):** [Super](filters/super.md), [Analyse](filters/analyse.md), [AnalyseMany](filters/analysemany.md), [Recalculate](filters/recalculate.md), [Degrain](filters/degrain.md)
-- **Antialiasing and interpolation:** [BasedAA](filters/basedaa.md), [EEDI3](filters/eedi3.md), [EEDI3AA](filters/eedi3aa.md), [NNEDI3](filters/nnedi3.md)
-- **Debanding and grain:** [Deband](filters/deband.md), [DebandDetailMask](filters/debanddetailmask.md), [Grainer](filters/grainer.md)
-- **Deblocking, dehaloing, deringing:** [DeblockQED](filters/deblockqed.md), [DehaloAlpha](filters/dehaloalpha.md), [FineDehalo](filters/finedehalo.md), [EdgeCleaner](filters/edgecleaner.md), [HQDering](filters/hqdering.md)
+- **MVUtensils:** [Super](filters/super.md), [Analyse](filters/analyse.md), [AnalyseMany](filters/analysemany.md), [Recalculate](filters/recalculate.md), [Degrain](filters/degrain.md)
+- **Antialiasing:** [BasedAA](filters/basedaa.md), [EEDI3](filters/eedi3.md), [EEDI3AA](filters/eedi3aa.md), [NNEDI3](filters/nnedi3.md)
+- **Debanding:** [Deband](filters/deband.md), [Grainer](filters/grainer.md)
+- **Cleanup:** [DeblockQED](filters/deblockqed.md), [DehaloAlpha](filters/dehaloalpha.md), [EdgeCleaner](filters/edgecleaner.md), [FineDehalo](filters/finedehalo.md), [HQDering](filters/hqdering.md)
 - **Sharpening:** [AWarp](filters/awarp.md), [AWarpSharp](filters/awarpsharp.md), [ContraSharp](filters/contrasharp.md), [FineSharp](filters/finesharp.md), [Unsharpen](filters/unsharpen.md)
-- **Blurring and resizing:** [Bilateral](filters/bilateral.md), [Box](filters/box.md), [GaussBlur](filters/gaussblur.md)
-- **Masks and repair:** [Hysteresis](filters/hysteresis.md), [Repair](filters/repair.md), [Retinex](filters/retinex.md)
-- **Python functions:** [feel_aa](functions/feel_aa.md), [feel_degrain](functions/feel_degrain.md), [Backend](functions/backend.md)
+- **Blurring:** [Bilateral](filters/bilateral.md), [GaussBlur](filters/gaussblur.md)
+- **Masking:** [DebandDetailMask](filters/debanddetailmask.md), [Hysteresis](filters/hysteresis.md), [Retinex](filters/retinex.md)
+- **Utility:** [Box](filters/box.md), [Repair](filters/repair.md)
+- **Python:** [feel_aa](functions/feel_aa.md), [feel_degrain](functions/feel_degrain.md), [Backend](functions/backend.md)
 
 The relative frame times on some pages were measured at 1080p on one GPU, with luma only.

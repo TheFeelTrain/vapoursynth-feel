@@ -25,18 +25,18 @@ vs-jetpack and the references with a * run on the CPU, except for `based_aa`'s N
 | Filter | Reference | u16 | f16 | f32 |
 |---|---|---:|---:|---:|
 | [Bilateral](https://thefeeltrain.github.io/vapoursynth-feel/filters/bilateral/ "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip</span> | ` 6648 / 3960   (1.68x)` | ` 6766 / 3958    (1.71x)` | ` 6715 / 3927   (1.71x)` |
-| [BM3D](https://thefeeltrain.github.io/vapoursynth-feel/filters/bm3d/ "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip</span> | ` 1862                 ` | ` 1902                  ` | ` 1844 / 1469   (1.25x)` |
+| [BM3D](https://thefeeltrain.github.io/vapoursynth-feel/filters/bm3d/ "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip</span> | ` 1862 / ---    (0.00x)` | ` 1902 / ---     (0.00x)` | ` 1844 / 1469   (1.25x)` |
 | [Deband](https://thefeeltrain.github.io/vapoursynth-feel/filters/deband/ "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | <span title="core.vszip.DebandPlacebo(clip, iterations=4, grain=0.0)">vszip</span> | `13144 / 9359   (1.40x)` | `12874 / 9684    (1.33x)` | ` 9574 / 4492   (2.13x)` |
-| [DFTTest](https://thefeeltrain.github.io/vapoursynth-feel/filters/dfttest/ "core.vsfeel.DFTTest(clip)") | <span title="core.vszip.DFTTest(clip)">vszip</span> | ` 6120 / 3415   (1.79x)` | ` 6206                  ` | ` 5404 / 3326   (1.62x)` |
+| [DFTTest](https://thefeeltrain.github.io/vapoursynth-feel/filters/dfttest/ "core.vsfeel.DFTTest(clip)") | <span title="core.vszip.DFTTest(clip)">vszip</span> | ` 6120 / 3415   (1.79x)` | ` 6206 / ---     (0.00x)` | ` 5404 / 3326   (1.62x)` |
 | [EEDI3](https://thefeeltrain.github.io/vapoursynth-feel/filters/eedi3/ "core.vsfeel.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | <span title="core.vszip.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)">vszip</span> | ` 8975 / 1736   (5.17x)` | ` 7334 / 1301    (5.64x)` | ` 7178 / 1599   (4.49x)` |
 | [GaussBlur](https://thefeeltrain.github.io/vapoursynth-feel/filters/gaussblur/ "core.vsfeel.GaussBlur(clip, sigma=3.0)") | <span title="core.vszip.GaussBlur(clip, sigma=3.0)">vszip</span> | `45332 / 30766  (1.47x)` | `47470 / 30050   (1.58x)` | `37891 / 30032  (1.26x)` |
-| [Hysteresis](https://thefeeltrain.github.io/vapoursynth-feel/filters/hysteresis/ "core.vsfeel.Hysteresis(ref, clip)") | <span title="core.hysteresis.Hysteresis(ref, clip)">hysteresis*</span> | `30851 / 2136  (14.44x)` | `29766                  ` | `25583 / 1518  (16.85x)` |
+| [Hysteresis](https://thefeeltrain.github.io/vapoursynth-feel/filters/hysteresis/ "core.vsfeel.Hysteresis(ref, clip)") | <span title="core.hysteresis.Hysteresis(ref, clip)">hysteresis*</span> | `30851 / 2136  (14.44x)` | `29766 / ---     (0.00x)` | `25583 / 1518  (16.85x)` |
 | [NLMeans](https://thefeeltrain.github.io/vapoursynth-feel/filters/nlmeans/ "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)") | <span title="core.vszip.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)">vszip</span> | ` 3084 / 937    (3.29x)` | ` 3283 / 949     (3.46x)` | ` 2692 / 888    (3.03x)` |
 | [NNEDI3](https://thefeeltrain.github.io/vapoursynth-feel/filters/nnedi3/ "core.vsfeel.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)") | <span title="core.vszip.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)">vszip</span> | ` 7868 / 6672   (1.18x)` | ` 6462 / 5388    (1.20x)` | ` 6363 / 5309   (1.20x)` |
 | [Repair](https://thefeeltrain.github.io/vapoursynth-feel/filters/repair/ "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth*</span> | `25755 / 4361   (5.91x)` | `26703 / 93    (286.82x)` | `27102 / 1311  (20.67x)` |
-| [WNNM](https://thefeeltrain.github.io/vapoursynth-feel/filters/wnnm/ "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk</span> | ` 4289                 ` | ` 4263                  ` | ` 4357 / 1573   (2.77x)` |
+| [WNNM](https://thefeeltrain.github.io/vapoursynth-feel/filters/wnnm/ "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk</span> | ` 4289 / ---    (0.00x)` | ` 4263 / ---     (0.00x)` | ` 4357 / 1573   (2.77x)` |
 
-#### vs-jetpack replacements
+#### vs-jetpack equivalents
 
 | vsfeel | vs-jetpack | u16 | f32 |
 |---|---|---:|---:|

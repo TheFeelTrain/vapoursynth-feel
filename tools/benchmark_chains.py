@@ -1,8 +1,8 @@
 #!/usr/bin/env uv run
 """Benchmark vsfeel against the vs-jetpack functions it replaces.
 
-REPLACEMENTS are the filters that do a whole vs-jetpack function by themselves, FUNCTIONS
-vsfeel's Python functions. A new filter is one line in REPLACEMENTS.
+EQUIVALENTS are the filters that do a whole vs-jetpack function by themselves, FUNCTIONS
+vsfeel's Python functions. A new filter is one line in EQUIVALENTS.
 
 No row pays for copying frames: vsfeel gets them in video memory and leaves the result there,
 vs-jetpack, which runs on the CPU unless a call says otherwise, gets them in RAM.
@@ -45,7 +45,7 @@ class Row:
     requests: int = 16
 
 
-REPLACEMENTS = (
+EQUIVALENTS = (
     Row("core.vsfeel.AWarpSharp(clip)", "vsrgtools.awarpsharp(clip)"),
     Row("core.vsfeel.BasedAA(clip)", "vsaa.based_aa(clip, supersampler=NNEDI3(gpu=True))"),
     Row(
@@ -69,7 +69,7 @@ FUNCTIONS = (
         "vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)",
     ),
 )
-TABLES = {"vs-jetpack replacements": REPLACEMENTS, "Functions": FUNCTIONS}
+TABLES = {"vs-jetpack equivalents": EQUIVALENTS, "Functions": FUNCTIONS}
 
 # The names the calls use beside `clip` and the modules.
 IMPORTS = f"""\

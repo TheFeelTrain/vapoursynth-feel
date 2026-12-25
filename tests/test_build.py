@@ -486,7 +486,7 @@ def test_benchmark_page_cells(page):
     cpu = {"fps": {"Hysteresis": {"u16": [250.0], "f16": [0.0], "f32": [100.0]}}}
     table = page.table("Filters", rows, gpu, cpu).splitlines()
     assert len(table) == 3
-    assert table[2].endswith("| `1000 / 250 (4.00x)` | `900  ` | `80 / 100 (0.80x)` |")
+    assert table[2].endswith("| `1000 / 250 (4.00x)` | `900 / --- (0.00x)` | `80 / 100 (0.80x)` |")
     gpu["fps"] = {"Hysteresis": {"u16": [1000.4]}}  # a failed run leaves no fps
     assert page.table("Filters", rows, gpu, cpu).endswith(
         "| `1000 / 250 (4.00x)` | `---  ` | `---  ` |"
@@ -521,7 +521,7 @@ def test_benchmark_page_measures(monkeypatch, tmp_path, page, name):
     if name == "cpu":
         page.measure(name, [])
         rows = page.names()
-        chains = {*rows["vs-jetpack replacements"], *rows["Functions"]}
+        chains = {*rows["vs-jetpack equivalents"], *rows["Functions"]}
         assert set(asked) == {"hysteresis", "repair"} | chains
         assert (asked["repair"], asked["Unsharpen"]) == (["zsmooth"], ["vs-jetpack"])
     else:

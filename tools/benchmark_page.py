@@ -184,8 +184,11 @@ def table(title: str, rows: dict[str, str], gpu: dict[str, Any], cpu: dict[str, 
                 cells.append(("---", "", ""))
                 continue
             feel, reference = (*fps, *cpu["fps"].get(row, {}).get(fmt, []), 0)[:2]
-            other = (f"/ {reference:.0f}", f"({feel / reference:.2f}x)") if reference else ("", "")
-            cells.append((f"{feel:.0f}", *other))  # it may not take this format
+            # no reference: it doesn't take this format
+            ratio = feel / reference if reference else 0
+            cells.append(
+                (f"{feel:.0f}", f"/ {reference:.0f}" if reference else "/ ---", f"({ratio:.2f}x)")
+            )
         a, b, c = (max(map(len, part)) for part in zip(*cells))
         columns.append([f"`{x:>{a}} {y:<{b}} {z:>{c}}`" for x, y, z in cells])
     lines += [f"| {' | '.join(row)} |" for row in zip(rows.values(), *columns)]
@@ -218,7 +221,7 @@ def pages() -> dict[Path, str]:
         for title in rows:
             if not gpu["fps"].keys() & rows[title].keys():  # nothing measured
                 continue
-            text = f"**{title}**\n\n{table(title, rows[title], gpu, cpu)}\n"
+            text = f"**{title}, {short(gpu)}**\n\n{table(title, rows[title], gpu, cpu)}\n"
             page.append(textwrap.indent(text, "    "))
 
     gpu = systems[README_GPU]

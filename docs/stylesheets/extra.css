@@ -36,3 +36,18 @@
 .highlight .kc {
   color: #ae81ff;
 }
+
+/* Tabs stay below the header while scrolling, and the selected one is filled. */
+.js .md-typeset .tabbed-labels {
+  position: sticky;
+  top: 2.4rem;
+  z-index: 1;
+  background-color: var(--md-default-bg-color);
+}
+
+.js .md-typeset .tabbed-set > input ~ .tabbed-labels::before {
+  z-index: -1;
+  height: 100%;
+  background-color: color-mix(in srgb, var(--md-accent-fg-color) 30%, transparent);
+  border-bottom: 0.1rem solid var(--md-accent-fg-color);
+}
