@@ -47,6 +47,10 @@ foreach(g 2 3 4)
     foreach(r 2 3 4)
         math(EXPR last_s "${r} / 2")
         foreach(s RANGE 1 ${last_s})
+            # A block of 8 with a step of 4, which G 4 takes.
+            if(g EQUAL 2 AND s EQUAL 2)
+                continue()
+            endif()
             list(APPEND VK_VARIANTS
                 "wnnm_tile_g${g}_r${r}_s${s}|${CMAKE_CURRENT_LIST_DIR}/wnnm_match.comp|-DTILE_G=${g} -DTILE_R=${r} -DTILE_S=${s}")
         endforeach()

@@ -292,7 +292,6 @@ RUNTIME_SELECTED = frozenset(
         "wnnm_tile_g2_r2_s1",
         "wnnm_tile_g2_r3_s1",
         "wnnm_tile_g2_r4_s1",
-        "wnnm_tile_g2_r4_s2",
         "wnnm_tile_g3_r2_s1",
         "wnnm_tile_g3_r3_s1",
         "wnnm_tile_g3_r4_s1",
