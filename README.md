@@ -42,18 +42,20 @@ vs-jetpack and the references with a * run on the CPU, except for `based_aa`'s N
 
 | vsfeel | vs-jetpack | u16 | f32 |
 |---|---|---:|---:|
-| [AWarpSharp](https://thefeeltrain.github.io/vapoursynth-feel/filters/awarpsharp/ "core.vsfeel.AWarpSharp(clip)") | <span title="vsrgtools.awarpsharp(clip)">awarpsharp</span> | `15988 / 728  (21.95x)` | `17267 / 410  (42.10x)` |
-| [BasedAA](https://thefeeltrain.github.io/vapoursynth-feel/filters/basedaa/ "core.vsfeel.BasedAA(clip)") | <span title="vsaa.based_aa(clip, supersampler=NNEDI3(gpu=True))">based_aa</span> | `  586 / 36   (16.31x)` | `  445 / 24   (18.30x)` |
-| [ContraSharp](https://thefeeltrain.github.io/vapoursynth-feel/filters/contrasharp/ "core.vsfeel.ContraSharp(denoised, clip, fine=True)") | <span title="vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)">contrasharpening</span> | `23263 / 249  (93.50x)` | `24893 / 123 (203.04x)` |
-| [DebandDetailMask](https://thefeeltrain.github.io/vapoursynth-feel/filters/debanddetailmask/ "core.vsfeel.DebandDetailMask(clip)") | <span title="vsdeband.deband_detail_mask(clip)">deband_detail_mask</span> | ` 8872 / 178  (49.79x)` | ` 8522 / 86   (98.98x)` |
-| [DeblockQED](https://thefeeltrain.github.io/vapoursynth-feel/filters/deblockqed/ "core.vsfeel.DeblockQED(clip)") | <span title="vsdenoise.deblock_qed(clip)">deblock_qed</span> | `24083 / 444  (54.29x)` | `18862 / 213  (88.72x)` |
-| [DehaloAlpha](https://thefeeltrain.github.io/vapoursynth-feel/filters/dehaloalpha/ "core.vsfeel.DehaloAlpha(clip)") | <span title="vsdehalo.dehalo_alpha(clip)">dehalo_alpha</span> | `13475 / 252  (53.39x)` | `10036 / 138  (72.88x)` |
-| [EdgeCleaner](https://thefeeltrain.github.io/vapoursynth-feel/filters/edgecleaner/ "core.vsfeel.EdgeCleaner(clip)") | <span title="vsdehalo.edge_cleaner(clip)">edge_cleaner</span> | `27560 / 546  (50.44x)` | `27699 / 245 (112.87x)` |
-| [FineDehalo](https://thefeeltrain.github.io/vapoursynth-feel/filters/finedehalo/ "core.vsfeel.FineDehalo(clip)") | <span title="vsdehalo.fine_dehalo(clip)">fine_dehalo</span> | `12225 / 170  (72.08x)` | `12492 / 76  (163.72x)` |
-| [FineSharp](https://thefeeltrain.github.io/vapoursynth-feel/filters/finesharp/ "core.vsfeel.FineSharp(clip)") | <span title="vsrgtools.fine_sharp(clip)">fine_sharp</span> | `21136 / 328  (64.42x)` | `23706 / 162 (146.52x)` |
-| [Grainer](https://thefeeltrain.github.io/vapoursynth-feel/filters/grainer/ "core.vsfeel.Grainer(clip, 2)") | <span title="vsdeband.Grainer.GAUSS(clip, 2)">Grainer.GAUSS</span> | `31965 / 1029 (31.08x)` | `26179 / 489  (53.49x)` |
-| [HQDering](https://thefeeltrain.github.io/vapoursynth-feel/filters/hqdering/ "core.vsfeel.HQDering(clip)") | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | `13914 / 260  (53.62x)` | `13076 / 118 (110.81x)` |
-| [Unsharpen](https://thefeeltrain.github.io/vapoursynth-feel/filters/unsharpen/ "core.vsfeel.Unsharpen(clip)") | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | `42199 / 1663 (25.38x)` | `26512 / 817  (32.45x)` |
+| [AWarpSharp](https://thefeeltrain.github.io/vapoursynth-feel/filters/awarpsharp/ "core.vsfeel.AWarpSharp(clip)") | <span title="vsrgtools.awarpsharp(clip)">awarpsharp</span> | `15988 / 728    (21.95x)` | `17267 / 410  (42.10x)` |
+| [BasedAA](https://thefeeltrain.github.io/vapoursynth-feel/filters/basedaa/ "core.vsfeel.BasedAA(clip)") | <span title="vsaa.based_aa(clip, supersampler=NNEDI3(gpu=True))">based_aa</span> | `  586 / 36     (16.31x)` | `  445 / 24   (18.30x)` |
+| [ContraSharp](https://thefeeltrain.github.io/vapoursynth-feel/filters/contrasharp/ "core.vsfeel.ContraSharp(denoised, clip, fine=True)") | <span title="vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)">contrasharpening</span> | `23263 / 249    (93.50x)` | `24893 / 123 (203.04x)` |
+| [DebandDetailMask](https://thefeeltrain.github.io/vapoursynth-feel/filters/debanddetailmask/ "core.vsfeel.DebandDetailMask(clip)") | <span title="vsdeband.deband_detail_mask(clip)">deband_detail_mask</span> | ` 8872 / 178    (49.79x)` | ` 8522 / 86   (98.98x)` |
+| [DeblockQED](https://thefeeltrain.github.io/vapoursynth-feel/filters/deblockqed/ "core.vsfeel.DeblockQED(clip)") | <span title="vsdenoise.deblock_qed(clip)">deblock_qed</span> | `24083 / 444    (54.29x)` | `18862 / 213  (88.72x)` |
+| [DehaloAlpha](https://thefeeltrain.github.io/vapoursynth-feel/filters/dehaloalpha/ "core.vsfeel.DehaloAlpha(clip)") | <span title="vsdehalo.dehalo_alpha(clip)">dehalo_alpha</span> | `13475 / 252    (53.39x)` | `10036 / 138  (72.88x)` |
+| [EdgeCleaner](https://thefeeltrain.github.io/vapoursynth-feel/filters/edgecleaner/ "core.vsfeel.EdgeCleaner(clip)") | <span title="vsdehalo.edge_cleaner(clip)">edge_cleaner</span> | `27560 / 546    (50.44x)` | `27699 / 245 (112.87x)` |
+| [FineDehalo](https://thefeeltrain.github.io/vapoursynth-feel/filters/finedehalo/ "core.vsfeel.FineDehalo(clip)") | <span title="vsdehalo.fine_dehalo(clip)">fine_dehalo</span> | `12225 / 170    (72.08x)` | `12492 / 76  (163.72x)` |
+| [FineSharp](https://thefeeltrain.github.io/vapoursynth-feel/filters/finesharp/ "core.vsfeel.FineSharp(clip)") | <span title="vsrgtools.fine_sharp(clip)">fine_sharp</span> | `21136 / 328    (64.42x)` | `23706 / 162 (146.52x)` |
+| [Grainer, gauss](https://thefeeltrain.github.io/vapoursynth-feel/filters/grainer/ "core.vsfeel.Grainer(clip, 2, type=&quot;gauss&quot;)") | <span title="vsdeband.Grainer.GAUSS(clip, 2)">Grainer.GAUSS</span> | `31882 / 1030   (30.94x)` | `26080 / 489  (53.38x)` |
+| [Grainer, fbm_simplex](https://thefeeltrain.github.io/vapoursynth-feel/filters/grainer/ "core.vsfeel.Grainer(clip, 8, type=&quot;fbm_simplex&quot;)") | <span title="vsdeband.Grainer.FBM_SIMPLEX(clip, 8)">Grainer.FBM_SIMPLEX</span> | ` 8028 / 42    (193.45x)` | ` 8273 / 42  (195.57x)` |
+| [Grainer, poisson](https://thefeeltrain.github.io/vapoursynth-feel/filters/grainer/ "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | `29622 / 9    (3366.08x)` | `26370 / ---   (0.00x)` |
+| [HQDering](https://thefeeltrain.github.io/vapoursynth-feel/filters/hqdering/ "core.vsfeel.HQDering(clip)") | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | `13914 / 260    (53.62x)` | `13076 / 118 (110.81x)` |
+| [Unsharpen](https://thefeeltrain.github.io/vapoursynth-feel/filters/unsharpen/ "core.vsfeel.Unsharpen(clip)") | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | `42199 / 1663   (25.38x)` | `26512 / 817  (32.45x)` |
 
 #### Functions
 

@@ -43,8 +43,29 @@ class Row:
     jetpack: str
     # Frames in flight. Other than 16 only where the vs-jetpack function is faster that way.
     requests: int = 16
+    formats: tuple[str, ...] = FORMATS  # that vs-jetpack's call works with
+    on_gpu: bool = False  # vs-jetpack's call, too
 
 
+# All types with grain of about the same strength, a deviation of 1.3 to 1.5 on an 8-bit scale.
+# On floats, vs-noise's poisson leaves the memory as it was and vs-placebo adds nothing.
+GRAINER = tuple(
+    Row(
+        f'core.vsfeel.Grainer(clip, {strength}, type="{kind}")',
+        f"vsdeband.Grainer.{kind.upper()}(clip, {strength})",
+        requests=requests,
+        formats=("u16",) if kind in ("poisson", "placebo") else FORMATS,
+        on_gpu=kind == "placebo",
+    )
+    for kind, strength, requests in (
+        ("gauss", 2, 16),
+        ("perlin", 5, 24),
+        ("simplex", 5, 24),
+        ("fbm_simplex", 8, 24),
+        ("poisson", 60, 8),
+        ("placebo", 20, 16),
+    )
+)
 EQUIVALENTS = (
     Row("core.vsfeel.AWarpSharp(clip)", "vsrgtools.awarpsharp(clip)"),
     Row("core.vsfeel.BasedAA(clip)", "vsaa.based_aa(clip, supersampler=NNEDI3(gpu=True))"),
@@ -58,7 +79,7 @@ EQUIVALENTS = (
     Row("core.vsfeel.EdgeCleaner(clip)", "vsdehalo.edge_cleaner(clip)"),
     Row("core.vsfeel.FineDehalo(clip)", "vsdehalo.fine_dehalo(clip)"),
     Row("core.vsfeel.FineSharp(clip)", "vsrgtools.fine_sharp(clip)"),
-    Row("core.vsfeel.Grainer(clip, 2)", "vsdeband.Grainer.GAUSS(clip, 2)"),
+    *GRAINER,
     Row("core.vsfeel.HQDering(clip)", "vsdehalo.hq_dering(clip)"),
     Row("core.vsfeel.Unsharpen(clip)", "vsrgtools.unsharpen(clip)"),
 )
@@ -102,8 +123,10 @@ vsaa.based_aa = functools.partial(vsaa.based_aa, postfilter=_postfilter)
 
 
 def _name(call: str) -> str:
-    """The name of a call without its module."""
-    return re.sub(r"^(core\.)?vs\w+\.", "", call.partition("(")[0])
+    """The name of a call without its module, with the type of a Grainer."""
+    name, _, args = call.partition("(")
+    kind = re.search(r'type="(\w+)"', args)
+    return re.sub(r"^(core\.)?vs\w+\.", "", name) + (f", {kind[1]}" if kind else "")
 
 
 def _setup(call: str) -> str:
@@ -143,6 +166,7 @@ def bench_row(
 ) -> dict[str, float]:
     """The median fps of a row's calls, without those that failed."""
     calls = dict(zip(ARMS, (row.vsfeel, row.jetpack)))
+    arms = [arm for arm in arms if arm == "vsfeel" or fmt in row.formats]
 
     def run_one(arm: str, seconds: float) -> B.Timing | None:
         return run_call(calls[arm], fmt, arm == "vsfeel", row.requests, seconds, ns)
@@ -220,7 +244,7 @@ def main() -> None:
         f"{_name(row.vsfeel)} ({fmt})"
         for fmt in ([ns.format] if ns.format else FORMATS)
         for row in rows
-        if len(bench_row(row, fmt, ns, schedule)) < len(ARMS)
+        if len(bench_row(row, fmt, ns, schedule)) < 1 + (fmt in row.formats)
     ]
     if failed:
         sys.exit(f"a call failed in: {', '.join(failed)}")

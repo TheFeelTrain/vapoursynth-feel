@@ -30,6 +30,7 @@ import benchmark_chains as C
 DOCS = B.REPO_ROOT / "docs"
 README = B.REPO_ROOT / "README.md"
 README_GPU = "rtx-5070-ti"
+NOT_IN_README = ("Grainer, perlin", "Grainer, simplex", "Grainer, placebo")
 RADEON = "The Radeon 8060S was measured only once, on a shared machine."
 DOCS_URL = "https://thefeeltrain.github.io/vapoursynth-feel/"
 CLIP_URL = "https://thefeeltra.in/clip.mkv"
@@ -98,8 +99,9 @@ def measure(name: str, wanted: list[str]) -> None:
     schedule = B._make_schedule(ns)
     failed = []
 
-    def add(row: str, fmt: str, reference: str, run: Callable[[list[str]], dict]) -> None:
-        on_cpu = reference in (*ON_CPU, "vs-jetpack")
+    def add(
+        row: str, fmt: str, reference: str, on_cpu: bool, run: Callable[[list[str]], dict]
+    ) -> None:
         arms = ["vsfeel"] * (kind == "gpu") + [reference] * (on_cpu == (kind == "cpu"))
         if not arms or wanted and row not in wanted:
             return
@@ -124,12 +126,13 @@ def measure(name: str, wanted: list[str]) -> None:
                 ns.plugins = arms
                 return B.bench_filter(fname, ns, schedule)
 
-            add(B.FILTERS[fname].title, ns.format, reference, run)
+            add(B.FILTERS[fname].title, ns.format, reference, reference in ON_CPU, run)
         for row in (row for table in C.TABLES.values() for row in table if ns.format in C.FORMATS):
             add(
                 C._name(row.vsfeel),
                 ns.format,
                 "vs-jetpack",
+                not row.on_gpu,
                 lambda arms, row=row: C.bench_row(row, ns.format, ns, schedule, arms),
             )
     if failed:
@@ -211,11 +214,13 @@ def pages() -> dict[Path, str]:
         "Frames per second at 1080p{}, as vsfeel / reference. Hover over a name for its settings.\n"
     )
     on_cpu = (
-        "vs-jetpack and the references with a * run on the CPU, except for `based_aa`'s NNEDI3. "
+        "vs-jetpack and the references with a * run on the CPU, except for `based_aa`'s NNEDI3{}. "
         f"Their numbers are all from an {cpu['cpu']}."
     )
     page = ["---\nhide:\n  - toc\n---\n"]  # the tables need the width
-    page += [f"# Performance\n\n{intro.format('')}\n{on_cpu} {RADEON}\n"]
+    page += [
+        f"# Performance\n\n{intro.format('')}\n{on_cpu.format(' and `Grainer.PLACEBO`')} {RADEON}\n"
+    ]
     speed = {
         short(gpu): sum(x.get("u16", [0])[0] for x in gpu["fps"].values())
         for gpu in systems.values()
@@ -231,8 +236,10 @@ def pages() -> dict[Path, str]:
     gpu = systems[README_GPU]
     own = [
         intro.format(f" on an {short(gpu)}"),
-        f"{on_cpu} More GPUs are in the [docs](performance.md).\n",
+        f"{on_cpu.format('')} More GPUs are in the [docs](performance.md).\n",
     ]
+    for row in NOT_IN_README:
+        gpu["fps"].pop(row, None)
     own += [f"#### {title}\n\n{table(title, rows[title], gpu, cpu)}\n" for title in rows]
     text = re.sub(r"\]\(([\w/]+)\.md", rf"]({DOCS_URL}\1/", "\n".join(own))
     before, rest = README.read_text().split("## Performance\n\n")

@@ -522,13 +522,14 @@ def test_benchmark_page_measures(monkeypatch, tmp_path, page, name):
         page.measure(name, [])
         rows = page.names()
         chains = {*rows["vs-jetpack equivalents"], *rows["Functions"]}
-        assert set(asked) == {"hysteresis", "repair"} | chains
+        assert set(asked) == {"hysteresis", "repair"} | chains - {"Grainer, placebo"}
         assert (asked["repair"], asked["Unsharpen"]) == (["zsmooth"], ["vs-jetpack"])
     else:
         with pytest.raises(SystemExit, match=r"failed: WNNM \(u16\)"):
             page.measure(name, [])
         assert asked["bm3d"] == ["vsfeel", "vszip"]
         assert asked["repair"] == asked["Unsharpen"] == ["vsfeel"]
+        assert asked["Grainer, placebo"] == ["vsfeel", "vs-jetpack"]  # on the GPU, too
     fps = json.loads(results.read_text())["fps"]
     assert fps["WNNM"]["u16"] == [7.0, 6.0]
     assert fps["Unsharpen"] == {"u16": [5.0], "f32": [5.0]}
