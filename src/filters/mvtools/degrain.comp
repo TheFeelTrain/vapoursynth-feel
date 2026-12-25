@@ -25,6 +25,8 @@
  *          is ever stored: with half overlap the grid cuts the picture into
  *          cells of half a block, each covered by the same four blocks, and a
  *          lane renders 4x4 samples of one cell.
+ *   GENERAL does the same for any overlap, block size, padding, and `sharp`, sample by
+ *          sample, with the references from the super frame.
  *
  * RENDER computes a half-pel sample where it is used, from the clip itself. That
  * is exactly the sample of MVUtensils' padded half-pel planes, whose own rules
@@ -51,6 +53,7 @@ layout(constant_id = 9) const int PARTS = 1; // 2: U and V, side by side
 layout(constant_id = 10) const int PEAK = 65535; // an integer clip's largest sample
 layout(constant_id = 11) const bool HALF_PEL_PLANES = true;
 layout(constant_id = 12) const int RFILTER = 1;
+layout(constant_id = 13) const int SHARP = 2;
 
 layout(push_constant) uniform PushConstants {
     uvec4 from; // PLANES: the addresses of one or two planes of the clip
@@ -87,6 +90,18 @@ layout(constant_id = 19) const uint LIMIT = 0; // in codes, or a float's bits
 layout(constant_id = 20) const int PEAK = 65535; // an integer clip's largest sample
 layout(constant_id = 21) const int UNIT = 1; // of the vectors, in half pixels: 1 or 2
 layout(constant_id = 22) const int WINDOW_STEP = 32;
+#define SHARP 2
+// GENERAL: STEP_X and STEP_Y are a block's size without the overlap here. Then the
+// vectors' precision, and the MvPlane of the super frame's level 0.
+layout(constant_id = 23) const int OVERLAP_X = 0;
+layout(constant_id = 24) const int OVERLAP_Y = 0;
+layout(constant_id = 25) const int PEL_SHIFT = 1;
+layout(constant_id = 26) const int OFFSET = 0;
+layout(constant_id = 27) const int PITCH = 1984;
+layout(constant_id = 28) const int ROWS = 1112;
+layout(constant_id = 29) const int PADDED_W = 1952;
+layout(constant_id = 30) const int PAD_X = 16;
+layout(constant_id = 31) const int PAD_Y = 16;
 
 #define GROUPS ((DIRS + 3) / 4) // of four directions, whose weights share a word
 
@@ -213,7 +228,7 @@ void main() {
 
 #endif
 
-#if defined(ENTRY_PLANES) || defined(ENTRY_RENDER)
+#if defined(ENTRY_PLANES) || defined(ENTRY_RENDER) || defined(ENTRY_GENERAL)
 
 // No array here may be indexed by anything but a constant, and no unrolled loop
 // may hold a branch around another loop: NVIDIA then moves the array to memory.
@@ -361,12 +376,15 @@ Span load_span(uvec2 plane, int x, int y, bool edge) {
     return s;
 }
 
-// The Wiener half-pel filter (1, -5, 20, 20, -5, 1) / 32.
+// The half-pel filter: Wiener, (1, -5, 20, 20, -5, 1) / 32, or with sharp 1 bicubic,
+// (-1, 9, 9, -1) / 16.
 #if defined(INTEGERS)
 // Whole numbers below 2^24, so floats are exact in any order.
 #define HALF_PEL(T)                                                            \
     T half_pel(T a, T b, T c, T d, T e, T f) {                                 \
-        const T sum = a + f + 20.0 * (c + d) - 5.0 * (b + e) + 16.0;           \
+        const T sum = SHARP == 1                                               \
+                          ? 18.0 * (c + d) - 2.0 * (b + e) + 16.0              \
+                          : a + f + 20.0 * (c + d) - 5.0 * (b + e) + 16.0;     \
         return clamp(floor(sum * (1.0 / 32.0)), T(0.0), T(PEAK));              \
     }
 #else
@@ -376,7 +394,8 @@ Span load_span(uvec2 plane, int x, int y, bool edge) {
     T half_pel(T a, T b, T c, T d, T e, T f) {                                 \
         precise T inner = ((c + d) * 4.0 - (b + e)) * 5.0;                     \
         precise T outer = a + (f + inner);                                     \
-        return outer * (1.0 / 32.0);                                           \
+        precise T cubic = (c + d) * 9.0 - (b + e);                             \
+        return SHARP == 1 ? cubic * (1.0 / 16.0) : outer * (1.0 / 32.0);       \
     }
 #endif
 HALF_PEL(vec4)
@@ -442,7 +461,9 @@ Span mean_down(Span a, Span b) {
 
 // The samples half a pixel to the right, for a tile from column x of the padded
 // plane on. In MVUtensils the first two and the last four samples of a row or
-// column are plain means of two.
+// column are plain means of two, with sharp 1 the first and the last three, with
+// sharp 0 all.
+#define NEAR (SHARP == 1 ? 1 : 2)
 ROW right_of(Span s, int x) {
 #if TILE == 4
     const ivec4 at = x + ivec4(0, 1, 2, 3);
@@ -451,8 +472,24 @@ ROW right_of(Span s, int x) {
     const ivec2 at = x + ivec2(0, 1);
     const vec2 mean = MEAN(tile_row(s, false), vec2(s.a.w, s.b.x));
 #endif
-    return mix(tile_row(s, true), mean,
-               lessThan(min(at - 2, PADDED_W - 5 - at), IROW(0)));
+    return SHARP == 0 ? mean
+                      : mix(tile_row(s, true), mean,
+                            lessThan(min(at - NEAR, PADDED_W - 3 - NEAR - at), IROW(0)));
+}
+
+// With sharp 0, between four samples: their mean, rounded once.
+ROW between(Span a, Span b) {
+#if TILE == 4
+    const ROW c = vec4(a.a.w, a.b.xyz), d = vec4(b.a.w, b.b.xyz);
+#else
+    const ROW c = vec2(a.a.w, a.b.x), d = vec2(b.a.w, b.b.x);
+#endif
+#if defined(INTEGERS)
+    return floor((tile_row(a, false) + c + tile_row(b, false) + d + 2.0) * 0.25);
+#else
+    precise ROW sum = tile_row(a, false) + c + tile_row(b, false) + d;
+    return sum * 0.25;
+#endif
 }
 
 void store(int plane, int x, int y, ROW u, ROW v) {
@@ -497,14 +534,15 @@ void main() {
         [[unroll]] for (int j = 0; j < HIGH; ++j) {
             Span low = half_down(s[j], s[j + 1], s[j + 2], s[j + 3], s[j + 4],
                                  s[j + 5]);
-            if (at.y + j < 2 || at.y + j >= ROWS - 4) {
+            if (SHARP == 0 || at.y + j < NEAR || at.y + j >= ROWS - 2 - NEAR) {
                 low = mean_down(s[j + 2], s[j + 3]);
             }
             const int i = 4 * HIGH * part + 4 * j;
             o[i] = tile_row(s[j + 2], false);
             o[i + 1] = right_of(s[j + 2], at.x);
             o[i + 2] = tile_row(low, false);
-            o[i + 3] = right_of(low, at.x);
+            o[i + 3] =
+                SHARP == 0 ? between(s[j + 2], s[j + 3]) : right_of(low, at.x);
         }
     }
     [[unroll]] for (int j = 0; j < HIGH; ++j) {
@@ -601,7 +639,36 @@ void main() {
     }
 }
 
-#elif defined(ENTRY_RENDER)
+#elif defined(ENTRY_RENDER) || defined(ENTRY_GENERAL)
+
+// A tile's row of the output, from sample `to` on.
+void store_row(uvec2 target, int to, ROW o) {
+#if defined(IO_F16)
+    // packHalf2x16 may round toward zero, a store of a half does not.
+    Halves(target).v[to] = float16_t(o.x);
+    Halves(target).v[to + 1] = float16_t(o.y);
+#if TILE == 4
+    Halves(target).v[to + 2] = float16_t(o.z);
+    Halves(target).v[to + 3] = float16_t(o.w);
+#endif
+#elif defined(IO_F32)
+    Pairs(target).w[to / 2] = floatBitsToUint(o.xy);
+#if TILE == 4
+    Pairs(target).w[to / 2 + 1] = floatBitsToUint(o.zw);
+#endif
+#elif defined(IO_U8) && TILE == 4
+    Words(target).w[to / 4] =
+        PACK(o.x, o.z) | PACK(o.y, o.w) << 8;
+#elif defined(IO_U8)
+    Halves(target).v[to / 2] = uint16_t(uint(o.x) | uint(o.y) << 8);
+#elif TILE == 4
+    Pairs(target).w[to / 4] = uvec2(PACK(o.x, o.y), PACK(o.z, o.w));
+#else
+    Words(target).w[to / 2] = PACK(o.x, o.y);
+#endif
+}
+
+#if defined(ENTRY_RENDER)
 
 // The tile of a reference at position at, in half pixels.
 void load_tile(uvec2 plane, ivec2 at, const bool tall, out ROW t[HIGH]) {
@@ -861,33 +928,125 @@ void main() {
             }
 #endif
             if (at.y + j < HEIGHT) {
-                const int to = (at.y + j) * STRIDE + at.x;
-#if defined(IO_F16)
-                // packHalf2x16 may round toward zero, a store of a half does not.
-                Halves(target).v[to] = float16_t(o.x);
-                Halves(target).v[to + 1] = float16_t(o.y);
-#if TILE == 4
-                Halves(target).v[to + 2] = float16_t(o.z);
-                Halves(target).v[to + 3] = float16_t(o.w);
-#endif
-#elif defined(IO_F32)
-                Pairs(target).w[to / 2] = floatBitsToUint(o.xy);
-#if TILE == 4
-                Pairs(target).w[to / 2 + 1] = floatBitsToUint(o.zw);
-#endif
-#elif defined(IO_U8) && TILE == 4
-                Words(target).w[to / 4] =
-                    PACK(o.x, o.z) | PACK(o.y, o.w) << 8;
-#elif defined(IO_U8)
-                Halves(target).v[to / 2] = uint16_t(uint(o.x) | uint(o.y) << 8);
-#elif TILE == 4
-                Pairs(target).w[to / 4] = uvec2(PACK(o.x, o.y), PACK(o.z, o.w));
-#else
-                Words(target).w[to / 2] = PACK(o.x, o.y);
-#endif
+                store_row(target, (at.y + j) * STRIDE + at.x, ROW(o));
             }
         }
     }
 }
+
+#else // ENTRY_GENERAL
+
+float super_at(uvec2 frame, int i) {
+#if defined(IO_F32)
+    return uintBitsToFloat(Words(frame).w[i]);
+#else
+    return unpack(uvec2(Words(frame).w[i >> 1] >> (16 * (i & 1)), 0)).x;
+#endif
+}
+
+// The reference's sample that `vector` leads to from p.
+float reference_at(uvec2 frame, int plane, ivec2 p, uint vector) {
+    const ivec2 v = ivec2(bitfieldExtract(int(vector), 0, 16), int(vector) >> 16);
+    const ivec2 to = (p << PEL_SHIFT) + (v >> ivec2(SS_X, SS_Y));
+    const ivec2 between = to & (1 << PEL_SHIFT) - 1;
+    const ivec2 at = clamp((to >> PEL_SHIFT) + ivec2(PAD_X, PAD_Y), ivec2(0),
+                           ivec2(PADDED_W - 1, ROWS - 1));
+    const int row = (between.x | between.y << PEL_SHIFT) * ROWS + at.y;
+    return super_at(frame,
+                    OFFSET + row * PITCH + (plane == 0 ? at.x : 2 * at.x + plane - 1));
+}
+
+// A block's window at its i-th sample in one direction: it rises over the overlap,
+// falls over the next one, and is 1 between them and towards the picture's edge.
+float window_at(int n, int i, int step, int overlap, bool first, bool last) {
+    if (i < overlap && !first) {
+        return uintBitsToFloat(table[WINDOW + n * WINDOW_STEP + i]);
+    }
+    if (i >= step && !last) {
+        return uintBitsToFloat(table[WINDOW + (n + 1) * WINDOW_STEP + i - step]);
+    }
+    return 1.0;
+}
+
+float rendered(int plane, ivec2 p, float centre) {
+    const ivec2 size = ivec2(STEP_X, STEP_Y);
+    const ivec2 whole_size = ivec2(STEP_X + OVERLAP_X, STEP_Y + OVERLAP_Y);
+    const ivec2 cell = p / size;
+#if defined(INTEGERS)
+    int all = 16;
+#else
+    precise float all = 0.0;
+#endif
+    // The up to four blocks over the sample, in MVUtensils' order.
+    for (int k = 0; k < 4; ++k) {
+        const ivec2 b = cell - 1 + ivec2(k & 1, k >> 1);
+        const ivec2 i = p - b * size;
+        if (any(lessThan(b, ivec2(0))) || b.x >= NBX || b.y >= NBY ||
+            any(greaterThanEqual(i, whole_size))) {
+            continue;
+        }
+        const int word = ((SET * NBY + b.y) * NBX + b.x) * GROUPS;
+        uint own = 256;
+        for (int g = 0; g < DIRS; ++g) {
+            own -= weight[word + (g >> 2)] >> 8 * (g & 3) & 0xFFu;
+        }
+        precise float sum = centre * float(own);
+        for (int g = 0; g < DIRS; ++g) {
+            const uint w = weight[word + (g >> 2)] >> 8 * (g & 3) & 0xFFu;
+            if (w != 0) {
+                precise float product =
+                    reference_at(address(g, 0), plane, p,
+                                 record[(g * NBY + b.y) * RECORDS + b.x].x) *
+                    float(w);
+                sum += product;
+            }
+        }
+        // Of a single block in a row the left side has a window, of a single one in a
+        // column the lower side.
+        precise float shape =
+            window_at(2, i.y, STEP_Y, OVERLAP_Y, b.y == 0, b.y == NBY - 1 && NBY > 1) *
+            window_at(0, i.x, STEP_X, OVERLAP_X, b.x == 0 && NBX > 1, b.x == NBX - 1);
+        const int whole = int(shape * 2048.0 + 0.5);
+#if defined(INTEGERS)
+        all += (int(sum + 128.0) >> 8) * whole >> 6;
+#else
+        precise float some = sum * (1.0 / 256.0) * float(whole) * (1.0 / 64.0);
+        all += some;
+#endif
+    }
+#if defined(INTEGERS)
+    return float(min(all >> 5, PEAK));
+#else
+    return all * (1.0 / 32.0);
+#endif
+}
+
+// A lane does four samples side by side, so that it stores whole words.
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() {
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy) * ivec2(4, 1);
+    if (at.x >= WIDTH || at.y >= HEIGHT) {
+        return;
+    }
+    const int to = at.y * STRIDE + at.x;
+    for (int plane = PLANE; plane < PLANE + PLANES; ++plane) {
+        vec4 o, s;
+        [[unroll]] for (int k = 0; k < 4; ++k) {
+            s[k] = sample_at(address(DIRS, plane), to + k);
+            o[k] = rendered(plane, at + ivec2(k, 0), s[k]);
+        }
+        if (LIMITED) {
+#if defined(INTEGERS)
+            const float limit = float(LIMIT);
+#else
+            const float limit = uintBitsToFloat(LIMIT);
+#endif
+            o = clamp(o, s - limit, s + limit);
+        }
+        store_row(address(DIRS + 1, plane), to, o);
+    }
+}
+
+#endif // ENTRY_RENDER or ENTRY_GENERAL
 
 #endif

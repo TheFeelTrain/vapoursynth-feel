@@ -40,7 +40,7 @@ vsfeel.feel_degrain(
 - ### `blksize`
     (int, default: 16, values: 8, 16, 32, 64, or 128): Starting block size in pixels. Larger blocks run faster (especially on the GPU), but track fine motion less closely.
 - ### `overlap_div`
-    (int, default: 2): Block overlap divisor. Only `2` (half overlap) is supported.
+    (int, default: 2, or two values): Which part of a block overlaps the next one: `2` is a half (the most), `4` a quarter, and `0` none. Less overlap runs faster.
 - ### `refine`
     (int, default: 1): How many times to split blocks in half after the first search, down to 8x8.
 - ### `thsad`, `thsad2`

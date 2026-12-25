@@ -40,7 +40,7 @@ core.vsfeel.AnalyseMany(
 - ### `blksize`
     (int[], default: from `Super`): Square block size (`8`, `16`, `32`, `64`, or `128`).
 - ### `overlap`
-    (int[], default: from `Super`): Block overlap in pixels. Must be half of `blksize`.
+    (int[], default: from `Super`): Block overlap in pixels, from `0` to half of `blksize`. Less overlap means fewer blocks and a faster search.
 - ### `mvlambda`
     (int, default: 1000): Keeps neighboring motion vectors pointing in similar directions. Raising it gives smoother motion in flat or noisy areas, but can miss small moving objects.
 - ### `chroma`
@@ -54,7 +54,7 @@ core.vsfeel.AnalyseMany(
 - ### `satd`
     (int, default: 0): Set to `1` to score block matches with SATD (a transform-based check) instead of plain pixel differences (SAD). Runs slower.
 - ### `refine`
-    (int, default: 0): How many times to split blocks in half for finer motion tracking. The last split must not go below 8x8.
+    (int, default: 0): How many times to split blocks in half for finer motion tracking. The last split must not go below 8x8. Needs an `overlap` of half.
 - ### `thsad`
     (int, default: 200): Used with `refine`: split blocks whose match error is above this limit are searched again. Uses the same scale as [Degrain](degrain.md)'s `thsad`.
 - ### `radius`

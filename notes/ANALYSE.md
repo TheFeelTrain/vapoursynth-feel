@@ -9,8 +9,8 @@ equal ones; it did in none of 146,000. Where sharpened half pixels are beyond 0 
 4:4:4 stops at what fits in 32 bits, and MVUtensils' goes on: with blocks of 128 that swap black
 and white, SADs came out up to 0.06% smaller, and with `pnew=0` 4 of 320 vectors were others.
 Without that the sum starts again at 0, and at any block size most vectors can be wrong.
-f16 is exact against f32 on the same samples. Blocks of 8, 16, 32, 64 and 128 at half
-overlap, `pel` 1 or 2, `search` 1 to 3, `trymany=0`; anything else is refused.
+f16 is exact against f32 on the same samples. Blocks of 8, 16, 32, 64 and 128 with any
+overlap up to half, `pel` 1 or 2, `search` 1 to 3, `trymany=0`; anything else is refused.
 
 | GPU ms per frame, vectors only, 1080p 4:2:0 u16 | Radeon 8060S | RTX 5090 | RTX 5070 Ti | RTX 5070 | RTX 3060 | RTX 2080 Ti |
 |---|---:|---:|---:|---:|---:|---:|
@@ -90,6 +90,13 @@ them only find out that nothing changes, and far too much with grain.
 - **Windows.** Each cell of half a block is compared once with 10x10 vectors around the mean of
   the coarser level's vectors of the four blocks on it, and with zero and the global one.
   All rounds then only add four table entries per candidate.
+- **With another overlap than half every block has four cells of its own** (`HALF`), as no two
+  blocks share a whole one. Without any overlap that is as much work as the shared ones at
+  half. Through the general kernels sigma 3 took 39 instead of 1.9 ms on the RTX 5090 at blocks 16
+  without overlap, and 71 instead of 5.3 on the RTX 3060. On clean footage the 3060 is up to
+  1.6 times as slow with tables, and still 1.5 to 2.3 times as fast as MVUtensils on its box's CPU.
+- **`refine` only takes half overlaps.** With others the grid of the smaller blocks can be larger
+  than the super's, depending on the size of the clip.
 - **An entry of a u16 cell of 8x8 is luma plus chroma, with luma's lowest byte on top.** MVUtensils
   rounds the penalties of luma and chroma down separately; the low byte is enough to repeat
   that (`with_penalty()`). Larger cells and floats keep the two apart.
@@ -206,6 +213,19 @@ hands its super and vector frames over, so nothing else can hide or cause an err
 test clip has a cut, which leaves work for the serial last step in every case. `test_pans` has
 fast pans in four directions, whose global vectors lie outside each other's tables.
 
+**Two wrong pictures on one Radeon 8060S are put down to that machine.** On 25 December 2026
+`test_reuses_vectors_and_stays_on_the_gpu` failed once, and a loop of the same comparison once, both
+with vectors made in the first seconds of a process and with other programs on the GPU. The
+second one's numbers of wrong samples are those of a single super frame, number 3, that is blank
+or garbage: super frames come before the search. The first one's could not be repeated. That
+machine is known to lose or blank whole pictures of other filters under such load, too.
+
+- Not the cause: old contents of the scratch buffers (filled with garbage, 105 of 105 cases exact)
+  and the order of the lists (shuffled, exact on the Radeon, an RTX 5070 Ti and the CPU driver).
+- It did not come back: 592 new processes on that Radeon made 1,184 right results, half of them
+  without `search` 1 and 3 and other overlaps, and longer runs about 57,000. An RTX 5070 Ti made
+  526 in 263 new processes.
+
 ## Performance
 
 The same runs by step, all levels together, on the RTX 5070:
@@ -303,7 +323,7 @@ times as fast.
   and the Radeon with grain of sigma 2 already. mvutensilsvk is quicker with noise up to sigma
   4, and beside the RTX 5090 on a clean clip as well. See the tables in `DEGRAIN.md`. Nearly all
   of the time goes into the rows.
-- Overlaps other than half, `pel=4`, the other values of `search`, and `trymany`.
+- `pel=4`, the other values of `search`, and `trymany`.
 
 ## Do not retry
 

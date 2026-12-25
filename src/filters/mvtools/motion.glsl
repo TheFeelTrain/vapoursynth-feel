@@ -23,6 +23,9 @@
 layout(constant_id = 0) const int BLK = 8;
 layout(constant_id = 1) const int STEP_X = 4;
 layout(constant_id = 2) const int STEP_Y = 4;
+// Blocks overlap by half: four of them share every quarter, and the weights between two
+// levels are whole 16ths.
+const bool HALF = 4 * STEP_X * STEP_Y == BLK * BLK;
 layout(constant_id = 3) const int PAD_X = 16;
 layout(constant_id = 4) const int PAD_Y = 16;
 layout(constant_id = 5) const int CHROMA = 1;

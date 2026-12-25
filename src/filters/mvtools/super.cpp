@@ -37,6 +37,7 @@ struct SuperSpec {
     int32_t peak;
     VkBool32 half_pel_planes;
     int32_t rfilter;
+    int32_t sharp;
 };
 
 struct SuperPush {
@@ -266,17 +267,14 @@ static void VS_CC SuperCreate(const VSMap * in, VSMap * out,
         const int v = vsapi->mapGetIntSaturated(in, name, 0, &error);
         return error ? fallback : v;
     };
-    // Other values of these two are MVUtensils' too, but not built yet.
     const int pel = scalar("pel", 2);
     if (pel != 1 && pel != 2) {
         return set_error("only \"pel\" 1 and 2 are supported so far.");
     }
-    if (scalar("sharp", 2) != 2) {
-        return set_error("only sharp=2 is supported so far.");
-    }
+    const int sharp = scalar("sharp", 2);
     const int rfilter = scalar("rfilter", 1);
-    if (rfilter < 0 || rfilter > 2) {
-        return set_error("\"rfilter\" must be 0, 1 or 2.");
+    if (std::min(sharp, rfilter) < 0 || std::max(sharp, rfilter) > 2) {
+        return set_error("\"sharp\" and \"rfilter\" must be 0, 1 or 2.");
     }
     for (int i = 0; i < 2; ++i) {
         const int ss = i == 0 ? fmt.subSamplingW : fmt.subSamplingH;
@@ -312,7 +310,8 @@ static void VS_CC SuperCreate(const VSMap * in, VSMap * out,
           .ss_w = fmt.subSamplingW,
           .ss_h = fmt.subSamplingH,
           .chroma = fmt.colorFamily != cfGray,
-          .bits = is_float ? 16 : bits };
+          .bits = is_float ? 16 : bits,
+          .sharp = pel == 1 ? 2 : sharp };
     if (!scalar("onelevel", 0)) {
         g.levels = mv_max_levels(g);
     }
@@ -433,7 +432,8 @@ static void VS_CC SuperCreate(const VSMap * in, VSMap * out,
                       .pad_y = p.pad_y,
                       .parts = parts,
                       .peak = mv_peak(g.bits),
-                      .half_pel_planes = pel == 2 });
+                      .half_pel_planes = pel == 2,
+                      .sharp = g.sharp });
                 step.grid_x = groups(padded_w, 4 / parts);
                 step.grid_y = groups(p.rows, 4);
             } else {

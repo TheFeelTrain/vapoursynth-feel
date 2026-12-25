@@ -16,7 +16,8 @@ core.vsfeel.Degrain(
     int[] weights,
     int thscd1=400,
     float thscd2=51.0,
-    clip center]
+    clip center,
+    clip super]
 )
 ```
 
@@ -38,6 +39,8 @@ core.vsfeel.Degrain(
     (int / float, defaults: 400, 51.0, ranges: 0..16320, 0..100): Scene-change detection limits so frames across a cut are not blended. `thscd1` is the difference (same scale as `thsad`) that marks a block as changed, and `thscd2` is the percentage of changed blocks that triggers a scene change.
 - ### `center`
     (clip, optional): Clip to denoise while pulling neighboring frames from `clip`.
+- ### `super`
+    (clip, optional): Clip from [Super](super.md), made from `clip` with the settings the vectors were made with. `onelevel=1` is enough. Only needed for blocks of 4, an overlap other than half, and with `pel=2` also for `sharp` `0` or `1` and a small `pad`. If it is missing, the error message shows the call that makes it.
 
 Accepts gray and YUV clips. See also [Differences from MVUtensils](super.md#differences-from-mvutensils).
 

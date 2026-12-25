@@ -17,7 +17,8 @@ foreach(io IN LISTS VK_MOTION_IO_TYPES)
         "motion_${io}_settle_coarse|${CMAKE_CURRENT_LIST_DIR}/analyse_small.comp|-DIO_${io_define} -DENTRY_SETTLE -DCOARSE")
 endforeach()
 # Degrain's render kernel exists per sample type and tile: 4x4
-# samples, or 2x2 where half a block of the plane is only 2 wide or high.
+# samples, or 2x2 where half a block of the plane is only 2 wide or high. The general
+# one does what they cannot.
 foreach(entry count weight)
     string(TOUPPER "${entry}" entry_define)
     list(APPEND VK_VARIANTS
@@ -29,6 +30,8 @@ foreach(io u8 u16 f16 f32)
         list(APPEND VK_VARIANTS
             "degrain_${io}_${tile}x${tile}|${CMAKE_CURRENT_LIST_DIR}/degrain.comp|-DENTRY_RENDER -DIO_${io_define} -DTILE=${tile}")
     endforeach()
+    list(APPEND VK_VARIANTS
+        "degrain_${io}_general|${CMAKE_CURRENT_LIST_DIR}/degrain.comp|-DENTRY_GENERAL -DIO_${io_define} -DTILE=4")
 endforeach()
 # Super: the half-pel planes of luma, of U and V together, and a coarser level, which
 # is u16 for 8 bits, too.

@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 __all__ = ["feel_degrain"]
 
 import numpy as np
-from jetpytools import CustomValueError, KwargsNotNone, fallback, normalize_seq, to_arr
+from jetpytools import KwargsNotNone, fallback, normalize_seq, to_arr
 from vsdenoise import MVToolsPreset, prefilter_to_full_range
 from vstools import Planes, core, normalize_planes, scale_delta, vs
 
@@ -111,7 +111,8 @@ def feel_degrain(
         tr: How many frames before and after are averaged.
         blksize: Block size of the search. Larger blocks are less sensitive to
             noise and faster, but less accurate.
-        overlap_div: How much blocks overlap. Only 2, by half, is supported.
+        overlap_div: Which part of a block overlaps the next one: 2 is a half, the
+            most there is, and 0 is none.
         refine: How often the vectors are refined with blocks of half the size.
         thsad: Blocks that differ more than this are not averaged. One value, or
             one for luma and one for chroma.
@@ -134,6 +135,9 @@ def feel_degrain(
         for key in ("super", "analyze", "recalculate", "degrain")
     }
 
+    def pick(kind: str, names: tuple[str, ...]) -> dict[str, Any]:
+        return KwargsNotNone({name: args[kind].get(name) for name in names})
+
     if vectors is None:
         search = preset.get("search_clip") if prefilter is None else prefilter
 
@@ -142,32 +146,33 @@ def feel_degrain(
         elif callable(search):
             search = search(clip)
 
-        blocks = list(normalize_seq(blksize, 2))
-        if normalize_seq(overlap_div, 2) != [2, 2]:
-            raise CustomValueError(
-                'Only "overlap_div"=2, an overlap by half, is supported.', feel_degrain, overlap_div
-            )
+        search = ensure_resident(clip if search is None else search)
+        blocks, divs = normalize_seq(blksize, 2), normalize_seq(overlap_div, 2)
         chroma = preset.get("chroma")
         chroma = True if chroma is None else chroma
         thsad_recalc = round(to_arr(thsad)[0] / 2) if thsad_recalc is None else thsad_recalc
 
         def grid() -> dict[str, list[int]]:
-            return {"blksize": blocks, "overlap": [b // 2 for b in blocks]}
-
-        def pick(kind: str, names: tuple[str, ...]) -> dict[str, Any]:
-            return KwargsNotNone({name: args[kind].get(name) for name in names})
+            overlap = [b // div if div else 0 for b, div in zip(blocks, divs, strict=True)]
+            return {"blksize": blocks, "overlap": overlap}
 
         analyze, again = pick("analyze", ANALYZE), pick("recalculate", RECALCULATE)
-        # One super clip serves every block size.
-        sup = core.vsfeel.Super(
-            ensure_resident(clip if search is None else search),
-            pad=[fallback(p, 16) for p in normalize_seq(preset.get("pad"), 2)],
-            pel=fallback(preset.get("pel"), 2),
-            **grid(),
-            **pick("super", SUPER),
-        )
+
+        def make_super() -> vs.VideoNode:
+            return core.vsfeel.Super(
+                search,
+                pad=[fallback(p, 16) for p in normalize_seq(preset.get("pad"), 2)],
+                pel=fallback(preset.get("pel"), 2),
+                **grid(),
+                **pick("super", SUPER),
+            )
+
+        sup = make_super()
+        # With half overlaps one super clip serves every block size.
+        halves = divs == [2, 2]
         built_in = (
-            again.get("smooth", True)
+            halves
+            and again.get("smooth", True)
             and again.get("search", 2) == 2
             and again.get("searchparam", 2) == 2
             and all(again.get(k) == analyze.get(k) for k in SHARED)
@@ -185,6 +190,7 @@ def feel_degrain(
 
         for _ in range(0 if built_in else refine):
             blocks = [b // 2 for b in blocks]
+            sup = sup if halves else make_super()
             vectors = core.vsfeel.Recalculate(
                 sup, vectors, thsad=thsad_recalc, chroma=chroma, **grid(), **again
             )
@@ -194,6 +200,20 @@ def feel_degrain(
         scale_delta(v, 8, clip) if isfinite(v) else v for v in normalize_seq(limit, 2)
     ]
     thscd1, thscd2 = thscd if isinstance(thscd, tuple) else (thscd, None)
+
+    # Degrain takes the moved pictures from a super clip where it cannot make them itself,
+    # as with other overlaps than half. It has to fit the vectors.
+    with vectors.get_frame(0) as f:
+        made = list(f.props["FeelVectors"])[5:12]
+    sup = core.vsfeel.Super(
+        clip,
+        blksize=made[:2],
+        overlap=made[2:4],
+        pad=made[4:6],
+        pel=made[6],
+        onelevel=True,
+        **pick("super", SUPER),
+    )
 
     degrained = core.vsfeel.Degrain(
         clip,
@@ -208,6 +228,7 @@ def feel_degrain(
             thscd1=thscd1,
             thscd2=thscd2,
             center=mfilter(clip) if callable(mfilter) else mfilter,
+            super=sup,
         ),
     )
 

@@ -79,6 +79,10 @@ def blocks(blksize):
         ("YUV444P8", (201, 121), {**blocks(8), "rfilter": 2, "pad": 1}),
         ("YUV420PS", (202, 122), {**blocks(8), "rfilter": 0}),
         ("YUV420PS", (202, 122), {**blocks(8), "rfilter": 2, "pad": 2}),
+        ("YUV420P16", (202, 122), {**blocks(8), "sharp": 0}),
+        ("YUV444P8", (201, 121), {**blocks(8), "sharp": 1, "pad": 1}),
+        ("YUV420PS", (202, 122), {**blocks(8), "sharp": 0}),
+        ("YUV420PS", (202, 122), {**blocks(8), "sharp": 1}),
     ],
     ids=str,
 )
@@ -87,7 +91,7 @@ def test_super_matches_reference(fmt, size, args):
     clip = noise(fmt, size, 2)
     want, got = core.mvu.Super(clip, **args), cpu_node(core.vsfeel.Super(clip, **args))
     want, got = want.get_frame(1), got.get_frame(1)
-    assert super_geometry(got) == super_geometry(want)
+    assert super_geometry(got) == {**super_geometry(want), "Sharp": args.get("sharp", 2)}
     expected = mvu_super_planes(want)
     for level, planes in enumerate(feel_super_planes(got, expected)):
         for p, (a, b) in enumerate(zip(planes, expected[level], strict=True)):
@@ -97,15 +101,20 @@ def test_super_matches_reference(fmt, size, args):
 
 def search(clip, tr, blksize, **args):
     grid = blocks(blksize)
+    grid["overlap"] = args.pop("overlap", grid["overlap"])
     sup = core.mvu.Super(clip, **grid, **args)
     return sup, core.mvu.AnalyseMany(sup, radius=tr, mvlambda=100, **grid)
 
 
-def compare(clip, tr, blksize, tmp_path, **args):
-    sup, vectors = search(
-        clip, tr, blksize, **{key: args.pop(key) for key in ("pel", "pad") if key in args}
+def compare(clip, tr, blksize, tmp_path, general=False, **args):
+    made = {key: args.pop(key) for key in ("overlap", "pel", "pad", "sharp") if key in args}
+    sup, vectors = search(clip, tr, blksize, **made)
+    actual = core.vsfeel.Degrain(
+        clip,
+        vectors_from_mvu(vectors),
+        super=core.vsfeel.Super(clip, **blocks(blksize) | made, onelevel=1) if general else None,
+        **args,
     )
-    actual = core.vsfeel.Degrain(clip, vectors_from_mvu(vectors), **args)
     expected = core.mvu.Degrain(clip, sup, vectors, **args)
     tol = FLOAT_TOL if clip.format.sample_type is vs.FLOAT else 0.0
     changed = False
@@ -139,6 +148,9 @@ def compare(clip, tr, blksize, tmp_path, **args):
         ("YUV420P16", (394, 262), 2, 128, ALL),
         ("YUV444P16", (260, 134), 1, (128, 64), {**ALL, "limit": 300.0}),
         ("YUV420PS", (394, 262), 1, 128, ALL),
+        ("YUV420P16", (202, 122), 2, (16, 8), ALL),
+        ("YUV420PS", (202, 122), 1, (32, 16), ALL),
+        ("YUV420P16", (330, 190), 1, (64, 32), ALL),
         ("YUV420P8", (330, 190), 2, 16, ALL),
         ("YUV420P8", (201 * 2, 117 * 2), 1, 8, {**ALL, "limit": [3.0, 5.4]}),
         ("YUV444P8", (133, 101), 1, 8, ALL),
@@ -151,6 +163,46 @@ def compare(clip, tr, blksize, tmp_path, **args):
 )
 def test_degrain_matches_reference(fmt, size, tr, blksize, args, tmp_path):
     compare(noise(fmt, size), tr, blksize, tmp_path, **args)
+
+
+@pytest.mark.parametrize(
+    "fmt,size,tr,blksize,args",
+    [
+        ("YUV420P16", (202, 122), 1, 16, {**ALL, "overlap": 4}),
+        ("YUV420P16", (202, 122), 2, 8, {**ALL, "overlap": 2}),  # 3 samples apart in chroma
+        ("YUV420P16", (202, 122), 1, 16, {**ALL, "overlap": 0}),
+        ("GRAY16", (201, 117), 1, (32, 16), {**ALL, "overlap": [5, 0]}),
+        ("GRAY16", (30, 10), 1, 16, {**ALL, "overlap": 3}),
+        ("GRAY16", (6, 34), 1, 8, {**ALL, "overlap": 3}),
+        ("YUV420P16", (202, 122), 1, 8, {**ALL, "pad": 2, "limit": [300.0, 99.4]}),
+        ("YUV444P16", (101, 61), 1, 4, ALL),
+        ("YUV420P16", (202, 122), 2, (8, 4), ALL),
+        ("YUV420PS", (202, 122), 1, (8, 4), {**ALL, "overlap": [2, 0]}),
+        ("YUV420P16", (202, 122), 1, (16, 8), {**ALL, "overlap": [4, 2]}),
+        ("YUV420P16", (394, 262), 1, 128, {**ALL, "overlap": 32}),
+        ("YUV420P16", (202, 122), 2, 16, {**ALL, "sharp": 0}),
+        ("YUV420P16", (202, 122), 1, 8, {**ALL, "sharp": 1, "planes": [2]}),
+        ("YUV420P16", (202, 122), 1, 8, {**ALL, "pel": 1, "overlap": 2}),
+        ("YUV420P8", (202, 122), 2, 16, {**ALL, "overlap": 4, "limit": 9.0}),
+        ("YUV422P10", (202, 117), 1, 8, {**ALL, "sharp": 1, "thsad": [16000, 9000]}),
+        ("YUV420PS", (202, 122), 2, 16, {**ALL, "overlap": 4}),
+        ("YUV420PS", (202, 122), 1, 8, {**ALL, "sharp": 1, "limit": 0.02}),
+    ],
+    ids=str,
+)
+def test_general_kernel_matches_reference(fmt, size, tr, blksize, args, tmp_path):
+    """What takes the references from a super clip."""
+    compare(noise(fmt, size), tr, blksize, tmp_path, general=True, **args)
+
+
+@pytest.mark.parametrize("fmt", ["YUV420P8", "YUV420PS"])
+def test_a_super_changes_nothing(fmt, tmp_path):
+    """Which kernel runs depends on the options alone."""
+    clip = noise(fmt, (202, 122))
+    vectors = vectors_from_mvu(search(clip, 2, 8)[1])
+    sup = core.vsfeel.Super(clip, **blocks(8))
+    a, b = (core.vsfeel.Degrain(clip, vectors, super=s, **ALL) for s in (None, sup))
+    assert_same(pixels(a, 2), pixels(b, 2), tmp_path, "with and without a super")
 
 
 @pytest.mark.parametrize("args", [{}, {"thscd1": 100, "thscd2": 20.0, "thsad": 900}], ids=str)
@@ -209,7 +261,7 @@ def test_simultaneous_requests_on_the_gpu(tmp_path):
         ("GRAY32", {}, "8 to 16-bit"),
         ("RGB48", {}, "8 to 16-bit"),
         ("GRAY16", {"pel": 4}, "pel"),
-        ("GRAY16", {"sharp": 1}, "sharp=2"),
+        ("GRAY16", {"sharp": 3}, "sharp"),
         ("GRAY16", {"rfilter": 3}, "rfilter"),
         ("GRAY16", {"blksize": 12}, "power of two"),
         ("GRAY16", {"overlap": 6}, "overlap"),
@@ -234,9 +286,9 @@ def test_super_rejects(fmt, args, message):
         ({}, {"weights": [1, 1, -1]}, "weights"),
         ({}, {"thscd1": 16321}, "thscd1"),
         ({}, {"thscd2": 101.0}, "thscd2"),
-        ({"overlap": 2}, {}, "overlap by half"),
-        ({"blksize": 4, "overlap": 2}, {}, "8 to 128"),
-        ({"pad": 8}, {}, r"at least \[10, 10\]"),
+        ({"overlap": 2}, {}, r"blksize=\[8, 8\], overlap=\[2, 2\]"),
+        ({"blksize": 4, "overlap": 2}, {}, "need super="),
+        ({"pad": 8}, {}, r"pad=\[8, 8\], pel=2, sharp=2, onelevel=1"),
         ({"pel": 4}, {}, "pel"),
     ],
     ids=str,
