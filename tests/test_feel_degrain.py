@@ -45,6 +45,8 @@ def clip_of(fmt, size=None):
         ("YUV420P16", None, MAIN),
         ("YUV420P16", (322, 182), {**MAIN, "tr": 1, "thsad": 900}),
         ("YUV444P16", (320, 180), {"tr": 3, "thsad": (600, 300), "thsad2": 150}),
+        ("YUV420P8", (320, 180), {}),
+        ("YUV420P10", (320, 180), {**MAIN, "tr": 1}),
         ("GRAY16", (320, 180), {"refine": 0, "blksize": 32, "limit": 1.5}),
         ("YUV420P16", (320, 180), {"prefilter": blur, "mfilter": blur, "planes": 0}),
         ("YUV420P16", (320, 180), {"thsad_recalc": 50, "thscd": (300, 40.0)}),
@@ -76,7 +78,7 @@ def clip_of(fmt, size=None):
         ),
     ],
     ids=(
-        "default main main-odd tr3-444 gray filters scene coherence recalculate range preset"
+        "default main main-odd tr3-444 8-bit 10-bit gray filters scene coherence recalculate range preset"
     ).split(),
 )
 def test_matches_reference(fmt, size, kwargs, tmp_path):
@@ -134,9 +136,7 @@ def test_reuses_vectors_and_stays_on_the_gpu(tmp_path):
 
 
 def test_rejects_what_is_not_built():
-    clip = core.std.BlankClip(format=vs.YUV420P8, width=64, height=64, length=2)
-    with pytest.raises(vs.Error, match="u16"):
-        feel_degrain(clip)
+    clip = core.std.BlankClip(format=vs.YUV420P16, width=64, height=64, length=2)
     for overlap_div in (0, 4):
         with pytest.raises(CustomValueError, match="overlap"):
-            feel_degrain(clip.resize.Point(format=vs.YUV420P16), overlap_div=overlap_div)
+            feel_degrain(clip, overlap_div=overlap_div)

@@ -2,8 +2,8 @@
 
 **Shipped.** `core.vsfeel.Analyse` and `AnalyseMany` find where every block of a frame
 moves, `Recalculate` carries those vectors to smaller blocks, and `refine` does that
-inside `AnalyseMany`. In u16 every vector and SAD is MVUtensils 11's, bit for bit, wide
-search and scene cuts included. f32 SADs differ in their last bits, because
+inside `AnalyseMany`. For integers of 8 to 16 bits every vector and SAD is MVUtensils 11's,
+bit for bit, wide search and scene cuts included. f32 SADs differ in their last bits, because
 MVUtensils' order of adding depends on the CPU. That can turn a vector between two nearly
 equal ones; it did in none of 146,000.
 f16 is exact against f32 on the same samples. Blocks of 8, 16, 32 and 64 at half

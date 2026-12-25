@@ -22,8 +22,9 @@ SUPER_FIELDS = (
     "SsW",
     "SsH",
     "Chroma",
+    "Bits",
 )
-VECTOR_FIELDS = (*SUPER_FIELDS[:11], "NBlkX", "NBlkY", "SsW", "SsH", "Chroma", "Directions")
+VECTOR_FIELDS = (*SUPER_FIELDS[:11], "NBlkX", "NBlkY", *SUPER_FIELDS[12:], "Directions")
 
 
 def _pitch(samples: int, to: int = 16) -> int:
@@ -53,7 +54,8 @@ def super_geometry(frame: vs.VideoFrame) -> dict[str, int]:
                 q("HPad"),
                 q("VPad"),
             ]
-            + [q("Pel"), q("Levels"), q("XRatioUV") - 1, q("YRatioUV") - 1, q("Chroma")],
+            + [q("Pel"), q("Levels"), q("XRatioUV") - 1, q("YRatioUV") - 1, q("Chroma")]
+            + [min(q("BitsPerSample"), 16)],
             strict=True,
         )
     )
@@ -121,7 +123,7 @@ def super_from_mvu(sup: vs.VideoNode) -> vs.VideoNode:
     blank = core.std.BlankClip(
         width=width,
         height=height,
-        format=first.format.replace(color_family=vs.GRAY, subsampling_w=0, subsampling_h=0),
+        format=vs.GRAYS if first.format.sample_type is vs.FLOAT else vs.GRAY16,
         length=sup.num_frames,
         keep=True,
     )
@@ -164,6 +166,7 @@ def vectors_from_mvu(clips: list[vs.VideoNode]) -> vs.VideoNode:
         q(f, "XRatioUV") - 1,
         q(f, "YRatioUV") - 1,
         chroma,
+        min(q(f, "BitsPerSample"), 16),
         len(clips),
     ]
     deltas = [q(c.get_frame(0), "DeltaFrame") for c in clips]

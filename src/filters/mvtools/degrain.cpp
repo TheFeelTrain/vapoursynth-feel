@@ -39,6 +39,8 @@ struct DegrainSpec {
     int32_t plane, planes, set, window;
     VkBool32 limited;
     uint32_t limit;
+    int32_t peak;
+    int32_t unit; // of the vectors, in half pixels
 };
 
 // Words of HeadBuf before the addresses, see degrain.comp.
@@ -395,10 +397,10 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
     const auto & fmt = d->vi->format;
     const int bits = fmt.bitsPerSample;
     const bool is_float = fmt.sampleType == stFloat;
-    if (!(bits == 16 || (is_float && bits == 32)) ||
+    if ((is_float ? bits != 16 && bits != 32 : bits > 16) ||
         (fmt.colorFamily != cfGray && fmt.colorFamily != cfYUV) ||
         fmt.subSamplingW > 1 || fmt.subSamplingH > 1) {
-        return set_error("input must be u16 (16-bit integer), f16 or f32 "
+        return set_error("input must be 8 to 16-bit integer, f16 or f32 "
                          "(16/32-bit float), Gray, 4:2:0, 4:2:2, 4:4:0 or "
                          "4:4:4.");
     }
@@ -449,8 +451,10 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
         return set_error("\"vectors\" were made from a clip of another size or "
                          "subsampling.");
     }
-    if (g.pel != 2) {
-        return set_error("only vectors made with pel=2 are supported so far.");
+    if (g.pel != 1 && g.pel != 2) {
+        return set_error(
+            "only vectors made with \"pel\" 1 or 2 are supported so "
+            "far.");
     }
     if (g.overlap_x * 2 != g.blk_x || g.overlap_y * 2 != g.blk_y) {
         return set_error("only vectors of blocks that overlap by half are "
@@ -460,10 +464,13 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
         return set_error("only vectors of blocks from 8 to 64 are supported so "
                          "far.");
     }
-    // Below that, MVUtensils' own rules for the outermost rows show.
-    if (g.pad_x >> fmt.subSamplingW < 5 || g.pad_y >> fmt.subSamplingH < 5) {
-        return set_error("only vectors made with pad=10 or more are supported "
-                         "so far.");
+    // Below that, MVUtensils' own rules for the outermost rows of half pixels show.
+    const int least_x = 5 << fmt.subSamplingW, least_y = 5 << fmt.subSamplingH;
+    if (g.pel == 2 && (g.pad_x < least_x || g.pad_y < least_y)) {
+        return set_error("this format needs vectors made with a \"pad\" of at "
+                         "least ["s +
+                         std::to_string(least_x) + ", " +
+                         std::to_string(least_y) + "] so far.");
     }
     for (int i = 0; i < dirs; ++i) {
         const int delta = d->first.direction[i].delta;
@@ -591,8 +598,8 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
     }
 
     int stride[3] {};
-    if (auto e = vsfeel_probe_strides(vsapi, core, fmt, d->vi->width, bits / 8,
-                                      stride);
+    if (auto e = vsfeel_probe_strides(vsapi, core, fmt, d->vi->width,
+                                      fmt.bytesPerSample, stride);
         !e.empty()) {
         return set_error(e);
     }
@@ -637,6 +644,8 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
             std::llround(static_cast<double>(thscd1) * scale)),
         .scd_blocks = static_cast<uint32_t>(static_cast<float>(
             static_cast<double>(thscd2) * g.nbx * g.nby / 100.0)),
+        .peak = is_float ? 65535 : mv_peak(bits),
+        .unit = 2 / g.pel,
     };
     std::array<VkSpecializationMapEntry, sizeof(spec) / 4> entries {};
     for (uint32_t i = 0; i < entries.size(); ++i) {
@@ -662,7 +671,7 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
     add(block_kernels[0], d->count);
     add(block_kernels[1], d->weigh);
 
-    const std::array<std::array<Kernel, 2>, 3> render_kernels {
+    const std::array<std::array<Kernel, 2>, 4> render_kernels {
         std::array<Kernel, 2> {
             { { degrain_u16_4x4_spv, degrain_u16_4x4_spv_size, block },
               { degrain_u16_2x2_spv, degrain_u16_2x2_spv_size, block } } },
@@ -671,11 +680,14 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
               { degrain_f16_2x2_spv, degrain_f16_2x2_spv_size, block } } },
         std::array<Kernel, 2> {
             { { degrain_f32_4x4_spv, degrain_f32_4x4_spv_size, block },
-              { degrain_f32_2x2_spv, degrain_f32_2x2_spv_size, block } } }
+              { degrain_f32_2x2_spv, degrain_f32_2x2_spv_size, block } } },
+        std::array<Kernel, 2> {
+            { { degrain_u8_4x4_spv, degrain_u8_4x4_spv_size, block },
+              { degrain_u8_2x2_spv, degrain_u8_2x2_spv_size, block } } }
     };
-    const auto & io_kernels = render_kernels[!is_float    ? 0
-                                             : bits == 16 ? 1
-                                                          : 2];
+    const auto & io_kernels = render_kernels[is_float    ? bits / 16
+                                             : bits == 8 ? 3
+                                                         : 0];
     for (int c = 0; c < (planes == 3 ? 2 : 1); ++c) {
         if (!d->process[c] && !(c && d->process[2])) {
             continue;
@@ -697,7 +709,7 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
         spec.window = static_cast<int32_t>(table.size());
         add_window(table, spec.step_x);
         add_window(table, spec.step_y);
-        const double peak = is_float ? HUGE_VAL : 65535.0;
+        const double peak = is_float ? HUGE_VAL : spec.peak;
         spec.limited = limit[c] < peak;
         if (spec.limited) {
             const float value = static_cast<float>(limit[c]);

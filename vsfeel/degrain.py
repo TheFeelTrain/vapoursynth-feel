@@ -101,7 +101,7 @@ def feel_degrain(
     frames before and after, which removes noise and keeps moving detail.
 
     Args:
-        clip: Source clip, 16 bits or float.
+        clip: Source clip, 8 to 16 bits or float.
         vectors: Motion vectors from an earlier call with ``export_globals``. The
             search is skipped then.
         prefilter: Clip, or a function that makes one, to search the motion in.

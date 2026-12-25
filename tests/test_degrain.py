@@ -38,9 +38,10 @@ def noise(fmt, size, frames=6):
 
     def fill(n, f):
         f, rng = f.copy(), np.random.default_rng(n)
+        top = 1 << f.format.bits_per_sample
         for p in range(f.format.num_planes):
             a = np.asarray(f[p])
-            a[:] = rng.random(a.shape) if a.dtype.kind == "f" else rng.integers(0, 65536, a.shape)
+            a[:] = rng.random(a.shape) if a.dtype.kind == "f" else rng.integers(0, top, a.shape)
         return f
 
     clip = core.std.ModifyFrame(blank, blank, fill)
@@ -70,6 +71,14 @@ def blocks(blksize):
         ("GRAY16", (201, 117), blocks(16)),
         ("GRAY16", (1, 1), blocks(8)),
         ("YUV420PS", (202, 122), {**blocks(16), "pad": 4}),
+        ("YUV420P8", (330, 190), blocks(16)),
+        ("YUV444P8", (201, 121), {**blocks(8), "pad": [7, 3]}),
+        ("YUV422P10", (202, 117), blocks(8)),
+        ("YUV420P16", (202, 122), {**blocks(8), "pel": 1, "pad": 2}),
+        ("YUV420P16", (202, 122), {**blocks(8), "rfilter": 0}),
+        ("YUV444P8", (201, 121), {**blocks(8), "rfilter": 2, "pad": 1}),
+        ("YUV420PS", (202, 122), {**blocks(8), "rfilter": 0}),
+        ("YUV420PS", (202, 122), {**blocks(8), "rfilter": 2, "pad": 2}),
     ],
     ids=str,
 )
@@ -86,15 +95,17 @@ def test_super_matches_reference(fmt, size, args):
             assert worst <= (FLOAT_TOL if fmt.endswith("S") else 0), f"level {level}, plane {p}"
 
 
-def search(clip, tr, blksize):
+def search(clip, tr, blksize, **args):
     grid = blocks(blksize)
-    sup = core.mvu.Super(clip, **grid)
+    sup = core.mvu.Super(clip, **grid, **args)
     return sup, core.mvu.AnalyseMany(sup, radius=tr, mvlambda=100, **grid)
 
 
-def compare(clip, tr, blksize, tmp_path, ours=None, **args):
-    sup, vectors = search(clip, tr, blksize)
-    actual = core.vsfeel.Degrain(clip, vectors_from_mvu(vectors), **args, **(ours or {}))
+def compare(clip, tr, blksize, tmp_path, **args):
+    sup, vectors = search(
+        clip, tr, blksize, **{key: args.pop(key) for key in ("pel", "pad") if key in args}
+    )
+    actual = core.vsfeel.Degrain(clip, vectors_from_mvu(vectors), **args)
     expected = core.mvu.Degrain(clip, sup, vectors, **args)
     tol = FLOAT_TOL if clip.format.sample_type is vs.FLOAT else 0.0
     changed = False
@@ -125,6 +136,13 @@ def compare(clip, tr, blksize, tmp_path, ours=None, **args):
         ("GRAY16", (6, 34), 1, 8, ALL),  # and a single column
         ("YUV420PS", (200, 120), 2, 8, ALL),
         ("YUV420PS", (202, 122), 1, 16, {**ALL, "limit": [0.01, 0.02]}),
+        ("YUV420P8", (330, 190), 2, 16, ALL),
+        ("YUV420P8", (201 * 2, 117 * 2), 1, 8, {**ALL, "limit": [3.0, 5.4]}),
+        ("YUV444P8", (133, 101), 1, 8, ALL),
+        ("YUV422P10", (202, 117), 1, 16, {**ALL, "limit": 20.0}),
+        ("YUV420P16", (202, 122), 2, 8, {**ALL, "pel": 1, "pad": 2}),
+        ("YUV444P8", (133, 101), 1, 16, {**ALL, "pel": 1}),
+        ("YUV420PS", (202, 122), 1, 8, {**ALL, "pel": 1}),
     ],
     ids=str,
 )
@@ -185,11 +203,11 @@ def test_simultaneous_requests_on_the_gpu(tmp_path):
 @pytest.mark.parametrize(
     "fmt,args,message",
     [
-        ("GRAY8", {}, "u16"),
-        ("RGB48", {}, "u16"),
-        ("GRAY16", {"pel": 4}, "pel=2"),
+        ("GRAY32", {}, "8 to 16-bit"),
+        ("RGB48", {}, "8 to 16-bit"),
+        ("GRAY16", {"pel": 4}, "pel"),
         ("GRAY16", {"sharp": 1}, "sharp=2"),
-        ("GRAY16", {"rfilter": 0}, "rfilter=1"),
+        ("GRAY16", {"rfilter": 3}, "rfilter"),
         ("GRAY16", {"blksize": 12}, "power of two"),
         ("GRAY16", {"overlap": 6}, "overlap"),
         ("YUV420P16", {"pad": 5}, "pad"),
@@ -215,8 +233,8 @@ def test_super_rejects(fmt, args, message):
         ({}, {"thscd2": 101.0}, "thscd2"),
         ({"overlap": 2}, {}, "overlap by half"),
         ({"blksize": 4, "overlap": 2}, {}, "8 to 64"),
-        ({"pad": 8}, {}, "pad=10"),
-        ({"pel": 1}, {}, "pel=2"),
+        ({"pad": 8}, {}, r"at least \[10, 10\]"),
+        ({"pel": 4}, {}, "pel"),
     ],
     ids=str,
 )
