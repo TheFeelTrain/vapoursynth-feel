@@ -47,9 +47,10 @@ download; the device-resident figure grades the kernel.
 
 ## Implementation
 
-- One dispatch per processed plane, 32x8 workgroups (the Vulkan 1.4 256-invocation
-  floor). A thread computes one sample, or four 8 rows apart where `BLOCKS` is 4:
-  on NVIDIA at one and two rounds (`deband_blocks` in the device table). Planes
+- One dispatch per processed plane. The workgroup is the GPU's (`deband_x`, `deband_y`
+  and `deband_blocks` in the device table): 16x64 threads on RADV, 64x8 on NVIDIA,
+  and 32x8 elsewhere or where the device cannot run the larger one. A thread computes
+  one sample, or four 8 rows apart where `BLOCKS` is 4: on NVIDIA up to four rounds. Planes
   outside `planes`, and planes whose configuration is the sample itself (no rounds
   with no grain, or no radius with no grain), are copied by the core
   (`newVideoFrame2` sharing the source plane) — no dispatch, no copy, no pipeline.
@@ -61,7 +62,7 @@ download; the device-resident figure grades the kernel.
   (+d,-d)` and scaled by 0.25, then `diff > bound ? res : avg` (a select, never
   a `mix`). `threshold`/`grain` are divided by 1000 in f32 on the host; the
   grain step is `fma(min(|res|, grain), rand.x - 0.5, res)`.
-- `iterations`, "grain on" and `BLOCKS` are **specialization constants**, everything
+- `iterations`, "grain on", `BLOCKS` and the workgroup are **specialization constants**, everything
   else a push constant (36 B) including each frame's own row pitch. The reference
   bakes the first two into its generated GLSL, so a compile-time trip count keeps
   the loop unrolled; one module per element type serves every per-plane set, and
@@ -148,12 +149,38 @@ RTX 2080 Ti as many do.
 - **Rounds are unrolled in the front end up to 16.** The NVIDIA compiler keeps a
   loop otherwise and waits for each round's taps: 1.1-1.3x from five rounds on.
   Beyond 16 rounds the unrolled form loses, so a loop stays.
-- **Four blocks per workgroup at one and two rounds on NVIDIA** (10-15%): the group
-  is one column of 32x32 samples, whose taps overlap. From four rounds on the
-  taps no longer fit the cache and it loses, as it always does on the Radeon. On
-  an RTX 2080 Ti it gains 5%.
+- **Four blocks per workgroup up to four rounds on NVIDIA** (1.1x to 1.4x at one
+  round): the group is one column of 64x32 samples, whose taps overlap. Beyond, the
+  taps no longer fit the cache and it loses, as it always does on the Radeon.
 - 32x8 won the block sweep on the RX 7900 XTX (64x4 -4.5%, 16x8 neutral, wave32
-  -8%). The round cliff is tap distance, not instruction count.
+  -8%), which stopped at 256 threads. The round cliff is tap distance, not
+  instruction count.
+
+### The workgroup is the lever from two rounds on
+
+A larger group gives the same reads more neighbours to share a cache with. Kernel
+alone, 1080p, new workgroup against 32x8 threads (with four blocks at one and two
+rounds on NVIDIA). The output is the same bit for bit.
+
+| rounds, grain | 8060S | 860M | RTX 5090 | 5070 Ti | 5070 | 3060 | 2080 Ti |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| u16, 1, on | 1.00x | 0.99x | 1.01x | 1.00x | 1.00x | 0.97x | 1.05x |
+| u16, 2, on | 1.20x | 1.23x | 1.06x | 1.03x | 1.04x | 1.02x | 1.05x |
+| u16, 4, off | 1.47x | 1.25x | 1.30x | 1.11x | 1.18x | 1.11x | 1.02x |
+| f32, 4, off | 1.33x | 1.12x | 1.49x | 1.60x | 1.41x | 1.58x | 1.02x |
+| u16, 8, off | 1.56x | 0.97x | 1.74x | 2.00x | 1.55x | 1.43x | 1.00x |
+
+- **1024 threads win on AMD and lose on NVIDIA** (0.55x to 0.93x of one 32x8 block
+  at one and two rounds).
+  On the Radeon 32x32 is 5% faster than 16x64 at one round and 1.4x slower at eight.
+- On NVIDIA 32x16 with four blocks equals 64x8 from three rounds on and is up to 6%
+  slower at one.
+- **Why vszip was level at four rounds on the Radeon**: the 32-lane waves it asks for.
+  Its taps are the same 16-bit reads in the same order. It takes 0.28 ms with the
+  driver's 64-lane waves and 0.22 with 32, as ours did in f16 on 32x8 threads. The exact
+  u16 load, the 16-bit stores and the `precise` sums cost nothing measurable there.
+- **At one round with grain vszip's kernel is still ahead on NVIDIA**: 4% on an RTX 3060
+  and 5090, 6% on a 5070 and 5070 Ti. On a 2080 Ti ours is 10% ahead.
 
 ## Historical
 
@@ -202,11 +229,14 @@ RTX 2080 Ti as many do.
 - **Taps from shared memory** (the neighbourhood staged per group): 1.7x to 3x
   slower on the Radeon 8060S at one round, 1.3x to 1.7x at four.
 - **Several samples per thread on AMD**: 4% slower at one round, 60% at four.
+- **32-lane waves on AMD**: with 32x8 threads 1.18x in f16 and 1.06x in u16, but 0.93x in
+  f32. With 1024 threads the default 64 lanes are 10-15% faster.
+- **Lanes in blocks of 8x4, 8x8 or 4x8 samples** instead of rows: no gain with 1024 threads.
 
 ## Debug env vars
 
-- `VSFEEL_DEBAND_BLOCKS=<n>` — blocks of 32x8 samples per workgroup at one and two
-  rounds (device table: 4 on NVIDIA, 1 elsewhere).
+- `VSFEEL_DEBAND_BLOCKS=<n>` — blocks per workgroup up to four rounds (device table:
+  4 on NVIDIA, 1 elsewhere).
 - `VSFEEL_DEBAND_STAGE=1|0` — force the per-frame input staging copy on/off
   (default: off). On the XTX worth +19% only at 4 rounds.
 - `VSFEEL_DEBUG=1` — creation banner (rank, geometry, rounds, grain switch,

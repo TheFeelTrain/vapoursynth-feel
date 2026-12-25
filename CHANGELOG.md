@@ -49,7 +49,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - DFTTest 2x to 5x, most with `sosize` above 8
   - GaussBlur 1.6x to 2.3x
   - BM3D 1.5x to 1.7x on NVIDIA GPUs and 1.1x to 1.7x on AMD GPUs
-  - Deband about 1.5x on NVIDIA GPUs, and up to 1.4x on AMD GPUs at 4 or more rounds
+  - Deband 1.3x to 2.5x on NVIDIA GPUs, and up to 1.8x on AMD GPUs at 4 or more rounds
   - Box 1.2x to 2x at half size
   - Repair 1.2x on NVIDIA GPUs
 - `feel_aa` uses Bilateral with `fast=1`, which makes it up to 7% faster without a visible difference
