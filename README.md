@@ -38,7 +38,7 @@ Hover over a name for its settings. See the [Performance page](https://docs.thef
 | [Repair](https://docs.thefeeltra.in/filters/repair/ "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth 0.20*</span> | `25755 / 4361   (5.91x)` | `27102 / 1311  (20.67x)` |
 | [WNNM](https://docs.thefeeltra.in/filters/wnnm/ "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk r4</span> | ` 4289 / ---    (0.00x)` | ` 4357 / 1573   (2.77x)` |
 
-#### vs-jetpack equivalents
+#### Equivalents (vs-jetpack)
 
 | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
 |---|---|---:|---:|

@@ -23,7 +23,7 @@ pip install vapoursynth-feel[jetpack]
 - **Masking:** [Hysteresis](filters/hysteresis.md), [Retinex](filters/retinex.md)
 - **Utility:** [Box](filters/box.md), [Repair](filters/repair.md)
 
-To run vs-jetpack's own functions on these filters, see [vs-jetpack backend](functions/backend.md).
+To run vs-jetpack's own functions on these filters, see [Backend](functions/backend.md).
 
 ## Formats
 
