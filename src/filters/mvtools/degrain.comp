@@ -81,12 +81,12 @@ layout(constant_id = 14) const int PLANE = 0; // the first of them
 layout(constant_id = 15) const int PLANES = 1;
 layout(constant_id = 16) const int SET = 0;
 layout(constant_id = 17) const int WINDOW = 0; // its windows, in the tables:
-// a block's rise and fall in width, then in height, each this far apart.
-#define WINDOW_STEP 32
+// a block's rise and fall in width, then in height, each WINDOW_STEP apart.
 layout(constant_id = 18) const bool LIMITED = false;
 layout(constant_id = 19) const uint LIMIT = 0; // in codes, or a float's bits
 layout(constant_id = 20) const int PEAK = 65535; // an integer clip's largest sample
 layout(constant_id = 21) const int UNIT = 1; // of the vectors, in half pixels: 1 or 2
+layout(constant_id = 22) const int WINDOW_STEP = 32;
 
 #define GROUPS ((DIRS + 3) / 4) // of four directions, whose weights share a word
 
@@ -657,9 +657,9 @@ ROW centre_row(uvec2 plane, ivec2 at) {
 #endif
 }
 
-// TILE steps of a window from an even step on.
-ROW window(int at) {
-    const vec4 four = windows[(WINDOW + at) / 4];
+// TILE steps of the n-th window from an even step on.
+ROW window(int n, int at) {
+    const vec4 four = windows[(WINDOW + n * WINDOW_STEP + at) / 4];
 #if TILE == 4
     return four;
 #else
@@ -726,10 +726,10 @@ void main() {
     // second. At the picture's edge there is only one block, with a window of
     // 1. (Of a single block in a row only the last half counts as an edge, of
     // a single one in a column only the first.)
-    ROW left = window(inner.x + WINDOW_STEP);
-    ROW right = window(inner.x);
-    ROW above = window(inner.y + 3 * WINDOW_STEP);
-    ROW below = window(inner.y + 2 * WINDOW_STEP);
+    ROW left = window(1, inner.x);
+    ROW right = window(0, inner.x);
+    ROW above = window(3, inner.y);
+    ROW below = window(2, inner.y);
     if (cell.x == 0) {
         left = ROW(0.0);
         right = NBX > 1 ? ROW(1.0) : right;

@@ -4,7 +4,7 @@
 neighbours, `core.vsfeel.Super` prepares the search clip, and `vsfeel.feel_degrain` runs
 the whole of vs-jetpack's `mc_degrain`. Integers of 8 to 16 bits are bit-exact against
 MVUtensils 11, for u16 the whole chain included; f32 is exact against its build without
-fused multiply-adds; f16 is the rounded f32 output. Blocks from 8 to 64 at half overlap,
+fused multiply-adds; f16 is the rounded f32 output. Blocks from 8 to 128 at half overlap,
 `pel` 1 and 2, `sharp=2`, every `rfilter`; anything else is refused.
 
 | ms per frame, 1080p 4:2:0 u16 | Radeon 8060S | RTX 5070 | RTX 5070 Ti | RTX 3060 | RTX 2080 Ti |
