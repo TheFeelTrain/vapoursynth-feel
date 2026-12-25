@@ -60,11 +60,13 @@ import vsfeel
 # Luma only
 denoised = core.vsfeel.BM3D(clip, sigma=[1.5, 0, 0], radius=1)
 
-# Luma with BM3D and chroma with NLMeans, both guided by feel_degrain
+# Luma with BM3D and chroma with WNNM, both guided by feel_degrain
 clip = core.std.GPUUpload(clip)  # upload once for the whole chain
 ref = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
 denoised = core.vsfeel.BM3D(clip, ref=ref, sigma=[0.7, 0, 0], radius=2)
-denoised = core.vsfeel.NLMeans(denoised, d=2, h=0.2, channels="UV", rclip=ref)
+denoised = core.vsfeel.WNNM(denoised, sigma=[0, 0.8, 0.8], radius=2, rclip=ref)
 ```
+
+[NLMeans](nlmeans.md#examples) is also common for chroma instead of [WNNM](wnnm.md).
 
 In vs-jetpack, `bm3d` uses this filter with [`backend=vsfeel.Backend`](../functions/backend.md).

@@ -32,19 +32,21 @@ blurred = bilateral(clip, sigmaS=3.0, sigmaR=0.02, backend=vsfeel.Backend)
 blurred = gauss_blur(clip, 1.5, backend=vsfeel.Backend)
 ```
 
-Functions like `based_aa` call `bilateral` or `gauss_blur` internally. Use `vsfeel.Backend` as a context manager to run them on the GPU, keeping `clip` in CPU memory:
+Use `vsfeel.Backend` as a context manager to run the `bilateral` and `gauss_blur` calls inside other vs-jetpack functions on the GPU:
 
 ```python
 import vsfeel
-from vsaa import based_aa
+from vsmasktools import detail_mask_neo
 
 with vsfeel.Backend():
-    aa = based_aa(clip, supersampler=vsfeel.NNEDI3(), antialiaser=vsfeel.EEDI3())
+    mask = detail_mask_neo(clip)
 ```
 
-## vsfeel.NNEDI3 and vsfeel.EEDI3
+This fails in functions that merge the result with a CPU clip, such as `decrease_size`. When vapoursynth-feel has its own filter, use it instead: [BasedAA](../filters/basedaa.md) is faster than `based_aa` with this backend.
 
-vs-jetpack has NNEDI3 and EEDI3 as Python classes in `vsaa`. These two have the same methods, but run [NNEDI3](../filters/nnedi3.md) and [EEDI3](../filters/eedi3.md) from vapoursynth-feel. Pass one, with the settings you want by name, wherever a vs-jetpack function takes a scaler or an antialiaser, as `based_aa` does above, or call its methods yourself.
+## Scalers and antialiasers
+
+vs-jetpack has NNEDI3 and EEDI3 as Python classes in `vsaa`. `vsfeel.NNEDI3` and `vsfeel.EEDI3` have the same methods, but run [NNEDI3](../filters/nnedi3.md) and [EEDI3](../filters/eedi3.md) from vapoursynth-feel. Pass one, with the settings you want by name, wherever a vs-jetpack function takes a scaler or an antialiaser, or call its methods yourself.
 
 ### vsfeel.NNEDI3
 

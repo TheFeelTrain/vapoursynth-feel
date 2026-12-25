@@ -4,6 +4,8 @@ Vulkan version of [VapourSynth-WNNM](https://github.com/WolframRhodium/VapourSyn
 
 Removes noise by grouping similar blocks within a frame or across neighboring frames, like [BM3D](bm3d.md), and filtering each group with weighted nuclear norm minimization instead of frequency filtering.
 
+Most often used on chroma, with [BM3D](bm3d.md) on luma. On chroma, it usually looks better than [NLMeans](nlmeans.md) at a similar speed.
+
 ```python
 core.vsfeel.WNNM(
     clip clip[,
@@ -55,11 +57,9 @@ Compared with vszip: vszip takes only 32-bit float clips, uses one `radius` for 
 ```python
 import vsfeel
 
-# Luma only
-denoised = core.vsfeel.WNNM(clip, sigma=[1, 0, 0], radius=1)
-
-# Find matching blocks in an already denoised clip
-clip = core.std.GPUUpload(clip)  # upload once, because both calls read it
+# Luma with BM3D and chroma with WNNM, both guided by feel_degrain
+clip = core.std.GPUUpload(clip)  # upload once for the whole chain
 ref = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
-denoised = core.vsfeel.WNNM(clip, sigma=1, radius=1, block_step=4, rclip=ref)
+denoised = core.vsfeel.BM3D(clip, ref=ref, sigma=[0.7, 0, 0], radius=2)
+denoised = core.vsfeel.WNNM(denoised, sigma=[0, 0.8, 0.8], radius=2, rclip=ref)
 ```

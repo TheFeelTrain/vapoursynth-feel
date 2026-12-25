@@ -4,6 +4,8 @@ Vulkan version of [KNLMeansCL](https://github.com/Khanattila/KNLMeansCL) by Khan
 
 Removes noise using [non-local means](https://en.wikipedia.org/wiki/Non-local_means), averaging pixels with nearby pixels whose surrounding patches look similar. Works within a single frame or across neighboring frames.
 
+For chroma, [WNNM](wnnm.md) usually looks better at a similar speed.
+
 ```python
 core.vsfeel.NLMeans(
     clip clip[,
@@ -48,11 +50,17 @@ Compared with vszip: arguments and defaults match, except `channels` comes befor
 ## Examples
 
 ```python
-# Denoise luma and chroma separately on a 4:2:0 clip
+import vsfeel
+
+# Luma and chroma of a 4:2:0 clip in separate calls
 denoised = core.vsfeel.NLMeans(clip, h=0.6, channels="Y")
 denoised = core.vsfeel.NLMeans(denoised, h=0.4, channels="UV")
-```
 
-To denoise only chroma with NLMeans and luma with BM3D, see [BM3D's example](bm3d.md#examples).
+# Luma with BM3D and chroma with NLMeans, both guided by feel_degrain
+clip = core.std.GPUUpload(clip)  # upload once for the whole chain
+ref = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
+denoised = core.vsfeel.BM3D(clip, ref=ref, sigma=[0.7, 0, 0], radius=2)
+denoised = core.vsfeel.NLMeans(denoised, d=2, h=0.2, channels="UV", rclip=ref)
+```
 
 In vs-jetpack, `nl_means` uses this filter with [`backend=vsfeel.Backend`](../functions/backend.md).
