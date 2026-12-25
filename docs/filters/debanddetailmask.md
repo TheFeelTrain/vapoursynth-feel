@@ -17,11 +17,16 @@ core.vsfeel.DebandDetailMask(
 
 ## Parameters
 
-- `sigma` (float, default: 1.0, range: > 0 and <= 12): Scale of detail to pick up.
-- `rxsigma` (float[], default: `[50, 200, 350]`, range: >= 1): Blur strengths used by [Retinex](retinex.md) to lift faint detail in dark areas first. See `sigma` in [Retinex](retinex.md).
-- `pf_sigma` (float, default: 1.0, range: 0..12): Prefilter blur to keep noise out of the mask. Set to `0` to turn it off.
-- `brz` (float[], default: `[0.038, 0.068]`, range: 0..1): Two thresholds (for detail and edges) deciding what becomes white in the mask. Must have two values; lower values protect more detail (more white).
-- `rg_mode` (int, default: 17, range: 0..28): RemoveGrain mode that cleans noise out of the mask. Set to `0` to turn it off.
+- ### `sigma`
+    (float, default: 1.0, range: > 0 and <= 12): Scale of detail to pick up.
+- ### `rxsigma`
+    (float[], default: `[50, 200, 350]`, range: >= 1): Blur strengths used by [Retinex](retinex.md) to lift faint detail in dark areas first. See `sigma` in [Retinex](retinex.md).
+- ### `pf_sigma`
+    (float, default: 1.0, range: 0..12): Prefilter blur to keep noise out of the mask. Set to `0` to turn it off.
+- ### `brz`
+    (float[], default: `[0.038, 0.068]`, range: 0..1): Two thresholds (for detail and edges) deciding what becomes white in the mask. Must have two values; lower values protect more detail (more white).
+- ### `rg_mode`
+    (int, default: 17, range: 0..28): RemoveGrain mode that cleans noise out of the mask. Set to `0` to turn it off.
 
 Accepts gray and YUV clips, including 8- to 15-bit integer clips. Processes luma (brightness) only and outputs a gray mask at the same bit depth.
 

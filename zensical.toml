@@ -8,6 +8,7 @@ extra_css = ["stylesheets/extra.css"]
 nav = [
     { "Home" = "index.md" },
     { "Performance" = "performance.md" },
+    { "vs-jetpack backend" = "functions/backend.md" },
     { "Denoising" = [
         { "BM3D" = "filters/bm3d.md" },
         { "DFTTest" = "filters/dfttest.md" },
@@ -15,20 +16,25 @@ nav = [
         { "WNNM" = "filters/wnnm.md" },
     ] },
     { "MVUtensils" = [
+        { "feel_degrain" = "functions/feel_degrain.md" },
         { "Super" = "filters/super.md" },
         { "Analyse" = "filters/analyse.md" },
         { "AnalyseMany" = "filters/analysemany.md" },
         { "Recalculate" = "filters/recalculate.md" },
         { "Degrain" = "filters/degrain.md" },
     ] },
+    { "Interpolation" = [
+        { "EEDI3" = "filters/eedi3.md" },
+        { "NNEDI3" = "filters/nnedi3.md" },
+    ] },
     { "Antialiasing" = [
         { "BasedAA" = "filters/basedaa.md" },
-        { "EEDI3" = "filters/eedi3.md" },
         { "EEDI3AA" = "filters/eedi3aa.md" },
-        { "NNEDI3" = "filters/nnedi3.md" },
+        { "feel_aa" = "functions/feel_aa.md" },
     ] },
     { "Debanding" = [
         { "Deband" = "filters/deband.md" },
+        { "DebandDetailMask" = "filters/debanddetailmask.md" },
         { "Grainer" = "filters/grainer.md" },
     ] },
     { "Cleanup" = [
@@ -50,18 +56,12 @@ nav = [
         { "GaussBlur" = "filters/gaussblur.md" },
     ] },
     { "Masking" = [
-        { "DebandDetailMask" = "filters/debanddetailmask.md" },
         { "Hysteresis" = "filters/hysteresis.md" },
         { "Retinex" = "filters/retinex.md" },
     ] },
     { "Utility" = [
         { "Box" = "filters/box.md" },
         { "Repair" = "filters/repair.md" },
-    ] },
-    { "Python" = [
-        { "feel_aa" = "functions/feel_aa.md" },
-        { "feel_degrain" = "functions/feel_degrain.md" },
-        { "Backend" = "functions/backend.md" },
     ] },
 ]
 
@@ -71,7 +71,6 @@ features = [
     "navigation.sections",
     "navigation.top",
     "search.highlight",
-    "toc.integrate",
 ]
 
 [project.theme.palette]
@@ -87,9 +86,8 @@ invalid_link_anchors = true
 
 [project.markdown_extensions.attr_list]
 
-# The pages are too short for a table of contents.
 [project.markdown_extensions.toc]
-toc_depth = 0
+toc_depth = 3
 permalink = true
 
 [project.markdown_extensions.pymdownx.highlight]

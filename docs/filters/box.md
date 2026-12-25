@@ -14,7 +14,8 @@ core.vsfeel.Box(
 
 ## Parameters
 
-- `width`, `height` (int, default: input size): Output dimensions in pixels.
+- ### `width`, `height`
+    (int, default: input size): Output dimensions in pixels.
 
 When upscaling, Box uses nearest-neighbor sampling (repeating the closest pixel).
 

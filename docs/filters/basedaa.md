@@ -20,12 +20,18 @@ core.vsfeel.BasedAA(
 
 ## Parameters
 
-- `mask` (clip, optional): Custom edge mask (a grayscale image where brighter pixels get more antialiasing); by default, one is built using `mask_thr`. Black (`0`) pixels skip the edge search, so a tighter mask runs faster. Must match `clip` in dimensions, frame count, bit depth, and integer/float type, and may be gray.
-- `mask_thr` (int, default: 60, range: 0..255): Edge threshold for the built-in mask. Higher values restrict antialiasing to stronger edges; lower values include fainter ones. Ignored when `mask` is given.
-- `alpha`, `beta`, `gamma` (float, defaults: 0.125, 0.25, 40): Edge-connection weights passed to [EEDI3](eedi3.md).
-- `vthresh` (float[], default: `[12, 24, 4]`): Sets `vthresh0`, `vthresh1`, and `vthresh2` in [EEDI3](eedi3.md).
-- `postfilter` (int, default: 1): Limits the output with a bilateral filter to avoid over-smoothing. Set to `0` to keep the full EEDI3 effect.
-- `show_mask` (int, default: 0): Set to `1` to show the built-in edge mask instead of the filtered clip, useful when tuning `mask_thr`. Ignored when `mask` is given.
+- ### `mask`
+    (clip, optional): Custom edge mask (a grayscale image where brighter pixels get more antialiasing); by default, one is built using `mask_thr`. Black (`0`) pixels skip the edge search, so a tighter mask runs faster. Must match `clip` in dimensions, frame count, bit depth, and integer/float type, and may be gray.
+- ### `mask_thr`
+    (int, default: 60, range: 0..255): Edge threshold for the built-in mask. Higher values restrict antialiasing to stronger edges; lower values include fainter ones. Ignored when `mask` is given.
+- ### `alpha`, `beta`, `gamma`
+    (float, defaults: 0.125, 0.25, 40): Edge-connection weights passed to [EEDI3](eedi3.md).
+- ### `vthresh`
+    (float[], default: `[12, 24, 4]`): Sets `vthresh0`, `vthresh1`, and `vthresh2` in [EEDI3](eedi3.md).
+- ### `postfilter`
+    (int, default: 1): Limits the output with a bilateral filter to avoid over-smoothing. Set to `0` to keep the full EEDI3 effect.
+- ### `show_mask`
+    (int, default: 0): Set to `1` to show the built-in edge mask instead of the filtered clip, useful when tuning `mask_thr`. Ignored when `mask` is given.
 
 Accepts gray and YUV clips and processes luma (brightness) only. Separate interlaced clips into fields before calling this filter.
 

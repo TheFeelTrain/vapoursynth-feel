@@ -53,3 +53,29 @@
   background-color: color-mix(in srgb, var(--md-accent-fg-color) 30%, transparent);
   border-bottom: 0.1rem solid var(--md-accent-fg-color);
 }
+
+/* A click focuses the tab's hidden button. In view, it doesn't scroll the page to the top. */
+.md-typeset .tabbed-set > input {
+  position: fixed;
+  top: 50%;
+}
+
+/* A parameter's name is a heading, for the menu on the right, but looks like the text after it. */
+.md-typeset li > h3 {
+  display: inline;
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+.md-typeset li > h3 + p {
+  display: inline;
+}
+
+.md-typeset li > h3 > .headerlink {
+  display: none;
+}
+
+.md-nav--secondary code {
+  padding: 0;
+  background: none;
+}

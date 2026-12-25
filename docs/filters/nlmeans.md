@@ -20,18 +20,28 @@ core.vsfeel.NLMeans(
 
 ## Parameters
 
-- `d` (int, default: 1, range: 0..16): How many frames before and after the current one to use. `0` works on each frame alone (about 3x faster); `2` is slower.
-- `a` (int, default: 2, range: 1..64): Search window radius in pixels within each frame. Larger windows get much slower (about 3x as slow at `4`, 10x at `8`).
-- `s` (int, default: 4, range: 0..8): Radius in pixels of the patch compared around each pixel. Costs little speed even at `8`.
-- `h` (float, default: 1.2, range: > 0): How strong the denoising is, consistent across bit depths. Higher values remove more noise but also soften detail.
-- `wmode` (int, default: 0, range: 0..3): How quickly a patch's weight drops as its difference `x` grows:
+- ### `d`
+    (int, default: 1, range: 0..16): How many frames before and after the current one to use. `0` works on each frame alone (about 3x faster); `2` is slower.
+- ### `a`
+    (int, default: 2, range: 1..64): Search window radius in pixels within each frame. Larger windows get much slower (about 3x as slow at `4`, 10x at `8`).
+- ### `s`
+    (int, default: 4, range: 0..8): Radius in pixels of the patch compared around each pixel. Costs little speed even at `8`.
+- ### `h`
+    (float, default: 1.2, range: > 0): How strong the denoising is, consistent across bit depths. Higher values remove more noise but also soften detail.
+- ### `wmode`
+    (int, default: 0, range: 0..3): How quickly a patch's weight drops as its difference `x` grows:
+
     - `0`: `exp(-x)`
     - `1`: `max(1 - x, 0)`
     - `2`: `max(1 - x, 0) ** 2`
     - `3`: `max(1 - x, 0) ** 8`
-- `wref` (float, default: 1.0, range: >= 0): Weight given to the pixel itself relative to its best match.
-- `channels` (string, default: `"auto"`): Which planes to denoise together: `"Y"` (luma, brightness), `"UV"` (chroma, color), `"YUV"` (4:4:4 only), `"RGB"`, or `"auto"` (`"RGB"` for RGB clips, `"Y"` for others, leaving chroma untouched). On subsampled YUV clips, run `"Y"` and `"UV"` in separate calls.
-- `rclip` (clip, optional): Guide clip used to measure similarity while still denoising `clip`. Must match `clip` in format, dimensions, and frame count.
+
+- ### `wref`
+    (float, default: 1.0, range: >= 0): Weight given to the pixel itself relative to its best match.
+- ### `channels`
+    (string, default: `"auto"`): Which planes to denoise together: `"Y"` (luma, brightness), `"UV"` (chroma, color), `"YUV"` (4:4:4 only), `"RGB"`, or `"auto"` (`"RGB"` for RGB clips, `"Y"` for others, leaving chroma untouched). On subsampled YUV clips, run `"Y"` and `"UV"` in separate calls.
+- ### `rclip`
+    (clip, optional): Guide clip used to measure similarity while still denoising `clip`. Must match `clip` in format, dimensions, and frame count.
 
 Compared with vszip: arguments and defaults match, except `channels` comes before `wmode` in vszip.
 

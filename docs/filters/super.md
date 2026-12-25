@@ -2,7 +2,7 @@
 
 Vulkan version of [MVUtensils](https://github.com/myrsloik/mvutensils) by Fredrik Mellbin, which continues [MVTools](https://github.com/dubhater/vapoursynth-mvtools) by Manao, Fizick, dubhater, and others.
 
-Prepares a clip for motion search in [AnalyseMany](analysemany.md) or [Analyse](analyse.md) by adding padded borders, half-pixel interpolation, and downscaled levels.
+Prepares a clip for motion search in [AnalyseMany](analysemany.md) or [Analyse](analyse.md) by adding padded borders, half-pixel interpolation, and downscaled levels. [`vsfeel.feel_degrain`](../functions/feel_degrain.md) runs the full chain in one call.
 
 ```python
 core.vsfeel.Super(
@@ -19,11 +19,16 @@ core.vsfeel.Super(
 
 ## Parameters
 
-- `blksize` (int[]): Square block size (`8`, `16`, `32`, or `64`), given as one value.
-- `overlap` (int[]): Block overlap in pixels. Must be half of `blksize`.
-- `pad` (int[], default: `[16, 16]`, range: 1..1024): Border padding in pixels, as one value or `[horizontal, vertical]`, so motion vectors can point past the frame edge. Must be even for 4:2:0 clips, and [Degrain](degrain.md) requires at least `10`.
-- `pel`, `sharp`, `rfilter` (int, defaults: 2, 2, 1): Subpixel precision, interpolation mode, and downscaling filter. Currently accept only their default values.
-- `onelevel` (int, default: 0): Set to `1` to skip building coarse downscaled levels (enough when feeding [Recalculate](recalculate.md)).
+- ### `blksize`
+    (int[]): Square block size (`8`, `16`, `32`, or `64`), given as one value.
+- ### `overlap`
+    (int[]): Block overlap in pixels. Must be half of `blksize`.
+- ### `pad`
+    (int[], default: `[16, 16]`, range: 1..1024): Border padding in pixels, as one value or `[horizontal, vertical]`, so motion vectors can point past the frame edge. Must be even for 4:2:0 clips, and [Degrain](degrain.md) requires at least `10`.
+- ### `pel`, `sharp`, `rfilter`
+    (int, defaults: 2, 2, 1): Subpixel precision, interpolation mode, and downscaling filter. Currently accept only their default values.
+- ### `onelevel`
+    (int, default: 0): Set to `1` to skip building coarse downscaled levels (enough when feeding [Recalculate](recalculate.md)).
 
 Accepts gray and YUV clips.
 

@@ -15,8 +15,10 @@ core.vsfeel.Repair(
 
 ## Parameters
 
-- `repair` (clip): Reference clip (also accepted as `repairclip`, the zsmooth name). Must match `clip` in format, dimensions, and frame count.
-- `mode` (int[], default: 3, range: 0..24 or 26..28): Clamping mode for the 3x3 box around each pixel in `repair` (`0` skips a plane). Takes one value for all planes or one per plane.
+- ### `repair`
+    (clip): Reference clip (also accepted as `repairclip`, the zsmooth name). Must match `clip` in format, dimensions, and frame count.
+- ### `mode`
+    (int[], default: 3, range: 0..24 or 26..28): Clamping mode for the 3x3 box around each pixel in `repair` (`0` skips a plane). Takes one value for all planes or one per plane.
 
     | `mode` | Limits the pixel to |
     |---|---|
@@ -32,7 +34,8 @@ core.vsfeel.Repair(
     | `27` | Like `17`, but with both kinds of pairs |
     | `28` | Like `27`, except for one pair: the top-left pixel goes with the right one instead of the left one |
 
-- `planes` (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV).
+- ### `planes`
+    (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV).
 
 ## Examples
 

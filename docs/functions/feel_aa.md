@@ -22,16 +22,26 @@ vsfeel.feel_aa(
 
 ## Parameters
 
-- `rfactor` (float, default: 2.0): Upscaling factor used before antialiasing.
-- `mask` (default: `Prewitt`): Edge detector, custom edge mask (a grayscale image marking lines), or `False` to process the full frame.
-- `mask_thr` (int, default: 60, range: 0..255): Edge threshold for the built-in mask. Higher values restrict antialiasing to stronger edges.
-- `pscale` (float, default: 0.0): How much of the rescale-only change to keep.
-- `downscaler` (default: `None`): Scaler used to shrink back to the original size. Defaults to `Box`, or `Catrom` when `rfactor` is not a whole number.
-- `supersampler` (default: `ArtCNN`): Upscaler used before antialiasing. `Point`, `Bilinear`, `Bicubic`, `Lanczos`, and `Spline` run on the GPU; others like `ArtCNN` upload once after upscaling.
-- `antialiaser` (default: `EEDI3`): Antialiaser run on the upscaled clip; defaults to vsfeel's [EEDI3](../filters/eedi3.md) with `based_aa` settings. Extra keyword arguments are forwarded to it.
-- `prefilter` (default: `False`): Prefiltered clip or function applied before antialiasing.
-- `postfilter` (default: built-in bilateral): Function, settings for the default postfilter, or `False` to skip postfiltering.
-- `show_mask` (bool, default: `False`): Set to `True` to output the edge mask instead of the filtered clip.
+- ### `rfactor`
+    (float, default: 2.0): Upscaling factor used before antialiasing.
+- ### `mask`
+    (default: `Prewitt`): Edge detector, custom edge mask (a grayscale image marking lines), or `False` to process the full frame.
+- ### `mask_thr`
+    (int, default: 60, range: 0..255): Edge threshold for the built-in mask. Higher values restrict antialiasing to stronger edges.
+- ### `pscale`
+    (float, default: 0.0): How much of the rescale-only change to keep.
+- ### `downscaler`
+    (default: `None`): Scaler used to shrink back to the original size. Defaults to `Box`, or `Catrom` when `rfactor` is not a whole number.
+- ### `supersampler`
+    (default: `ArtCNN`): Upscaler used before antialiasing. `Point`, `Bilinear`, `Bicubic`, `Lanczos`, `Spline`, and [`vsfeel.NNEDI3`](backend.md#vsfeelnnedi3) run on the GPU; others like `ArtCNN` upload once after upscaling.
+- ### `antialiaser`
+    (default: `EEDI3`): Antialiaser run on the upscaled clip; defaults to [`vsfeel.EEDI3`](backend.md#vsfeeleedi3), which has `based_aa`'s settings. Extra keyword arguments are forwarded to it.
+- ### `prefilter`
+    (default: `False`): Prefiltered clip or function applied before antialiasing.
+- ### `postfilter`
+    (default: built-in bilateral): Function, settings for the default postfilter, or `False` to skip postfiltering.
+- ### `show_mask`
+    (bool, default: `False`): Set to `True` to output the edge mask instead of the filtered clip.
 
 Accepts gray and YUV clips with even width and height.
 

@@ -1,4 +1,4 @@
-# Backend
+# vs-jetpack backend
 
 Lets [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) functions run their filters on the GPU through vapoursynth-feel. Pass `backend=vsfeel.Backend` directly:
 
@@ -13,9 +13,12 @@ src = core.std.GPUUpload(depth(clip, 32))
 
 blurred = bilateral(src, sigmaS=3.0, sigmaR=0.02, backend=vsfeel.Backend)
 blurred = gauss_blur(src, 1.5, backend=vsfeel.Backend)
-denoised = bm3d(src, 0.7, tr=2, profile=bm3d.Profile.NORMAL, planes=0, backend=vsfeel.Backend)
+denoised = bm3d(
+    src, 0.7, tr=2, profile=bm3d.Profile.NORMAL, planes=0, backend=vsfeel.Backend
+)
 denoised = nl_means(src, h=0.2, tr=2, planes=[1, 2], backend=vsfeel.Backend)
-denoised = DFTTest(src, backend=vsfeel.Backend).denoise({0.0: 16.0, 0.5: 8.0, 1.0: 0.0}, tr=1)
+strength = {0.0: 16.0, 0.5: 8.0, 1.0: 0.0}
+denoised = DFTTest(src, backend=vsfeel.Backend).denoise(strength, tr=1)
 ```
 
 To route filters that vs-jetpack calls internally, use `vsfeel.Backend` as a context manager. Keep `clip` in CPU memory here:
@@ -31,6 +34,8 @@ with vsfeel.Backend():
 ## vsfeel.NNEDI3 and vsfeel.EEDI3
 
 vs-jetpack has NNEDI3 and EEDI3 as Python classes in `vsaa`. These two are the same classes, with the same methods, but run [NNEDI3](../filters/nnedi3.md) and [EEDI3](../filters/eedi3.md) from vapoursynth-feel. Pass one, with the settings you want, wherever a vs-jetpack function takes a scaler or an antialiaser, as `based_aa` does above, or call its methods yourself.
+
+### vsfeel.NNEDI3
 
 ```python
 vsfeel.NNEDI3(
@@ -63,6 +68,8 @@ doubled = vsfeel.NNEDI3().supersample(clip)
 # As the upscaler in feel_aa, with faster settings
 aa = vsfeel.feel_aa(clip, supersampler=vsfeel.NNEDI3(nns=2, qual=1))
 ```
+
+### vsfeel.EEDI3
 
 ```python
 vsfeel.EEDI3(

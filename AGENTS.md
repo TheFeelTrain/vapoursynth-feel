@@ -215,9 +215,10 @@ in `docs/index.md`. Keep the shape of the other pages: whose filter it is based
 on, what it does in one or two sentences, the signature without comments, a list
 of the parameters, and examples. Every parameter has an entry with its type,
 default, range, and what it does, except an input clip with nothing special about
-it. If it replaces a vs-jetpack function, two blocks titled `vs-jetpack` and
-`vsfeel` show the same calls in the same order. Plain words that a beginner
-understands, nothing about how it works inside.
+it. Its name is a heading (`- ###`), so that the menu on the right lists it. If the
+filter replaces a vs-jetpack function, two blocks titled `vs-jetpack` and `vsfeel`
+show the same calls in the same order. Plain words that a beginner understands,
+nothing about how it works inside.
 
 `tools/benchmark_page.py` writes `docs/performance.md` and the README's tables from
 `docs/benchmarks/`, so don't edit those by hand. With a GPU's name it measures the

@@ -211,7 +211,8 @@ def pages() -> dict[Path, str]:
         "vs-jetpack and the references with a * run on the CPU, except for `based_aa`'s NNEDI3. "
         f"Their numbers are all from an {cpu['cpu']}."
     )
-    page = [f"# Performance\n\n{intro.format('')}\n{on_cpu} {RADEON}\n"]
+    page = ["---\nhide:\n  - toc\n---\n"]  # the tables need the width
+    page += [f"# Performance\n\n{intro.format('')}\n{on_cpu} {RADEON}\n"]
     speed = {
         short(gpu): sum(x.get("u16", [0])[0] for x in gpu["fps"].values())
         for gpu in systems.values()

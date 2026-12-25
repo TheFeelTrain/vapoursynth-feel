@@ -22,12 +22,18 @@ core.vsfeel.DehaloAlpha(
 
 Parameters with `[]` (except `planes`) take one value for all planes or one per plane.
 
-- `blur` (float[], default: 1.4, range: > 0 and <= 7): Blur width in pixels used to isolate halos. Raise it for wider halos.
-- `lowsens`, `highsens` (float[], defaults: 50, 50, range: 0..100): Balance between halo removal and detail protection. Higher `lowsens` removes more halos; higher `highsens` keeps more detail. Set both to `-1` to turn off detail protection.
-- `ss` (float, default: 1.5, range: 1..4): Upscaling factor used internally to keep lines smooth. `1` turns it off (about twice as fast); `2` is about 1.5x as slow.
-- `darkstr`, `brightstr` (float[], defaults: 0, 1, normally 0..1): Strength of dark and bright halo removal (`1` is full strength).
-- `planes` (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only); for RGB clips, pass `[0, 1, 2]`.
-- `blurred` (clip, optional): Custom blurred clip to use instead of the built-in blur. Must match `clip` in format, dimensions, and frame count (may be gray when processing luma only).
+- ### `blur`
+    (float[], default: 1.4, range: > 0 and <= 7): Blur width in pixels used to isolate halos. Raise it for wider halos.
+- ### `lowsens`, `highsens`
+    (float[], defaults: 50, 50, range: 0..100): Balance between halo removal and detail protection. Higher `lowsens` removes more halos; higher `highsens` keeps more detail. Set both to `-1` to turn off detail protection.
+- ### `ss`
+    (float, default: 1.5, range: 1..4): Upscaling factor used internally to keep lines smooth. `1` turns it off (about twice as fast); `2` is about 1.5x as slow.
+- ### `darkstr`, `brightstr`
+    (float[], defaults: 0, 1, normally 0..1): Strength of dark and bright halo removal (`1` is full strength).
+- ### `planes`
+    (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only); for RGB clips, pass `[0, 1, 2]`.
+- ### `blurred`
+    (clip, optional): Custom blurred clip to use instead of the built-in blur. Must match `clip` in format, dimensions, and frame count (may be gray when processing luma only).
 
 ## Examples
 

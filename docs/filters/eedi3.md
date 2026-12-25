@@ -27,7 +27,8 @@ core.vsfeel.EEDI3(
 
 ## Parameters
 
-- `field` (int): Which lines to keep and which to rebuild (or columns for `EEDI3H`).
+- ### `field`
+    (int): Which lines to keep and which to rebuild (or columns for `EEDI3H`).
 
     | `field` | Behavior |
     |---|---|
@@ -38,18 +39,30 @@ core.vsfeel.EEDI3(
 
     With `dh=1`, all source lines are kept (on odd lines for `0`, even lines for `1`), and `2` and `3` are not allowed. The `_FieldBased` frame property always overrides `field`: `_FieldBased=1` forces `0`/`2`, and `_FieldBased=2` forces `1`/`3`.
 
-- `dh` (int, default: 0): Set to `1` (or `True`) to double the height (or width for `EEDI3H`), keeping every source line and filling the gaps between them.
-- `planes` (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV).
-- `alpha` (float, default: 0.2, range: 0..1): How strongly matching neighborhoods connect edges. Higher values connect more edges; `alpha + beta` must be at most `1`.
-- `beta` (float, default: 0.25, range: 0..1): How strongly vertical differences resist connecting edges. Higher values connect fewer edges, and `beta=1` turns edge connection off; `alpha + beta` must be at most `1`.
-- `gamma` (float, default: 20.0, range: >= 0): How smoothly edge angles stay aligned from pixel to pixel. Higher values penalize sudden direction changes.
-- `nrad` (int, default: 2, range: 0..3): Radius in pixels of the neighborhood compared when matching edges. Setting `3` is slower.
-- `mdis` (int, default: 20, range: 1..40): Maximum distance in pixels to connect an edge. Higher values catch shallower angles, but risk wrong connections and run slower (about 2.4x as slow at `40`).
-- `hp` (int, default: 0): Set to `1` to also search half-pixel offsets. Usually sharper, but almost 3x as slow.
-- `vcheck` (int, default: 2, range: 0..3): How strictly to check rebuilt pixels for errors and blend bad ones toward `sclip` (or vertical cubic interpolation). `0` turns the check off.
-- `vthresh0`, `vthresh1`, `vthresh2` (float, defaults: 32.0, 64.0, 4.0, range: > 0): Thresholds controlling the `vcheck` consistency check.
-- `sclip` (clip, optional): Fallback clip used where `vcheck` catches an error; defaults to vertical cubic interpolation. Must match the output format, dimensions, and frame count, and has no effect when `vcheck=0`.
-- `mclip` (clip, optional): Grayscale mask (a clip marking which pixels to process) where black pixels fall back to cubic interpolation and run faster. Must be gray and match the dimensions and frame count of `clip` (any bit depth).
+- ### `dh`
+    (int, default: 0): Set to `1` (or `True`) to double the height (or width for `EEDI3H`), keeping every source line and filling the gaps between them.
+- ### `planes`
+    (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV).
+- ### `alpha`
+    (float, default: 0.2, range: 0..1): How strongly matching neighborhoods connect edges. Higher values connect more edges; `alpha + beta` must be at most `1`.
+- ### `beta`
+    (float, default: 0.25, range: 0..1): How strongly vertical differences resist connecting edges. Higher values connect fewer edges, and `beta=1` turns edge connection off; `alpha + beta` must be at most `1`.
+- ### `gamma`
+    (float, default: 20.0, range: >= 0): How smoothly edge angles stay aligned from pixel to pixel. Higher values penalize sudden direction changes.
+- ### `nrad`
+    (int, default: 2, range: 0..3): Radius in pixels of the neighborhood compared when matching edges. Setting `3` is slower.
+- ### `mdis`
+    (int, default: 20, range: 1..40): Maximum distance in pixels to connect an edge. Higher values catch shallower angles, but risk wrong connections and run slower (about 2.4x as slow at `40`).
+- ### `hp`
+    (int, default: 0): Set to `1` to also search half-pixel offsets. Usually sharper, but almost 3x as slow.
+- ### `vcheck`
+    (int, default: 2, range: 0..3): How strictly to check rebuilt pixels for errors and blend bad ones toward `sclip` (or vertical cubic interpolation). `0` turns the check off.
+- ### `vthresh0`, `vthresh1`, `vthresh2`
+    (float, defaults: 32.0, 64.0, 4.0, range: > 0): Thresholds controlling the `vcheck` consistency check.
+- ### `sclip`
+    (clip, optional): Fallback clip used where `vcheck` catches an error; defaults to vertical cubic interpolation. Must match the output format, dimensions, and frame count, and has no effect when `vcheck=0`.
+- ### `mclip`
+    (clip, optional): Grayscale mask (a clip marking which pixels to process) where black pixels fall back to cubic interpolation and run faster. Must be gray and match the dimensions and frame count of `clip` (any bit depth).
 
 Compared with vszip: vszip has no `planes` parameter, and about 1 in 100 pixels differs.
 
@@ -65,3 +78,5 @@ doubled = core.vsfeel.EEDI3H(doubled, field=1, dh=True)
 ```
 
 For antialiasing, see [BasedAA](basedaa.md) for a full edge-masked chain or [EEDI3AA](eedi3aa.md) for full-frame EEDI3 antialiasing.
+
+To use EEDI3 as an antialiaser or scaler in vs-jetpack, use [`vsfeel.EEDI3`](../functions/backend.md#vsfeeleedi3).

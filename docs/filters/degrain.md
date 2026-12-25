@@ -22,14 +22,22 @@ core.vsfeel.Degrain(
 
 ## Parameters
 
-- `vectors` (clip): Motion vectors from [AnalyseMany](analysemany.md) or [Recalculate](recalculate.md). Vectors from [Analyse](analyse.md) or other plugins are rejected.
-- `radius` (int, default: all frames in `vectors`): How many frames before and after the current one to average.
-- `thsad`, `thsad2` (int[], defaults: `[400, 400]`, `thsad`): How different a neighboring block can be and still get averaged in, as `[luma, chroma]` (brightness and color) on an 8-bit 8x8-block scale. Higher values remove more noise, but can blur areas where motion tracking misses. `thsad2` sets the limit for the farthest frames, blending from `thsad` in between.
-- `planes` (int[], default: all): Which planes to process (`0` is luma, `1` is U, and `2` is V in YUV).
-- `limit` (float[], default: unlimited): Largest allowed change per pixel, as `[luma, chroma]` in the clip's native scale (in 16-bit integer, `256` equals one 8-bit step).
-- `weights` (int[], default: equal): Relative weight for each frame: `2 * radius + 1` non-negative integers from the last frame to the first, with the current frame in the middle. `0` excludes a frame.
-- `thscd1`, `thscd2` (int / float, defaults: 400, 51.0, ranges: 0..16320, 0..100): Scene-change detection limits so frames across a cut are not blended. `thscd1` is the difference (same scale as `thsad`) that marks a block as changed, and `thscd2` is the percentage of changed blocks that triggers a scene change.
-- `center` (clip, optional): Clip to denoise while pulling neighboring frames from `clip`.
+- ### `vectors`
+    (clip): Motion vectors from [AnalyseMany](analysemany.md) or [Recalculate](recalculate.md). Vectors from [Analyse](analyse.md) or other plugins are rejected.
+- ### `radius`
+    (int, default: all frames in `vectors`): How many frames before and after the current one to average.
+- ### `thsad`, `thsad2`
+    (int[], defaults: `[400, 400]`, `thsad`): How different a neighboring block can be and still get averaged in, as `[luma, chroma]` (brightness and color) on an 8-bit 8x8-block scale. Higher values remove more noise, but can blur areas where motion tracking misses. `thsad2` sets the limit for the farthest frames, blending from `thsad` in between.
+- ### `planes`
+    (int[], default: all): Which planes to process (`0` is luma, `1` is U, and `2` is V in YUV).
+- ### `limit`
+    (float[], default: unlimited): Largest allowed change per pixel, as `[luma, chroma]` in the clip's native scale (in 16-bit integer, `256` equals one 8-bit step).
+- ### `weights`
+    (int[], default: equal): Relative weight for each frame: `2 * radius + 1` non-negative integers from the last frame to the first, with the current frame in the middle. `0` excludes a frame.
+- ### `thscd1`, `thscd2`
+    (int / float, defaults: 400, 51.0, ranges: 0..16320, 0..100): Scene-change detection limits so frames across a cut are not blended. `thscd1` is the difference (same scale as `thsad`) that marks a block as changed, and `thscd2` is the percentage of changed blocks that triggers a scene change.
+- ### `center`
+    (clip, optional): Clip to denoise while pulling neighboring frames from `clip`.
 
 Accepts gray and YUV clips.
 

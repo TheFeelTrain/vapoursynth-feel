@@ -14,9 +14,12 @@ core.vsfeel.Hysteresis(
 
 ## Parameters
 
-- `clipa` (clip): Strict mask selecting which regions to keep.
-- `clipb` (clip): Loose mask supplying the full connected regions.
-- `planes` (int[], default: all): Which planes to process; skipped planes copy `clipa`.
+- ### `clipa`
+    (clip): Strict mask selecting which regions to keep.
+- ### `clipb`
+    (clip): Loose mask supplying the full connected regions.
+- ### `planes`
+    (int[], default: all): Which planes to process; skipped planes copy `clipa`.
 
 Also accepts 8- to 15-bit integer clips. Both masks must match in format, dimensions, and frame count. Any pixel above `0` counts as part of a mask, pixels touching at an edge or corner are connected, and output is pure black and white. Each plane is processed independently (the original plugin carries state across planes and can drop regions from later planes by mistake).
 

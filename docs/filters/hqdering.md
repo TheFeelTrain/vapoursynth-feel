@@ -28,19 +28,32 @@ core.vsfeel.HQDering(
 
 `drrep`, `dark_thr`, `bright_thr`, and `elast` take one value for all planes or one per plane.
 
-- `smooth` (clip, optional): Custom smoothed clip blended in around lines; by default, a light blur and median of `clip`. Must match `clip` in format, dimensions, and frame count (may be gray when processing luma, the brightness plane, only).
-- `ringmask` (clip, optional): Custom mask (a grayscale image marking where to smooth); by default, built around detected lines. May always be gray.
-- `mrad` (int, default: 1, range: 0..14): How far outward from lines the ringing mask reaches, in pixels.
-- `msmooth` (int, default: 1, range: 1..7): Softness of the ringing mask edges (`mrad + msmooth` must be at most `15`).
-- `minp` (int, default: 1, range: 0..16): How far inward into lines the mask reaches, in pixels.
-- `mthr` (float, default: 60): Edge threshold for line detection, on an 8-bit scale. Lower values catch fainter lines.
-- `incedge` (int, default: 0): Set to `1` to smooth the lines themselves along with the area beside them.
-- `contra` (float, default: 1.4): Strength of sharpening applied to `smooth` to recover lost crispness. `0` turns it off.
-- `drrep` (int[], default: 24, range: 0..24 or 26..28): [Repair](repair.md) mode used to restore detail; `0` turns it off. Recommended modes are `24`, `23`, `13`, `12`, and `1`.
-- `ref` (clip, optional): Reference clip used for `dark_thr` and `bright_thr`; defaults to `clip`. Same format rules as `smooth`.
-- `dark_thr`, `bright_thr` (float[], defaults: 12, `dark_thr / 4`, range: 0..255): Maximum darkening and brightening allowed per pixel, on an 8-bit scale.
-- `elast` (float[], default: 2, range: >= 0): Smoothly fades out changes above `dark_thr` and `bright_thr`, undoing them completely once a change reaches this multiple of the limit.
-- `planes` (int[], default: 0): Which planes to process. Defaults to `0` (luma only).
+- ### `smooth`
+    (clip, optional): Custom smoothed clip blended in around lines; by default, a light blur and median of `clip`. Must match `clip` in format, dimensions, and frame count (may be gray when processing luma, the brightness plane, only).
+- ### `ringmask`
+    (clip, optional): Custom mask (a grayscale image marking where to smooth); by default, built around detected lines. May always be gray.
+- ### `mrad`
+    (int, default: 1, range: 0..14): How far outward from lines the ringing mask reaches, in pixels.
+- ### `msmooth`
+    (int, default: 1, range: 1..7): Softness of the ringing mask edges (`mrad + msmooth` must be at most `15`).
+- ### `minp`
+    (int, default: 1, range: 0..16): How far inward into lines the mask reaches, in pixels.
+- ### `mthr`
+    (float, default: 60): Edge threshold for line detection, on an 8-bit scale. Lower values catch fainter lines.
+- ### `incedge`
+    (int, default: 0): Set to `1` to smooth the lines themselves along with the area beside them.
+- ### `contra`
+    (float, default: 1.4): Strength of sharpening applied to `smooth` to recover lost crispness. `0` turns it off.
+- ### `drrep`
+    (int[], default: 24, range: 0..24 or 26..28): [Repair](repair.md) mode used to restore detail; `0` turns it off. Recommended modes are `24`, `23`, `13`, `12`, and `1`.
+- ### `ref`
+    (clip, optional): Reference clip used for `dark_thr` and `bright_thr`; defaults to `clip`. Same format rules as `smooth`.
+- ### `dark_thr`, `bright_thr`
+    (float[], defaults: 12, `dark_thr / 4`, range: 0..255): Maximum darkening and brightening allowed per pixel, on an 8-bit scale.
+- ### `elast`
+    (float[], default: 2, range: >= 0): Smoothly fades out changes above `dark_thr` and `bright_thr`, undoing them completely once a change reaches this multiple of the limit.
+- ### `planes`
+    (int[], default: 0): Which planes to process. Defaults to `0` (luma only).
 
 Also accepts 8- to 15-bit integer clips.
 

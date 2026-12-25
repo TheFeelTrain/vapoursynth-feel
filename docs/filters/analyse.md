@@ -13,8 +13,10 @@ core.vsfeel.Analyse(
 
 ## Parameters
 
-- `super` (clip): Prepared clip from [Super](super.md).
-- `delta` (int, default: 1): Which neighbor frame to search against. `1` searches the next frame and `-1` searches the previous frame.
+- ### `super`
+    (clip): Prepared clip from [Super](super.md).
+- ### `delta`
+    (int, default: 1): Which neighbor frame to search against. `1` searches the next frame and `-1` searches the previous frame.
 
 Accepts all other parameters of [AnalyseMany](analysemany.md) except `radius`.
 

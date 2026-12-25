@@ -1,3 +1,8 @@
+---
+hide:
+  - toc
+---
+
 # Performance
 
 Frames per second at 1080p, as vsfeel / reference. Hover over a name for its settings.
