@@ -1,17 +1,19 @@
 #!/usr/bin/env uv run
-"""Measure a GPU for the docs, and write docs/performance.md and the README's tables.
+"""Measure a GPU for the docs, and write docs/performance.md and the tables of the README and of
+docs/vram.md.
 
-    uv run tools/benchmark_page.py rx-7900-xtx                # measure this GPU, write both
-    uv run tools/benchmark_page.py cpu                        # measure this CPU, write both
+    uv run tools/benchmark_page.py rx-7900-xtx                # measure this GPU, write all
+    uv run tools/benchmark_page.py cpu                        # measure this CPU, write all
     uv run tools/benchmark_page.py rx-7900-xtx --rows Deband  # measure only this row again
-    uv run tools/benchmark_page.py                            # only write both
+    uv run tools/benchmark_page.py vram                       # measure the VRAM use, write all
+    uv run tools/benchmark_page.py                            # only write all
 
 For a new machine, run the first two, in any order. Without the second, the GPU's tables
 compare with DEFAULT_CPU instead of the machine's own CPU.
 
-Nothing else should run meanwhile. The results are in docs/benchmarks/, a file per GPU and
-per CPU, which has the references that run there and their versions. Every row is one of
-FILTERS below, or of the tables in tools/benchmark_chains.py.
+Nothing else should run meanwhile, unless it's `vram`. The results are in docs/benchmarks/, a
+file per GPU and per CPU, which has the references that run there and their versions. Every row
+is one of FILTERS below, or of the tables in tools/benchmark_chains.py.
 """
 
 import argparse
@@ -21,6 +23,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 import textwrap
 from collections.abc import Callable, Iterable
 from importlib import metadata
@@ -33,10 +36,26 @@ import benchmark_chains as C
 
 DOCS = B.REPO_ROOT / "docs"
 README = B.REPO_ROOT / "README.md"
+VRAM = DOCS / "vram.md"
 README_GPU = "rtx-5070-ti"
 DEFAULT_CPU = "Intel Core Ultra 9 285K"
 NOT_IN_README = ("Grainer, perlin", "Grainer, simplex", "Grainer, placebo")
 RADEON = "The Radeon 8060S was measured only once, on a shared machine."
+VRAM_LIMIT = 5000  # MB, what VapourSynth takes of a GPU with 8 GB
+# For a script: keep a note of the most VRAM it has used so far.
+VRAM_WATCH = """\
+from threading import Thread
+from time import sleep
+def _watch(core, sleep, open, peak=0):
+    while True:
+        if (used := core.vulkan_device_info["allocated"]) > peak:
+            peak = used
+            with open({!r}, "w") as note:
+                note.write(str(peak))
+        sleep(0.003)
+Thread(target=_watch, args=[core.core, sleep, open], daemon=True).start()
+mclip = core.std.BlankClip(clip, format=vs.GRAY8, color=255, keep=True)
+"""
 CELL = r"(?<=\| )`(.+?)`(?= \|)"  # of a table, with numbers
 DOCS_URL = "https://docs.thefeeltra.in/"
 CLIP_URL = "https://thefeeltra.in/clip.mkv"
@@ -190,18 +209,48 @@ def link(name: str, call: str, defaults: str = "") -> str:
     return f'<span title="{call}">{name}</span>'
 
 
-def names() -> dict[str, dict[str, str]]:
-    """The first two cells of every row, by table."""
+def measure_vram(wanted: list[str]) -> None:
+    """The most VRAM in GB that a script with only this call uses, at 1080p and 2160p."""
+    path = DOCS / "benchmarks" / "vram.json"
+    data = json.loads(path.read_text()) if path.exists() else {}
+    calls = {B.FILTERS[x].title: calls["vsfeel"] for x, calls in filter_calls().items()}
+    for row in (row for table in C.TABLES.values() for row in table):
+        calls.setdefault(C._name(row.vsfeel).partition(",")[0], row.vsfeel)  # one Grainer
+    ns = B.parse_args(["--threads", "16"])
+    for row, call in calls.items():
+        if wanted and row not in {x.partition(",")[0] for x in wanted}:
+            continue
+        data[row] = []
+        for scale in (1, 2):
+            with tempfile.NamedTemporaryFile("r") as note:
+                extra = VRAM_WATCH.format(note.name)
+                vpy = {"scale": scale, "gpu_limit_mb": VRAM_LIMIT}
+                C.run_call(call, "u16", False, 16, 4, ns, extra, True, **vpy)
+                data[row].append(round(int(note.read()) / 2**30, 1))
+        print(row, *data[row], flush=True)
+    path.write_text(json.dumps(data).replace("], ", "],\n ") + "\n")
+
+
+def filter_calls() -> dict[str, dict[str, str]]:
+    """The calls of every row in FILTERS, by plugin."""
     ns = B.parse_args([])
-    filters = {}
+    calls = {}
     for fname, reference in FILTERS.items():
         spec = B.FILTERS[fname]
         ns.plugins = ["vsfeel", reference]
         setattr(ns, f"{fname}_args", ARGS.get(fname))
         B._apply_filter_args(ns, fname, spec)
-        calls = spec.build(ns, "clip", spec)
-        shown = {spec.title: "vsfeel", f"{reference}{'*' * (reference in ON_CPU)}": reference}
-        filters[spec.title] = " | ".join(
+        calls[fname] = spec.build(ns, "clip", spec)
+    return calls
+
+
+def names() -> dict[str, dict[str, str]]:
+    """The first two cells of every row, by table."""
+    filters = {}
+    for fname, calls in filter_calls().items():
+        title, reference = B.FILTERS[fname].title, FILTERS[fname]
+        shown = {title: "vsfeel", f"{reference}{'*' * (reference in ON_CPU)}": reference}
+        filters[title] = " | ".join(
             link(name, calls[plugin], DEFAULTS.get(fname, "")) for name, plugin in shown.items()
         )
     return {"Filters": filters} | {
@@ -275,8 +324,9 @@ def short(name: str) -> str:
 
 
 def pages() -> dict[Path, str]:
-    """The text of docs/performance.md and of the README."""
+    """The text of docs/performance.md, of docs/vram.md, and of the README."""
     gpus = {p.stem: json.loads(p.read_text()) for p in (DOCS / "benchmarks").glob("*.json")}
+    vram = gpus.pop("vram", {})
     cpus = {x["cpu"]: x for x in [gpus.pop(name) for name in [*gpus] if name.startswith("cpu-")]}
 
     def cpu_for(gpu: dict[str, Any]) -> dict[str, Any]:
@@ -320,10 +370,21 @@ def pages() -> dict[Path, str]:
         own.append(f"#### {title}\n\n{text}\n")
     own.append(f"{on_cpu}.\n")
     text = re.sub(r"\]\(([\w/]+)\.md", rf"]({DOCS_URL}\1/", "\n".join(own))
+    cells = {row: x.split(" | ")[0] for table in rows.values() for row, x in table.items()}
+    cells["Grainer"] = cells["Grainer, gauss"].replace(", gauss", "", 1)
+    lines = ["| Filter | 1080p | 2160p |\n|---|---:|---:|"]
+    lines += [f"| {cells[row]} | {a:.1f} GB | {b:.1f} GB |" for row, (a, b) in vram.items()]
     before, rest = README.read_text().split("## Performance\n\n")
     after = rest[rest.index("## License") :]
     return {
         # In backticks, the docs would lose the spaces a cell starts with.
+        # only the table, the text is written by hand
+        DOCS / "vram.md": re.sub(
+            r"^\|.*\|$",
+            lambda _: "\n".join(lines),
+            VRAM.read_text(),
+            flags=re.DOTALL | re.MULTILINE,
+        ),
         DOCS / "performance.md": re.sub(CELL, r"<code>\1</code>", "\n".join(page)),
         README: f"{before}## Performance\n\n{text}\n{after}",
     }
@@ -333,13 +394,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("gpu", nargs="?", help="measure this GPU for that file, or `cpu`")
+    parser.add_argument(
+        "gpu", nargs="?", help="measure this GPU for that file, or `cpu`, or `vram`"
+    )
     parser.add_argument("--rows", nargs="+", default=[], metavar="NAME", help="only these rows")
     ns = parser.parse_args()
     if unknown := set(ns.rows) - {row for rows in names().values() for row in rows}:
         sys.exit(f"no such row: {', '.join(sorted(unknown))}")
     try:
-        if ns.gpu:
+        if ns.gpu == "vram":
+            measure_vram(ns.rows)
+        elif ns.gpu:
             measure(ns.gpu, ns.rows)
     finally:
         for path, text in pages().items():

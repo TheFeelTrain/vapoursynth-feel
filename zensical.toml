@@ -8,6 +8,7 @@ extra_css = ["stylesheets/extra.css"]
 nav = [
     { "Home" = "index.md" },
     { "Performance" = "performance.md" },
+    { "VRAM use" = "vram.md" },
     { "Backend (vs-jetpack)" = "functions/backend.md" },
     { "Denoising" = [
         { "BM3D" = "filters/bm3d.md" },

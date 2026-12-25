@@ -25,6 +25,7 @@ import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import benchmark as B
@@ -137,15 +138,25 @@ def _setup(call: str) -> str:
 
 
 def run_call(
-    call: str, fmt: str, on_gpu: bool, requests: int, seconds: float, ns: argparse.Namespace
+    call: str,
+    fmt: str,
+    on_gpu: bool,
+    requests: int,
+    seconds: float,
+    ns: argparse.Namespace,
+    extra: str = "",
+    download: bool = False,
+    **vpy: Any,
 ) -> B.Timing | None:
-    """Time one call, its clips in video memory or in RAM, and its result left there."""
+    """Time one call, its clips in video memory or in RAM, and its result left there or
+    downloaded. ``extra`` lines come before it, and ``vpy`` goes to ``make_vpy``."""
     vpy = B.make_vpy(
         clip=ns.clip,
         extra=f"on_gpu = {on_gpu}\n"
         + ("clip = clip_gpu\n" if on_gpu else "")
         + _setup(call)
-        + (DENOISED if "denoised" in call else ""),
+        + (DENOISED if "denoised" in call else "")
+        + extra,
         chain=call,
         frames=B.TIME_RUN_FRAMES,
         synth_format=None,
@@ -154,11 +165,12 @@ def run_call(
         gpu_cache=on_gpu,
         gpu_cache_mb=B.default_cache_mb(),
         threads=ns.threads,
+        **vpy,
     )
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / f"{_name(call)}.vpy"
         path.write_text(vpy)
-        return B.run_vspipe(path, seconds, ns.timeout, True, requests)
+        return B.run_vspipe(path, seconds, ns.timeout, not download, requests)
 
 
 def bench_row(
