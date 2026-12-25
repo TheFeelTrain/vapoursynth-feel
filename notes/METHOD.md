@@ -202,9 +202,6 @@ Lessons from porting DFTTest and NLMeans that go beyond the method above:
   is a few µs/frame and independent of the frame size, which is what
   `tools/benchmark.py` does. A filter whose compute is smaller still can be read
   with in-command-buffer GPU timestamps (the per-filter probes in the notes).
-- **`--scale N` grades a filter at N times the source resolution.** The Point
-  upscale is folded into the cached frames, so it stays out of the timed region
-  and the filter's compute at that size is what the fps shows.
 - **Prove the host/GPU split before optimizing anything.** Add a small env-gated
   chrono probe around the frame path and read it on real content first: kernel
   work that looks dominant from reading code is routinely not the bottleneck.
@@ -299,9 +296,14 @@ Lessons from porting DFTTest and NLMeans that go beyond the method above:
   sets — sharing one silently redirects writes out of bounds (all-zero output
   at *higher* fps). BlankClip never catches this. After any memory-path
   change, noise-diff against the reference *before* trusting fps.
-- **Run Vulkan validation layers when output is inexplicable**
-  (`VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`); they found a zeroed
-  buffer-binding table in minutes.
+- **Check bounds with GPU-assisted validation, and with a control**
+  (`VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LAYER_GPUAV_ENABLE=true`). The layer
+  compares every dispatch of a command buffer with the buffers bound last, so with several
+  dispatches it hides real errors, and reads through addresses it checks only against
+  whole buffers. Give every dispatch a descriptor set of its own in a test build, end
+  each range where the plane ends, and guard address reads. A read one element past the
+  end whose value nothing uses is a control that is safe in any kernel. Try odd sizes:
+  EEDI3 wrote past its plane only at a width of 31.
 - **A bimodal measurement is a bug to chase, and the harness's memory budget
   is part of the measurement.** One binary swung 143–260 fps on consecutive
   f32 runs while the GPU-bound reference stayed flat at ~190: the framework's
@@ -341,8 +343,6 @@ Lessons from porting DFTTest and NLMeans that go beyond the method above:
   2.1 ms". Prefer a **workload sweep** (vary the radius, take the marginal ms
   per candidate): it changes how much work happens without changing the
   branches, and it localized BM3D's cost.
-- **Keep `notes/<filter>.md` current** after every finding, dead ends included.
-  `notes/AGENTS.md` has the rules.
 
 ### Do not retry
 
