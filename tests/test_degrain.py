@@ -136,6 +136,9 @@ def compare(clip, tr, blksize, tmp_path, **args):
         ("GRAY16", (6, 34), 1, 8, ALL),  # and a single column
         ("YUV420PS", (200, 120), 2, 8, ALL),
         ("YUV420PS", (202, 122), 1, 16, {**ALL, "limit": [0.01, 0.02]}),
+        ("YUV420P16", (394, 262), 2, 128, ALL),
+        ("YUV444P16", (260, 134), 1, (128, 64), {**ALL, "limit": 300.0}),
+        ("YUV420PS", (394, 262), 1, 128, ALL),
         ("YUV420P8", (330, 190), 2, 16, ALL),
         ("YUV420P8", (201 * 2, 117 * 2), 1, 8, {**ALL, "limit": [3.0, 5.4]}),
         ("YUV444P8", (133, 101), 1, 8, ALL),
@@ -232,7 +235,7 @@ def test_super_rejects(fmt, args, message):
         ({}, {"thscd1": 16321}, "thscd1"),
         ({}, {"thscd2": 101.0}, "thscd2"),
         ({"overlap": 2}, {}, "overlap by half"),
-        ({"blksize": 4, "overlap": 2}, {}, "8 to 64"),
+        ({"blksize": 4, "overlap": 2}, {}, "8 to 128"),
         ({"pad": 8}, {}, r"at least \[10, 10\]"),
         ({"pel": 4}, {}, "pel"),
     ],

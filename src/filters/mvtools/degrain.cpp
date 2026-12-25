@@ -41,6 +41,7 @@ struct DegrainSpec {
     uint32_t limit;
     int32_t peak;
     int32_t unit; // of the vectors, in half pixels
+    int32_t window_step;
 };
 
 // Words of HeadBuf before the addresses, see degrain.comp.
@@ -119,17 +120,16 @@ static void add_thresholds(std::vector<uint32_t> & table, int64_t threshold) {
 }
 
 // A block's window in one direction, a raised cosine: its rise over the first
-// half of the block, then its fall over the second, WINDOW_STEP apart.
-constexpr int kWindowStep = 32;
-static void add_window(std::vector<uint32_t> & table, int half) {
+// half of the block, then its fall over the second, `apart` further on.
+static void add_window(std::vector<uint32_t> & table, int half, int apart) {
     const size_t at = table.size();
-    table.resize(at + 2 * kWindowStep);
+    table.resize(at + 2 * static_cast<size_t>(apart));
     for (int i = 0; i < half; ++i) {
         const float c = std::cos(std::numbers::pi_v<float> *
                                  (static_cast<float>(i - half) + 0.5f) /
                                  static_cast<float>(half * 2));
         table[at + i] = std::bit_cast<uint32_t>(c * c);
-        table[at + kWindowStep + half - 1 - i] = table[at + i];
+        table[at + apart + half - 1 - i] = table[at + i];
     }
 }
 
@@ -460,9 +460,9 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
         return set_error("only vectors of blocks that overlap by half are "
                          "supported so far.");
     }
-    if (g.blk_x < 8 || g.blk_y < 8 || g.blk_x > 64 || g.blk_y > 64) {
-        return set_error("only vectors of blocks from 8 to 64 are supported so "
-                         "far.");
+    if (g.blk_x < 8 || g.blk_y < 8 || g.blk_x > 128 || g.blk_y > 128) {
+        return set_error("only vectors of blocks from 8 to 128 are supported "
+                         "so far.");
     }
     // Below that, MVUtensils' own rules for the outermost rows of half pixels show.
     const int least_x = 5 << fmt.subSamplingW, least_y = 5 << fmt.subSamplingH;
@@ -707,8 +707,9 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
         spec.set = c ? sets - 1 : 0;
         table.resize((table.size() + 3) / 4 * 4); // whole vectors
         spec.window = static_cast<int32_t>(table.size());
-        add_window(table, spec.step_x);
-        add_window(table, spec.step_y);
+        spec.window_step = std::max({ 32, spec.step_x, spec.step_y });
+        add_window(table, spec.step_x, spec.window_step);
+        add_window(table, spec.step_y, spec.window_step);
         const double peak = is_float ? HUGE_VAL : spec.peak;
         spec.limited = limit[c] < peak;
         if (spec.limited) {

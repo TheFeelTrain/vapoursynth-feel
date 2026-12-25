@@ -38,7 +38,7 @@ vsfeel.feel_degrain(
 - ### `tr`
     (int, default: 1, range: 1..25): How many frames before and after the current one to use.
 - ### `blksize`
-    (int, default: 16, values: 8, 16, 32, or 64): Starting block size in pixels. Larger blocks run faster (especially on the GPU), but track fine motion less closely.
+    (int, default: 16, values: 8, 16, 32, 64, or 128): Starting block size in pixels. Larger blocks run faster (especially on the GPU), but track fine motion less closely.
 - ### `overlap_div`
     (int, default: 2): Block overlap divisor. Only `2` (half overlap) is supported.
 - ### `refine`

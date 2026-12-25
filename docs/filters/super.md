@@ -20,7 +20,7 @@ core.vsfeel.Super(
 ## Parameters
 
 - ### `blksize`
-    (int[]): Square block size (`8`, `16`, `32`, or `64`), given as one value.
+    (int[]): Square block size (`8`, `16`, `32`, `64`, or `128`), given as one value.
 - ### `overlap`
     (int[]): Block overlap in pixels. Must be half of `blksize`.
 - ### `pad`
@@ -48,7 +48,7 @@ denoised = core.vsfeel.Degrain(clip, vectors)
 
 For Super, Analyse, AnalyseMany, Recalculate, and Degrain together:
 
-- Blocks must be square, from 8 to 64 pixels, and overlap by half.
+- Blocks must be square, from 8 to 128 pixels, and overlap by half.
 - Only `pel` 1 and 2, `sharp=2`, `search=2`, and `trymany=0` are supported.
 - `pelclip` and `prefix` do not exist. Degrain takes no super clip, and `center` replaces `centersuper`.
 - There is no `Compensate`, `Flow`, `FlowInter`, `FlowFPS`, `FlowBlur`, `SCDetection`, `SADMask`, `OcclusionMask`, `VectorLengthMask`, or Depan filter. Motion vectors do not work across the two plugins.

@@ -115,7 +115,6 @@ void main() {
         luma_of[block * 8 + c] = NONE;
     }
     int luma_places[4], chroma_places[4];
-    vec4 luma = vec4(0.0), chroma = vec4(0.0);
     const bool live = b.x < g.nbx;
     [[unroll]] for (int i = 0; i < 4; ++i) {
         const ivec2 v = live && first + i < pc.directions
@@ -127,32 +126,40 @@ void main() {
             cand[block * 8 + i] = pack_vector(v);
         }
     }
-    if (live) {
-        [[dont_unroll]] for (int n = 0; n < HIGH; ++n) {
-            vec4 centre[4][GROUPS];
-            load_luma(p, n, centre);
-            [[unroll]] for (int i = 0; i < 4; ++i) {
-                if (first + i < pc.directions) {
-                    luma[i] += compare(centre, frame[1 + first + i],
-                                       luma_places[i] + n * 4 * g.luma_pitch);
+    for (int m = 0; m < PORTIONS; ++m) {
+        const Place from = portion(p, m);
+        const int down = from.luma - p.luma, chroma_down = from.chroma - p.chroma;
+        vec4 luma = vec4(0.0), chroma = vec4(0.0);
+        if (live) {
+            [[dont_unroll]] for (int n = 0; n < HIGH; ++n) {
+                vec4 centre[4][GROUPS];
+                load_luma(from, n, centre);
+                [[unroll]] for (int i = 0; i < 4; ++i) {
+                    if (first + i < pc.directions) {
+                        luma[i] += compare(centre, frame[1 + first + i],
+                                           luma_places[i] + down + n * 4 * g.luma_pitch);
+                    }
+                }
+            }
+            if (CHROMA != 0) {
+                vec4 centre[MAX_HIGH][4][GROUPS];
+                load_chroma(frame[0], from.chroma, centre);
+                [[unroll]] for (int i = 0; i < 4; ++i) {
+                    if (first + i < pc.directions) {
+                        vec4 other[MAX_HIGH][4][GROUPS];
+                        load_chroma(frame[1 + first + i], chroma_places[i] + chroma_down,
+                                    other);
+                        chroma[i] = chroma_sad(centre, other);
+                    }
                 }
             }
         }
-        if (CHROMA != 0) {
-            vec4 centre[MAX_HIGH][4][GROUPS];
-            load_chroma(frame[0], p.chroma, centre);
-            [[unroll]] for (int i = 0; i < 4; ++i) {
-                if (first + i < pc.directions) {
-                    vec4 other[MAX_HIGH][4][GROUPS];
-                    load_chroma(frame[1 + first + i], chroma_places[i], other);
-                    chroma[i] = chroma_sad(centre, other);
-                }
-            }
+        [[unroll]] for (int i = 0; i < 4; ++i) {
+            const int y = (block * 8 + 2 * i) * LANES + lane;
+            const int uv = (block * 8 + 2 * i + 1) * LANES + lane;
+            part[y] = add_portion(m, part[y], luma[i]);
+            part[uv] = add_portion(m, part[uv], chroma[i]);
         }
-    }
-    [[unroll]] for (int i = 0; i < 4; ++i) {
-        part[(block * 8 + 2 * i) * LANES + lane] = PACK(luma[i]);
-        part[(block * 8 + 2 * i + 1) * LANES + lane] = PACK(chroma[i]);
     }
     add_up(block, lane, false, NONE, 0u);
     if (lane < 4 && b.x < g.nbx && first + lane < pc.directions) {
@@ -292,10 +299,16 @@ void main() {
     Step step = Step(g.range > 1 ? HEXAGON : LAST_RING, 0, 0, g.range, false);
     [[dont_unroll]] while (step.kind != DONE) {
         if (live) {
-            float luma[8], chroma[8];
-            measure_all(s, step, way, best, luma, chroma);
-            [[unroll]] for (int c = 0; c < 8; ++c) {
-                parts[(s.at + c) * LANES + s.lane] = uvec2(PACK(luma[c]), PACK(chroma[c]));
+            for (int n = 0; n < PORTIONS; ++n) {
+                Search q = s;
+                q.place = portion(s.place, n);
+                float luma[8], chroma[8];
+                measure_all(q, step, way, best, luma, chroma);
+                [[unroll]] for (int c = 0; c < 8; ++c) {
+                    const int i = (s.at + c) * LANES + s.lane;
+                    parts[i] = uvec2(add_portion(n, parts[i].x, luma[c]),
+                                     add_portion(n, parts[i].y, chroma[c]));
+                }
             }
         }
         sync();
@@ -311,7 +324,8 @@ void main() {
             uint far;
             const bool on = live && offered(s, step, c, way, best, v, far);
             sad[s.at + c] = a + b;
-            cost[s.at + c] = on ? far + a + penalty(PNEW, a) + b + penalty(PNEW, b) : NONE;
+            const uint with_a = plus(plus(far, a), penalty(PNEW, a));
+            cost[s.at + c] = on ? plus(plus(with_a, b), penalty(PNEW, b)) : NONE;
         }
         sync();
         int winner = -1;

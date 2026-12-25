@@ -38,7 +38,7 @@ core.vsfeel.AnalyseMany(
 - ### `super`
     (clip): Prepared clip from [Super](super.md).
 - ### `blksize`
-    (int[], default: from `Super`): Square block size (`8`, `16`, `32`, or `64`).
+    (int[], default: from `Super`): Square block size (`8`, `16`, `32`, `64`, or `128`).
 - ### `overlap`
     (int[], default: from `Super`): Block overlap in pixels. Must be half of `blksize`.
 - ### `mvlambda`

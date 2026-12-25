@@ -5,8 +5,11 @@ moves, `Recalculate` carries those vectors to smaller blocks, and `refine` does 
 inside `AnalyseMany`. For integers of 8 to 16 bits every vector and SAD is MVUtensils 11's,
 bit for bit, wide search and scene cuts included. f32 SADs differ in their last bits, because
 MVUtensils' order of adding depends on the CPU. That can turn a vector between two nearly
-equal ones; it did in none of 146,000.
-f16 is exact against f32 on the same samples. Blocks of 8, 16, 32 and 64 at half
+equal ones; it did in none of 146,000. Where sharpened half pixels are beyond 0 to 1, chroma in
+4:4:4 stops at what fits in 32 bits, and MVUtensils' goes on: with blocks of 128 that swap black
+and white, SADs came out up to 0.06% smaller, and with `pnew=0` 4 of 320 vectors were others.
+Without that the sum starts again at 0, and at any block size most vectors can be wrong.
+f16 is exact against f32 on the same samples. Blocks of 8, 16, 32, 64 and 128 at half
 overlap, `pel` 1 or 2, `search=2`, `trymany=0`; anything else is refused.
 
 | GPU ms per frame, vectors only, 1080p 4:2:0 u16 | Radeon 8060S | RTX 5090 | RTX 5070 Ti | RTX 5070 | RTX 3060 | RTX 2080 Ti |
@@ -49,7 +52,9 @@ frames.
   neighbour, which is above only in the last row.
 - **Threads side by side, tiles stacked.** A 64x64 block has 16x4 threads with a column of
   four 4x4 tiles each. NVIDIA fetches a load by the memory rows its 32 threads touch; this
-  layout compares 1.8 times as fast as four tiles in a row.
+  layout compares 1.8 times as fast as four tiles in a row. With 128x128 a thread has 16
+  tiles and takes them in portions of four (`PORTIONS`): registers hold no more, and floats
+  hold the sum of four tiles exactly.
 - **A hexagon or ring shares its rows** (`WITH_WINDOWS`): each row is read and transformed
   once for all candidates on it. The finest level and the coarser ones have a kernel each
   that holds only their own patterns (`SearchSpec::together`).
@@ -90,6 +95,8 @@ them only find out that nothing changes, and far too much with grain.
   that (`with_penalty()`). Larger cells and floats keep the two apart.
 - **Chroma's tables follow its subsampling:** 6 vectors where it is halved, 10 where it is not,
   each way. A cell of 4x4, for blocks of 8, is a single tile for 4 threads instead of 16.
+  One of 64x64, for blocks of 128, has 64: with 16 the finest level of a 2160p clip took
+  10.5 ms on a Radeon 8060S, now 3.6, and whole frames are 2 to 10% faster on NVIDIA.
 - **Chroma's tiles roll:** a tile's lower rows are the next one's upper ones, as with luma. One
   own row at a time read five rows of the reference for it, and 4:4:4's tables took 2.7
   instead of 1.3 ms at blocks 64 on the RTX 5070.
@@ -176,6 +183,11 @@ them only find out that nothing changes, and far too much with grain.
   differently than with measured ones.
 - **`NONE` as a cost must never be added to:** it wraps around and wins. Only a large
   `mvlambda` shows it.
+- **SADs of 128x128 blocks need all 32 bits,** their costs more (4:4:4 with `satd` comes to 2^32
+  less 65536). Costs then stop at `NONE` (`plus()`), where MVUtensils still tells them apart.
+  With the default penalties that takes a SAD above 91% of the largest, and only 4:4:4 has such
+  ones; 4:2:0 gets there with a `pzero` above 150. `test_costs_past_32_bits` does. `mvlambda` has
+  to fit 31 bits on the coarsest level: 1000 with `plevel=2` is refused, unlike in MVUtensils.
 - **Specialization constants in vector arithmetic** (`ivec2(A, B) - 1`) fail validation;
   write `ivec2(A - 1, B - 1)`.
 - **GPU-AV's check of indirect dispatches** (`gpuav_indirect_dispatches_buffers`) crashes the

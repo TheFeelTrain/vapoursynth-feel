@@ -33,7 +33,7 @@ core.vsfeel.Recalculate(
 - ### `smooth`
     (int, default: 1): Set to `1` to start from blended neighboring vectors, or `0` to copy the nearest block's vector.
 - ### `blksize`
-    (int[], default: from `Super`): New square block size (`8`, `16`, `32`, or `64`).
+    (int[], default: from `Super`): New square block size (`8`, `16`, `32`, `64`, or `128`).
 - ### `overlap`
     (int[], default: from `Super`): Block overlap in pixels, up to half of `blksize` ([Degrain](degrain.md) requires half of it). Pass it together with a smaller `blksize`.
 - ### `mvlambda`

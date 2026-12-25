@@ -60,11 +60,15 @@ layout(local_size_x = THREADS) in;
 #ifdef ONE_BLOCK_EACH
 #define LANES 1
 #define HIGH 1
+#define PORTIONS 1
 #define BLOCKS 1
 #define OF_BLOCK
 #else
 #define LANES (SIDE * ROWS)
-#define HIGH (SIDE / ROWS)
+// A thread's tiles, one below the other. Blocks of 128 have more than 4, which go in portions:
+// that is what fits in registers, and floats hold the sums of 4 tiles exactly.
+#define HIGH (SIDE / ROWS > MAX_HIGH ? MAX_HIGH : SIDE / ROWS)
+#define PORTIONS (SIDE / ROWS / HIGH)
 #define BLOCKS (THREADS / LANES)
 #define OF_BLOCK shared // what a block's threads share
 #endif
@@ -277,12 +281,19 @@ struct Place {
 
 Place place(ivec2 b, int lane) {
     const ivec2 p = b * ivec2(STEP_X, STEP_Y) +
-                    ivec2(lane % SIDE * 4, lane / SIDE * 4 * HIGH);
+                    ivec2(lane % SIDE * 4, lane / SIDE * 4 * HIGH * PORTIONS);
     Place o;
     o.luma = g.luma_at + (PAD_Y + p.y) * g.luma_pitch + PAD_X + p.x;
     o.chroma = g.chroma_at + ((PAD_Y + p.y) >> SS_H) * g.chroma_pitch +
                2 * ((PAD_X + p.x) >> SS_W);
     return o;
+}
+
+// The place of a thread's n-th portion.
+Place portion(Place p, int n) {
+    p.luma += n * 4 * HIGH * g.luma_pitch;
+    p.chroma += n * (4 * HIGH >> SS_H) * g.chroma_pitch;
+    return p;
 }
 
 // What a vector adds to a place: whole samples, and a step to its half-pel plane.
@@ -525,15 +536,25 @@ uint to_sad(uint v) { return v; }
 #define PACK(v) floatBitsToUint(v)
 #define UNPACK(v) uintBitsToFloat(v)
 #define SUM_T float
-// The 16-bit scale, as MVUtensils has it for float clips.
+// The 16-bit scale, as MVUtensils has it for float clips. Luma and chroma of a block have no
+// more than that each, unless samples are beyond 0 to 1.
 uint to_sad(float v) {
     v *= 65535.0;
-    return v > 0.0 ? uint(min(v, 1073676288.0) + 0.5) : 0u;
+    return v > 0.0 ? uint(min(v, BLK > 64 ? 2147450880.0 : 1073676288.0) + 0.5) : 0u;
 }
 #endif
 
 #define NONE 0xFFFFFFFFu
 #define NOTHING 0x80008000u // a vector no block can have
+
+// What a thread's n-th portion adds to its part of a sum.
+uint add_portion(int n, uint so_far, float more) {
+    return PACK(n == 0 ? SUM_T(more) : UNPACK(so_far) + SUM_T(more));
+}
+
+// The sum of two costs. Those of blocks of 128 can pass 32 bits, and then they are NONE,
+// which in MVUtensils still differ. That takes SADs near the largest there are.
+uint plus(uint a, uint b) { return BLK > 64 ? a + min(b, NONE - a) : a + b; }
 
 // floor(share * sad / 256) without leaving 32 bits.
 uint penalty(uint share, uint v) {
@@ -561,7 +582,7 @@ void sync() {
 // its cost.
 void account(int c, uint v, uint share) {
     sad[c] += v;
-    cost[c] += v + penalty(share, v);
+    cost[c] = plus(cost[c], plus(v, penalty(share, v)));
 }
 
 // Whether a pass measures candidate c. Chroma only counts where luma can still win.
@@ -634,7 +655,7 @@ int near_place(int block, ivec2 v, ivec2 centre) {
 // Completes the SADs and costs of a block's candidates below `limit`. `memory` is
 // the one this thread holds of the block's seen[], NONE in x for nothing. `whole`
 // means that all of the pattern around `middle` is within bounds.
-void measure(uvec2 base, Place p, int block, int lane, uint limit, uint share,
+void measure(uvec2 base, Place all_of, int block, int lane, uint limit, uint share,
              uvec4 memory, int pattern, bool whole, ivec2 middle) {
     const int first = block * 8;
     const bool rings = TOGETHER == TWO_RINGS && pattern >= FIRST_RING;
@@ -644,16 +665,19 @@ void measure(uvec2 base, Place p, int block, int lane, uint limit, uint share,
         // its barriers.
         [[dont_unroll]] for (int x = 0; x < SIDE_BY_SIDE; ++x) {
             const ivec2 v = middle + ivec2(x, 0) - SIDE_BY_SIDE / 2;
-            float sums[SIDE_BY_SIDE];
-            [[unroll]] for (int y = 0; y < SIDE_BY_SIDE; ++y) {
-                sums[y] = 0.0;
-            }
-            if (whole) {
-                luma_column(base, p, v, sums);
-            }
-            [[unroll]] for (int y = 0; y < 8; ++y) {
-                part[(first + y) * LANES + lane] =
-                    PACK(y < SIDE_BY_SIDE ? sums[min(y, SIDE_BY_SIDE - 1)] : 0.0);
+            for (int m = 0; m < PORTIONS; ++m) {
+                float sums[SIDE_BY_SIDE];
+                [[unroll]] for (int y = 0; y < SIDE_BY_SIDE; ++y) {
+                    sums[y] = 0.0;
+                }
+                if (whole) {
+                    luma_column(base, portion(all_of, m), v, sums);
+                }
+                [[unroll]] for (int y = 0; y < 8; ++y) {
+                    const int i = (first + y) * LANES + lane;
+                    part[i] = add_portion(
+                        m, part[i], y < SIDE_BY_SIDE ? sums[min(y, SIDE_BY_SIDE - 1)] : 0.0);
+                }
             }
             gather(block, lane);
             [[unroll]] for (int y = lane; y < SIDE_BY_SIDE; y += LANES) {
@@ -696,38 +720,42 @@ void measure(uvec2 base, Place p, int block, int lane, uint limit, uint share,
         }
         sync();
     }
-    float sums[8];
-    int left = 0;
-    [[unroll]] for (int c = 0; c < 8; ++c) {
-        sums[c] = 0.0;
-        left += int(wanted(first + c, false, limit));
-    }
+    for (int m = 0; m < PORTIONS; ++m) {
+        const Place p = portion(all_of, m);
+        float sums[8];
+        int left = 0;
+        [[unroll]] for (int c = 0; c < 8; ++c) {
+            sums[c] = 0.0;
+            left += int(wanted(first + c, false, limit));
+        }
 #ifdef WITH_WINDOWS
-    if (TOGETHER == HALF_PEL && whole && left > 3 && pattern == RING) {
-        luma_around(base, p, middle, sums);
-        left = 0;
-    } else if (TOGETHER == HALF_PEL && whole && left > 3 &&
-               pattern == HEXAGON_AROUND) {
-        luma_hexagon(base, p, middle, sums);
-        left = 0;
-    }
+        if (TOGETHER == HALF_PEL && whole && left > 3 && pattern == RING) {
+            luma_around(base, p, middle, sums);
+            left = 0;
+        } else if (TOGETHER == HALF_PEL && whole && left > 3 &&
+                   pattern == HEXAGON_AROUND) {
+            luma_hexagon(base, p, middle, sums);
+            left = 0;
+        }
 #endif
-    [[dont_unroll]] for (int n = 0; n < HIGH && left > 0; ++n) {
-        vec4 centre[4][GROUPS];
-        load_luma(p, n, centre);
-        [[dont_unroll]] for (int c = 0; c < 8; ++c) {
-            if (wanted(first + c, false, limit)) {
-                const ivec2 v = unpack_vector(cand[first + c]);
-                const float more =
-                    compare(centre, base, luma_at(p, v) + n * 4 * g.luma_pitch);
-                [[unroll]] for (int k = 0; k < 8; ++k) {
-                    sums[k] += k == c ? more : 0.0;
+        [[dont_unroll]] for (int n = 0; n < HIGH && left > 0; ++n) {
+            vec4 centre[4][GROUPS];
+            load_luma(p, n, centre);
+            [[dont_unroll]] for (int c = 0; c < 8; ++c) {
+                if (wanted(first + c, false, limit)) {
+                    const ivec2 v = unpack_vector(cand[first + c]);
+                    const float more =
+                        compare(centre, base, luma_at(p, v) + n * 4 * g.luma_pitch);
+                    [[unroll]] for (int k = 0; k < 8; ++k) {
+                        sums[k] += k == c ? more : 0.0;
+                    }
                 }
             }
         }
-    }
-    [[unroll]] for (int c = 0; c < 8; ++c) {
-        part[(first + c) * LANES + lane] = PACK(sums[c]);
+        [[unroll]] for (int c = 0; c < 8; ++c) {
+            const int i = (first + c) * LANES + lane;
+            part[i] = add_portion(m, part[i], sums[c]);
+        }
     }
     add_up(block, lane, false, limit, share);
     if (CHROMA != 0) {
@@ -737,15 +765,18 @@ void measure(uvec2 base, Place p, int block, int lane, uint limit, uint share,
             part[(first + c) * LANES + lane] = PACK(0.0);
         }
         if (any_wanted) {
-            vec4 centre[MAX_HIGH][4][GROUPS];
-            load_chroma(frame[0], p.chroma, centre);
-            [[dont_unroll]] for (int c = 0; c < 8; ++c) {
-                if (wanted(first + c, true, limit)) {
-                    const ivec2 v = unpack_vector(cand[first + c]);
-                    vec4 other[MAX_HIGH][4][GROUPS];
-                    load_chroma(base, chroma_at(p, v), other);
-                    part[(first + c) * LANES + lane] =
-                        PACK(chroma_sad(centre, other));
+            for (int m = 0; m < PORTIONS; ++m) {
+                const Place p = portion(all_of, m);
+                vec4 centre[MAX_HIGH][4][GROUPS];
+                load_chroma(frame[0], p.chroma, centre);
+                [[dont_unroll]] for (int c = 0; c < 8; ++c) {
+                    if (wanted(first + c, true, limit)) {
+                        const ivec2 v = unpack_vector(cand[first + c]);
+                        vec4 other[MAX_HIGH][4][GROUPS];
+                        load_chroma(base, chroma_at(p, v), other);
+                        const int i = (first + c) * LANES + lane;
+                        part[i] = add_portion(m, part[i], chroma_sad(centre, other));
+                    }
                 }
             }
         }
@@ -931,7 +962,8 @@ uint distance_cost(uint lambda, ivec2 from, ivec2 to) {
     const ivec2 d = from - to;
     uint hi, lo;
     umulExtended(lambda, uint(d.x * d.x + d.y * d.y), hi, lo);
-    return hi > 127u ? 0x7FFFFFFFu : (hi << 24) | (lo >> 8);
+    const uint most = BLK > 64 ? NONE : 0x7FFFFFFFu;
+    return hi > most >> 24 ? most : (hi << 24) | (lo >> 8);
 }
 
 #ifndef ONE_BLOCK_EACH
@@ -997,14 +1029,16 @@ int pick(Search s, inout Best best) {
 // ---------------------------------------------------------------------------
 
 #if defined(WITH_TURNS) || defined(ENTRY_PREDICT)
-// floor(a * b / d) and the remainder, for a quotient of 32 bits and d < 2^31.
+// floor(a * b / d) and the remainder, for a quotient of 32 bits. Only blocks of 128 have
+// a d of 2^31 or more.
 uint multiply_divide(uint a, uint b, uint d, out uint rest) {
     uint hi, lo;
     umulExtended(a, b, hi, lo);
     for (int i = 0; i < 32; ++i) {
+        const bool carry = BLK > 64 && hi >> 31 != 0u;
         hi = (hi << 1) | (lo >> 31);
         lo <<= 1;
-        if (hi >= d) {
+        if (carry || hi >= d) {
             hi -= d;
             lo |= 1u;
         }
@@ -1231,9 +1265,9 @@ void choose_start(Turn t, Search s, bool first) {
     const bool all_new = first || g.top != 0;
     Best best;
     if (all_new) {
-        best = Best(ivec2(0), sad[s.at], sad[s.at] + penalty(PZERO, sad[s.at]));
+        best = Best(ivec2(0), sad[s.at], plus(sad[s.at], penalty(PZERO, sad[s.at])));
         const uint of_global = (fresh & 2u) != 0u ? sad[s.at + 1] : sad[s.at];
-        const uint global_cost = of_global + penalty(PGLOBAL, of_global);
+        const uint global_cost = plus(of_global, penalty(PGLOBAL, of_global));
         if (global_cost < best.cost) {
             best = Best(unpack_vector(cand[s.at + 1]), of_global, global_cost);
         }
@@ -1254,8 +1288,7 @@ void choose_start(Turn t, Search s, bool first) {
         const bool counts = (fresh & (8u << i)) != 0u;
         const uint v = cand[s.at + 3 + i], this_sad = sad[s.at + 3 + i];
         const uint this_cost =
-            distance_cost(note[s.block].lambda, predictor, unpack_vector(v)) +
-            this_sad;
+            plus(distance_cost(note[s.block].lambda, predictor, unpack_vector(v)), this_sad);
         if (counts && this_cost < best.cost) {
             best = Best(unpack_vector(v), this_sad, this_cost);
         }
