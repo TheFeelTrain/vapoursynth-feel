@@ -25,8 +25,6 @@ pip install vapoursynth-feel[jetpack]
 
 To run vs-jetpack's own functions on these filters, see [vs-jetpack backend](functions/backend.md).
 
-Speed notes on the pages, such as "about 2x as slow", were measured at 1080p on one GPU, with luma only.
-
 ## Formats
 
 Unless a page states otherwise, every filter accepts 16-bit integer, 16-bit float, and 32-bit float clips and rejects other bit depths. Convert other clips first, for example 8-bit 4:2:0:
