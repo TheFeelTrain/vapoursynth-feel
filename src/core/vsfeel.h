@@ -469,6 +469,8 @@ struct GPUDevice {
     // AMD's compute units or NVIDIA's SMs, for how much work fills the GPU. 8, a
     // small one, where no extension tells.
     uint32_t compute_units { 8 };
+    // Warps an NVIDIA SM holds, 0 elsewhere. Turing's are the last with 32.
+    uint32_t warps_per_sm {};
     uint32_t queue_family {};
     // VkQueueFamilyProperties::timestampValidBits for the core's compute queue
     // family. Zero means a vkCmdWriteTimestamp2 there is invalid usage, so the
@@ -1056,7 +1058,7 @@ inline CacheClaim::~CacheClaim() {
 }
 
 // The identity seam: VSFEEL_LIMIT_VENDOR_ID / VSFEEL_LIMIT_DEVICE_ID /
-// VSFEEL_LIMIT_DRIVER_ID force what the per-part tables see, so any GPU's
+// VSFEEL_LIMIT_DRIVER_ID / VSFEEL_LIMIT_WARPS_PER_SM force what the per-part tables see, so any GPU's
 // tuning or cache row can be pinned on any one machine. Nothing else moves: no
 // capability is affected.
 inline uint32_t vsfeel_limit_u32(const char * env, uint32_t value) {

@@ -81,31 +81,31 @@ is compared on an NVIDIA box. This is the method that worked for DFTTest:
    reads, not what the producer computes — the producer is almost always wider.
    Moving such a structure to shared memory instead is a trap; see "Respect the
    compiler's register tradeoffs" under Porting discipline below.
-6. **Unroll a rolled scan loop by hand, N candidates wide, and hoist the
-   loads.** `#pragma unroll` is a no-op in glslc/GLSL (byte-identical SPIR-V),
-   and ACO only unrolls where registers allow. When a loop body ends in a long
-   serial chain — a sorted insert, a dependency-carrying reduction — the next
-   iteration's *independent* loads sit behind it, and every resident wave
-   reaches the same `s_waitcnt` at once, so occupancy cannot hide it. Issuing
-   four candidates' loads before consuming any took BM3D's estimation kernel
-   ~20% off. Sweep the width: 2/4/8 is a shallow optimum, because register
-   pressure eventually wins.
-- **A GPU stamp is not a kernel time until it passes the memory roofline and
-  the submission's own state.** The first interval of a submission also carries
-  the previous frame's drain, so a 1x1 dispatch reported 1941 µs before the
-  identical full dispatch reported 32 µs; 25 MB in 32 µs is 780 GB/s on a
-  ~448 GB/s part, so it was no kernel. Cross-check every stamp against the
-  bandwidth and the frame's actual work before quoting it.
+6. **Unroll a rolled scan loop by hand, N candidates wide, and hoist the loads.** `#pragma
+   unroll` is a no-op in glslc/GLSL (byte-identical SPIR-V), and ACO only unrolls where
+   registers allow. When a loop body ends in a long serial chain — a sorted insert, a
+   dependency-carrying reduction — the next iteration's *independent* loads sit behind it,
+   and every resident wave reaches the same `s_waitcnt` at once, so occupancy cannot hide
+   it. Issuing four candidates' loads before consuming any took BM3D's estimation kernel
+   ~20% off. Sweep the width: 2/4/8 is a shallow optimum, because register pressure
+   eventually wins.
+- **Declared shared memory changes a kernel's speed on NVIDIA, even unused**: 1.07x to
+  1.25x on Turing, down to 0.93x on the 50 series (`notes/DEBAND.md`).
+- **A GPU stamp is not a kernel time until it passes the memory roofline and the
+  submission's own state.** The first interval of a submission also carries the previous
+  frame's drain, so a 1x1 dispatch reported 1941 µs before the identical full dispatch
+  reported 32 µs; 25 MB in 32 µs is 780 GB/s on a ~448 GB/s part, so it was no kernel.
+  Cross-check every stamp against the bandwidth and the frame's actual work before quoting
+  it.
 
-General lesson: make every branch fixed per invocation (filter type, bit depth,
-window shape) a specialization constant or `#if` so the shader compiles to its
-cheapest form. A guard varying per *element* but fixed by the loop indices is
-the same target one level down: split/peel so the statically-true/false region
-carries no test, with compile-time bounds (a runtime bound stops the unroll and
-gives the gain back). For branches varying per frame, ship two pipelines (a
-branchless fast variant plus a mixed fallback, host-picked per dispatch):
-a uniform `if` in a hot loop if-converts into loads on both sides (measured 2x
-slower) and ACO will not save you.
+General lesson: make every branch fixed per invocation (filter type, bit depth, window
+shape) a specialization constant or `#if` so the shader compiles to its cheapest form. A
+guard varying per *element* but fixed by the loop indices is the same target one level
+down: split/peel so the statically-true/false region carries no test, with compile-time
+bounds (a runtime bound stops the unroll and gives the gain back). For branches varying
+per frame, ship two pipelines (a branchless fast variant plus a mixed fallback,
+host-picked per dispatch): a uniform `if` in a hot loop if-converts into loads on both
+sides (measured 2x slower) and ACO will not save you.
 
 ## Porting discipline
 
