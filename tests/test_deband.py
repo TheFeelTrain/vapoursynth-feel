@@ -430,6 +430,23 @@ def test_staged_input_matches_the_in_place_path(clip_gray16, monkeypatch):
         assert np.array_equal(_px(in_place, 0, n), _px(staged, 0, n)), f"frame {n}"
 
 
+@pytest.mark.parametrize("rounds", [1, 4, 5])
+def test_every_gpu_family_gives_the_same_pixels(clip_gray16, monkeypatch, rounds):
+    """A GPU's workgroup decides the speed only.
+
+    The size of the picture is no multiple of any of them.
+    """
+    clip = clip_gray16.std.Crop(right=11, bottom=7)
+    # unmeasured, AMD on RADV, NVIDIA
+    monkeypatch.setenv("VSFEEL_LIMIT_DRIVER_ID", "3")
+    outs = []
+    for vendor in (0, 0x1002, 0x10DE):
+        monkeypatch.setenv("VSFEEL_LIMIT_VENDOR_ID", str(vendor))
+        outs.append(_px(_run(clip, iterations=rounds, threshold=10.0), 0, 0))
+    for vendor, out in zip(("AMD", "NVIDIA"), outs[1:]):
+        assert np.array_equal(out, outs[0]), vendor
+
+
 def test_unprocessed_planes_are_copied_verbatim(clip_yuv420p16):
     """Planes outside ``planes`` ride along from the source frame unchanged."""
     out = _run(clip_yuv420p16, planes=[1])

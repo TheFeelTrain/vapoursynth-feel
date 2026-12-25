@@ -53,8 +53,8 @@
 // into its generated GLSL too.
 layout(constant_id = 0) const int ITERATIONS = 1;
 layout(constant_id = 1) const int GRAIN_ON = 1;
-// Blocks of 32x8 samples a workgroup covers, one below the other. With few
-// rounds, four keep more of the neighbouring taps in an NVIDIA GPU's cache.
+// Blocks of samples a workgroup covers, one below the other: a thread computes
+// one sample of each.
 layout(constant_id = 2) const int BLOCKS = 1;
 
 layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_SRC src[]; };
@@ -74,9 +74,8 @@ layout(push_constant) uniform PushConstants {
     float unorm_rcp;
 } pc;
 
-// 256 invocations, the Vulkan 1.4 floor: one sample of a block per thread, with a
-// row of the block landing in one sector of the plane.
-layout(local_size_x = 32, local_size_y = 8, local_size_z = 1) in;
+// One thread per sample of a block. The size is the GPU's (vsfeel_devices.h).
+layout(local_size_x_id = 3, local_size_y_id = 4) in;
 
 // A size or a pitch in samples, which fits 24 bits. AMD multiplies such numbers
 // four times as fast, but a compiler cannot know how large a uniform is.
@@ -232,9 +231,12 @@ void deband(int gx, int gy) {
 }
 
 void main() {
-    const int gx = int(SMALL(gl_WorkGroupID.x * 32) + gl_LocalInvocationID.x);
-    const int gy = int(gl_WorkGroupID.y) * (8 * BLOCKS) + int(gl_LocalInvocationID.y);
+    const int rows = int(gl_WorkGroupSize.y);
+    const int gx =
+        int(SMALL(gl_WorkGroupID.x * gl_WorkGroupSize.x) + gl_LocalInvocationID.x);
+    const int gy =
+        int(gl_WorkGroupID.y) * (rows * BLOCKS) + int(gl_LocalInvocationID.y);
     for (int block = 0; block < BLOCKS; ++block) {
-        deband(gx, gy + 8 * block);
+        deband(gx, gy + rows * block);
     }
 }
