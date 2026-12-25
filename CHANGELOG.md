@@ -6,29 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v2.0.0] - 2026-12-25
+
 ### Added
 
 - Documentation with a page for every filter and function: https://docs.thefeeltra.in/
-- DeblockQED, a GPU version of `vsdenoise.deblock_qed`
-- Deblock and DCTFilter, GPU versions of HolyWu's plugins of the same names
-- DebandDetailMask, a GPU version of `vsdeband.deband_detail_mask`
-- Retinex, a GPU version of `vsmasktools.retinex`
-- EdgeCleaner, a GPU version of `vsdehalo.edge_cleaner`
-- AWarp, a GPU version of HolyWu's AWarp
-- AWarpSharp, a GPU version of `vsrgtools.awarpsharp`
-- HQDering, a GPU version of `vsdehalo.hq_dering`
-- Hysteresis, a GPU version of the vapoursynth-hysteresis plugin
-- FineSharp, a GPU version of `vsrgtools.fine_sharp`
-- ContraSharp, a GPU version of `vsrgtools.contrasharpening`
-- Unsharpen, a GPU version of `vsrgtools.unsharpen`
-- `vsfeel.feel_degrain`, a GPU version of `vsdenoise.mc_degrain`
-- Super, Analyse, AnalyseMany, Recalculate, and Degrain, GPU versions of MVUtensils' filters
-- DehaloAlpha, a GPU version of `vsdehalo.dehalo_alpha`
-- FineDehalo, a GPU version of `vsdehalo.fine_dehalo`
-- Grainer, a GPU version of `vsdeband.Grainer`
-- BasedAA, a GPU version of `vsaa.based_aa` with NNEDI3 as the upscaler
+- Over 20 new filters have been added
+  - AWarp, a GPU version of HolyWu's AWarp
+  - AWarpSharp, a GPU version of `vsrgtools.awarpsharp`
+  - BasedAA, a GPU version of `vsaa.based_aa` with NNEDI3 as the upscaler
+  - ContraSharp, a GPU version of `vsrgtools.contrasharpening`
+  - DebandDetailMask, a GPU version of `vsdeband.deband_detail_mask`
+  - Deblock and DCTFilter, GPU versions of HolyWu's plugins of the same names
+  - DeblockQED, a GPU version of `vsdenoise.deblock_qed`
+  - DehaloAlpha, a GPU version of `vsdehalo.dehalo_alpha`
+  - EdgeCleaner, a GPU version of `vsdehalo.edge_cleaner`
+  - FineDehalo, a GPU version of `vsdehalo.fine_dehalo`
+  - FineSharp, a GPU version of `vsrgtools.fine_sharp`
+  - Grainer, a GPU version of `vsdeband.Grainer`
+  - HQDering, a GPU version of `vsdehalo.hq_dering`
+  - Hysteresis, a GPU version of the vapoursynth-hysteresis plugin
+  - Retinex, a GPU version of `vsmasktools.retinex`
+  - Super, Analyse, AnalyseMany, Recalculate, and Degrain, GPU versions of MVUtensils' filters
+  - Unsharpen, a GPU version of `vsrgtools.unsharpen`
+  - `vsfeel.feel_degrain`, a GPU version of `vsdenoise.mc_degrain`
 - Bilateral: `fast=1` is about twice as fast and slightly less exact, like vszip's Bilateral
-- Repair supports all of zsmooth's modes, `0-24`, and vs-jetpack's `26-28`, and accepts `repairclip`, zsmooth's name for its reference clip
+- Repair: supports all of zsmooth's modes, `0-24`, vs-jetpack's `26-28`, and accepts `repairclip`, zsmooth's name for its reference clip
 
 ### Removed
 
@@ -42,18 +45,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- The license is now the GPL, version 3, because many filters are based on GPL filters. Versions up to 1.5.1 were released under the MIT license, which still applies to the plugin's own code in them, but not to the code and data they contain from other projects. `THIRD-PARTY-LICENSES` lists those.
-- Most filters are much faster at 1080p, depending on the GPU and the settings:
-  - EEDI3, EEDI3H, and EEDI3AA 2.8x to 17x, and up to 24x on Turing, most without `mclip` and less between CPU filters
-  - WNNM 2.5x to 8x, most with `group_size` above 8
+- Most filters are significantly faster, depending on the GPU and the settings:
+  - EEDI3, EEDI3H, and EEDI3AA 2.8x to 17x, and up to 24x on Turing, especially without `mclip`
+  - WNNM 2.5x to 8x, especially with `group_size` above 8
   - NLMeans 2x to 4x on NVIDIA GPUs and 4x to 9x on AMD GPUs
   - BM3D 1.5x to 2.3x on NVIDIA GPUs, up to 4.7x on Turing, and 1.2x to 1.7x on AMD GPUs
-  - DFTTest 1.7x to 5x, most with `sosize` above 8
+  - DFTTest 1.7x to 5x, especially with `sosize` above 8
   - NNEDI3 1.6x to 3.6x
   - GaussBlur 1.4x to 3.2x
   - Deband 1.1x to 2.5x on NVIDIA GPUs, and up to 1.8x on AMD GPUs at 4 or more rounds
   - Box 1.2x to 2x at half size
   - Repair 1.1x to 1.3x on NVIDIA GPUs
+- The license is now the GPL, version 3, because many filters are based on GPL filters. Versions up to 1.5.1 were released under the MIT license, which still applies to the plugin's own code in them, but not to the code and data they contain from other projects. `THIRD-PARTY-LICENSES` lists those.
 - `feel_aa` uses Bilateral with `fast=1`, which makes it up to 7% faster without a visible difference
 - EEDI3, EEDI3H, GaussBlur, NLMeans, and WNNM use less VRAM
 - EEDI3, EEDI3H, and EEDI3AA compute one frame instead of up to eight for a seek, so scrubbing is faster
@@ -309,6 +312,7 @@ The plugin now uses the core's GPU device, queues, and transfers instead of mana
 - First release: Bilateral, BM3D, GaussBlur, DFTTest, NLMeans, EEDI3, EEDI3H, EEDI3AA, and NNEDI3
 - A benchmark harness, vs-jetpack backend integration, and Windows and Linux wheels
 
+[v2.0.0]: https://github.com/TheFeelTrain/vapoursynth-feel/compare/v1.5.1...v2.0.0
 [v1.5.1]: https://github.com/TheFeelTrain/vapoursynth-feel/compare/v1.5.0...v1.5.1
 [v1.5.0]: https://github.com/TheFeelTrain/vapoursynth-feel/compare/v1.4.0...v1.5.0
 [v1.4.0]: https://github.com/TheFeelTrain/vapoursynth-feel/compare/v1.3.4...v1.4.0
