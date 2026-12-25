@@ -1,7 +1,7 @@
 [project]
 site_name = "vapoursynth-feel"
 site_description = "GPU-accelerated filters in Vulkan for VapourSynth"
-site_url = "https://thefeeltrain.github.io/vapoursynth-feel/"
+site_url = "https://docs.thefeeltra.in/"
 repo_url = "https://github.com/TheFeelTrain/vapoursynth-feel"
 repo_name = "TheFeelTrain/vapoursynth-feel"
 extra_css = ["stylesheets/extra.css"]

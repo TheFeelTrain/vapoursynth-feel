@@ -38,7 +38,7 @@ DEFAULT_CPU = "Intel Core Ultra 9 285K"
 NOT_IN_README = ("Grainer, perlin", "Grainer, simplex", "Grainer, placebo")
 RADEON = "The Radeon 8060S was measured only once, on a shared machine."
 CELL = r"(?<=\| )`(.+?)`(?= \|)"  # of a table, with numbers
-DOCS_URL = "https://thefeeltrain.github.io/vapoursynth-feel/"
+DOCS_URL = "https://docs.thefeeltra.in/"
 CLIP_URL = "https://thefeeltra.in/clip.mkv"
 CLIP_SHA256 = "b402bc5f79c3d09f9b8bd058d27280b0b1eb5527987156e07983739ac7b60ef5"
 
