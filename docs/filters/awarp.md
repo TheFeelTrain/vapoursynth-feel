@@ -1,8 +1,8 @@
 # AWarp
 
-Warps pixels toward bright areas of a mask. With a blurred edge mask, this thins and sharpens lines without introducing halos. [AWarpSharp](awarpsharp.md) builds the edge mask automatically.
-
 Vulkan version of [AWarp](https://github.com/HolyWu/VapourSynth-AWarp) by HolyWu, based on [vapoursynth-awarpsharp2](https://github.com/dubhater/vapoursynth-awarpsharp2) by dubhater. Original Avisynth version by SEt.
+
+Warps pixels toward bright areas of a mask. With a blurred edge mask, this thins and sharpens lines without introducing halos. [AWarpSharp](awarpsharp.md) builds the edge mask automatically.
 
 ```python
 core.vsfeel.AWarp(clip clip, clip mask[,

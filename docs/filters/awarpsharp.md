@@ -1,8 +1,8 @@
 # AWarpSharp
 
-Thins and sharpens lines without halos by warping pixels toward detected edges.
-
 Vulkan version of `awarpsharp` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, with the warp of [AWarp](https://github.com/HolyWu/VapourSynth-AWarp) by HolyWu. Based on [vapoursynth-awarpsharp2](https://github.com/dubhater/vapoursynth-awarpsharp2) by dubhater, original Avisynth version by SEt.
+
+Thins and sharpens lines without halos by warping pixels toward detected edges.
 
 ```python
 core.vsfeel.AWarpSharp(clip clip[,
@@ -31,15 +31,24 @@ warped = core.vsfeel.AWarpSharp(clip, depth_h=8, depth_v=0)
 
 ## Instead of vs-jetpack's awarpsharp
 
-```python
+```python title="vs-jetpack"
+from vsmasktools import ASobel
+from vsrgtools import awarpsharp
+
+warped = awarpsharp(clip, thresh=100, depth_h=5)
+
+# Another edge mask
+warped = awarpsharp(clip, mask=ASobel)
+```
+
+```python title="vsfeel"
 from vsmasktools import ASobel
 
-# vsrgtools.awarpsharp(clip, thresh=100, depth_h=5)
 warped = core.vsfeel.AWarpSharp(clip, thresh=100, depth_h=5)
 
-# For 16-bit YUV or gray
-# vsrgtools.awarpsharp(clip, mask=ASobel)
-warped = core.vsfeel.AWarpSharp(clip, ASobel().edgemask(clip, clamp=(0, 32768), planes=0))
+# Another edge mask, here for 16-bit YUV or gray
+mask = ASobel().edgemask(clip, clamp=(0, 32768), planes=0)
+warped = core.vsfeel.AWarpSharp(clip, mask)
 ```
 
 Integer clips match the original output exactly. Float clips differ only by rounding, except at `blur=1` with 32-bit float, where the outermost rows and columns differ.

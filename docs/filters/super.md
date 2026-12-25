@@ -1,8 +1,8 @@
 # Super
 
-Prepares a clip for motion search in [AnalyseMany](analysemany.md) or [Analyse](analyse.md), building padded frames, half-pixel planes, and coarse downscaled levels.
-
 Vulkan version of [MVUtensils](https://github.com/myrsloik/mvutensils) by Fredrik Mellbin, which continues [MVTools](https://github.com/dubhater/vapoursynth-mvtools) by Manao, Fizick, dubhater, and others.
+
+Prepares a clip for motion search in [AnalyseMany](analysemany.md) or [Analyse](analyse.md), building padded frames, half-pixel planes, and coarse downscaled levels.
 
 ```python
 core.vsfeel.Super(clip clip,

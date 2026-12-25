@@ -1,8 +1,8 @@
 # BasedAA
 
-Removes [aliasing](https://en.wikipedia.org/wiki/Jaggies) (stair-stepping) on lines and edges while leaving the rest of the frame untouched.
+Vulkan version of `based_aa` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, using [NNEDI3](nnedi3.md) as the upscaler.
 
-Vulkan version of `based_aa` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, using [NNEDI3](nnedi3.md) as the upscaler. It supersamples the frame 2x, antialiases the edges with [EEDI3](eedi3.md), and downscales back to the original size.
+Removes [aliasing](https://en.wikipedia.org/wiki/Jaggies) (stair-stepping) on lines and edges while leaving the rest of the frame untouched. It supersamples the frame 2x, antialiases the edges with [EEDI3](eedi3.md), and downscales back to the original size.
 
 ```python
 core.vsfeel.BasedAA(clip clip[,
@@ -33,8 +33,13 @@ aa = core.vsfeel.BasedAA(clip, mask_thr=120)
 
 ## Instead of vs-jetpack's based_aa
 
-```python
-# vsaa.based_aa(clip, supersampler=NNEDI3(gpu=True))
+```python title="vs-jetpack"
+from vsaa import NNEDI3, based_aa
+
+aa = based_aa(clip, supersampler=NNEDI3(gpu=True))
+```
+
+```python title="vsfeel"
 aa = core.vsfeel.BasedAA(clip)
 ```
 

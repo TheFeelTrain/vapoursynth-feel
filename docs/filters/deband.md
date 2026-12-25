@@ -1,8 +1,8 @@
 # Deband
 
-Smooths [color banding](https://en.wikipedia.org/wiki/Colour_banding), the visible steps in soft gradients like skies, and adds light grain by default.
-
 Vulkan version of [libplacebo](https://github.com/haasn/libplacebo)'s Deband by haasn.
+
+Smooths [color banding](https://en.wikipedia.org/wiki/Colour_banding), the visible steps in soft gradients like skies, and adds light grain by default.
 
 ```python
 core.vsfeel.Deband(clip clip[,
@@ -39,8 +39,13 @@ debanded = core.std.MaskedMerge(debanded, clip, mask, first_plane=True)
 
 ## Instead of vs-jetpack's placebo_deband
 
-```python
-# vsdeband.placebo_deband(clip)
+```python title="vs-jetpack"
+from vsdeband import placebo_deband
+
+debanded = placebo_deband(clip)
+```
+
+```python title="vsfeel"
 debanded = core.vsfeel.Deband(clip, iterations=4, grain=0)
 ```
 

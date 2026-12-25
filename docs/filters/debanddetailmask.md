@@ -1,8 +1,8 @@
 # DebandDetailMask
 
-Builds an edge and detail mask, including faint detail in dark areas, to protect real detail during debanding.
-
 Vulkan version of `deband_detail_mask` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy.
+
+Builds an edge and detail mask, including faint detail in dark areas, to protect real detail during debanding.
 
 ```python
 core.vsfeel.DebandDetailMask(clip clip[,
@@ -29,10 +29,18 @@ debanded = core.std.MaskedMerge(debanded, clip, mask, first_plane=True)
 
 ## Instead of vs-jetpack's deband_detail_mask
 
-```python
-# vsdeband.deband_detail_mask(clip)
+```python title="vs-jetpack"
+from vsdeband import deband_detail_mask
+
+mask = deband_detail_mask(clip)
+
+# Without the prefilter
+mask = deband_detail_mask(clip, pf_sigma=None)
+```
+
+```python title="vsfeel"
 mask = core.vsfeel.DebandDetailMask(clip)
 
-# vsdeband.deband_detail_mask(clip, pf_sigma=None)
+# Without the prefilter
 mask = core.vsfeel.DebandDetailMask(clip, pf_sigma=0)
 ```

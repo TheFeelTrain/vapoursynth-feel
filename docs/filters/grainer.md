@@ -1,8 +1,8 @@
 # Grainer
 
-Adds [film grain](https://en.wikipedia.org/wiki/Film_grain) or synthetic noise with optional scaling, temporal blending, and brightness or edge protection.
-
 Vulkan version of `Grainer` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, with the noise of [vs-noise](https://github.com/wwww-wwww/vs-noise) by w and of [libplacebo](https://github.com/haasn/libplacebo) by haasn.
+
+Adds [film grain](https://en.wikipedia.org/wiki/Film_grain) or synthetic noise with optional scaling, temporal blending, and brightness or edge protection.
 
 ```python
 core.vsfeel.Grainer(clip clip,
@@ -51,11 +51,19 @@ grained = core.vsfeel.Grainer(clip, 1.5, type="simplex", size=2.5)
 
 ## Instead of vs-jetpack's Grainer
 
-```python
-# Grainer.GAUSS(clip, 2, temporal=(0.25, 2), luma_scaling=8)
+```python title="vs-jetpack"
+from vsdeband import Grainer
+
+grained = Grainer.GAUSS(clip, 2, temporal=(0.25, 2), luma_scaling=8)
+
+# Another grain type
+grained = Grainer.PERLIN(clip, (1.65, 0.65), size=3.0, seed=333)
+```
+
+```python title="vsfeel"
 grained = core.vsfeel.Grainer(clip, 2, temporal=[0.25, 2], luma_scaling=8)
 
-# Grainer.PERLIN(clip, (1.65, 0.65), size=3.0, seed=333)
+# Another grain type
 grained = core.vsfeel.Grainer(clip, [1.65, 0.65], type="perlin", size=3.0, seed=333)
 ```
 

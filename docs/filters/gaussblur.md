@@ -1,8 +1,8 @@
 # GaussBlur
 
-Applies a [Gaussian blur](https://en.wikipedia.org/wiki/Gaussian_blur) to smooth or soften a clip.
-
 Vulkan version of [vapoursynth-zipcl](https://github.com/dnjulek/vapoursynth-zipcl)'s GaussBlur by dnjulek.
+
+Applies a [Gaussian blur](https://en.wikipedia.org/wiki/Gaussian_blur) to smooth or soften a clip.
 
 ```python
 core.vsfeel.GaussBlur(clip clip[,

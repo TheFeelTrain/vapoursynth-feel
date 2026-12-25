@@ -1,8 +1,8 @@
 # BM3D
 
-Spatial or temporal denoiser that groups similar 8x8 blocks within a frame, and optionally across neighboring frames, and [filters them together](https://en.wikipedia.org/wiki/Block-matching_and_3D_filtering).
-
 Vulkan version of [VapourSynth-BM3D](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-BM3D) by mawen and HolyWu, with parts of [VapourSynth-BM3DCUDA](https://github.com/WolframRhodium/VapourSynth-BM3DCUDA) by WolframRhodium and [vapoursynth-zipcl](https://github.com/dnjulek/vapoursynth-zipcl) by dnjulek.
+
+Spatial or temporal denoiser that groups similar 8x8 blocks within a frame, and optionally across neighboring frames, and [filters them together](https://en.wikipedia.org/wiki/Block-matching_and_3D_filtering).
 
 ```python
 core.vsfeel.BM3D(clip clip[,

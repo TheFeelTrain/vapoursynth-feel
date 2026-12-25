@@ -1,8 +1,8 @@
 # Retinex
 
-Multi-scale [Retinex](https://en.wikipedia.org/wiki/Color_constancy#Retinex_theory) filter that evens out lighting and lifts detail in dark areas, typically used as a prefilter before building edge or detail masks.
-
 Vulkan version of [VapourSynth-Retinex](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-Retinex) by mawen, in the faster form of vs-jetpack's `retinex`.
+
+Multi-scale [Retinex](https://en.wikipedia.org/wiki/Color_constancy#Retinex_theory) filter that evens out lighting and lifts detail in dark areas, typically used as a prefilter before building edge or detail masks.
 
 ```python
 core.vsfeel.Retinex(clip clip[,
@@ -24,7 +24,12 @@ mask = core.std.Prewitt(core.vsfeel.Retinex(clip))
 
 ## Instead of vs-jetpack's retinex
 
-```python
-# vsmasktools.retinex(clip)
+```python title="vs-jetpack"
+from vsmasktools import retinex
+
+even = retinex(clip)
+```
+
+```python title="vsfeel"
 even = core.vsfeel.Retinex(clip)
 ```

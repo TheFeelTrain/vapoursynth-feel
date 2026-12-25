@@ -1,8 +1,8 @@
 # FineDehalo
 
-Runs [DehaloAlpha](dehaloalpha.md) only within a narrow band around detected lines, leaving both the lines themselves and the rest of the frame untouched.
-
 Vulkan version of `fine_dehalo` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
+
+Runs [DehaloAlpha](dehaloalpha.md) only within a narrow band around detected lines, leaving both the lines themselves and the rest of the frame untouched.
 
 ```python
 core.vsfeel.FineDehalo(clip clip[,
@@ -37,20 +37,32 @@ dehaloed = core.vsfeel.FineDehalo(clip, rx=3, blur=2)
 
 ## Instead of vs-jetpack's fine_dehalo
 
-```python
-import vsrgtools
+```python title="vs-jetpack"
+from vsdehalo import fine_dehalo
 from vsmasktools import Kirsch
 
-# vsdehalo.fine_dehalo(clip, pre_ss=2)
+dehaloed = fine_dehalo(clip, pre_ss=2)
+
+# Another edge mask
+dehaloed = fine_dehalo(clip, edgemask=Kirsch)
+
+# Two passes and contra-sharpening
+dehaloed = fine_dehalo(clip, blur=(1.2, 1.8), contra=0.5)
+```
+
+```python title="vsfeel"
+from vsmasktools import Kirsch
+from vsrgtools import contrasharpening_dehalo
+
 dehaloed = core.vsfeel.FineDehalo(clip, pre_ss=2)
 
-# vsdehalo.fine_dehalo(clip, edgemask=Kirsch)
+# Another edge mask
 dehaloed = core.vsfeel.FineDehalo(clip, edgemask=Kirsch().edgemask(clip))
 
-# Multiple passes or contra: build the dehaloed clip first
-rounds = core.vsfeel.DehaloAlpha(core.vsfeel.DehaloAlpha(clip, blur=1.2), blur=1.8)
-rounds = vsrgtools.contrasharpening_dehalo(core.std.GPUDownload(rounds), clip, 0.5)  # runs on CPU
-# vsdehalo.fine_dehalo(clip, blur=(1.2, 1.8), contra=0.5)
+# Two passes and contra-sharpening, which runs on the CPU
+rounds = core.vsfeel.DehaloAlpha(clip, blur=1.2)
+rounds = core.vsfeel.DehaloAlpha(rounds, blur=1.8)
+rounds = contrasharpening_dehalo(core.std.GPUDownload(rounds), clip, 0.5)
 dehaloed = core.vsfeel.FineDehalo(clip, dehaloed=rounds)
 ```
 

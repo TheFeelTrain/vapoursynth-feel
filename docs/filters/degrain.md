@@ -1,8 +1,8 @@
 # Degrain
 
-Temporal denoiser using [motion compensation](https://en.wikipedia.org/wiki/Motion_compensation): averages each block with matching blocks in neighboring frames, excluding poor matches and frames across scene changes.
-
 Vulkan version of [MVUtensils](https://github.com/myrsloik/mvutensils) by Fredrik Mellbin, which continues [MVTools](https://github.com/dubhater/vapoursynth-mvtools) by Manao, Fizick, dubhater, and others.
+
+Temporal denoiser using [motion compensation](https://en.wikipedia.org/wiki/Motion_compensation): averages each block with matching blocks in neighboring frames, excluding poor matches and frames across scene changes.
 
 [`vsfeel.feel_degrain`](../functions/feel_degrain.md) runs all steps in one call.
 

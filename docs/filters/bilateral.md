@@ -1,8 +1,8 @@
 # Bilateral
 
-Edge-preserving [bilateral filter](https://en.wikipedia.org/wiki/Bilateral_filter) that smooths flat areas while keeping edges intact by weighting pixels by both distance and value difference.
-
 Vulkan version of [VapourSynth-BilateralGPU](https://github.com/WolframRhodium/VapourSynth-BilateralGPU) by WolframRhodium.
+
+Edge-preserving [bilateral filter](https://en.wikipedia.org/wiki/Bilateral_filter) that smooths flat areas while keeping edges intact by weighting pixels by both distance and value difference.
 
 ```python
 core.vsfeel.Bilateral(clip clip[,

@@ -1,8 +1,8 @@
 # HQDering
 
-Removes ringing artifacts next to lines while leaving the lines themselves and the rest of the frame untouched.
-
 Vulkan version of `hq_dering` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by mawen1250.
+
+Removes ringing artifacts next to lines while leaving the lines themselves and the rest of the frame untouched.
 
 ```python
 core.vsfeel.HQDering(clip clip[,
@@ -37,13 +37,22 @@ deringed = core.vsfeel.HQDering(clip, smooth=smooth, mrad=2)
 
 ## Instead of vs-jetpack's hq_dering
 
-```python
+```python title="vs-jetpack"
+from vsdehalo import hq_dering
 from vsdenoise import Prefilter
 
-# vsdehalo.hq_dering(clip, mthr=40)
+deringed = hq_dering(clip, mthr=40)
+
+# Another smoothed clip
+deringed = hq_dering(clip, Prefilter.GAUSS)
+```
+
+```python title="vsfeel"
+from vsdenoise import Prefilter
+
 deringed = core.vsfeel.HQDering(clip, mthr=40)
 
-# vsdehalo.hq_dering(clip, Prefilter.GAUSS)
+# Another smoothed clip
 deringed = core.vsfeel.HQDering(clip, Prefilter.GAUSS(clip))
 ```
 

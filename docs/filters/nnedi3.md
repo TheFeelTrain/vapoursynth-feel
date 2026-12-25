@@ -1,8 +1,8 @@
 # NNEDI3
 
-Neural-network interpolator for missing lines, used for deinterlacing and upscaling.
-
 Vulkan version of [vapoursynth-nnedi3](https://github.com/dubhater/vapoursynth-nnedi3) by dubhater, with parts of [VapourSynth-nnedi3vk](https://github.com/HolyWu/VapourSynth-nnedi3vk) by HolyWu and [vapoursynth-zipcu](https://github.com/dnjulek/vapoursynth-zipcu) by dnjulek. Original Avisynth version by tritical.
+
+Neural-network interpolator for missing lines, used for deinterlacing and upscaling.
 
 ```python
 core.vsfeel.NNEDI3(clip clip, int field[,
@@ -36,4 +36,4 @@ bobbed = core.vsfeel.NNEDI3(clip, field=3)
 doubled = core.vsfeel.NNEDI3(clip, field=1, dh=True, nns=4, qual=2)
 ```
 
-To use NNEDI3 as a scaler in vs-jetpack, use [`vsfeel.NNEDI3`](../functions/backend.md).
+To use NNEDI3 as a scaler in vs-jetpack, use [`vsfeel.NNEDI3`](../functions/backend.md#vsfeelnnedi3-and-vsfeeleedi3).

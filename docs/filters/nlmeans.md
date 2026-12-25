@@ -1,8 +1,8 @@
 # NLMeans
 
-Spatial or temporal denoiser using [non-local means](https://en.wikipedia.org/wiki/Non-local_means), averaging pixels across a search window weighted by the similarity of their surrounding patches.
-
 Vulkan version of [KNLMeansCL](https://github.com/Khanattila/KNLMeansCL) by Khanattila.
+
+Spatial or temporal denoiser using [non-local means](https://en.wikipedia.org/wiki/Non-local_means), averaging pixels across a search window weighted by the similarity of their surrounding patches.
 
 ```python
 core.vsfeel.NLMeans(clip clip[,

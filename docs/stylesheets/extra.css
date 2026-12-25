@@ -13,3 +13,26 @@
   padding-inline: 0.5rem;
   white-space: nowrap;
 }
+
+/* Monokai for code blocks, with lighter comments, which explain the arguments here. */
+.highlight {
+  --md-code-bg-color: #272822;
+  --md-code-bg-color--light: #272822e6;
+  --md-code-bg-color--lighter: #2728228a;
+  --md-code-fg-color: #f8f8f2;
+  --md-code-hl-comment-color: #a59f85;
+  --md-code-hl-constant-color: #66d9ef;
+  --md-code-hl-function-color: #a6e22e;
+  --md-code-hl-keyword-color: #ff4689;
+  --md-code-hl-name-color: #f8f8f2;
+  --md-code-hl-number-color: #ae81ff;
+  --md-code-hl-operator-color: #ff4689;
+  --md-code-hl-punctuation-color: #f8f8f2;
+  --md-code-hl-special-color: #ae81ff;
+  --md-code-hl-string-color: #e6db74;
+  --md-code-hl-variable-color: #f8f8f2;
+}
+
+.highlight .kc {
+  color: #ae81ff;
+}

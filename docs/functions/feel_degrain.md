@@ -1,6 +1,8 @@
 # feel_degrain
 
-GPU implementation of `mc_degrain` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) for motion-compensated temporal denoising, wrapping [Super](../filters/super.md), [AnalyseMany](../filters/analysemany.md), and [Degrain](../filters/degrain.md) in one call.
+Vulkan version of `mc_degrain` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy.
+
+Motion-compensated temporal denoiser that runs [Super](../filters/super.md), [AnalyseMany](../filters/analysemany.md), and [Degrain](../filters/degrain.md) in one call.
 
 ```python
 vsfeel.feel_degrain(clip,
@@ -41,10 +43,15 @@ denoised = core.vsfeel.BM3D(clip, ref=ref, sigma=1.5, radius=1)
 
 ## Instead of vs-jetpack's mc_degrain
 
-```python
+```python title="vs-jetpack"
+from vsdenoise import mc_degrain
+
+denoised = mc_degrain(clip, tr=2, blksize=32, refine=2)
+```
+
+```python title="vsfeel"
 import vsfeel
 
-# vsdenoise.mc_degrain(clip, tr=2, blksize=32, refine=2)
 denoised = vsfeel.feel_degrain(clip, tr=2, blksize=32, refine=2)
 ```
 

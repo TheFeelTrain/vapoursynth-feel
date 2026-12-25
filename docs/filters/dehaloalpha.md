@@ -1,8 +1,8 @@
 # DehaloAlpha
 
-Removes bright or dark sharpening halos around lines and edges.
-
 Vulkan version of `dehalo_alpha` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
+
+Removes bright or dark sharpening halos around lines and edges.
 
 ```python
 core.vsfeel.DehaloAlpha(clip clip[,
@@ -31,12 +31,21 @@ dehaloed = core.vsfeel.DehaloAlpha(clip, blur=2, darkstr=0.8)
 
 ## Instead of vs-jetpack's dehalo_alpha
 
-```python
-# vsdehalo.dehalo_alpha(clip, blur=1.8)
+```python title="vs-jetpack"
+from vsdehalo import dehalo_alpha
+
+dehaloed = dehalo_alpha(clip, blur=1.8)
+
+# Two passes
+dehaloed = dehalo_alpha(clip, blur=(1.2, 1.8))
+```
+
+```python title="vsfeel"
 dehaloed = core.vsfeel.DehaloAlpha(clip, blur=1.8)
 
-# vsdehalo.dehalo_alpha(clip, blur=(1.2, 1.8))
-dehaloed = core.vsfeel.DehaloAlpha(core.vsfeel.DehaloAlpha(clip, blur=1.2), blur=1.8)
+# Two passes
+dehaloed = core.vsfeel.DehaloAlpha(clip, blur=1.2)
+dehaloed = core.vsfeel.DehaloAlpha(dehaloed, blur=1.8)
 ```
 
 In 16-bit integer clips, a few pixels in 10,000 can differ by 1 (out of 65535), and rarely by 2. Float clips differ only by rounding.

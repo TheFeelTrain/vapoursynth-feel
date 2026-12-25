@@ -1,8 +1,8 @@
 # Hysteresis
 
-Combines a strict mask and a loose mask of the same clip, keeping every connected region of the loose mask that touches the strict mask. Useful for building clean line masks without isolated noise.
-
 Vulkan version of [vapoursynth-hysteresis](https://github.com/sgt0/vapoursynth-hysteresis) by sgt.
+
+Combines a strict mask and a loose mask of the same clip, keeping every connected region of the loose mask that touches the strict mask. Useful for building clean line masks without isolated noise.
 
 ```python
 core.vsfeel.Hysteresis(clip clipa,  # strict mask selecting which regions to keep

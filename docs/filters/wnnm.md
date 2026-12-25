@@ -1,8 +1,8 @@
 # WNNM
 
-Spatial or temporal denoiser that groups similar blocks like [BM3D](bm3d.md), but denoises each group by shrinking its singular values (weighted nuclear norm minimization) instead of filtering frequencies.
-
 Vulkan version of [VapourSynth-WNNM](https://github.com/WolframRhodium/VapourSynth-WNNM) by WolframRhodium, based on the CPU version in [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) by dnjulek.
+
+Spatial or temporal denoiser that groups similar blocks like [BM3D](bm3d.md), but denoises each group by shrinking its singular values (weighted nuclear norm minimization) instead of filtering frequencies.
 
 ```python
 core.vsfeel.WNNM(clip clip[,

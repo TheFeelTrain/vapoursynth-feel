@@ -1,6 +1,8 @@
 # feel_aa
 
-GPU implementation of `based_aa` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) that removes aliasing from edges with any upscaler. When using NNEDI3 as the upscaler, [BasedAA](../filters/basedaa.md) is faster.
+Vulkan version of `based_aa` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy.
+
+Removes [aliasing](https://en.wikipedia.org/wiki/Jaggies) from edges with any upscaler. When using NNEDI3 as the upscaler, [BasedAA](../filters/basedaa.md) is faster.
 
 ```python
 vsfeel.feel_aa(clip,
@@ -46,11 +48,17 @@ aa = vsfeel.feel_aa(depth(clip, 32))
 
 ## Instead of vs-jetpack's based_aa
 
-```python
+```python title="vs-jetpack"
+from vsaa import based_aa
+from vskernels import Point
+
+aa = based_aa(clip, supersampler=Point)
+```
+
+```python title="vsfeel"
 import vsfeel
 from vskernels import Point
 
-# vsaa.based_aa(clip, supersampler=Point)
 aa = vsfeel.feel_aa(clip, supersampler=Point)
 ```
 

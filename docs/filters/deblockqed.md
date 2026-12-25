@@ -1,8 +1,8 @@
 # DeblockQED
 
-Reduces visible 8x8 [blocking artifacts](https://en.wikipedia.org/wiki/Deblocking_filter) in heavily compressed video while preserving stronger edges that belong to the image.
-
 Vulkan version of [VapourSynth-Deblock](https://github.com/HolyWu/VapourSynth-Deblock) by HolyWu, as used in vs-jetpack's `deblock_qed`. Original Avisynth version by Manao and Fizick.
+
+Reduces visible 8x8 [blocking artifacts](https://en.wikipedia.org/wiki/Deblocking_filter) in heavily compressed video while preserving stronger edges that belong to the image.
 
 ```python
 core.vsfeel.DeblockQED(clip clip[,
@@ -27,7 +27,12 @@ deblocked = core.vsfeel.DeblockQED(clip, quant=[30, 32])
 
 ## Instead of vs-jetpack's deblock_qed
 
-```python
-# vsdenoise.deblock_qed(clip, quant=(24, 26))
+```python title="vs-jetpack"
+from vsdenoise import deblock_qed
+
+deblocked = deblock_qed(clip, quant=(24, 26))
+```
+
+```python title="vsfeel"
 deblocked = core.vsfeel.DeblockQED(clip, quant=[24, 26])
 ```

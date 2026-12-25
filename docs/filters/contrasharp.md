@@ -1,8 +1,8 @@
 # ContraSharp
 
-Contra-sharpens a denoised clip without adding halos or noise by limiting sharpening on each pixel to what denoising removed from its neighborhood.
-
 Vulkan version of `contrasharpening` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
+
+Contra-sharpens a denoised clip without adding halos or noise by limiting sharpening on each pixel to what denoising removed from its neighborhood.
 
 ```python
 core.vsfeel.ContraSharp(clip flt, clip src[,    # denoised clip and its original source
@@ -26,17 +26,29 @@ sharpened = core.vsfeel.ContraSharp(denoised, clip, planes=[0, 1, 2])
 
 ## Instead of vs-jetpack's contrasharpening
 
-```python
-# vsrgtools.contrasharpening(denoised, clip)
+```python title="vs-jetpack"
+from functools import partial
+
+from vsrgtools import contrasharpening, fine_sharp
+
+contra = contrasharpening(denoised, clip)
+
+# With fine_sharp
+contra = contrasharpening(denoised, clip, sharp=fine_sharp)
+
+# With other fine_sharp settings
+contra = contrasharpening(denoised, clip, sharp=partial(fine_sharp, sstr=3))
+```
+
+```python title="vsfeel"
 contra = core.vsfeel.ContraSharp(denoised, clip)
 
-# vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)
+# With FineSharp
 contra = core.vsfeel.ContraSharp(denoised, clip, fine=True)
 
-# Upload once so both filters below do not copy it to the GPU
+# With other FineSharp settings; upload once, because both filters read the clip
 denoised = core.std.GPUUpload(denoised)
 sharp = core.vsfeel.FineSharp(denoised, sstr=3)
-# vsrgtools.contrasharpening(denoised, clip, sharp=partial(fine_sharp, sstr=3))
 contra = core.vsfeel.ContraSharp(denoised, clip, sharp=sharp)
 ```
 

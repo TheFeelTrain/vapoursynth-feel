@@ -1,8 +1,8 @@
 # EEDI3
 
-[Edge-directed interpolation](https://en.wikipedia.org/wiki/Image_scaling#Edge-directed_interpolation) for deinterlacing, upscaling, and antialiasing by connecting matching edges across missing lines.
-
 Vulkan version of [VapourSynth-EEDI3](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-EEDI3) by HolyWu. Original Avisynth version by tritical.
+
+[Edge-directed interpolation](https://en.wikipedia.org/wiki/Image_scaling#Edge-directed_interpolation) for deinterlacing, upscaling, and antialiasing by connecting matching edges across missing lines.
 
 ```python
 core.vsfeel.EEDI3(clip clip, int field[,    # EEDI3H operates horizontally on columns

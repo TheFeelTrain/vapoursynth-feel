@@ -1,8 +1,8 @@
 # DFTTest
 
-Spatial or temporal frequency-domain denoiser that transforms overlapping 16x16 blocks to the [frequency domain](https://en.wikipedia.org/wiki/Discrete_Fourier_transform), filters their frequencies, and transforms them back.
-
 Vulkan version of [VapourSynth-DFTTest](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-DFTTest) by HolyWu, based on the GPU versions in [vs-dfttest2](https://github.com/AmusementClub/vs-dfttest2) by AmusementClub and [vapoursynth-zipcu](https://github.com/dnjulek/vapoursynth-zipcu) by dnjulek. Original Avisynth version by tritical.
+
+Spatial or temporal frequency-domain denoiser that transforms overlapping 16x16 blocks to the [frequency domain](https://en.wikipedia.org/wiki/Discrete_Fourier_transform), filters their frequencies, and transforms them back.
 
 ```python
 core.vsfeel.DFTTest(clip clip[,

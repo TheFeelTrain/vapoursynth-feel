@@ -1,8 +1,8 @@
 # Repair
 
-Clamps each pixel of a filtered clip to the 3x3 neighborhood of the same pixel in a reference clip, usually the source, to roll back overshoot and artifacts.
-
 Vulkan version of [zsmooth](https://github.com/adworacz/zsmooth)'s Repair by adworacz. Original Avisynth version by Kassandro.
+
+Clamps each pixel of a filtered clip to the 3x3 neighborhood of the same pixel in a reference clip, usually the source, to roll back overshoot and artifacts.
 
 ```python
 core.vsfeel.Repair(clip clip,
@@ -24,7 +24,7 @@ core.vsfeel.Repair(clip clip,
 | 19-21 | the center plus or minus its distance to the closest neighbor (19), the second closest (20), or the closest pair (21) |
 | 22-24 | nothing: the output is the center of `repair`, limited to the pixel plus or minus the pixel's distance to the same neighbors as in 19-21 |
 
-[ContraSharp](contrasharp.md), [EdgeCleaner](edgecleaner.md), and [HQDering](hqdering.md) include Repair internally and add three extra modes from vs-jetpack. Mode `26` works like `17` using adjacent neighbor pairs instead of opposite pairs. Modes `27` and `28` use both adjacent and opposite pairs.
+Modes `26` to `28` of vs-jetpack's `repair` don't work here, only in [ContraSharp](contrasharp.md), [EdgeCleaner](edgecleaner.md), and [HQDering](hqdering.md). `26` works like `17`, but with pairs of adjacent neighbors instead of opposite ones. `27` and `28` use both kinds.
 
 ## Examples
 

@@ -1,8 +1,8 @@
 # AnalyseMany
 
-Multi-frame motion search that tracks each block across preceding and following frames to produce motion vectors for [Degrain](degrain.md).
-
 Vulkan version of [MVUtensils](https://github.com/myrsloik/mvutensils) by Fredrik Mellbin, which continues [MVTools](https://github.com/dubhater/vapoursynth-mvtools) by Manao, Fizick, dubhater, and others.
+
+Multi-frame motion search that tracks each block across preceding and following frames to produce motion vectors for [Degrain](degrain.md).
 
 ```python
 core.vsfeel.AnalyseMany(clip super[,    # prepared clip from Super

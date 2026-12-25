@@ -1,8 +1,8 @@
 # EdgeCleaner
 
-Cleans light ringing and edge artifacts alongside lines by slightly warping pixels toward them.
-
 Vulkan version of `edge_cleaner` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, with the warp of [AWarp](https://github.com/HolyWu/VapourSynth-AWarp) by HolyWu.
+
+Cleans light ringing and edge artifacts alongside lines by slightly warping pixels toward them.
 
 ```python
 core.vsfeel.EdgeCleaner(clip clip[,
@@ -28,14 +28,24 @@ cleaned = core.vsfeel.EdgeCleaner(clip, strength=10, planes=[0, 1, 2])
 
 ## Instead of vs-jetpack's edge_cleaner
 
-```python
+```python title="vs-jetpack"
+from vsdehalo import edge_cleaner
 from vsmasktools import Kirsch
 
-# vsdehalo.edge_cleaner(clip, strength=8, hot=True)
+cleaned = edge_cleaner(clip, strength=8, hot=True)
+
+# Another edge mask
+cleaned = edge_cleaner(clip, edgemask=Kirsch)
+```
+
+```python title="vsfeel"
+from vsmasktools import Kirsch
+
 cleaned = core.vsfeel.EdgeCleaner(clip, strength=8, hot=True)
 
-# vsdehalo.edge_cleaner(clip, edgemask=Kirsch)
-cleaned = core.vsfeel.EdgeCleaner(clip, edgemask=Kirsch().edgemask(clip, lthr=4 / 255))
+# Another edge mask
+mask = Kirsch().edgemask(clip, lthr=4 / 255)
+cleaned = core.vsfeel.EdgeCleaner(clip, edgemask=mask)
 ```
 
 Integer clips match the original output exactly. In float clips, about 1 in 20,000 pixels can differ from rounding.

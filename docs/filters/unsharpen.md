@@ -1,8 +1,8 @@
 # Unsharpen
 
-Sharpens a clip by adding back detail removed by a blur (unsharp masking). Also sharpens noise and grain, and high strength can introduce halos.
-
 Vulkan version of `unsharpen` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, with the blur of [GaussBlur](gaussblur.md).
+
+Sharpens a clip by adding back detail removed by a blur (unsharp masking). Also sharpens noise and grain, and high strength can introduce halos.
 
 ```python
 core.vsfeel.Unsharpen(clip clip[,
@@ -25,15 +25,18 @@ sharpened = core.vsfeel.Unsharpen(clip, strength=0.6, sigma=1, planes=0)
 
 ## Instead of vs-jetpack's unsharpen
 
-```python
+```python title="vs-jetpack"
+from vsrgtools import unsharpen
+
+sharpened = unsharpen(clip, strength=0.5)
+```
+
+```python title="vsfeel"
 from vsrgtools import gauss_blur
 
-# Nearly identical, faster
-# vsrgtools.unsharpen(clip, strength=0.5)
 sharpened = core.vsfeel.Unsharpen(clip, strength=0.5)
 
-# Exact match, using the original blur
-# vsrgtools.unsharpen(clip, strength=0.5)
+# Slower, but an exact match: with the original blur
 sharpened = core.vsfeel.Unsharpen(clip, strength=0.5, blur=gauss_blur(clip, 1.5))
 ```
 

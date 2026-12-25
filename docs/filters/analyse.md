@@ -1,8 +1,8 @@
 # Analyse
 
-Single-frame motion search like [AnalyseMany](analysemany.md), comparing each frame against one neighboring frame. [Degrain](degrain.md) cannot use its output because it requires both past and future frames.
-
 Vulkan version of [MVUtensils](https://github.com/myrsloik/mvutensils) by Fredrik Mellbin, which continues [MVTools](https://github.com/dubhater/vapoursynth-mvtools) by Manao, Fizick, dubhater, and others.
+
+Single-frame motion search like [AnalyseMany](analysemany.md), comparing each frame against one neighboring frame. [Degrain](degrain.md) cannot use its output because it requires both past and future frames.
 
 ```python
 core.vsfeel.Analyse(clip super[,    # prepared clip from Super

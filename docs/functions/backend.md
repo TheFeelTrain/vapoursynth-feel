@@ -28,4 +28,60 @@ with vsfeel.Backend():
     aa = based_aa(clip, supersampler=vsfeel.NNEDI3(), antialiaser=vsfeel.EEDI3())
 ```
 
-`vsfeel.NNEDI3` and `vsfeel.EEDI3` are `vsaa` wrappers backed by vapoursynth-feel's filters.
+## vsfeel.NNEDI3 and vsfeel.EEDI3
+
+vs-jetpack has NNEDI3 and EEDI3 as Python classes in `vsaa`. These two are the same classes, with the same methods, but run [NNEDI3](../filters/nnedi3.md) and [EEDI3](../filters/eedi3.md) from vapoursynth-feel. Pass one, with the settings you want, wherever a vs-jetpack function takes a scaler or an antialiaser, as `based_aa` does above, or call its methods yourself.
+
+```python
+vsfeel.NNEDI3(
+    nsize=0,                        # predictor neighborhood size, 0..6
+    nns=4,                          # predictor neurons, 0..4
+    qual=2,                         # 1 or 2; number of predictor networks averaged
+    etype=0,                        # 0 = trained on absolute error; 1 = squared error
+    pscrn=4,                        # prescreener mode, 0..4
+    scaler=Catrom,                  # corrects the shift from doubling and resizes to the final size
+    noshift=False,                  # True = leave the shift in
+    tff=None,                       # field order; default when deinterlacing: from the clip
+    double_rate=True,               # deinterlace to two frames per input frame, antialias from both fields
+    transpose_first=False)          # True = horizontal before vertical
+```
+
+The first five are the arguments of [NNEDI3](../filters/nnedi3.md), with defaults for higher quality.
+
+```python
+import vsfeel
+from vstools import get_y
+
+# Upscale luma 2x
+doubled = vsfeel.NNEDI3().supersample(get_y(clip))
+
+# As the upscaler in feel_aa, with faster settings
+aa = vsfeel.feel_aa(clip, supersampler=vsfeel.NNEDI3(nns=2, qual=1))
+```
+
+```python
+vsfeel.EEDI3(
+    alpha=0.125,                    # these work as in the EEDI3 filter
+    beta=0.25,
+    gamma=40.0,
+    nrad=2,
+    mdis=20,
+    hp=False,
+    vcheck=2,
+    vthresh=(12.0, 24.0, 4.0),      # vthresh0, vthresh1, and vthresh2
+    sclip=None,                     # clip, or a function that makes it from the input
+    mclip=None)                     # the same for the edge mask
+```
+
+`alpha`, `gamma`, and `vthresh` default to what `based_aa` uses, not to `vsaa.EEDI3`'s defaults. The last five arguments of `vsfeel.NNEDI3` work here too.
+
+```python
+import vsfeel
+from vskernels import Point
+
+# Antialias the whole frame
+aa = vsfeel.EEDI3().antialias(clip)
+
+# As the antialiaser in feel_aa, with a wider search
+aa = vsfeel.feel_aa(clip, supersampler=Point, antialiaser=vsfeel.EEDI3(mdis=30))
+```
