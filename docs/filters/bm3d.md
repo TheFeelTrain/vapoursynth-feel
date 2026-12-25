@@ -36,7 +36,7 @@ core.vsfeel.BM3D(clip clip[,
 | `radius=1, ps_num=8` | 15x |
 | `extractor_exp=8` | 1.05x |
 
-Compared with vszip: vszip has no `th_mse` or `matrix`, and uses one `radius` for all planes. Its `bm_error_s`, `transform_1d_s`, and `transform_2d_s` parameters do not exist here (their defaults, SSD and DCT, are built in). The same `sigma` gives slightly different output.
+Compared with vszip: vszip takes only 32-bit float clips, has no `th_mse` or `matrix`, and uses one `radius` for all planes. Its `bm_error_s`, `transform_1d_s`, and `transform_2d_s` parameters do not exist here (their defaults, SSD and DCT, are built in). The same `sigma` gives slightly different output.
 
 ## Examples
 

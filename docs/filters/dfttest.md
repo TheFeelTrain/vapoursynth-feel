@@ -43,7 +43,7 @@ core.vsfeel.DFTTest(clip clip[,
 - `ssystem=0` looks up the strength for each axis separately and multiplies the three values. `ssystem=1` looks it up once at the combined distance from frequency 0, using `slocation` if set and otherwise `sst`.
 - Relative frame time against the defaults: `tbsize=1` takes 0.67x, `tbsize=5` takes 1.5x, and `tbsize=7` takes 1.9x. `sosize=8` takes 0.4x, and `sosize=14` takes more than 4x.
 
-Compared with vszip: arguments and defaults match, except `ssystem` comes last in vszip (before `planes`).
+Compared with vszip: arguments and defaults match, except `ssystem` comes last in vszip (before `planes`). On the GPU, vszip takes no 16-bit float clips.
 
 ## Examples
 

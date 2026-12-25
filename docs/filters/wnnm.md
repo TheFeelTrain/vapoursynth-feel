@@ -28,7 +28,7 @@ core.vsfeel.WNNM(clip clip[,
 - `rclip` must match the format, dimensions, and frame count of `clip`.
 - Relative frame time against the defaults: about 2x for `block_step=4`, `group_size=16`, or `bm_range=14`, and 1.5x for `radius=1`.
 
-Compared with vszip: vszip uses one `radius` for all planes, and allows `group_size` and `ps_num` up to 256.
+Compared with vszip: vszip takes only 32-bit float clips, uses one `radius` for all planes, and allows `group_size` and `ps_num` up to 256.
 
 ## Examples
 

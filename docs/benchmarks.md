@@ -1,10 +1,10 @@
 # Benchmarks
 
-Frames per second at 1080p. The number in brackets is how many times as fast vsfeel is as the reference on the same system. vszip and nss_vk run on the GPU, the references with a * on the CPU. vs-jetpack runs on the CPU too, except for the NNEDI3 in `based_aa`. Without a number in brackets, the reference doesn't take the format or couldn't be compared, see the end of the page.
+Frames per second at 1080p. The number in brackets is how many times as fast vsfeel is as the reference on the same system. vszip and nss_vk run on the GPU, the references with a * on the CPU. vs-jetpack runs on the CPU too, except for the NNEDI3 in `based_aa`.
 
-Frames stay where each version works: in video memory on the GPU, in RAM on the CPU. In a script that otherwise runs on the CPU, no filter can be faster than copying every frame to the GPU and back, which is the last column here.
+Frames stay where each version works: in video memory on the GPU, in RAM on the CPU. In a script that otherwise runs on the CPU, no filter can be faster than copying every frame to the GPU and back, which is the last column of this table.
 
-| GPU | Driver | CPU | Copy |
+| GPU | Driver | CPU | Copy, fps |
 |---|---|---|---:|
 | RTX 5090 | 615.71.09 | Intel Core Ultra 9 285K (22 of 24 threads) | 2,064 |
 | RTX 5070 Ti | 620.73.04 | Intel Core Ultra 7 265KF (18 of 20 threads) | 1,800 |
@@ -12,6 +12,10 @@ Frames stay where each version works: in video memory on the GPU, in RAM on the 
 | RTX 2080 Ti | 595.112.07 | Intel Core i9-7980XE (16 of 36 threads) | 1,195 |
 | Radeon 8060S | Mesa 26.2.4 | AMD RYZEN AI MAX+ 395 (16 of 32 threads) | 3,950 |
 | RTX 3060 | 580.126.09 | AMD EPYC 7502 (10 of 64 threads) | 511 |
+
+Where the brackets are missing, there is no fair comparison: the reference doesn't take the format, or it runs on the CPU and the system could use less than 80% of its threads.
+
+The fastest filters often wait for the CPU that feeds the GPU. That's why Repair is no faster on the RTX 5090 than on the RTX 5070, and why the RTX 3060's highest numbers are too low.
 
 ## Filters
 
@@ -26,7 +30,7 @@ Frames stay where each version works: in video memory on the GPU, in RAM on the 
 | [EEDI3](filters/eedi3.md "core.vsfeel.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | 16,491 (4.64x) | 8,975 (5.17x) | 5,870 (2.58x) | 3,925 (2.13x) | 5,179 (4.18x) | 2,979 (2.90x) |
 | [GaussBlur](filters/gaussblur.md "core.vsfeel.GaussBlur(clip, sigma=3.0)") | 55,999 (1.17x) | 45,332 (1.47x) | 32,891 (1.49x) | 33,555 (1.89x) | 21,755 (1.17x) | 12,043 (2.03x) |
 | [Hysteresis](filters/hysteresis.md "core.vsfeel.Hysteresis(ref, clip)") | 33,530 (15.7x) | 30,851 (17.7x) | 25,337 | 23,386 | 14,332 | 14,863 |
-| [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels='UV')") | 6,877 (3.00x) | 3,084 (3.29x) | 2,262 (3.10x) | 1,658 (2.40x) | 1,377 (3.23x) | 859 (2.64x) |
+| [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)") | 6,877 (3.00x) | 3,084 (3.29x) | 2,262 (3.10x) | 1,658 (2.40x) | 1,377 (3.23x) | 859 (2.64x) |
 | [NNEDI3](filters/nnedi3.md "core.vsfeel.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)") | 14,611 (1.17x) | 7,868 (1.18x) | 5,991 (1.28x) | 4,255 (1.38x) | 3,510 (1.51x) | 2,194 (1.20x) |
 | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | 36,687 (8.41x) | 25,755 (6.94x) | 37,486 | 11,316 | 20,132 | 16,387 |
 | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | 7,910 | 4,289 | 2,910 | 1,583 | 1,439 | 989 |
@@ -74,7 +78,7 @@ Frames stay where each version works: in video memory on the GPU, in RAM on the 
     | [EEDI3](filters/eedi3.md "core.vsfeel.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | <span title="core.vszip.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)">vszip</span> | `16491 / 3551   (4.64x)` | `13895 / 3365    (4.13x)` | `13406 / 3098   (4.33x)` |
     | [GaussBlur](filters/gaussblur.md "core.vsfeel.GaussBlur(clip, sigma=3.0)") | <span title="core.vszip.GaussBlur(clip, sigma=3.0)">vszip</span> | `55999 / 47677  (1.17x)` | `56451 / 47764   (1.18x)` | `50580 / 44905  (1.13x)` |
     | [Hysteresis](filters/hysteresis.md "core.vsfeel.Hysteresis(ref, clip)") | <span title="core.hysteresis.Hysteresis(ref, clip)">hysteresis*</span> | `33530 / 2136  (15.70x)` | `33034 / ---            ` | `30180 / 1518  (19.88x)` |
-    | [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels='UV')") | <span title="core.vszip.NLMeans(clip, d=2, h=0.2, channels='UV')">vszip</span> | ` 6877 / 2294   (3.00x)` | ` 7658 / 2312    (3.31x)` | ` 5218 / 2016   (2.59x)` |
+    | [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)") | <span title="core.vszip.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)">vszip</span> | ` 6877 / 2294   (3.00x)` | ` 7658 / 2312    (3.31x)` | ` 5218 / 2016   (2.59x)` |
     | [NNEDI3](filters/nnedi3.md "core.vsfeel.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)") | <span title="core.vszip.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)">vszip</span> | `14611 / 12461  (1.17x)` | `10709 / 10065   (1.06x)` | `10533 / 9207   (1.14x)` |
     | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth*</span> | `36687 / 4361   (8.41x)` | `36820 / 93    (395.49x)` | `35318 / 1311  (26.93x)` |
     | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk</span> | ` 7910 / ---           ` | ` 7973 / ---            ` | ` 8250 / 2362   (3.49x)` |
@@ -116,7 +120,7 @@ Frames stay where each version works: in video memory on the GPU, in RAM on the 
     | [EEDI3](filters/eedi3.md "core.vsfeel.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | <span title="core.vszip.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)">vszip</span> | ` 8975 / 1736   (5.17x)` | ` 7334 / 1301    (5.64x)` | ` 7178 / 1599   (4.49x)` |
     | [GaussBlur](filters/gaussblur.md "core.vsfeel.GaussBlur(clip, sigma=3.0)") | <span title="core.vszip.GaussBlur(clip, sigma=3.0)">vszip</span> | `45332 / 30766  (1.47x)` | `47470 / 30050   (1.58x)` | `37891 / 30032  (1.26x)` |
     | [Hysteresis](filters/hysteresis.md "core.vsfeel.Hysteresis(ref, clip)") | <span title="core.hysteresis.Hysteresis(ref, clip)">hysteresis*</span> | `30851 / 1746  (17.67x)` | `29766 / ---            ` | `25583 / 1199  (21.34x)` |
-    | [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels='UV')") | <span title="core.vszip.NLMeans(clip, d=2, h=0.2, channels='UV')">vszip</span> | ` 3084 / 937    (3.29x)` | ` 3283 / 949     (3.46x)` | ` 2692 / 888    (3.03x)` |
+    | [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)") | <span title="core.vszip.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)">vszip</span> | ` 3084 / 937    (3.29x)` | ` 3283 / 949     (3.46x)` | ` 2692 / 888    (3.03x)` |
     | [NNEDI3](filters/nnedi3.md "core.vsfeel.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)") | <span title="core.vszip.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)">vszip</span> | ` 7868 / 6672   (1.18x)` | ` 6462 / 5388    (1.20x)` | ` 6363 / 5309   (1.20x)` |
     | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth*</span> | `25755 / 3712   (6.94x)` | `26703 / 57    (470.95x)` | `27102 / 917   (29.54x)` |
     | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk</span> | ` 4289 / ---           ` | ` 4263 / ---            ` | ` 4357 / 1573   (2.77x)` |
@@ -158,7 +162,7 @@ Frames stay where each version works: in video memory on the GPU, in RAM on the 
     | [EEDI3](filters/eedi3.md "core.vsfeel.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | <span title="core.vszip.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)">vszip</span> | ` 5870 / 2272  (2.58x)` | ` 5102 / 2040  (2.50x)` | ` 4923 / 1926  (2.56x)` |
     | [GaussBlur](filters/gaussblur.md "core.vsfeel.GaussBlur(clip, sigma=3.0)") | <span title="core.vszip.GaussBlur(clip, sigma=3.0)">vszip</span> | `32891 / 22096 (1.49x)` | `33706 / 21351 (1.58x)` | `26967 / 21284 (1.27x)` |
     | [Hysteresis](filters/hysteresis.md "core.vsfeel.Hysteresis(ref, clip)") | <span title="core.hysteresis.Hysteresis(ref, clip)">hysteresis*</span> | `25337 / ---          ` | `25096 / ---          ` | `21402 / ---          ` |
-    | [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels='UV')") | <span title="core.vszip.NLMeans(clip, d=2, h=0.2, channels='UV')">vszip</span> | ` 2262 / 729   (3.10x)` | ` 2480 / 736   (3.37x)` | ` 2062 / 693   (2.98x)` |
+    | [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)") | <span title="core.vszip.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)">vszip</span> | ` 2262 / 729   (3.10x)` | ` 2480 / 736   (3.37x)` | ` 2062 / 693   (2.98x)` |
     | [NNEDI3](filters/nnedi3.md "core.vsfeel.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)") | <span title="core.vszip.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)">vszip</span> | ` 5991 / 4663  (1.28x)` | ` 4876 / 3711  (1.31x)` | ` 4776 / 3613  (1.32x)` |
     | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth*</span> | `37486 / ---          ` | `37009 / ---          ` | `24188 / ---          ` |
     | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk</span> | ` 2910 / ---          ` | ` 2996 / ---          ` | ` 2976 / 1223  (2.43x)` |
@@ -200,7 +204,7 @@ Frames stay where each version works: in video memory on the GPU, in RAM on the 
     | [EEDI3](filters/eedi3.md "core.vsfeel.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | <span title="core.vszip.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)">vszip</span> | ` 3925 / 1841  (2.13x)` | ` 2616 / 1734  (1.51x)` | ` 2675 / 1610  (1.66x)` |
     | [GaussBlur](filters/gaussblur.md "core.vsfeel.GaussBlur(clip, sigma=3.0)") | <span title="core.vszip.GaussBlur(clip, sigma=3.0)">vszip</span> | `33555 / 17782 (1.89x)` | `31276 / 17485 (1.79x)` | `22390 / 16701 (1.34x)` |
     | [Hysteresis](filters/hysteresis.md "core.vsfeel.Hysteresis(ref, clip)") | <span title="core.hysteresis.Hysteresis(ref, clip)">hysteresis*</span> | `23386 / ---          ` | `22435 / ---          ` | `16510 / ---          ` |
-    | [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels='UV')") | <span title="core.vszip.NLMeans(clip, d=2, h=0.2, channels='UV')">vszip</span> | ` 1658 / 690   (2.40x)` | ` 1651 / 683   (2.42x)` | ` 1417 / 562   (2.52x)` |
+    | [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)") | <span title="core.vszip.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)">vszip</span> | ` 1658 / 690   (2.40x)` | ` 1651 / 683   (2.42x)` | ` 1417 / 562   (2.52x)` |
     | [NNEDI3](filters/nnedi3.md "core.vsfeel.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)") | <span title="core.vszip.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)">vszip</span> | ` 4255 / 3094  (1.38x)` | ` 3359 / 2508  (1.34x)` | ` 3218 / 2441  (1.32x)` |
     | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth*</span> | `11316 / ---          ` | ` 9924 / ---          ` | ` 9504 / ---          ` |
     | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk</span> | ` 1583 / ---          ` | ` 1590 / ---          ` | ` 1602 / 917   (1.75x)` |
@@ -242,7 +246,7 @@ Frames stay where each version works: in video memory on the GPU, in RAM on the 
     | [EEDI3](filters/eedi3.md "core.vsfeel.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | <span title="core.vszip.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)">vszip</span> | ` 5179 / 1239  (4.18x)` | ` 4166 / 1110  (3.75x)` | ` 3918 / 959    (4.09x)` |
     | [GaussBlur](filters/gaussblur.md "core.vsfeel.GaussBlur(clip, sigma=3.0)") | <span title="core.vszip.GaussBlur(clip, sigma=3.0)">vszip</span> | `21755 / 18623 (1.17x)` | `22261 / 17727 (1.26x)` | `11596 / 11722  (0.99x)` |
     | [Hysteresis](filters/hysteresis.md "core.vsfeel.Hysteresis(ref, clip)") | <span title="core.hysteresis.Hysteresis(ref, clip)">hysteresis*</span> | `14332 / ---          ` | `14084 / ---          ` | ` 8517 / ---           ` |
-    | [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels='UV')") | <span title="core.vszip.NLMeans(clip, d=2, h=0.2, channels='UV')">vszip</span> | ` 1377 / 427   (3.23x)` | ` 1592 / 435   (3.66x)` | ` 1485 / 402    (3.69x)` |
+    | [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)") | <span title="core.vszip.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)">vszip</span> | ` 1377 / 427   (3.23x)` | ` 1592 / 435   (3.66x)` | ` 1485 / 402    (3.69x)` |
     | [NNEDI3](filters/nnedi3.md "core.vsfeel.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)") | <span title="core.vszip.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)">vszip</span> | ` 3510 / 2326  (1.51x)` | ` 2858 / 1806  (1.58x)` | ` 2574 / 1772   (1.45x)` |
     | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth*</span> | `20132 / ---          ` | `20290 / ---          ` | ` 9726 / ---           ` |
     | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk</span> | ` 1439 / ---          ` | ` 1527 / ---          ` | ` 1424 / 128   (11.13x)` |
@@ -284,7 +288,7 @@ Frames stay where each version works: in video memory on the GPU, in RAM on the 
     | [EEDI3](filters/eedi3.md "core.vsfeel.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | <span title="core.vszip.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)">vszip</span> | ` 2979 / 1028 (2.90x)` | ` 2349 / 913  (2.57x)` | ` 2278 / 867  (2.63x)` |
     | [GaussBlur](filters/gaussblur.md "core.vsfeel.GaussBlur(clip, sigma=3.0)") | <span title="core.vszip.GaussBlur(clip, sigma=3.0)">vszip</span> | `12043 / 5936 (2.03x)` | `12414 / 6287 (1.97x)` | ` 9311 / 5580 (1.67x)` |
     | [Hysteresis](filters/hysteresis.md "core.vsfeel.Hysteresis(ref, clip)") | <span title="core.hysteresis.Hysteresis(ref, clip)">hysteresis*</span> | `14863 / ---         ` | `13922 / ---         ` | ` 8857 / ---         ` |
-    | [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels='UV')") | <span title="core.vszip.NLMeans(clip, d=2, h=0.2, channels='UV')">vszip</span> | `  859 / 326  (2.64x)` | `  903 / 306  (2.95x)` | `  849 / 240  (3.53x)` |
+    | [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)") | <span title="core.vszip.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)">vszip</span> | `  859 / 326  (2.64x)` | `  903 / 306  (2.95x)` | `  849 / 240  (3.53x)` |
     | [NNEDI3](filters/nnedi3.md "core.vsfeel.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)") | <span title="core.vszip.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)">vszip</span> | ` 2194 / 1823 (1.20x)` | ` 1886 / 1499 (1.26x)` | ` 1817 / 1476 (1.23x)` |
     | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth*</span> | `16387 / ---         ` | `18898 / ---         ` | `10824 / ---         ` |
     | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk</span> | `  989 / ---         ` | `  993 / ---         ` | ` 1001 / 518  (1.93x)` |
@@ -317,6 +321,4 @@ Output of `tools/benchmark.py --readme` and `tools/benchmark_chains.py` with the
 
 vs-jetpack can also run EEDI3 on the GPU, with `backend=EEDI3.Backend.VULKAN`. On the RTX 5070 Ti, that makes `based_aa` 1.9 times as fast with 16-bit integer clips and 1.4 times with 32-bit float. BasedAA is still 16 and 20 times as fast as that.
 
-Some systems could only use a part of their CPU, as the first table says. They show --- for the references on the CPU, which would be faster with all of it. The RTX 3060's system also couldn't keep the GPU busy with the fastest filters, so those numbers are too low. The Radeon 8060S's come from one pass on a shared machine.
-
-On the RTX 5070 Ti, AWarpSharp gets about 6% slower after a few seconds. The numbers here are from the first seconds. DehaloAlpha, BM3D, and DFTTest stay within 3% of them over 30 seconds.
+The Radeon 8060S's numbers come from one pass on a shared machine. On the RTX 5070 Ti, AWarpSharp gets about 6% slower after a few seconds. The numbers here are from the first seconds. DehaloAlpha, BM3D, and DFTTest stay within 3% of them over 30 seconds.

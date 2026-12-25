@@ -89,6 +89,7 @@ import ast
 import contextlib
 import hashlib
 import importlib.util
+import html
 import json
 import math
 import os
@@ -2748,7 +2749,7 @@ def readme_name(name: str, call: str, defaults: str = "") -> str:
     call = re.sub(r"\[(\w+)\]", r"\1", call)  # one value for all planes
     first, *rest = re.split(r", (?=\w+=)", call.removesuffix(")"))
     shown = [arg for arg in rest if arg not in defaults.split(", ")]
-    call = f"{', '.join([first, *shown])})"
+    call = html.escape(f"{', '.join([first, *shown])})")  # a quote ends the hover text in the docs
     if match := re.match(r"(core\.)?vsfeel\.(\w+)", call):
         group = "filters" if match[1] else "functions"
         return f'[{name}]({DOCS_URL}{group}/{match[2].lower()}/ "{call}")'

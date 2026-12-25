@@ -492,6 +492,7 @@ def test_benchmark_readme_table(monkeypatch, capsys):
     assert '"core.vsfeel.Bilateral(clip, fast=1)")' in table
     assert '<span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth*</span>' in table
     assert '"core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)")' in table
+    assert "channels=&#x27;UV&#x27;)" in table  # Zensical ends the hover text at a quote
 
 
 @pytest.mark.parametrize("name,args", [("benchmark", ["--readme"]), ("benchmark_chains", [])])
