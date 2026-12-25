@@ -110,7 +110,10 @@ struct BoxData {
 // Tap table
 // ---------------------------------------------------------------------------
 
-// resize2 is zimg's resizer with the box kernel. A box kernel is not an area
+// resize2 (https://github.com/Jaded-Encoding-Thaumaturgy/vapoursynth-resize2,
+// LGPL-2.1-or-later, and here under the GPL, version 3, as section 3 of the LGPL allows)
+// is zimg's resizer (https://github.com/sekrit-twc/zimg by sekrit-twc, WTFPL) with the
+// box kernel. A box kernel is not an area
 // average: zimg samples the kernel at half-integer source positions around
 // `pos = (i + 0.5) / scale`, so at a fractional downscale the tap count
 // alternates and an output pixel can average one, two or three source pixels.

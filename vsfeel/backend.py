@@ -4,6 +4,10 @@ These plug into the ``backend=`` arguments of vs-jetpack functions. See the
 package docstring in ``__init__.py`` for usage examples.
 """
 
+# Part of this is from vs-jetpack (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack),
+# Copyright (c) 2020 - 2025 Jaded-Encoding-Thaumaturgy, MIT License. The text is in
+# THIRD-PARTY-LICENSES.
+
 from __future__ import annotations
 
 import inspect

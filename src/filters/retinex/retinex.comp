@@ -29,6 +29,11 @@
  *
  * DebandDetailMask, vsdeband.deband_detail_mask, has EDGES before them and
  * DETAIL | CLEAN after them. An 8 bit clip has 16 bit planes in between.
+ *
+ * Both are from vs-jetpack (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack,
+ * Copyright (c) 2020 - 2025 Jaded-Encoding-Thaumaturgy, MIT licence), Retinex after
+ * mawen's (https://github.com/HomeOfVapourSynthEvolution/VapourSynth-Retinex,
+ * Copyright (C) 2014 mawen1250, GPL-3.0-or-later).
  */
 
 #if defined(IO_U8) || defined(IO_U16)

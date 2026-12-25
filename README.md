@@ -136,7 +136,7 @@ core.vsfeel.Bilateral(clip clip[,
 
 ### BM3D
 
-Vulkan version of [VapourSynth-BM3D](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-BM3D) by mawen and HolyWu.
+Vulkan version of [VapourSynth-BM3D](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-BM3D) by mawen and HolyWu, with parts of [VapourSynth-BM3DCUDA](https://github.com/WolframRhodium/VapourSynth-BM3DCUDA) by WolframRhodium and [vapoursynth-zipcl](https://github.com/dnjulek/vapoursynth-zipcl) by dnjulek.
 
 [BM3D](https://en.wikipedia.org/wiki/Block-matching_and_3D_filtering) is a block-matching and 3D collaborative filtering denoiser. Groups of similar blocks (across space and time) are stacked into 3D arrays, denoised together with a hard-thresholded 3D transform, and the overlapping estimates are aggregated into the output.
 
@@ -269,7 +269,7 @@ For 16-bit clips the result is the same as `dehalo_alpha`'s, except that a few p
 
 ### DFTTest
 
-Vulkan version of [VapourSynth-DFTTest](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-DFTTest) by HolyWu. Original Avisynth version by tritical.
+Vulkan version of [VapourSynth-DFTTest](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-DFTTest) by HolyWu, based on the GPU versions in [vs-dfttest2](https://github.com/AmusementClub/vs-dfttest2) by AmusementClub and [vapoursynth-zipcu](https://github.com/dnjulek/vapoursynth-zipcu) by dnjulek. Original Avisynth version by tritical.
 
 DFTTest is a 3D block-wise frequency-domain denoiser. Each 16x16 spatial block is stacked with temporally neighboring frames, transformed to the frequency domain, filtered, and transformed back with overlap-add. It reduces noise while preserving detail, with configurable spatial and temporal windowing and a choice of frequency-domain filter variants.
 
@@ -702,7 +702,7 @@ The default blur is GaussBlur's, not the one `unsharpen` uses by default. With t
 
 ### WNNM
 
-Vulkan version of [VapourSynth-WNNM](https://github.com/WolframRhodium/VapourSynth-WNNM) by WolframRhodium.
+Vulkan version of [VapourSynth-WNNM](https://github.com/WolframRhodium/VapourSynth-WNNM) by WolframRhodium, based on the CPU version in [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) by dnjulek.
 
 Weighted nuclear norm minimization is a non-local patch denoiser. Similar blocks of the clip are grouped (optionally across neighboring frames), the group's patch matrix is low-rank denoised by singular-value shrinkage, and the per-group estimates are aggregated.
 
@@ -852,4 +852,4 @@ denoised = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
 
 ## License
 
-vapoursynth-feel is free software under the [GPL](LICENSE), version 3 or later. Versions up to 1.5.1 were released under the [MIT license](LICENSE-MIT) and stay available under it.
+vapoursynth-feel is free software under the [GPL](LICENSE), version 3. Many filters contain code from other projects. [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES) lists them with their authors and licenses.

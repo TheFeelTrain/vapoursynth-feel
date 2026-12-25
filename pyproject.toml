@@ -7,8 +7,8 @@ name = "vapoursynth-feel"
 dynamic = ["version"]
 description = "GPU-accelerated filters in Vulkan for VapourSynth"
 readme = "README.md"
-license = "GPL-3.0-or-later"
-license-files = ["LICENSE", "LICENSE-MIT"]
+license = "GPL-3.0-only"
+license-files = ["LICENSE", "THIRD-PARTY-LICENSES"]
 requires-python = ">=3.12"
 authors = [{ name = "TheFeelTrain" }]
 maintainers = [
@@ -20,7 +20,6 @@ dependencies = [
 keywords = ["vapoursynth", "vulkan", "gpu", "denoise", "deinterlace", "video"]
 classifiers = [
     "Development Status :: 4 - Beta",
-    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
     "Operating System :: OS Independent",
     "Environment :: GPU",
     "Programming Language :: C++",
@@ -93,7 +92,7 @@ include = [
     "/README.md",
     "/CHANGELOG.md",
     "/LICENSE",
-    "/LICENSE-MIT",
+    "/THIRD-PARTY-LICENSES",
 ]
 
 [tool.hatch.build.targets.wheel]

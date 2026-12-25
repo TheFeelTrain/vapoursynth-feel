@@ -20,9 +20,8 @@
  * HolyWu), BoxBlur (https://github.com/dnjulek/vapoursynth-zip, Copyright (c) 2024
  * Julek) and vs-jetpack (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack,
  * Copyright (c) 2020 - 2025 Jaded-Encoding-Thaumaturgy). All have the MIT licence, whose
- * text is the same as in this repository's LICENSE-MIT. The filter is SEt's, from
- * AWarpSharp2 for Avisynth, and came to VapourSynth with dubhater's
- * vapoursynth-awarpsharp2.
+ * text is in THIRD-PARTY-LICENSES. The filter is SEt's, from AWarpSharp2 for
+ * Avisynth, and came to VapourSynth with dubhater's vapoursynth-awarpsharp2.
  *
  * The entry points, one of them per module:
  *

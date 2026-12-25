@@ -1,4 +1,6 @@
-// libplacebo's sh_prng: pcg3d, then the top bits scaled to [0, 1).
+// libplacebo's sh_prng: pcg3d, then the top bits scaled to [0, 1). From
+// https://github.com/haasn/libplacebo by haasn, LGPL-2.1-or-later, and here under the
+// GPL, version 3, as section 3 of the LGPL allows.
 uvec3 pcg3d(uvec3 v) {
     v = v * 1664525u + 1013904223u;
     v.x += v.y * v.z;

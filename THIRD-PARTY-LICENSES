@@ -1,0 +1,253 @@
+Third-party licenses
+
+vapoursynth-feel is under the GNU General Public License, version 3: see LICENSE. Many of
+its filters are ported from other projects, or do what another project's filter does.
+These are those projects, with the copyright line from their license file or source, and
+the filters here that are based on them.
+
+Copyright (c) 2026 TheFeelTrain and contributors. The parts of the projects below were
+ported to Vulkan and changed for this plugin in 2026, unless an entry says otherwise.
+
+
+MIT License
+===========
+
+vs-jetpack: https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack
+Copyright (c) 2020 - 2025 Jaded-Encoding-Thaumaturgy
+In: AWarpSharp, BasedAA, ContraSharp, DebandDetailMask, DeblockQED, DehaloAlpha,
+EdgeCleaner, FineDehalo, FineSharp, Grainer, HQDering, Retinex, Unsharpen, and the Python
+functions
+
+vapoursynth-zip: https://github.com/dnjulek/vapoursynth-zip
+Copyright (c) 2024 Julek
+In: AWarpSharp, BasedAA, Bilateral, ContraSharp, EdgeCleaner, FineSharp, Grainer,
+HQDering, WNNM
+
+vapoursynth-zipcl: https://github.com/dnjulek/vapoursynth-zipcl
+Copyright (c) 2025 Julek
+In: Bilateral, BM3D, GaussBlur, NLMeans, Unsharpen
+
+vapoursynth-zipcu: https://github.com/dnjulek/vapoursynth-zipcu
+Copyright (c) 2026 Julek
+In: DFTTest, NLMeans, NNEDI3
+
+zsmooth: https://github.com/adworacz/zsmooth
+Copyright (c) 2024 Austin Dworaczyk Wiltshire
+In: ContraSharp, DebandDetailMask, EdgeCleaner, FineSharp, HQDering, Repair
+
+VapourSynth-AWarp: https://github.com/HolyWu/VapourSynth-AWarp
+Copyright (c) 2025 HolyWu
+In: AWarp, AWarpSharp, EdgeCleaner
+
+VapourSynth-EdgeMasks: https://github.com/HolyWu/VapourSynth-EdgeMasks
+Copyright (c) 2025 HolyWu
+In: AWarpSharp, BasedAA, EdgeCleaner, HQDering
+
+vapoursynth-hysteresis: https://github.com/sgt0/vapoursynth-hysteresis
+Copyright (c) sgt
+In: HQDering, Hysteresis
+
+VapourSynth-BM3D: https://github.com/HomeOfVapourSynthEvolution/VapourSynth-BM3D
+Copyright (c) 2015-2016 mawen1250
+In: BM3D
+
+VapourSynth-BilateralGPU: https://github.com/WolframRhodium/VapourSynth-BilateralGPU
+Copyright (c) 2021 WolframRhodium
+In: Bilateral
+
+VapourSynth-WNNM: https://github.com/WolframRhodium/VapourSynth-WNNM
+Copyright (c) 2022 WolframRhodium
+In: WNNM
+
+SimplexNoise: https://github.com/SRombauts/SimplexNoise
+Copyright (c) 2012-2018 Sebastien Rombauts (sebastien.rombauts@gmail.com)
+In: Grainer, by way of vs-noise
+
+adaptivegrain: https://github.com/Irrational-Encoding-Wizardry/adaptivegrain
+Copyright © 2021 kageru
+In: Grainer, by way of vapoursynth-zip
+
+PCG: https://github.com/imneme/pcg-c (under the MIT License or the Apache License 2.0)
+Copyright (c) 2014-2017 Melissa O'Neill and PCG Project contributors
+In: Grainer, by way of vs-noise
+
+Each of them is under these terms:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+GNU General Public License
+==========================
+
+These allow use under version 3, whose text is in LICENSE.
+
+Version 2 or later:
+
+FFTW: https://github.com/FFTW/fftw3
+Copyright (c) 2003, 2007-14 Matteo Frigo
+Copyright (c) 2003, 2007-14 Massachusetts Institute of Technology
+In: BM3D, DFTTest
+
+VapourSynth-BM3DCUDA: https://github.com/WolframRhodium/VapourSynth-BM3DCUDA
+Copyright (c) 2021 WolframRhodium
+In: BM3D
+
+VapourSynth-EEDI3: https://github.com/HomeOfVapourSynthEvolution/VapourSynth-EEDI3
+Copyright (C) 2010 Kevin Stone - some part by Laurent de Soras, 2013
+Ported to VapourSynth by HolyWu
+In: BasedAA, EEDI3, EEDI3AA, EEDI3H
+
+vapoursynth-nnedi3: https://github.com/dubhater/vapoursynth-nnedi3
+Copyright (C) 2010-2011 Kevin Stone
+Ported to VapourSynth by dubhater
+In: BasedAA, NNEDI3. The file nnedi3_weights.bin has the original NNEDI3 weights, as
+distributed with this port.
+
+VapourSynth-Deblock: https://github.com/HolyWu/VapourSynth-Deblock
+Copyright(c)2004 Manao as a function in MVTools v.0.9.6.2
+Copyright(c)2006 Alexander Balakhnin aka Fizick - separate plugin, YUY2 support
+Ported to VapourSynth by HolyWu
+In: DeblockQED
+
+MVUtensils: https://github.com/myrsloik/mvutensils
+Copyright(c)2006 A.G.Balakhnin aka Fizick
+By Fredrik Mellbin. Continues MVTools (https://github.com/dubhater/vapoursynth-mvtools) by
+Manao, Fizick, dubhater, and others
+In: Analyse, AnalyseMany, Degrain, Recalculate, Super, feel_degrain
+
+Version 3 or later:
+
+VapourSynth-DFTTest: https://github.com/HomeOfVapourSynthEvolution/VapourSynth-DFTTest
+Copyright (C) 2007-2010 Kevin Stone
+Ported to VapourSynth by HolyWu
+In: DFTTest
+
+VapourSynth-eedi3vk2: https://github.com/HolyWu/VapourSynth-eedi3vk2
+Copyright (C) 2026  Holy Wu
+In: BasedAA, EEDI3, EEDI3AA, EEDI3H
+
+VapourSynth-nnedi3vk: https://github.com/HolyWu/VapourSynth-nnedi3vk
+Copyright (C) 2026  Holy Wu
+In: BasedAA, NNEDI3
+
+VapourSynth-bm3dvk2: https://github.com/HolyWu/VapourSynth-bm3dvk2
+Copyright (C) 2026  Holy Wu
+In: BM3D
+
+KNLMeansCL: https://github.com/Khanattila/KNLMeansCL
+Copyright(C) 2015-2020  Edoardo Brunetti.
+In: NLMeans
+
+VapourSynth-Retinex: https://github.com/HomeOfVapourSynthEvolution/VapourSynth-Retinex
+Copyright (C) 2014  mawen1250
+In: DebandDetailMask, Retinex
+
+vs-noise: https://github.com/wwww-wwww/vs-noise
+Copyright (c) 2002 Tom Barry.  All rights reserved.
+By w. A fork of AddNoise by HolyWu, after AddGrain by Tom Barry, Foxyshadis, Firesledge,
+and LaTo INV.
+In: Grainer
+
+Version 3:
+
+vs-dfttest2: https://github.com/AmusementClub/vs-dfttest2
+By AmusementClub. The project has no copyright line.
+In: DFTTest
+
+
+GNU Lesser General Public License, version 2.1
+==============================================
+
+libplacebo and resize2 are under version 2.1 or later of this license, vs-placebo is under
+version 2.1. As its section 3 allows, the parts used here are under the GNU General Public
+License, version 3: see LICENSE.
+
+libplacebo: https://github.com/haasn/libplacebo
+By haasn. The files used have no copyright line.
+In: Deband, Grainer
+
+vs-placebo: https://github.com/Lypheo/vs-placebo
+By Lypheo. The files used have no copyright line.
+In: Deband
+
+resize2: https://github.com/Jaded-Encoding-Thaumaturgy/vapoursynth-resize2
+Copyright (c) 2015-2020 Hoppsan G. Pig
+Copyright (c) 2024-2024 Setsugen no ao
+In: Box
+
+
+ISC License
+===========
+
+vapoursynth-awarpsharp2: https://github.com/dubhater/vapoursynth-awarpsharp2
+By dubhater, after aWarpSharp2 for Avisynth by SEt. Its readme names the license, there is
+no copyright line.
+In: AWarp, AWarpSharp, EdgeCleaner, by way of VapourSynth-AWarp
+
+Permission to use, copy, modify, and/or distribute this software for any purpose with or
+without fee is hereby granted, provided that the above copyright notice and this
+permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO
+THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT
+SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR
+ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
+OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE
+USE OR PERFORMANCE OF THIS SOFTWARE.
+
+
+zlib License
+============
+
+sse_mathfun: http://gruntthepeon.free.fr/ssemath/
+Copyright (C) 2007  Julien Pommier
+In: ContraSharp, FineSharp, as an altered version
+
+This software is provided 'as-is', without any express or implied
+warranty.  In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+
+
+WTFPL, version 2
+================
+
+zimg: https://github.com/sekrit-twc/zimg
+By sekrit-twc. The license asks for nothing.
+In: BasedAA, Box, DebandDetailMask, DehaloAlpha, FineDehalo, Grainer, Retinex
+
+
+Creative Commons Attribution 3.0
+================================
+
+Big Buck Bunny: https://peach.blender.org
+(c) copyright 2008, Blender Foundation / www.bigbuckbunny.org
+License: https://creativecommons.org/licenses/by/3.0/
+In: tests/bigbuckbunny_360p_grain.mp4, a part of the film at 360p, with grain

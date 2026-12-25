@@ -35,8 +35,7 @@
  * LimitFilter from vszip (https://github.com/dnjulek/vapoursynth-zip, Copyright (c)
  * 2024 Julek), and Repair, median and blur from zsmooth
  * (https://github.com/adworacz/zsmooth, Copyright (c) 2024 Austin Dworaczyk
- * Wiltshire). All have the MIT licence, whose text is the same as in this
- * repository's LICENSE-MIT.
+ * Wiltshire). All have the MIT licence, whose text is in THIRD-PARTY-LICENSES.
  */
 
 #if defined(IO_U8)

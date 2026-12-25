@@ -10,6 +10,14 @@
  * dfttest.cu / vs-dfttest2 hiprtc dft_kernels.hpp + kernel.hpp reference
  * implementations).
  *
+ * From vs-dfttest2 (https://github.com/AmusementClub/vs-dfttest2 by AmusementClub,
+ * GPL-3.0) and vapoursynth-zipcu (https://github.com/dnjulek/vapoursynth-zipcu,
+ * Copyright (c) 2026 Julek, MIT licence), after the CPU filter by tritical and HolyWu
+ * (https://github.com/HomeOfVapourSynthEvolution/VapourSynth-DFTTest, Copyright (C)
+ * 2007-2010 Kevin Stone, GPL-3.0-or-later). FFTW (https://github.com/FFTW/fftw3) is
+ * Copyright (c) 2003, 2007-14 Matteo Frigo and Massachusetts Institute of Technology,
+ * GPL-2.0-or-later.
+ *
  * The reference kernels are FFTW 3.3.10 codelets (rdft/dft/idft/irdft for
  * block sizes 16 and temporal sizes 1/3/5/7) driven by a per-warp block
  * pipeline. Here the transform over time comes first, and neighbouring blocks

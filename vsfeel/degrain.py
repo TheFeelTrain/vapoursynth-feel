@@ -11,6 +11,10 @@ Same arguments, defaults and output as ``mc_degrain``. ``core.vsfeel.Super``,
 the GPU after that. They are a port of MVUtensils.
 """
 
+# Part of this is from vs-jetpack (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack),
+# Copyright (c) 2020 - 2025 Jaded-Encoding-Thaumaturgy, MIT License. The text is in
+# THIRD-PARTY-LICENSES.
+
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
