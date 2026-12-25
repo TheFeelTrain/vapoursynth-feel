@@ -22,7 +22,7 @@ vsfeel.feel_degrain(clip,
 ```
 
 - Accepts gray and YUV clips.
-- Performs best with large block sizes. At the defaults and 1080p, `mc_degrain` on a Core Ultra 9 285K was faster than RTX 50 cards only with very strong noise, but faster than an RTX 3060, RTX 2080 Ti, or Radeon 8060S from moderate grain on.
+- Performs best with large block sizes. At the defaults and 1080p, `mc_degrain` on a Core Ultra 9 285K (22 of its 24 threads) was faster than RTX 50 cards only with very strong noise, but faster than an RTX 3060, RTX 2080 Ti, or Radeon 8060S from moderate grain on.
 - In a `preset`, `pel`, `sharp`, `rfilter`, `search`, and `trymany` must use values supported by [Super](../filters/super.md) and [AnalyseMany](../filters/analysemany.md).
 
 ## Examples

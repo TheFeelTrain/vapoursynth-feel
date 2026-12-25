@@ -106,7 +106,9 @@ within 2.4 standard errors of 0, and the spectrum is flat.
   and with it the read goes past the cache: gauss with `luma_scaling` took 98 instead of 49 µs
   on the RTX 2080 Ti. A barrier between the passes is enough.
 - **Between two CPU filters** the copies decide. gauss, which costs the CPU one addition per
-  sample, then runs at 0.4x to 1.9x of vs-noise, by the machine; the others are always faster.
+  sample, runs at 1.5x of vs-noise beside an RTX 5090 (16 threads of a Core Ultra 9 285K) and at
+  1.8x beside an RTX 5070 Ti (18 of a Core Ultra 7 265KF), placebo there at 5x. An RTX 3060 with a
+  slow link to the host gets 0.4x with gauss, although vs-noise had only 10 of 64 threads there.
 - The longest submission is fbm_simplex over 31 frames at 8K: under 180 ms on an RTX 3060.
 
 ## Historical

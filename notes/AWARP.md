@@ -6,17 +6,18 @@
 one dispatch per plane, 8 to 16-bit integer, f16 or f32. Integer clips are identical to the
 references, also with a clip of four times the mask's size.
 
-fps at 1080p u16 with 16 requests, frames kept in video memory; the originals run on the
-CPU of that machine:
+fps at 1080p u16 with 16 requests, frames kept in video memory. The originals run on the CPU of
+that machine: 22 of 24 threads of a Core Ultra 9 285K, 18 of 20 of a Core Ultra 7 265KF. The
+others gave half of theirs or less, so their numbers are left out:
 
 | | AWarp | original | AWarpSharp | original |
 |---|---:|---:|---:|---:|
-| Radeon 8060S | 12,844 | 516 | 12,627 | 466 |
+| Radeon 8060S | 12,844 | - | 12,627 | - |
 | RTX 5090 | 25,053 | 1,633 | 25,919 | 852 |
 | RTX 5070 Ti | 19,219 | 1,273 | 19,566 | 750 |
-| RTX 5070 | 11,350 | 449 | 12,515 | 391 |
-| RTX 3060 | 5,687 | 465 | 6,133 | 530 |
-| RTX 2080 Ti | 3,766 | 633 | 3,982 | 627 |
+| RTX 5070 | 11,350 | - | 12,515 | - |
+| RTX 3060 | 5,687 | - | 6,133 | - |
+| RTX 2080 Ti | 3,766 | - | 3,982 | - |
 
 ## Implementation
 

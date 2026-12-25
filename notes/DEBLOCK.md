@@ -16,7 +16,7 @@ within 1 code at u16 and 1.5e-7 at f32.
 
 Medians of 7 (Radeon) or 9 rounds. The chain is the one this replaced, see Historical.
 At 1080p the hosts of the RTX cards set the limit: `std.SetFrameProps` alone gets
-25801, 13606, 4317 and 4176. The CPU reference runs at 707 on a Ryzen AI Max+ 395.
+25801, 13606, 4317 and 4176, on 18 of 20, 6 of 32, 10 of 64 and 16 of 36 CPU threads.
 
 ## Implementation
 

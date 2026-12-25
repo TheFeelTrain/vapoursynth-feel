@@ -7,17 +7,19 @@ Integer clips are identical to the reference. `ContraSharp(fine=1)` is
 
 | 1080p u16, 16 requests, frames stay on the GPU, fps | FineSharp | `fine_sharp` | ContraSharp | the original | with `fine=1` | the original |
 |---|---:|---:|---:|---:|---:|---:|
-| Radeon 8060S (RADV 26.2.4) | 15 541 | 982 | 13 735 | 1188 | 11 915 | 691 |
+| Radeon 8060S (RADV 26.2.4) | 15 541 | - | 13 735 | - | 11 915 | - |
 | RTX 5090 (615) | 25 344 | 519 | 23 274 | 598 | 23 547 | 374 |
 | RTX 5070 Ti (620) | 18 744 | 429 | 18 544 | 490 | 18 418 | 289 |
-| RTX 5070 (615) | 12 865 | 244 | 11 366 | 234 | 10 097 | 184 |
-| RTX 3060 (580) | 5 720 | 375 | 4 849 | 447 | 5 546 | 288 |
-| RTX 2080 Ti (595) | 4 298 | 409 | 3 728 | 501 | 3 687 | 314 |
+| RTX 5070 (615) | 12 865 | - | 11 366 | - | 10 097 | - |
+| RTX 3060 (580) | 5 720 | - | 4 849 | - | 5 546 | - |
+| RTX 2080 Ti (595) | 4 298 | - | 3 728 | - | 3 687 | - |
 
-The originals run on the CPU, whose speed varies by half and more. At 1080p the script
-limits the NVIDIA cards. At 2160p, FineSharp / ContraSharp / with `fine=1` take 53 / 46 /
-67 µs per frame on an RTX 5090, 101 / 95 / 133 on an RTX 5070 Ti, 367 / 307 / 512 on an
-RTX 3060, 233 / 223 / 332 on an RTX 2080 Ti and 276 / 257 / 335 on the Radeon.
+The originals run on the CPU and vary by half and more: 22 of 24 threads of a Core Ultra 9
+285K, 18 of 20 of a Core Ultra 7 265KF. The other machines gave half of theirs or less, so
+their numbers are left out. At 1080p the script limits the NVIDIA cards. At 2160p, FineSharp /
+ContraSharp / with `fine=1` take 53 / 46 / 67 µs per frame on an RTX 5090, 101 / 95 / 133 on an
+RTX 5070 Ti, 367 / 307 / 512 on an RTX 3060, 233 / 223 / 332 on an RTX 2080 Ti and 276 / 257 /
+335 on the Radeon.
 
 ## Implementation
 

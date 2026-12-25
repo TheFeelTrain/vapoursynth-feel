@@ -38,7 +38,7 @@ core.vsfeel.Grainer(clip clip,
 - Also accepts 8- to 15-bit integer clips.
 - `protect_edges` also accepts custom `[low, high]` limits per plane.
 - These limits, `protect_edges_blend`, and `protect_neutral_chroma_blend` use the clip's native sample scale: in 16-bit integer, `256` equals one 8-bit step.
-- If the clip is on the CPU, `gauss` can be faster on CPU because of upload and download overhead. The other grain types are faster on GPU regardless.
+- If the clip is on the CPU, `gauss` can be faster on CPU because of upload and download overhead. The other grain types take the CPU about 3 to 170 times as long as `gauss`, so the GPU is normally faster for them.
 
 ## Examples
 
