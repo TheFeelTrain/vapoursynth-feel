@@ -56,10 +56,9 @@ vsfeel.NNEDI3(
 
 ```python
 import vsfeel
-from vstools import get_y
 
-# Upscale luma 2x
-doubled = vsfeel.NNEDI3().supersample(get_y(clip))
+# Upscale 2x
+doubled = vsfeel.NNEDI3().supersample(clip)
 
 # As the upscaler in feel_aa, with faster settings
 aa = vsfeel.feel_aa(clip, supersampler=vsfeel.NNEDI3(nns=2, qual=1))

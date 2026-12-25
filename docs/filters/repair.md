@@ -16,7 +16,7 @@ core.vsfeel.Repair(
 ## Parameters
 
 - `repair` (clip): Reference clip (also accepted as `repairclip`, the zsmooth name). Must match `clip` in format, dimensions, and frame count.
-- `mode` (int[], default: 3, range: 0..24): Clamping mode for the 3x3 box around each pixel in `repair` (`0` skips a plane). Takes one value for all planes or one per plane.
+- `mode` (int[], default: 3, range: 0..24 or 26..28): Clamping mode for the 3x3 box around each pixel in `repair` (`0` skips a plane). Takes one value for all planes or one per plane.
 
     | `mode` | Limits the pixel to |
     |---|---|
@@ -28,8 +28,9 @@ core.vsfeel.Repair(
     | `17` | The highest minimum and the lowest maximum of the four pairs, and the center itself |
     | `19`-`21` | The center plus or minus its distance to the closest neighbor (`19`), the second closest (`20`), or the closest pair (`21`) |
     | `22`-`24` | Nothing: the output is the center of `repair`, limited to the pixel plus or minus the pixel's distance to the same neighbors as in `19`-`21` |
-
-    Modes `26` to `28` from vs-jetpack's `repair` do not work here, only in [ContraSharp](contrasharp.md), [EdgeCleaner](edgecleaner.md), and [HQDering](hqdering.md). `26` works like `17` using adjacent neighbor pairs instead of opposite ones, and `27` and `28` use both.
+    | `26` | Like `17`, but with pairs of adjacent neighbors instead of opposite ones |
+    | `27` | Like `17`, but with both kinds of pairs |
+    | `28` | Like `27`, except for one pair: the top-left pixel goes with the right one instead of the left one |
 
 - `planes` (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV).
 

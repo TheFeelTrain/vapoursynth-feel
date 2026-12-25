@@ -36,7 +36,7 @@ core.vsfeel.HQDering(
 - `mthr` (float, default: 60): Edge threshold for line detection, on an 8-bit scale. Lower values catch fainter lines.
 - `incedge` (int, default: 0): Set to `1` to smooth the lines themselves along with the area beside them.
 - `contra` (float, default: 1.4): Strength of sharpening applied to `smooth` to recover lost crispness. `0` turns it off.
-- `drrep` (int[], default: 24, range: 0..24 or 26..28): [Repair](repair.md) mode (plus modes `26` to `28`) used to restore detail; `0` turns it off. Recommended modes are `24`, `23`, `13`, `12`, and `1`.
+- `drrep` (int[], default: 24, range: 0..24 or 26..28): [Repair](repair.md) mode used to restore detail; `0` turns it off. Recommended modes are `24`, `23`, `13`, `12`, and `1`.
 - `ref` (clip, optional): Reference clip used for `dark_thr` and `bright_thr`; defaults to `clip`. Same format rules as `smooth`.
 - `dark_thr`, `bright_thr` (float[], defaults: 12, `dark_thr / 4`, range: 0..255): Maximum darkening and brightening allowed per pixel, on an 8-bit scale.
 - `elast` (float[], default: 2, range: >= 0): Smoothly fades out changes above `dark_thr` and `bright_thr`, undoing them completely once a change reaches this multiple of the limit.
