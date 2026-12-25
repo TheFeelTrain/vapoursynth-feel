@@ -65,12 +65,13 @@ struct alignas(256) GridInfo {
     int32_t chroma_at, chroma_pitch, chroma_rows;
     int32_t lambda;
     int32_t range;
-    int32_t thsad;
+    uint32_t thsad;
     int32_t old_at, old_pitch, old_nbx, old_nby;
     int32_t old_blk, old_step_x, old_step_y;
     int32_t coarse, top;
     int32_t lsad;
-    int32_t badsad, badrange;
+    uint32_t badsad;
+    int32_t badrange;
     int32_t bins;
 };
 static_assert(sizeof(GridInfo) == 256); // the largest offset alignment there is
@@ -301,15 +302,17 @@ static Grid grid_of(const MvVectorGeometry & g) {
 }
 
 // How many of a group's threads one block gets. A thread has up to four 4x4 tiles, one
-// below the other: that keeps the sums cheap.
+// below the other, which keeps the sums cheap, or with blocks of 128 four times as many.
 struct Layout {
     int cols {}, rows {};
 
-    explicit Layout(int blk) : cols(blk / 4), rows(std::min(4, blk / 4)) {}
+    explicit Layout(int blk)
+        : cols(blk / 4), rows(std::min({ 4, blk / 4, kThreads / cols })) {}
     // As many tiles per thread as there can be, where there are blocks enough.
     static Layout tall(int blk, int least_lanes = 1) {
         Layout l(blk);
-        l.rows = std::max({ blk / 16, least_lanes / l.cols, 1 });
+        l.rows = std::min(std::max({ blk / 16, least_lanes / l.cols, 1 }),
+                          kThreads / l.cols);
         return l;
     }
     int lanes() const {
@@ -593,7 +596,7 @@ static std::string plan_recalculate(SearchData * d, const Grid & old,
     info.lambda = static_cast<int32_t>(lambda);
     info.range = args.pelsearch;
     // No block has a SAD this large.
-    info.thsad = static_cast<int32_t>(std::min<int64_t>(thsad, INT32_MAX));
+    info.thsad = static_cast<uint32_t>(std::min<int64_t>(thsad, UINT32_MAX));
     d->infos.push_back(info);
 
     const Layout layout = Layout::tall(to.blk_x, 4); // a thread per direction
@@ -621,9 +624,9 @@ static std::string plan_recalculate(SearchData * d, const Grid & old,
 // Whether analyse_small.comp can do it. It keeps its windows inside the luma plane;
 // with less padding a coarse chroma plane can be a pixel short of half of that.
 static bool is_small(const MvVectorGeometry & g, const SearchArgs & args) {
-    return g.blk_x <= 64 && g.overlap_x * 2 == g.blk_x &&
-           g.overlap_y * 2 == g.blk_y && g.pad_x >= 4 && g.pad_y >= 4 &&
-           args.searchparam == 2 && args.pelsearch == 2;
+    return g.overlap_x * 2 == g.blk_x && g.overlap_y * 2 == g.blk_y &&
+           g.pad_x >= 4 && g.pad_y >= 4 && args.searchparam == 2 &&
+           args.pelsearch == 2;
 }
 
 // Rounds over lists where no rows follow. A change travels along the scan and down, one
@@ -656,7 +659,9 @@ constexpr double kMostArea = 4 * kRowAreaPerCost;
 // With blocks of 64 a step takes the Radeon more than twice as long as with 16, and with
 // twice the chroma or more every card longer.
 static int piece_steps(const MvVectorGeometry & to) {
-    const int steps = to.blk_x > 32 ? kPieceSteps / 2 : kPieceSteps;
+    const int steps = to.blk_x > 64   ? kPieceSteps / 8
+                      : to.blk_x > 32 ? kPieceSteps / 2
+                                      : kPieceSteps;
     return to.chroma && to.ss_w + to.ss_h < 2 ? steps * 3 / 5 : steps;
 }
 
@@ -740,7 +745,7 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
     if (lsad >= 1 << 30) {
         return "\"lsad\" is too large for this block size.";
     }
-    for (int l = levels - 1; l >= 0; --l) {
+    for (int l = levels; l-- > 0;) {
         LevelPlan & level = d->levels[l];
         const MvPlane & plane = super.level[l].luma;
         const bool top = l == levels - 1;
@@ -758,8 +763,8 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
         info.range = l == 0 ? args.pelsearch : args.searchparam;
         info.top = top;
         info.lsad = static_cast<int32_t>(lsad);
-        info.badsad = static_cast<int32_t>(
-            std::min<int64_t>(block_scale(args.badsad, to), INT32_MAX));
+        info.badsad = static_cast<uint32_t>(
+            std::min<int64_t>(block_scale(args.badsad, to), UINT32_MAX));
         info.badrange = args.badrange << info.pel_shift;
         info.bins = bins;
         level.info = static_cast<int>(d->infos.size());
@@ -816,7 +821,7 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
     if (small) {
         wanted.push_back({ kWindow, k.window });
         const bool large = to.blk_x > 16;
-        const int row = std::max(2 * to.blk_x, 32);
+        const int row = std::clamp(2 * to.blk_x, 32, kMostThreads);
         wanted.push_back(
             { kSettle, k.settle, 0, large ? kMostThreads : kThreads });
         wanted.push_back({ kRows, k.rows, 0, row });
@@ -1030,8 +1035,10 @@ struct Recorder {
         run(kernels.predict, push, plan.predict_groups);
         barrier(false);
         if (plan.small) {
-            // Four cells to a group, or 16 of the smallest.
-            const int cells = plan.grid.blk > 8 ? 4 : 16;
+            // Four cells to a group, 16 of the smallest, or one of the largest.
+            const int cells = plan.grid.blk > 64  ? 1
+                              : plan.grid.blk > 8 ? 4
+                                                  : 16;
             run(kernels.window, push, plan.grid.nbx / cells + 1,
                 plan.grid.nby + 1, directions);
             barrier(false);
@@ -1352,9 +1359,9 @@ static std::array<int, 2> int_pair(const VSMap * in, const VSAPI * vsapi,
 
 static std::string block_error(int blk_x, int blk_y, int overlap_x,
                                int overlap_y, const MvSuperGeometry & s) {
-    if (blk_x != blk_y ||
-        (blk_x != 8 && blk_x != 16 && blk_x != 32 && blk_x != 64)) {
-        return "\"blksize\" must be 8, 16, 32 or 64.";
+    if (blk_x != blk_y || (blk_x != 8 && blk_x != 16 && blk_x != 32 &&
+                           blk_x != 64 && blk_x != 128)) {
+        return "\"blksize\" must be 8, 16, 32, 64 or 128.";
     }
     for (const auto & [overlap, ss] :
          { std::pair(overlap_x, s.ss_w), std::pair(overlap_y, s.ss_h) }) {

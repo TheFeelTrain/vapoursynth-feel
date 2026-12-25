@@ -55,6 +55,8 @@ def assert_same_vectors(actual, expected, sad_tolerance=0.0, share=0.0):
     "fmt,blk,new,args",
     [
         ("YUV420P16", 64, 64, {"satd": 1, "thsad": 0}),
+        ("YUV420P16", 64, 128, {"satd": 1, "thsad": 0}),
+        ("YUV444P16", 128, 64, {"satd": 1}),
         ("YUV420P16", 64, 32, {"satd": 1}),
         ("YUV420P16", 32, 16, {"satd": 1, "smooth": 0}),
         ("YUV420P16", 16, 8, {"satd": 1, "searchparam": 1, "pnew": 0}),
@@ -66,6 +68,7 @@ def assert_same_vectors(actual, expected, sad_tolerance=0.0, share=0.0):
         ("YUV420P8", 16, 8, {"satd": 1, "thsad": 101}),
         ("YUV444P10", 8, 32, {"thsad": 33, "mvlambda": 77}),
         ("YUV420PS", 64, 32, {"satd": 1}),
+        ("YUV420PS", 64, 128, {"satd": 1, "thsad": 0}),
         ("YUV420PS", 16, 8, {}),
     ],
 )
@@ -78,7 +81,7 @@ def test_recalculate(fmt, blk, new, args):
     args |= {"blksize": new, "overlap": new // 2}
     expected = mvu.Recalculate(supers[new], old, **args)
     actual = vs.core.vsfeel.Recalculate(
-        mv.super_from_mvu(supers[blk]), mv.vectors_from_mvu(old), **args
+        mv.super_from_mvu(supers[max(blk, new)]), mv.vectors_from_mvu(old), **args
     )
     rounding = (2e-6, 1e-3) if fmt == "YUV420PS" else ()
     assert_same_vectors(actual, expected, *rounding)
@@ -125,6 +128,9 @@ def flash(clip):
 @pytest.mark.parametrize(
     "fmt,blk,args",
     [
+        ("YUV420P16", 128, {"satd": 1, "mvlambda": 100, "refine": 4}),
+        ("YUV444P16", 128, {"satd": 1, "mvlambda": 100, "pelsearch": 3}),
+        ("YUV420PS", 128, {"satd": 1, "mvlambda": 100}),
         ("YUV420P16", 64, {"satd": 1, "mvlambda": 100, "refine": 3}),
         ("YUV420P16", 64, {"pel": 1, "pelsearch": 2, "satd": 1}),
         ("YUV420P16", 32, {"globalmv": 0, "plevel": 0, "delta": 2, "chroma": 0}),
@@ -162,6 +168,56 @@ def test_analyse(fmt, blk, args):
 @pytest.mark.parametrize("blk,args", [(64, {}), (16, {"badsad": 2000, "badrange": 9})])
 def test_wide_search(blk, args):
     compare_analyse(flash(moving_clip("YUV420P16")), blk, args)
+
+
+# With blocks of 128 they pass 31 bits. Small checks have the largest ones with satd.
+@pytest.mark.parametrize("satd,check", [(1, 1), (1, 4), (0, 128)])
+def test_largest_sads(satd, check):
+    def fill(n, f):
+        f = f.copy()
+        for plane in map(np.asarray, f):
+            y, x = np.indices(plane.shape) // check
+            plane[:] = 65535 * ((x + y + n) % 2)
+        return f
+
+    clip = vs.core.std.BlankClip(None, 400, 272, vs.YUV444P16, LENGTH, keep=True)
+    clip = clip.std.ModifyFrame(clip, fill)
+    compare_analyse(clip, 128, {"satd": satd, "badsad": 30000})
+
+
+@pytest.mark.parametrize("fmt", ["YUV444P16", "YUV444PS"])
+def test_costs_past_32_bits(fmt):
+    """At vector zero the blocks have the largest SAD there is. With the penalty that is a cost
+    of more than 32 bits, which must not come out small."""
+    ones = np.array([1, 1, 1, -1])  # all 16 coefficients of a tile are as large as they can be
+    top = 65535 if fmt.endswith("16") else 1
+
+    def fill(n, f):
+        f = f.copy()
+        for p, plane in enumerate(map(np.asarray, f)):
+            y, x = np.indices(plane.shape) % 4
+            plane[:] = top * (((ones[y] * ones[x] > 0) if p == 0 else True) ^ (n % 2 == 1))
+        return f
+
+    clip = vs.core.std.BlankClip(None, 400, 272, getattr(vs, fmt), LENGTH, keep=True)
+    compare_analyse(clip.std.ModifyFrame(clip, fill), 128, {"satd": 1})
+
+
+@pytest.mark.parametrize("blk,args", [(128, {}), (64, {"pnew": 256, "badsad": 1000})])
+def test_float_chroma_past_32_bits(blk, args):
+    """Blocks that swap black and white have the largest chroma SAD there is in 4:4:4, and the
+    half pixels at their edges are beyond 0 to 1 on top of that."""
+
+    def fill(n, f):
+        f = f.copy()
+        for plane in map(np.asarray, f):
+            y, x = np.indices(plane.shape) // 128
+            plane[:] = (x + y + n) % 2
+        return f
+
+    clip = vs.core.std.BlankClip(None, 656, 528, vs.YUV444PS, LENGTH, keep=True)
+    clip = clip.std.ModifyFrame(clip, fill)
+    compare_analyse(clip, blk, {"satd": 1, "mvlambda": 100, **args})
 
 
 # Coarse levels only one block wide whose padding has shrunk to nothing: there the
