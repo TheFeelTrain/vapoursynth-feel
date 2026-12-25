@@ -43,6 +43,10 @@ VapourSynth-EdgeMasks: https://github.com/HolyWu/VapourSynth-EdgeMasks
 Copyright (c) 2025 HolyWu
 In: AWarpSharp, BasedAA, EdgeCleaner, HQDering
 
+VapourSynth-DCTFilter: https://github.com/HolyWu/VapourSynth-DCTFilter
+Copyright (c) 2017 HolyWu
+In: DCTFilter
+
 vapoursynth-hysteresis: https://github.com/sgt0/vapoursynth-hysteresis
 Copyright (c) sgt
 In: HQDering, Hysteresis
@@ -123,7 +127,7 @@ VapourSynth-Deblock: https://github.com/HolyWu/VapourSynth-Deblock
 Copyright(c)2004 Manao as a function in MVTools v.0.9.6.2
 Copyright(c)2006 Alexander Balakhnin aka Fizick - separate plugin, YUY2 support
 Ported to VapourSynth by HolyWu
-In: DeblockQED
+In: Deblock, DeblockQED
 
 MVUtensils: https://github.com/myrsloik/mvutensils
 Copyright(c)2006 A.G.Balakhnin aka Fizick

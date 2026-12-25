@@ -1,5 +1,6 @@
 /*
- * DeblockQED: vsdenoise.deblock_qed in one pass.
+ * DeblockQED: vsdenoise.deblock_qed in one pass. With PLAIN also Deblock, except on GPUs
+ * where deblock_strips.comp is faster.
  *
  * The edge filter is ported from Deblock
  * (https://github.com/HolyWu/VapourSynth-Deblock) by HolyWu, Copyright (c) 2004
@@ -7,15 +8,13 @@
  */
 #version 450
 #extension GL_EXT_control_flow_attributes : require
-#extension GL_EXT_shader_16bit_storage : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "samples.glsl"
 
 #if defined(IO_F32)
-#define PAIR vec2 // two neighbours in a row
-#define EIGHT mat4x2
 #define GY 8
 #else
-#define PAIR uint
-#define EIGHT uvec4
 #define GY 16
 #endif
 #define GX 16
@@ -31,110 +30,9 @@ layout(constant_id = 5) const float BETA_2 = 0.0;
 layout(constant_id = 6) const float LIMIT_2 = 0.0;
 layout(constant_id = 7) const float STEP = 0.0;
 layout(constant_id = 8) const int FIELD = 0; // 1: every row counts as two
+layout(constant_id = 9) const float PEAK = 65535.0;
 
-// A row of a block is read and written at once: single samples cost several times
-// as much. Strides are multiples of 32 bytes, so it is aligned, and it fits in the
-// line where the picture ends inside a block.
-layout(std430, binding = 0) restrict readonly buffer SrcBuf { EIGHT src[]; };
-layout(std430, binding = 1) restrict writeonly buffer DstBuf { EIGHT dst[]; };
-
-layout(push_constant) uniform PushConstants {
-    int width, height; // with FIELD the doubled one
-    int src_stride, dst_stride;
-    int edge_width, edge_height; // edges beyond these stay as they are
-} pc;
-
-// 16 bit samples are whole numbers in a float, which is exact and no slower than
-// integers. From 2^23 on a float counts in ones, so an addition rounds and its low
-// bits are the integer: conversions are slow on NVIDIA.
-#if defined(IO_U16)
-uint pack(vec2 v) {
-    precise const vec2 r = v + 12582912.0;
-    const uvec2 bits = floatBitsToUint(r);
-    return bits.x & 0xFFFFu | bits.y << 16;
-}
-vec2 unpack(uint w) {
-    precise const vec2 v = uintBitsToFloat(uvec2(w & 0xFFFFu, w >> 16) | 0x4B000000u) - 8388608.0;
-    return v;
-}
-vec2 unpack_signed(uint w) {
-    const ivec2 i = ivec2(bitfieldExtract(int(w), 0, 16), int(w) >> 16);
-    precise const vec2 v = intBitsToFloat(i + 0x4B400000) - 12582912.0;
-    return v;
-}
-float whole(float v) {
-    precise const float r = (v + 12582912.0) - 12582912.0;
-    return r;
-}
-#elif defined(IO_F16)
-uint pack(vec2 v) {
-    // To the nearest half, ties to even: some drivers truncate.
-    const uvec2 u = floatBitsToUint(v);
-    return packHalf2x16(uintBitsToFloat((u + 0xFFFu + (u >> 13 & 1u)) & ~0x1FFFu));
-}
-vec2 unpack(uint w) { return unpackHalf2x16(w); }
-#define unpack_signed unpack
-#else
-vec2 pack(vec2 v) { return v; }
-vec2 unpack(vec2 v) { return v; }
-#define unpack_signed unpack
-#endif
-
-struct Strength {
-    float alpha, beta, limit;
-};
-
-// NVIDIA's drivers from 595 on merge the two additions of whole() into the next one
-// if that is not precise. A step of 1536 then counts as 1535.9, below the threshold.
-bool near(float a, float b, float most) {
-    precise const float d = a - b;
-    return abs(d) < most;
-}
-
-bool blocky(bool on, float p1, float p0, float q0, float q1, Strength s) {
-    return on && near(p0, q0, s.alpha) && near(p1, p0, s.beta) && near(q0, q1, s.beta);
-}
-
-// The new q1, or with the sides swapped the new p1. Neither needs the other p2.
-float outer(bool on, float p0, float q0, float q1, float q2, Strength s) {
-    const float l = on && near(q2, q0, s.beta) ? s.limit : 0.0;
-#if defined(IO_U16)
-    // floor((q2 + floor((p0 + q0 + 1) / 2)) / 2 - q1): one floor does for both,
-    // and it is a rounding of 3/8 less.
-    precise const float d = q2 * 0.5 - q1 + (p0 + q0) * 0.25 - 0.125;
-    return whole(q1 + clamp(d, -l, l));
-#else
-    precise const float d = (q2 + (p0 + q0) * 0.5 - q1 * 2.0) * 0.5;
-    return q1 + clamp(d, -l, l);
-#endif
-}
-
-float new_q1(bool on, float p1, float p0, float q0, float q1, float q2, Strength s) {
-    return outer(blocky(on, p1, p0, q0, q1, s), p0, q0, q1, q2, s);
-}
-
-void edge(bool on, float p2, inout float p1, inout float p0, inout float q0, inout float q1, float q2, Strength s) {
-    const bool m = blocky(on, p1, p0, q0, q1, s);
-    const float a = outer(m, q0, p0, p1, p2, s);
-    const float b = outer(m, p0, q0, q1, q2, s);
-    precise const float most = s.limit + (near(p2, p0, s.beta) ? STEP : 0.0) + (near(q2, q0, s.beta) ? STEP : 0.0);
-    const float c = m ? most : 0.0;
-#if defined(IO_U16)
-    // floor(((q0 - p0) * 4 + p1 - q1 + 4) / 8), a rounding of 7/16 less.
-    precise const float d = (q0 - p0) * 0.5 + (p1 - q1) * 0.125 + 0.0625;
-    const float change = whole(clamp(d, -c, c));
-    precise const float up = p0 + change, down = q0 - change;
-    p0 = clamp(up, 0.0, 65535.0);
-    q0 = clamp(down, 0.0, 65535.0);
-#else
-    precise const float d = ((q0 - p0) * 4.0 + p1 - q1) * 0.125;
-    const float change = clamp(d, -c, c);
-    p0 += change;
-    q0 -= change;
-#endif
-    p1 = a;
-    q1 = b;
-}
+#include "edges.glsl"
 
 shared PAIR left_column[LANES]; // of the two rows being filtered
 shared PAIR right_q1[LANES];
@@ -145,10 +43,6 @@ shared PAIR normal[14][LANES];
 shared PAIR change[14][LANES];
 
 int lane = int(gl_LocalInvocationIndex);
-
-int mirror(int i, int n) {
-    return clamp(i < n ? i : 2 * n - 1 - i, 0, n - 1);
-}
 
 // The vertical edges at 0 and 4 of two rows, c = columns -2 to 5.
 void vertical(inout float c[2][8], bool on[2], bool left_on, bool right_on, Strength s) {
@@ -178,13 +72,13 @@ void store(int x0, int y0, int r, EIGHT line) {
             first_row = line;
             return;
         }
-#if defined(IO_U16)
+#if defined(WHOLE)
         line = (first_row | line) - ((first_row ^ line) >> 1 & 0x7FFF7FFFu); // rounds up
 #else
         [[unroll]] for (int p = 0; p < 4; ++p) line[p] = pack((unpack(first_row[p]) + unpack(line[p])) * 0.5);
 #endif
     }
-    dst[((y0 + r >> FIELD) * pc.dst_stride + x0) >> 3] = line;
+    store_eight(((y0 + r >> FIELD) * pc.dst_stride + x0) >> 3, line);
 }
 
 bool is_border(int y, int x) {
@@ -217,8 +111,8 @@ void main() {
     const int last = (pc.width - 1) & ~7;
     [[unroll]] for (int r = 0; r < 9; ++r) {
         const int row = (mirror(y0 + r - 2, pc.height) >> FIELD) * pc.src_stride;
-        const EIGHT before = src[(row + clamp(x0 - 8, 0, last)) >> 3];
-        const EIGHT own = src[(row + clamp(x0, 0, last)) >> 3];
+        const EIGHT before = eight_at((row + clamp(x0 - 8, 0, last)) >> 3);
+        const EIGHT own = eight_at((row + clamp(x0, 0, last)) >> 3);
         [[unroll]] for (int p = 0; p < 8; ++p) {
             const vec2 v = unpack(p < 4 ? before[p & 3] : own[p & 3]);
             raw[r][2 * p] = v.x;
@@ -232,7 +126,7 @@ void main() {
             [[unroll]] for (int c = 6; c < 15; ++c) {
                 if (x0 + c - 8 >= pc.width) {
                     const int x = mirror(x0 + c - 8, pc.width);
-                    raw[r][c] = unpack(src[(row + x) >> 3][x >> 1 & 3])[x & 1];
+                    raw[r][c] = unpack(pair_at(row, x))[x & 1];
                 }
             }
         }
@@ -363,7 +257,7 @@ void main() {
         }
     }
     sum *= vec4(1.0 / 64.0, 1.0 / 32.0, 1.0 / 32.0, 1.0 / 16.0);
-#if defined(IO_U16)
+#if defined(WHOLE)
     sum.x += 1.0 / 8192.0; // the reference rounds a half up
 #endif
     [[unroll]] for (int r = 0; r < 8; ++r) {
@@ -380,9 +274,9 @@ void main() {
             float v[8];
             [[unroll]] for (int c = 1; c < 7; ++c) {
                 const float smoothed = along.x + along.y * COS[c];
-#if defined(IO_U16)
+#if defined(WHOLE)
                 precise const float d = raw[r + 2][c + 8] - whole(smoothed);
-                v[c] = clamp(d, 0.0, 65535.0);
+                v[c] = clamp(d, 0.0, PEAK);
 #else
                 v[c] = raw[r + 2][c + 8] - smoothed;
 #endif

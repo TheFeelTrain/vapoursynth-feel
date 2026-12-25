@@ -768,6 +768,9 @@ PLUGINS = {
         "resize2",
         loader="def _box_kernel(x):\n    return 1.0 if -0.5 <= x < 0.5 else 0.0",
     ),
+    # Deblock's and DCTFilter's oracles, which run on the GPU as well.
+    "deblock": Plugin("deblock"),
+    "dctf": Plugin("dctf"),
     # Hysteresis' oracle, on the CPU.
     "hysteresis": Plugin("hysteresis"),
     # Repair's oracle: zsmooth's CPU Repair.
@@ -1321,6 +1324,21 @@ def _repair_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
     }
 
 
+def _deblock_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
+    return {
+        name: f"core.{name}.Deblock({clip}, quant={ns.deblock_quant})"
+        for name in ("vsfeel", "deblock")
+    }
+
+
+def _dctfilter_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
+    # deblock_qed's factors. Others take as long.
+    return {
+        name: f"core.{name}.DCTFilter({clip}, factors=[1, 1, 0, 0, 0, 0, 0, 0])"
+        for name in ("vsfeel", "dctf")
+    }
+
+
 def _hysteresis_masks(luma: str, io_format: str) -> str:
     # hq_dering's edges, at its default of 60 of 255
     limit = 60 * 257 if io_format == "u16" else 60 / 255
@@ -1645,6 +1663,18 @@ FILTERS: dict[str, FilterSpec] = {
         # vsfeel's NNEDI3 is vnode:gpu; vszip's is dual residency (GPU
         # input -> Vulkan). nnedi3vk and vszipcu take the downloaded frames.
         gpu_plugins=frozenset({"vsfeel", "vszip"}),
+    ),
+    "deblock": FilterSpec(
+        title="Deblock",
+        args=[Arg("quant", "deblock_quant", int, 25, "strength (0-60)")],
+        build=_deblock_build,
+        gpu_plugins=frozenset({"vsfeel", "deblock"}),
+    ),
+    "dctfilter": FilterSpec(
+        title="DCTFilter",
+        args=[],
+        build=_dctfilter_build,
+        gpu_plugins=frozenset({"vsfeel", "dctf"}),
     ),
     "hysteresis": FilterSpec(
         title="Hysteresis",

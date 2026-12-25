@@ -89,6 +89,11 @@ def build(name, params):
         return core.vsfeel.Box(clip)
     if name == "retinex":
         return core.vsfeel.Retinex(clip)
+    if name == "deblock":
+        # NVIDIA's groups are 992 columns wide
+        return core.vsfeel.Deblock(core.std.StackHorizontal([clip] * 4))
+    if name == "dctfilter":
+        return core.vsfeel.DCTFilter(clip, [1, 1, 0, 0, 0, 0, 0, 0])
     if name == "deblock_qed":
         return core.vsfeel.DeblockQED(clip)
     if name == "awarp":
@@ -864,11 +869,11 @@ def test_bilateral_clamps_an_oversized_explicit_block():
 def test_two_dimensional_grid_overflow_is_reported():
     """A 2D tiling kernel cannot fold an over-wide plane into Y.
 
-    AWarp, AWarpSharp, Bilateral, GaussBlur, Box, DFTTest, Retinex, DeblockQED,
-    EdgeCleaner, HQDering, Hysteresis, FineSharp, Unsharpen, FineDehalo, Grainer and
-    BasedAA address their output as (ID.x, ID.y), so a width past the device's X group
-    limit has nowhere to go: it must fail with the grid and the limits rather than
-    dispatch a clamped grid that leaves the tail unwritten.
+    AWarp, AWarpSharp, Bilateral, GaussBlur, Box, DFTTest, Retinex, DeblockQED, Deblock,
+    DCTFilter, EdgeCleaner, HQDering, Hysteresis, FineSharp, Unsharpen, FineDehalo,
+    Grainer and BasedAA address their output as (ID.x, ID.y), so a width past the
+    device's X group limit has nowhere to go: it must fail with the grid and the limits
+    rather than dispatch a clamped grid that leaves the tail unwritten.
     """
     cases = [
         {"label": "bilateral", "filter": "bilateral"},
@@ -877,6 +882,8 @@ def test_two_dimensional_grid_overflow_is_reported():
         {"label": "dfttest", "filter": "dfttest"},
         {"label": "retinex", "filter": "retinex"},
         {"label": "deblock_qed", "filter": "deblock_qed"},
+        {"label": "deblock", "filter": "deblock"},
+        {"label": "dctfilter", "filter": "dctfilter"},
         {"label": "awarp", "filter": "awarp"},
         {"label": "awarp_sharp", "filter": "awarp_sharp"},
         {"label": "edging", "filter": "edging"},

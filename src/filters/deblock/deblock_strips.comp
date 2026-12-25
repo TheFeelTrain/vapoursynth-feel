@@ -1,0 +1,142 @@
+/*
+ * Deblock as deblock.comp does it with PLAIN, in the form that NVIDIA's GPUs run faster.
+ *
+ * A thread has 8 columns and walks down a strip of ROWS rows of 4x4 blocks, with one
+ * exchange per row of blocks: all horizontal edges of a row, then all vertical ones, as in
+ * the original's order. What a row leaves for the next one stays in registers. A strip
+ * starts two rows of blocks early, and the two outer threads on either side only help the
+ * others: that is how far a sample depends on others.
+ *
+ * Ported from Deblock (https://github.com/HolyWu/VapourSynth-Deblock) by HolyWu, Copyright
+ * (c) 2004 Manao, 2006 Alexander Balakhnin aka Fizick; GPL-2.0-or-later.
+ */
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "samples.glsl"
+
+#define LANES 128
+layout(local_size_x = LANES) in;
+
+layout(constant_id = 0) const float ALPHA = 0.0;
+layout(constant_id = 1) const float BETA = 0.0;
+layout(constant_id = 2) const float LIMIT = 0.0;
+layout(constant_id = 3) const float STEP = 0.0;
+layout(constant_id = 4) const float PEAK = 65535.0;
+layout(constant_id = 5) const int ROWS = 8;
+
+#include "edges.glsl"
+
+// Columns 0 to 2 and 5 to 7 of the threads, two rows to a pair. Two rows of blocks take
+// turns, so that one can be written while the others still read the one before.
+shared PAIR sides[2][6][2][LANES];
+
+int lane = int(gl_LocalInvocationID.x);
+
+EIGHT line_at(int y, int x) {
+    return eight_at((mirror(y, pc.height) * pc.src_stride + x) >> 3);
+}
+
+void store(int x0, int y, float v[8]) {
+    if (y < pc.height) {
+        EIGHT line;
+        [[unroll]] for (int p = 0; p < 4; ++p) line[p] = pack(vec2(v[2 * p], v[2 * p + 1]));
+        store_eight((y * pc.dst_stride + x0) >> 3, line);
+    }
+}
+
+void main() {
+    const Strength s = Strength(ALPHA, BETA, LIMIT);
+    const int x0 = 8 * (int(gl_WorkGroupID.x) * (LANES - 4) + lane - 2);
+    const bool own = lane >= 2 && lane < LANES - 2 && x0 < pc.width;
+    const int blocks = (pc.height + 3) >> 2;
+    const int first = int(gl_WorkGroupID.y) * ROWS, end = min(first + ROWS, blocks);
+    const int start = max(first - 2, 0);
+    const int from = clamp(x0, 0, (pc.width - 1) & ~7);
+
+    // The edges within the picture at columns 0, 4 and 8.
+    const bool left_on = x0 > 0 && x0 < pc.edge_width;
+    const bool middle_on = x0 >= 0 && x0 + 4 < pc.edge_width;
+    const bool right_on = x0 >= 0 && x0 + 8 < pc.edge_width;
+    const bool columns_on[2] = bool[2](x0 >= 0 && x0 < pc.edge_width, middle_on);
+
+    float p2[8], p1[8], p0[8]; // the last three rows above
+    [[unroll]] for (int c = 0; c < 8; ++c) p2[c] = p1[c] = p0[c] = 0.0;
+
+    // Read one row of blocks ahead, so that the work on a row hides the wait for the next.
+    EIGHT next[4];
+    [[unroll]] for (int r = 0; r < 4; ++r) next[r] = line_at(4 * start + r, from);
+
+    [[dont_unroll]] for (int b = start; b < end; ++b) {
+        const int y = 4 * b;
+        const bool on = y < pc.edge_height;
+        const EIGHT now[4] = next;
+        if (b + 1 < end) {
+            [[unroll]] for (int r = 0; r < 4; ++r) next[r] = line_at(y + 4 + r, from);
+        }
+        float v[4][8];
+        [[unroll]] for (int r = 0; r < 4; ++r) {
+            [[unroll]] for (int c = 0; c < 8; ++c) v[r][c] = unpack(now[r][c >> 1])[c & 1];
+            // Where the picture ends inside a 4x4 block, the edges read on in its mirror
+            // image, two samples at most.
+            if (x0 < pc.width && x0 + 8 > pc.width) {
+                [[unroll]] for (int c = 1; c < 8; ++c) {
+                    if (x0 + c == pc.width || x0 + c == pc.width + 1) {
+                        const int x = mirror(x0 + c, pc.width);
+                        // All eight: the loop gets slower with a read of a single pair.
+                        v[r][c] = unpack(line_at(y + r, x)[x >> 1 & 3])[x & 1];
+                    }
+                }
+            }
+        }
+
+        if (b > start) {
+            [[unroll]] for (int c = 0; c < 8; ++c) {
+                edge(on && columns_on[c >> 2], p2[c], p1[c], p0[c], v[0][c], v[1][c], v[2][c], s);
+            }
+            if (own && b >= first) {
+                store(x0, y - 2, p1);
+                store(x0, y - 1, p0);
+            }
+        }
+
+        [[unroll]] for (int m = 0; m < 2; ++m) {
+            vec2 q1;
+            [[unroll]] for (int j = 0; j < 2; ++j) {
+                const int r = 2 * m + j;
+                q1[j] = new_q1(on && middle_on, v[r][2], v[r][3], v[r][4], v[r][5], v[r][6], s);
+            }
+            [[unroll]] for (int k = 0; k < 6; ++k) {
+                const int c = k < 3 ? k : k + 2;
+                sides[b & 1][k][m][lane] = pack(k == 3 ? q1 : vec2(v[2 * m][c], v[2 * m + 1][c]));
+            }
+        }
+        barrier();
+        [[unroll]] for (int m = 0; m < 2; ++m) {
+            vec2 l[3], n[3]; // of the threads to the left and to the right
+            [[unroll]] for (int k = 0; k < 3; ++k) {
+                l[k] = unpack(sides[b & 1][k + 3][m][max(lane - 1, 0)]);
+                n[k] = unpack(sides[b & 1][k][m][min(lane + 1, LANES - 1)]);
+            }
+            [[unroll]] for (int j = 0; j < 2; ++j) {
+                const int r = 2 * m + j;
+                edge(on && left_on, l[0][j], l[1][j], l[2][j], v[r][0], v[r][1], v[r][2], s);
+                edge(on && middle_on, v[r][1], v[r][2], v[r][3], v[r][4], v[r][5], v[r][6], s);
+                edge(on && right_on, v[r][5], v[r][6], v[r][7], n[0][j], n[1][j], n[2][j], s);
+            }
+        }
+
+        if (own && b >= first) {
+            store(x0, y, v[0]);
+            store(x0, y + 1, v[1]);
+            if (b == blocks - 1) { // no row below will change these
+                store(x0, y + 2, v[2]);
+                store(x0, y + 3, v[3]);
+            }
+        }
+        p2 = v[1];
+        p1 = v[2];
+        p0 = v[3];
+    }
+}

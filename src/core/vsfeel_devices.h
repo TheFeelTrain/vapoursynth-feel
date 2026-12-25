@@ -48,6 +48,10 @@ struct Tuning {
     uint32_t deband_x = 32;
     uint32_t deband_y = 8;
     int deband_blocks = 1;
+
+    // Whether Deblock's threads walk down strips of the picture instead of taking an
+    // 8x8 block each.
+    bool deblock_strips = false;
 };
 
 constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver) {
@@ -71,6 +75,8 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver) {
         // From Turing to Blackwell. 1024 threads are up to 1.8x slower.
         t.deband_x = 64;
         t.deband_blocks = 4;
+        // notes/DEBLOCK.md. A Radeon 8060S loses 11% with it.
+        t.deblock_strips = true;
     }
     return t;
 }
