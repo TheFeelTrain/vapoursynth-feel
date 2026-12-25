@@ -19,7 +19,7 @@ core.vsfeel.Unsharpen(
 `strength` and `sigma` take one value for all planes or one per plane.
 
 - `strength` (float[], default: 1.0): How strong the sharpening is. `0` leaves the plane unchanged, and negative values blur instead.
-- `sigma` (float[], default: 1.5): Blur width in pixels for the internal blur. Higher values sharpen larger features.
+- `sigma` (float[], default: 1.5, range: >= 0): Blur width in pixels for the internal blur. Higher values sharpen larger features.
 - `blur` (clip, optional): Custom blurred clip to use instead of `sigma`. Must match `clip` in format, dimensions, and frame count.
 - `planes` (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV).
 

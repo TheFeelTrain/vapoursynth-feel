@@ -42,8 +42,8 @@ core.vsfeel.DFTTest(
     | `3` | `sigma` inside `pmin..pmax`, else `sigma2` |
     | `4` | `sigma * sqrt(psd * pmax / ((psd + pmin) * (psd + pmax)))` |
 
-- `sigma` (float, default: 8.0): Overall denoising strength. Higher values remove more noise but also soften detail.
-- `sigma2` (float, default: 8.0): Strength outside `pmin..pmax` when `ftype=3`.
+- `sigma` (float, default: 8.0, range: >= 0): Overall denoising strength. Higher values remove more noise but also soften detail.
+- `sigma2` (float, default: 8.0, range: >= 0): Strength outside `pmin..pmax` when `ftype=3`.
 - `pmin`, `pmax` (float, defaults: 0.0, 500.0): Lower and upper power bounds for `ftype=3` and `ftype=4`.
 - `sbsize` (int, default: 16): Spatial block size in pixels. Must be `16`.
 - `sosize` (int, default: 12, values: 0..8, 12, 14, or 15): How many pixels adjacent blocks overlap. Higher values reduce block artifacts, but `14` is more than 4x as slow as `12` (while `8` is more than twice as fast).

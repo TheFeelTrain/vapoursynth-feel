@@ -42,4 +42,4 @@ clip = depth(clip, 16)  # or 32 for float
 - **Utility:** [Box](filters/box.md), [Repair](filters/repair.md)
 - **Python:** [feel_aa](functions/feel_aa.md), [feel_degrain](functions/feel_degrain.md), [Backend](functions/backend.md)
 
-The relative frame times on some pages were measured at 1080p on one GPU, with luma only.
+Speed notes on the pages, such as "about 2x as slow", were measured at 1080p on one GPU, with luma only.

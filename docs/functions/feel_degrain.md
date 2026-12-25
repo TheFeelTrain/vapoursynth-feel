@@ -35,7 +35,7 @@ vsfeel.feel_degrain(
 - `blksize` (int, default: 16, values: 8, 16, 32, or 64): Starting block size in pixels. Larger blocks run faster (especially on the GPU), but track fine motion less closely.
 - `overlap_div` (int, default: 2): Block overlap divisor. Only `2` (half overlap) is supported.
 - `refine` (int, default: 1): How many times to split blocks in half after the first search, down to 8x8.
-- `thsad`, `thsad2` (default: `400`, `thsad`): How different a neighboring block can be and still get averaged in, as one value or `(luma, chroma)` (brightness and color). Higher values remove more noise, and `thsad2` sets the limit for the farthest frames.
+- `thsad`, `thsad2` (defaults: 400, `thsad`): How different a neighboring block can be and still get averaged in, as one value or `(luma, chroma)` (brightness and color). Higher values remove more noise, and `thsad2` sets the limit for the farthest frames.
 - `thsad_recalc` (default: `thsad / 2`): Match error above which refined blocks are searched again.
 - `limit` (default: `None`, range: 0..255): Largest allowed change per pixel, as one value or `(luma, chroma)`.
 - `thscd` (default: `None`): Scene-change limits; see `thscd1` and `thscd2` in [Degrain](../filters/degrain.md).

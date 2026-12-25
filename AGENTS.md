@@ -212,10 +212,12 @@ The notes files carry the mechanism; the changelog carries the result.
 published by `.github/workflows/docs.yml`. A new or changed argument goes onto
 the filter's page, and a new page into its group in `nav` in `zensical.toml` and
 in `docs/index.md`. Keep the shape of the other pages: whose filter it is based
-on, what it does in one or two sentences, the signature with a comment per
-argument, what those comments leave open, and examples. If it replaces a
-vs-jetpack function, two blocks titled `vs-jetpack` and `vsfeel` show the same
-calls in the same order. Plain words, nothing about how it works inside.
+on, what it does in one or two sentences, the signature without comments, a list
+of the parameters, and examples. Every parameter has an entry with its type,
+default, range, and what it does, except an input clip with nothing special about
+it. If it replaces a vs-jetpack function, two blocks titled `vs-jetpack` and
+`vsfeel` show the same calls in the same order. Plain words that a beginner
+understands, nothing about how it works inside.
 
 `tools/benchmark_page.py` writes the benchmark page and the README's tables from
 `docs/benchmarks/`, so don't edit those by hand. With a GPU's name it measures the

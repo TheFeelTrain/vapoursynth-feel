@@ -25,7 +25,7 @@ core.vsfeel.WNNM(
 
 `sigma` and `radius` take one value for all planes or one per plane.
 
-- `sigma` (float[], default: 3.0): How strong the denoising is, on an 8-bit scale. `0` skips a plane. Needs roughly 1.5x to 1.7x [BM3D](bm3d.md)'s `sigma` for a similar strength.
+- `sigma` (float[], default: 3.0, range: >= 0): How strong the denoising is, on an 8-bit scale. `0` skips a plane. Needs roughly 1.5x to 1.7x [BM3D](bm3d.md)'s `sigma` for a similar strength.
 - `block_size` (int, default: 8, range: 1..64): Width and height of each block in pixels. `min(block_size ** 2, group_size)` must be `32` or less.
 - `block_step` (int, default: `block_size`, range: 1..`block_size`): Spacing in pixels between processed blocks. Lower values leave fewer artifacts, but run slower (about 2x as slow at `4`).
 - `group_size` (int, default: 8, range: 1..64): How many similar blocks are grouped together. Higher values are slower (about 2x as slow at `16`), and `min(block_size ** 2, group_size)` must be `32` or less.

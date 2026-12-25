@@ -32,10 +32,12 @@ core.vsfeel.FineDehalo(
 
 Parameters with `[]` (except `planes`) take one value for all planes or one per plane.
 
-- `blur`, `lowsens`, `highsens`, `ss`, `darkstr`, `brightstr`: Halo-removal settings passed to [DehaloAlpha](dehaloalpha.md). Setting `ss=1` runs faster.
+- `blur`, `lowsens`, `highsens` (float[], defaults: 1.4, 50, 50): Halo width and detail protection, passed to [DehaloAlpha](dehaloalpha.md).
+- `ss` (float, default: 1.5, range: 1..4): Internal upscaling factor, passed to [DehaloAlpha](dehaloalpha.md). `1` runs faster.
+- `darkstr`, `brightstr` (float[], defaults: 0, 1): Strength of dark and bright halo removal, passed to [DehaloAlpha](dehaloalpha.md).
 - `rx`, `ry` (int, defaults: 2, `rx`, range: 0..6): Horizontal and vertical width in pixels of the halo band around detected lines.
 - `thmi`, `thma` (float[], defaults: 80, 128, range: 0..255): Lower and upper edge thresholds for finding lines. Below `thmi` is not a line, above `thma` is a line, and values in between fade smoothly.
-- `thlimi`, `thlima` (float[], defaults: 50, 100): Lower and upper thresholds for the mask that excludes closely packed lines.
+- `thlimi`, `thlima` (float[], defaults: 50, 100, range: 0..255): Lower and upper thresholds for the mask that excludes closely packed lines.
 - `exclude` (int[], default: 1): Set to `1` to skip areas with closely packed lines, such as text.
 - `pre_ss` (int, default: 1, values: 1, 2, or 4): Upscale with [NNEDI3](nnedi3.md) before dehaloing for cleaner results. `2` is about 3.6x as slow and `4` is much slower; cannot be used with `edgemask` or `dehaloed`.
 - `planes` (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only).

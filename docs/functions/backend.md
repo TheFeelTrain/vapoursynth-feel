@@ -80,7 +80,7 @@ vsfeel.EEDI3(
 )
 ```
 
-- `alpha`, `beta`, `gamma`, `nrad`, `mdis`, `hp`, `vcheck`: Passed to [EEDI3](../filters/eedi3.md). `alpha`, `gamma`, and `vthresh` default to `based_aa`'s settings rather than `vsaa.EEDI3`'s.
+- `alpha`, `beta`, `gamma`, `nrad`, `mdis`, `hp`, `vcheck` (defaults: 0.125, 0.25, 40.0, 2, 20, `False`, 2): Passed to [EEDI3](../filters/eedi3.md). `alpha`, `gamma`, and `vthresh` default to `based_aa`'s settings rather than `vsaa.EEDI3`'s.
 - `vthresh` (tuple, default: `(12.0, 24.0, 4.0)`): Sets `vthresh0`, `vthresh1`, and `vthresh2` in [EEDI3](../filters/eedi3.md).
 - `sclip`, `mclip` (default: `None`): Fallback clip and edge mask, passed as a clip or a function that builds one from the input.
 

@@ -26,13 +26,13 @@ core.vsfeel.BM3D(
 Parameters with `[]` take one value for all planes or one per plane.
 
 - `ref` (clip, optional): Output of a first BM3D pass. Passing it runs a cleaner second pass guided by `ref` instead of filtering `clip` alone. Must match `clip` in format, dimensions, and frame count.
-- `sigma` (float[], default: 3.0): How strong the denoising is, on an 8-bit scale. Higher values remove more noise but also soften detail. `0` skips a plane, except on RGB clips where every plane is always filtered.
+- `sigma` (float[], default: 3.0, range: >= 0): How strong the denoising is, on an 8-bit scale. Higher values remove more noise but also soften detail. `0` skips a plane, except on RGB clips where every plane is always filtered.
 - `block_step` (int[], default: 8, range: 1..8): Spacing in pixels between processed blocks. Lower values leave fewer artifacts, but cost a lot of speed: about 3x as slow at `4`, 12x at `2`, and much slower at `1`.
 - `bm_range` (int[], default: 9, range: 1..8192): How far in pixels to look for matching blocks inside each frame. Raising it gains little quality and runs slower.
 - `radius` (int[], default: 0, range: 0..16): How many frames before and after the current one to use. `0` works on each frame alone. `1` or `2` removes more noise for about 1.6x to 2x the time.
 - `ps_num` (int[], default: 2, range: 1..8): How many starting locations to search in each neighboring frame when `radius` is above `0`. Raising it rarely helps and gets much slower.
 - `ps_range` (int[], default: 4, range: 1..8192): Search distance in pixels around each starting location in neighboring frames when `radius` is above `0`. Raising it rarely helps and runs slower.
-- `th_mse` (float, default: depends on `sigma`): How different two blocks can be and still count as a match, on an 8-bit scale. Uses one value for all planes. Lower it to match only closely similar blocks, or set `0` to disable matching.
+- `th_mse` (float, default: `400 + 80 * sigma`, range: >= 0): How different two blocks can be and still count as a match, on an 8-bit scale. Uses one value for all planes; the default follows the first `sigma` and is `200 + 10 * sigma` with `ref`. Lower it to match only closely similar blocks, or set `0` to disable matching.
 - `chroma` (int, default: 0): Set to `1` to match blocks on luma (brightness) and reuse those matches for chroma (color). Works on YUV444 clips only.
 - `extractor_exp` (int, default: 0, range: 0..127): Controls whether repeated runs give identical pixels. With `0`, pixels can differ slightly between runs; use `8` for bit-identical output (or `10` with `block_step=1`).
 - `matrix` (int, default: 2): Color matrix used to scale `sigma` and `th_mse`. The default `2` picks by resolution (`6` up to 1024x576, `9` above 2048x1536, `1` in between); valid [`_Matrix`](https://www.vapoursynth.com/doc/apireference.html#reserved-frame-properties) values are `0`, `1`, `4`, `5`, `6`, `7`, `9`, `10`, and `100` (opponent color space, always used for RGB).
