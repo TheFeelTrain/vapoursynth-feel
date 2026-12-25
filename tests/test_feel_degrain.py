@@ -135,7 +135,7 @@ def test_reuses_vectors_and_stays_on_the_gpu(tmp_path):
 
 def test_rejects_what_is_not_built():
     clip = core.std.BlankClip(format=vs.YUV420P8, width=64, height=64, length=2)
-    with pytest.raises(vs.Error, match="u16"):
+    with pytest.raises(vs.Error, match="16-bit"):
         feel_degrain(clip)
     for overlap_div in (0, 4):
         with pytest.raises(CustomValueError, match="overlap"):

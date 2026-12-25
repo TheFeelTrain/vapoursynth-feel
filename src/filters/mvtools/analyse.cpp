@@ -1452,6 +1452,9 @@ static std::string super_error(const VSVideoInfo & vi,
         return "only 4:2:0, 4:2:2, 4:4:0, 4:4:4 and Gray with \"pel\" 1 or 2 are "
                "available.";
     }
+    if (s.bits != 16) {
+        return "only supers of 16-bit and float clips are available so far.";
+    }
     // Every plane, padding included, in the vectors' units.
     if (std::max(int64_t { s.grid_w } + 2 * int64_t { s.pad_x },
                  int64_t { s.grid_h } + 2 * int64_t { s.pad_y }) *

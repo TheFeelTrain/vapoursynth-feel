@@ -34,6 +34,9 @@ struct SuperSpec {
     int32_t width, height, stride;                       // of the clip's plane
     int32_t offset, pitch, rows, padded_w, pad_x, pad_y; // MvPlane of level 0
     int32_t parts;
+    int32_t peak;
+    VkBool32 half_pel_planes;
+    int32_t rfilter;
 };
 
 struct SuperPush {
@@ -231,10 +234,10 @@ static void VS_CC SuperCreate(const VSMap * in, VSMap * out,
     const auto & fmt = d->vi->format;
     const int bits = fmt.bitsPerSample;
     const bool is_float = fmt.sampleType == stFloat;
-    if (!(bits == 16 || (is_float && bits == 32)) ||
+    if ((is_float ? bits != 16 && bits != 32 : bits > 16) ||
         (fmt.colorFamily != cfGray && fmt.colorFamily != cfYUV) ||
         fmt.subSamplingW > 1 || fmt.subSamplingH > 1) {
-        return set_error("input must be u16 (16-bit integer), f16 or f32 "
+        return set_error("input must be 8 to 16-bit integer, f16 or f32 "
                          "(16/32-bit float), Gray, 4:2:0, 4:2:2, 4:4:0 or "
                          "4:4:4.");
     }
@@ -263,13 +266,17 @@ static void VS_CC SuperCreate(const VSMap * in, VSMap * out,
         const int v = vsapi->mapGetIntSaturated(in, name, 0, &error);
         return error ? fallback : v;
     };
-    // Other values of these are MVUtensils' too, but not built yet.
-    for (const auto & [name, only] :
-         { std::pair { "pel", 2 }, { "sharp", 2 }, { "rfilter", 1 } }) {
-        if (scalar(name, only) != only) {
-            return set_error("only "s + name + "=" + std::to_string(only) +
-                             " is supported so far.");
-        }
+    // Other values of these two are MVUtensils' too, but not built yet.
+    const int pel = scalar("pel", 2);
+    if (pel != 1 && pel != 2) {
+        return set_error("only \"pel\" 1 and 2 are supported so far.");
+    }
+    if (scalar("sharp", 2) != 2) {
+        return set_error("only sharp=2 is supported so far.");
+    }
+    const int rfilter = scalar("rfilter", 1);
+    if (rfilter < 0 || rfilter > 2) {
+        return set_error("\"rfilter\" must be 0, 1 or 2.");
     }
     for (int i = 0; i < 2; ++i) {
         const int ss = i == 0 ? fmt.subSamplingW : fmt.subSamplingH;
@@ -300,18 +307,19 @@ static void VS_CC SuperCreate(const VSMap * in, VSMap * out,
           .overlap_y = overlap[1],
           .pad_x = pad[0],
           .pad_y = pad[1],
-          .pel = 2,
+          .pel = pel,
           .levels = 1,
           .ss_w = fmt.subSamplingW,
           .ss_h = fmt.subSamplingH,
-          .chroma = fmt.colorFamily != cfGray };
+          .chroma = fmt.colorFamily != cfGray,
+          .bits = is_float ? 16 : bits };
     if (!scalar("onelevel", 0)) {
         g.levels = mv_max_levels(g);
     }
     const MvSuperLayout layout = mv_super_layout(g);
     d->out_vi = *d->vi;
-    vsapi->queryVideoFormat(&d->out_vi.format, cfGray, fmt.sampleType, bits, 0,
-                            0, core);
+    vsapi->queryVideoFormat(&d->out_vi.format, cfGray, fmt.sampleType,
+                            is_float ? bits : 16, 0, 0, core);
     d->out_vi.width = layout.frame_w;
     d->out_vi.height = layout.frame_h;
 
@@ -327,8 +335,8 @@ static void VS_CC SuperCreate(const VSMap * in, VSMap * out,
     for (const auto & [format, width, strides] :
          { std::tuple { &fmt, d->vi->width, stride },
            { &d->out_vi.format, layout.frame_w, frame_stride } }) {
-        if (auto e = vsfeel_probe_strides(vsapi, core, *format, width, bits / 8,
-                                          strides);
+        if (auto e = vsfeel_probe_strides(vsapi, core, *format, width,
+                                          format->bytesPerSample, strides);
             !e.empty()) {
             return set_error(e);
         }
@@ -337,7 +345,8 @@ static void VS_CC SuperCreate(const VSMap * in, VSMap * out,
         return set_error("the core left a gap between the frame's rows.");
     }
     if (auto e = vsfeel_plane_range_error(layout.frame_w, layout.frame_h,
-                                          bits / 8, *d->gpu, "the super frame");
+                                          d->out_vi.format.bytesPerSample,
+                                          *d->gpu, "the super frame");
         !e.empty()) {
         return set_error(e);
     }
@@ -365,7 +374,7 @@ static void VS_CC SuperCreate(const VSMap * in, VSMap * out,
     };
     constexpr GpuWorkgroup block { .x = 8, .y = 8 };
     // Per sample type: the half-pel planes of luma and chroma, a coarser level.
-    const std::array<std::array<Kernel, 3>, 3> kernels {
+    const std::array<std::array<Kernel, 3>, 4> kernels {
         std::array<Kernel, 3> {
             { { super_u16_luma_spv, super_u16_luma_spv_size, block },
               { super_u16_chroma_spv, super_u16_chroma_spv_size, block },
@@ -377,9 +386,13 @@ static void VS_CC SuperCreate(const VSMap * in, VSMap * out,
         std::array<Kernel, 3> {
             { { super_f32_luma_spv, super_f32_luma_spv_size, block },
               { super_f32_chroma_spv, super_f32_chroma_spv_size, block },
-              { super_f32_level_spv, super_f32_level_spv_size, block } } }
+              { super_f32_level_spv, super_f32_level_spv_size, block } } },
+        std::array<Kernel, 3> {
+            { { super_u8_luma_spv, super_u8_luma_spv_size, block },
+              { super_u8_chroma_spv, super_u8_chroma_spv_size, block },
+              { super_u16_level_spv, super_u16_level_spv_size, block } } }
     };
-    const auto & io_kernels = kernels[!is_float ? 0 : bits == 16 ? 1 : 2];
+    const auto & io_kernels = kernels[is_float ? bits / 16 : bits == 8 ? 3 : 0];
     std::array<VkSpecializationMapEntry, sizeof(SuperSpec) / 4> entries {};
     for (uint32_t i = 0; i < entries.size(); ++i) {
         entries[i] = { i, 4 * i, 4 };
@@ -418,11 +431,14 @@ static void VS_CC SuperCreate(const VSMap * in, VSMap * out,
                       .padded_w = padded_w,
                       .pad_x = p.pad_x,
                       .pad_y = p.pad_y,
-                      .parts = parts });
+                      .parts = parts,
+                      .peak = mv_peak(g.bits),
+                      .half_pel_planes = pel == 2 });
                 step.grid_x = groups(padded_w, 4 / parts);
                 step.grid_y = groups(p.rows, 4);
             } else {
-                add(step.pipeline, io_kernels[2], { .parts = parts });
+                add(step.pipeline, io_kernels[2],
+                    { .parts = parts, .rfilter = rfilter });
                 const MvPlane & q =
                     c ? layout.level[l - 1].chroma : layout.level[l - 1].luma;
                 // To the first sample inside the padding.

@@ -149,8 +149,8 @@ struct MvVectorGeometry {
     int pel { 1 };
     int nbx {}, nby {};
     int ss_w {}, ss_h {};
-    int chroma {};    // whether the SADs count chroma
-    int bits { 16 };  // the super's, which the SADs are made from
+    int chroma {};   // whether the SADs count chroma
+    int bits { 16 }; // the super's, which the SADs are made from
     int directions {};
 
     bool operator==(const MvVectorGeometry &) const = default;
@@ -239,7 +239,8 @@ inline bool mv_import(const VSFrame * frame, MvSuperGeometry & g,
                       const VSAPI * vsapi) {
     return mv_detail::unpack(vsapi->getFramePropertiesRO(frame), kMvSuperProp,
                              vsapi, g) &&
-           g.levels >= 1 && g.levels <= kMvMaxLevels;
+           g.levels >= 1 && g.levels <= kMvMaxLevels && g.bits >= 8 &&
+           g.bits <= 16;
 }
 
 inline bool mv_import(const VSFrame * frame, MvVectors & m,
@@ -250,7 +251,8 @@ inline bool mv_import(const VSFrame * frame, MvVectors & m,
     }
     constexpr int head = 1 + sizeof(MvVectorGeometry) / sizeof(int);
     const int n = m.geometry.directions;
-    if (n < 1 || n > kMvMaxDirections ||
+    if (n < 1 || n > kMvMaxDirections || m.geometry.bits < 8 ||
+        m.geometry.bits > 16 ||
         vsapi->mapNumElements(props, kMvVectorsProp) != head + 2 * n) {
         return false;
     }

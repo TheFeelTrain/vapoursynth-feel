@@ -2,10 +2,10 @@
 
 **Shipped.** `core.vsfeel.Degrain` averages every block with its motion compensated
 neighbours, `core.vsfeel.Super` prepares the search clip, and `vsfeel.feel_degrain` runs
-the whole of vs-jetpack's `mc_degrain`. u16 is bit-exact against MVUtensils 11, the
-whole chain included; f32 is exact against its build without fused multiply-adds; f16
-is the rounded f32 output. Blocks from 8 to 64 at half overlap, `pel=2, sharp=2,
-rfilter=1`; anything else is refused.
+the whole of vs-jetpack's `mc_degrain`. Integers of 8 to 16 bits are bit-exact against
+MVUtensils 11, for u16 the whole chain included; f32 is exact against its build without
+fused multiply-adds; f16 is the rounded f32 output. Blocks from 8 to 64 at half overlap,
+`pel` 1 and 2, `sharp=2`, every `rfilter`; anything else is refused.
 
 | ms per frame, 1080p 4:2:0 u16 | Radeon 8060S | RTX 5070 | RTX 5070 Ti | RTX 3060 | RTX 2080 Ti |
 |---|---:|---:|---:|---:|---:|
@@ -34,6 +34,11 @@ of the super and vector frames, which the search shares.
   planes for integers when the padding is at least 10, 5 in chroma: its special
   rules for the outermost rows then only see the repeated edge. In f32 only samples of
   the outermost padding differ, which no block reads.
+- **8 to 15 bits need no code of their own but for 8-bit loads and stores.** The super frame
+  holds every integer in 16 bits, so the search and `rfilter` see one type, and SADs count on
+  the clip's own scale as in MVUtensils. The largest sample, for the half-pel clamp, and the
+  unit of the vectors (`pel`) are constants of the pipeline: for u16 at `pel=2` RADV makes the
+  same machine code as before, instruction for instruction.
 - **The host tabulates what MVUtensils computes in doubles** (`degrain.cpp`): the SAD weight `256 (1 - r²) / (1 + r²)` as the 257 SADs where it steps down.
 - **Weights are normalised in integers** (`normalised()` in the shader):
   `int(w * (256.0 / sum))` is the floor of the quotient, except that a whole quotient
@@ -126,7 +131,7 @@ The same sum is 177 us on an RTX 5070 and 437 us on an RTX 3060.
   different tile sizes.
 - WEIGHT inside RENDER: saves a pass and a barrier, repeats each block's weights for
   every tile.
-- `pel` 1 and 4, other `sharp` and `rfilter` values, other overlaps. Only half overlap
+- `pel=4`, other `sharp` values, other overlaps. Only half overlap
   has the four-blocks-per-cell structure.
 
 ## Do not retry
