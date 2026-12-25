@@ -88,4 +88,4 @@ import vsfeel
 denoised = vsfeel.feel_degrain(clip, tr=2, blksize=32, refine=2)
 ```
 
-16-bit integer clips match the original output exactly. In float clips, a few blocks can differ slightly.
+Integer clips match the original output exactly. In float clips, a few blocks can differ slightly.

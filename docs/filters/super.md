@@ -25,12 +25,16 @@ core.vsfeel.Super(
     (int[]): Block overlap in pixels. Must be half of `blksize`.
 - ### `pad`
     (int[], default: `[16, 16]`, range: 1..1024): Border padding in pixels, as one value or `[horizontal, vertical]`, so motion vectors can point past the frame edge. Must be even for 4:2:0 clips, and [Degrain](degrain.md) requires at least `10`.
-- ### `pel`, `sharp`, `rfilter`
-    (int, defaults: 2, 2, 1): Subpixel precision, interpolation mode, and downscaling filter. Currently accept only their default values.
+- ### `pel`
+    (int, default: 2): Precision of motion vectors: `2` for half pixels, `1` for whole pixels.
+- ### `sharp`
+    (int, default: 2): Interpolation of half pixels. Only `2` is supported.
+- ### `rfilter`
+    (int, default: 1): Filter for the downscaled levels: `0` averages 2x2 pixels, `1` also counts the pixels next to them, and `2` reaches one pixel further.
 - ### `onelevel`
     (int, default: 0): Set to `1` to skip building coarse downscaled levels (enough when feeding [Recalculate](recalculate.md)).
 
-Accepts gray and YUV clips.
+Accepts gray and YUV clips with 8 to 16-bit integers, half, or 32-bit float.
 
 ## Examples
 
@@ -45,7 +49,6 @@ denoised = core.vsfeel.Degrain(clip, vectors)
 For Super, Analyse, AnalyseMany, Recalculate, and Degrain together:
 
 - Blocks must be square, from 8 to 64 pixels, and overlap by half.
-- Only `pel=2`, `sharp=2`, `rfilter=1`, `search=2`, and `trymany=0` are supported.
+- Only `pel` 1 and 2, `sharp=2`, `search=2`, and `trymany=0` are supported.
 - `pelclip` and `prefix` do not exist. Degrain takes no super clip, and `center` replaces `centersuper`.
-- Integer clips must be 16-bit.
 - There is no `Compensate`, `Flow`, `FlowInter`, `FlowFPS`, `FlowBlur`, `SCDetection`, `SADMask`, `OcclusionMask`, `VectorLengthMask`, or Depan filter. Motion vectors do not work across the two plugins.
