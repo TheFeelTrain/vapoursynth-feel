@@ -283,6 +283,10 @@ Lessons from porting DFTTest and NLMeans that go beyond the method above:
   on every filter with a sizable kernel: Box 25.4%, Bilateral 4.5%, EEDI3
   3.2%, EEDI3AA 1.7%, WNNM 1.6%, GaussBlur 1.5%, BM3D 1.9% (DFTTest and
   NNEDI3 neutral). Never blanket-flip it.
+- **RADV can drop half of a condition** (Mesa 26.2.4, 32-lane waves): of `row < pc.rows
+  && lane != n`, also as `lane < 31` or `lane > 0`, only the lane's half stays, and so for
+  `a || lane == n`. Make it one comparison, as `in_plane()` in `eedi3.comp`. To find it:
+  `RADV_DEBUG=asm` has `s_bitset0_b32 exec` or `s_bitset1_b32 exec`.
 - **Reduced-precision storage needs explicit range management** (fp16 hit a
   subnormal cliff; scaling values up on store and down on load fixed it).
   Measure the actual drift against the reference and agree on the accuracy
@@ -337,12 +341,8 @@ Lessons from porting DFTTest and NLMeans that go beyond the method above:
   2.1 ms". Prefer a **workload sweep** (vary the radius, take the marginal ms
   per candidate): it changes how much work happens without changing the
   branches, and it localized BM3D's cost.
-- **Keep `notes/<filter>.md` updated immediately** after every finding,
-  including dead ends, so nothing is re-derived or retried later; the notes are
-  tracked and **read `notes/AGENTS.md` first** (shape, style, budgets). Keep
-  entries short: conclusion first, a number only with its config, one line for
-  a correctness-only change, mechanism not story. Worked examples:
-  `notes/EEDI3.md`'s pre-round-14 and rounds-5–13 sections.
+- **Keep `notes/<filter>.md` current** after every finding, dead ends included.
+  `notes/AGENTS.md` has the rules.
 
 ### Do not retry
 
