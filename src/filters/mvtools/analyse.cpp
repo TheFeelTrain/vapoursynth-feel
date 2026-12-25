@@ -273,6 +273,7 @@ static MvVectorGeometry vector_geometry(const MvSuperGeometry & s, int blk_x,
     g.ss_w = s.ss_w;
     g.ss_h = s.ss_h;
     g.chroma = chroma && s.chroma;
+    g.bits = s.bits;
     g.directions = directions;
     return g;
 }
