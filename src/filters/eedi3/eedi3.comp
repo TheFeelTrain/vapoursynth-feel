@@ -695,6 +695,11 @@ int g_slot, g_lane;   // the row this lane works on and its place there
 int g_row;            // the interpolated row
 bool g_on;            // false for spare lanes and past the last row
 
+// Whether the plane has column c of row r. This is one comparison because RADV (Mesa
+// 26.2) forgets the row in `r < pc.rows && c < WIDTH` when WIDTH is 31: there, c < WIDTH
+// means any lane but the last.
+bool in_plane(int r, int c) { return c < (r < pc.rows ? WIDTH : 0); }
+
 // The packed dilated mask words i and i + 1 of this row; a set bit is a column to
 // process.
 uvec2 mask_words(int i) {
@@ -1225,7 +1230,7 @@ void main() {
             [[unroll]] for (int k = 0; k < 4; ++k) {
                 const int r = first + q + k;
 #if defined(FOUND_ONLY)
-                const bool in_row = q + k < ROWS && r < pc.rows && c < WIDTH;
+                const bool in_row = q + k < ROWS && in_plane(r, c);
                 const bool keep = in_row && (dir[k] != 0 || r == 0 || r == pc.rows - 1);
                 if (keep) {
                     dmap[pc.dmap_base + r * WIDTH + c] = int8_t(dir[k]);
@@ -1234,7 +1239,7 @@ void main() {
                 const uint bits = subgroupOr(keep ? 1u << lane : 0u);
                 if (lane == 0 && bits != 0u) found[pc.vout_base + r * ((WIDTH + 31) / 32) + i] = bits;
 #else
-                if (q + k < ROWS && r < pc.rows && c < WIDTH) {
+                if (q + k < ROWS && in_plane(r, c)) {
                     if (VCHECK_MODE > 0) dmap[pc.dmap_base + r * WIDTH + c] = int8_t(dir[k]);
                     store_dst_val(r, c, v[k]);
                     if (VCHECK_MODE > 0 && pc.vout2_base >= 0) {
