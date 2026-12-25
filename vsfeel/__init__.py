@@ -23,6 +23,9 @@ manager:
     with vsfeel.Backend():
         based = based_aa(clip, supersampler=vsfeel.NNEDI3(), antialiaser=vsfeel.EEDI3())
 
+There, a CPU clip gives a CPU clip back, at the cost of a download, so that
+vs-jetpack can merge the two.
+
 ``based_aa``'s EEDI3 antialiaser runs two EEDI3 calls plus two ``std.Merge``
 nodes; ``vsfeel.EEDI3`` is a subclass of ``vsaa``'s antialiaser that replaces
 that whole chain with the fused ``core.vsfeel.EEDI3`` call. ``vsfeel.NNEDI3``

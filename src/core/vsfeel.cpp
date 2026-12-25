@@ -893,7 +893,8 @@ void GpuPipelines::destroy(const GPUDevice & gpu) {
 vsfeel_devices::Tuning vsfeel_tuning(const GPUDevice & gpu) {
     vsfeel_devices::Tuning t = vsfeel_devices::tuning_for(
         vsfeel_limit_u32("VSFEEL_LIMIT_VENDOR_ID", gpu.vendor_id),
-        vsfeel_limit_u32("VSFEEL_LIMIT_DRIVER_ID", gpu.driver_id));
+        vsfeel_limit_u32("VSFEEL_LIMIT_DRIVER_ID", gpu.driver_id),
+        vsfeel_limit_u32("VSFEEL_LIMIT_WARPS_PER_SM", gpu.warps_per_sm));
 
     // BM3D's fused kernel lives off comparing four samples at once.
     t.bm3d_split_kernel = t.bm3d_split_kernel || !gpu.fast_dot4x8;
@@ -1025,6 +1026,7 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
         unit_props.pNext = &sm;
         vk->vkGetPhysicalDeviceProperties2(handles.physicalDevice, &unit_props);
         dev->compute_units = std::max(1u, sm.shaderSMCount);
+        dev->warps_per_sm = sm.shaderWarpsPerSM;
     } else if (device_extension_present(
                    vk, handles.physicalDevice,
                    VK_AMD_SHADER_CORE_PROPERTIES_EXTENSION_NAME)) {

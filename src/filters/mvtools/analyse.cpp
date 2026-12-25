@@ -86,6 +86,7 @@ struct SearchPush {
     int32_t progress, steps;
     int32_t blocks;
     int32_t rows, row_groups, row_table, stagger;
+    uint32_t samples;
 };
 
 struct ListHead {
@@ -196,6 +197,7 @@ struct SearchData {
 
     int sample_type {}; // u16, f16, f32
     MvSuperGeometry super_geometry;
+    uint32_t super_samples {};     // in a frame
     MvVectors in;                  // Recalculate: the vector clip's first frame
     MvVectors out;                 // `valid` is each frame's own
     std::vector<LevelPlan> levels; // the finest first
@@ -946,7 +948,8 @@ struct Recorder {
                         d->out.geometry.directions - first_direction());
     }
 
-    void use(VkPipeline pipeline, const SearchPush & push) const {
+    void use(VkPipeline pipeline, SearchPush push) const {
+        push.samples = d->super_samples;
         gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &push,
                            sizeof(push));
         d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -1527,6 +1530,8 @@ static void VS_CC SearchCreate(const VSMap * in, VSMap * out, void * userData,
     if (auto e = super_error(*super_vi, s); !e.empty()) {
         return set_error(e);
     }
+    d->super_samples =
+        static_cast<uint32_t>(super_vi->width) * super_vi->height;
 
     int radius = 1;
     if (recalculate) {

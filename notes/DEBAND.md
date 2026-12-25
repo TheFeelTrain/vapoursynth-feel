@@ -50,7 +50,11 @@ download; the device-resident figure grades the kernel.
 - One dispatch per processed plane. The workgroup is the GPU's (`deband_x`, `deband_y`
   and `deband_blocks` in the device table): 16x64 threads on RADV, 64x8 on NVIDIA,
   and 32x8 elsewhere or where the device cannot run the larger one. A thread computes
-  one sample, or four 8 rows apart where `BLOCKS` is 4: on NVIDIA up to four rounds. Planes
+  one sample, or one in each of four blocks where `BLOCKS` is 4: on NVIDIA up to four
+  rounds. With `PAIR` 2 (16-bit clips, up to two rounds) it computes two neighbours
+  and stores them as one word, on 32x16 threads on NVIDIA (`deband_pair_x`, `_y`). An odd
+  row's last sample is written twice, the second time into the padding. With `TILE` a
+  group reads its taps from shared memory (see Performance). Planes
   outside `planes`, and planes whose configuration is the sample itself (no rounds
   with no grain, or no radius with no grain), are copied by the core
   (`newVideoFrame2` sharing the source plane) — no dispatch, no copy, no pipeline.
@@ -62,11 +66,12 @@ download; the device-resident figure grades the kernel.
   (+d,-d)` and scaled by 0.25, then `diff > bound ? res : avg` (a select, never
   a `mix`). `threshold`/`grain` are divided by 1000 in f32 on the host; the
   grain step is `fma(min(|res|, grain), rand.x - 0.5, res)`.
-- `iterations`, "grain on", `BLOCKS` and the workgroup are **specialization constants**, everything
-  else a push constant (36 B) including each frame's own row pitch. The reference
-  bakes the first two into its generated GLSL, so a compile-time trip count keeps
-  the loop unrolled; one module per element type serves every per-plane set, and
-  pipelines dedup over (rounds, grain) — at most three.
+- `iterations`, "grain on", `BLOCKS`, `PAIR`, `TILE` and the workgroup are
+  **specialization constants**, everything else a push constant (36 B) including each
+  frame's own row pitch. The reference bakes the first two into its generated GLSL, so a
+  compile-time trip count keeps the loop unrolled; two modules per element type (see
+  Performance) serve every per-plane set, and pipelines dedup over (rounds, grain, tile) —
+  at most three.
 - The u16 load is `float(c) * (1/65535)` with the reciprocal as a **uniform**:
   correctly rounded for 65024 of 65536 codes, 1 ulp low for the rest. The
   grain-off and 8+-round specializations take the exact quotient instead:
@@ -150,8 +155,9 @@ RTX 2080 Ti as many do.
   loop otherwise and waits for each round's taps: 1.1-1.3x from five rounds on.
   Beyond 16 rounds the unrolled form loses, so a loop stays.
 - **Four blocks per workgroup up to four rounds on NVIDIA** (1.1x to 1.4x at one
-  round): the group is one column of 64x32 samples, whose taps overlap. Beyond, the
-  taps no longer fit the cache and it loses, as it always does on the Radeon.
+  round): the group is one column of 64x32 samples (64x64 with pairs), whose taps
+  overlap. Beyond, the taps no longer fit the cache and it loses, as it always does on
+  the Radeon.
 - 32x8 won the block sweep on the RX 7900 XTX (64x4 -4.5%, 16x8 neutral, wave32
   -8%), which stopped at 256 threads. The round cliff is tap distance, not
   instruction count.
@@ -179,8 +185,85 @@ rounds on NVIDIA). The output is the same bit for bit.
   Its taps are the same 16-bit reads in the same order. It takes 0.28 ms with the
   driver's 64-lane waves and 0.22 with 32, as ours did in f16 on 32x8 threads. The exact
   u16 load, the 16-bit stores and the `precise` sums cost nothing measurable there.
-- **At one round with grain vszip's kernel is still ahead on NVIDIA**: 4% on an RTX 3060
-  and 5090, 6% on a 5070 and 5070 Ti. On a 2080 Ti ours is 10% ahead.
+
+### The tile: taps from shared memory
+
+A group of 32x32 samples copies the 64x64 around it to shared memory and taps the copy.
+That holds every tap while rounds times radius is at most 16, so also at the defaults.
+Its threads are 16x8 in four blocks, two neighbours each.
+
+| used from ... to 16 | 16 bit | f32 |
+|---|---:|---:|
+| NVIDIA | 10 | never |
+| NVIDIA Turing (32 warps per SM) | 4 | 4 |
+| AMD on RADV | never | 10 |
+
+Kernel alone, 1080p, with grain, against one sample per thread and no tile. The output is
+the same bit for bit. vszip has a tile too, but uses it only on AMD and Turing.
+
+| rounds, radius | RTX 5090 | 5070 Ti | 5070 | 3060 | 2080 Ti | 8060S | 860M |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| u16, 1, 16 (default) | 1.18x | 1.27x | 1.25x | 1.22x | 1.91x | 0.94x | 0.95x |
+| what vszip runs there | 1.05x | 1.06x | 1.05x | 1.08x | 2.08x | 0.93x | 0.94x |
+| u16, 1, 10 | 1.14x | 1.22x | 1.19x | 1.17x | 1.69x | - | - |
+| u16, 2, 8 | 1.24x | 1.28x | 1.24x | 1.28x | 2.03x | 0.92x | - |
+| f16, 1, 16 | 1.11x | 1.17x | 1.18x | 1.08x | 1.95x | 0.93x | 0.93x |
+| f32, 1, 16 | 0.98x | 0.96x | 0.96x | 1.13x | 1.76x | 1.04x | 1.26x |
+
+- **A thread loads its whole share of the tile before it stores any of it.** Loads and
+  stores in turn are 4 to 13% slower on the 30 and 50 series.
+- **Loads of 8 bytes instead of 16** are 10% faster on the 2080 Ti, but 9% slower on the
+  3060, 5% on the 5070 and 10% in f32 on the 860M.
+- **The tile holds halves as 16-bit words.** float16_t outside of buffers is an optional
+  feature. With it the 3060 is 7% faster, the other cards the same. Halves converted to
+  floats on filling are 12% faster on the 3060, but 4 to 6% slower on the 50 series and
+  the 2080 Ti.
+- Repeating the plane's edges in the tile, so that taps need no clamp, is up to 3% faster on
+  the 3060 and as much slower on the 5070 and 5090.
+- Four neighbours per thread are 2 to 4% faster on the 3060 and 6 to 8% slower on the
+  2080 Ti.
+
+### One unused word of shared memory
+
+NVIDIA seems to divide its cache differently for a kernel that declares shared memory,
+whether it uses it or not. Kernel alone, 1080p, radius 16, with one word it never touches
+against without:
+
+| rounds, grain | RTX 2080 Ti | 5070 Ti | 5090 |
+|---|---:|---:|---:|
+| u16, 4, off | 1.21x | 1.00x | 1.00x |
+| f32, 4, off | 1.25x | 0.93x | 0.97x |
+| f32, 2, on | 1.15x | 1.00x | 1.00x |
+| f32, 1, on | 1.07x | 1.00x | 1.00x |
+
+So the kernels exist twice. Those with `-DSHARED` have the tile, and Turing uses them
+without it, too (`deband_shared`). The others declare no shared memory. A specialization
+constant that turns the tile off is not enough.
+
+### Two neighbours per thread without the tile
+
+For 16-bit clips up to two rounds. Same measure, u16.
+
+| rounds, radius | RTX 5090 | 5070 Ti | 5070 | 3060 | 2080 Ti | 8060S | 860M |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1, 16 (default) | 1.09x | 1.09x | 1.10x | 1.10x | 1.05x | 1.07x | 1.04x |
+| 1, 4 | 1.13x | 1.18x | 1.15x | 1.15x | 1.14x | - | - |
+| 1, 4, vszip | 1.26x | 1.29x | 1.23x | 1.26x | 0.99x | - | - |
+| 1, 64 | 1.22x | 1.11x | 1.06x | 1.06x | 1.01x | - | - |
+| 2, 16 | 1.03x | 1.02x | 1.04x | 1.03x | 1.00x | - | 1.02x |
+| 0 (grain only) | 1.18x | 1.14x | 1.17x | 1.16x | 1.17x | - | - |
+
+- Most of it comes from the two samples per thread (1.03x to 1.09x), 2 to 3% from storing
+  them as one word. f16 gains as much within 4%.
+- **At three rounds it loses** up to 4% with a radius of 64, at eight up to 46% with 16.
+- **On NVIDIA the group must be 32x16.** Pairs on 64x8 threads equal it at a radius of 16
+  and are up to 1.4x slower at 64. On AMD the same 16x64 threads are best.
+- **With a radius of 4 vszip stays ahead on NVIDIA**: it computes four neighbours per
+  thread. That gives ours 1.21x to 1.25x there, but 1.04x to 1.10x at 16 and 0.37x to 0.92x
+  at 64.
+- **The pixel function has to stay as it is and be called twice.** With the taps' positions
+  of both first and their reads after, pairs are 7 to 11% slower than single samples on
+  driver 580 (RTX 3060), unless one round is written without the loop.
 
 ## Historical
 
@@ -226,17 +309,17 @@ rounds on NVIDIA). The output is the same bit for bit.
   Laptop, and darker (Implementation).
 - **Taps through a sampled image**, filled by a copy per frame: no gain over today's
   kernel on the Radeon 8060S, 1.1x to 3.9x slower on the RTX 5070 Ti Laptop.
-- **Taps from shared memory** (a 64x64 tile per group of 32x32, 16-bit elements, filled 16 bytes
-  at a time). One round, radius 16, u16: 1.78x on the RTX 2080 Ti, 1.1x to 1.2x on the 5070, 5070 Ti
-  and 5090, but 0.99x on the 3060 (f32 0.93x) and 0.81x on the Radeon 8060S. Hence not built in.
-  At four rounds an earlier form was 1.3x to 1.7x slower on the Radeon.
-- **Several samples per thread on AMD**: 4% slower at one round, 60% at four.
+- **The tile in 16 bit on AMD**: 5 to 9% slower than reading directly, and 8 to 16% slower
+  than pairs.
+- **Several blocks per thread on AMD**: 4% slower at one round, 60% at four.
 - **32-lane waves on AMD**: with 32x8 threads 1.18x in f16 and 1.06x in u16, but 0.93x in
   f32. With 1024 threads the default 64 lanes are 10-15% faster.
 - **Lanes in blocks of 8x4, 8x8 or 4x8 samples** instead of rows: no gain with 1024 threads.
 
 ## Debug env vars
 
+- `VSFEEL_LIMIT_WARPS_PER_SM=32` with `VSFEEL_LIMIT_VENDOR_ID=4318` — Turing's row of the
+  device table on any GPU.
 - `VSFEEL_DEBAND_BLOCKS=<n>` — blocks per workgroup up to four rounds (device table:
   4 on NVIDIA, 1 elsewhere).
 - `VSFEEL_DEBAND_STAGE=1|0` — force the per-frame input staging copy on/off

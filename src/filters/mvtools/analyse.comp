@@ -276,8 +276,8 @@ void main() {
     s.lane = int(gl_LocalInvocationID.x) % LANES;
     s.at = s.block * 8;
     const uint at = gl_WorkGroupID.x * uint(BLOCKS) + uint(s.block);
-    const bool live = at < list.head[pc.from].count;
-    const int id = live ? int(list.item[uint(pc.from_at) + at]) : 0;
+    const int block_id = listed(at), id = max(block_id, 0);
+    const bool live = block_id >= 0;
     const ivec2 b = ivec2(id % g.nbx, id / g.nbx % g.nby);
     const int record = g.vec_at + id / g.nbx * g.vec_pitch + b.x;
 
@@ -649,19 +649,18 @@ void main() {
 #ifdef ENTRY_SEARCH
     const uint at = gl_WorkGroupID.x * uint(BLOCKS) + uint(s.block);
     const bool first = pc.round == 0;
-    const bool live = at < (first ? uint(g.nbx * g.nby * pc.directions)
-                                  : list.head[pc.from].count);
-    const Turn t = turn(!live   ? 0
-                        : first ? int(at)
-                                : int(list.item[uint(pc.from_at) + at]),
-                        live);
+    const uint blocks = uint(g.nbx * g.nby * pc.directions);
+    const int id = !first ? listed(at) : at < blocks ? int(at) : -1;
+    const bool live = id >= 0;
+    const Turn t = turn(max(id, 0), live);
 #else
     const bool first = false;
     const int direction = int(gl_WorkGroupID.x);
     const int first_id = direction * g.nbx * g.nby;
     const ivec2 so_far = global_vector[pc.progress + direction];
     uint bad = uint(so_far.y);
-    int at = look_ahead(first_id, so_far.x, bad);
+    // From below 0, which only a memory error could cause, the way would take seconds.
+    int at = look_ahead(first_id, max(so_far.x, 0), bad);
     [[dont_unroll]] while (at < g.nbx * g.nby && spent < pc.steps) {
         const int b = scanned(at);
         const Turn t = turn(first_id + b, s.block == 0);

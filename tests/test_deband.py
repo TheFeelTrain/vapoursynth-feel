@@ -430,21 +430,78 @@ def test_staged_input_matches_the_in_place_path(clip_gray16, monkeypatch):
         assert np.array_equal(_px(in_place, 0, n), _px(staged, 0, n)), f"frame {n}"
 
 
-@pytest.mark.parametrize("rounds", [1, 4, 5])
-def test_every_gpu_family_gives_the_same_pixels(clip_gray16, monkeypatch, rounds):
-    """A GPU's workgroup decides the speed only.
+# What picks a GPU's row in the device table: vendor, driver (3 is RADV), warps per SM.
+_GPUS = {
+    "unmeasured": (0, 0, 0),
+    "AMD": (0x1002, 3, 0),
+    "NVIDIA": (0x10DE, 4, 48),
+    "Turing": (0x10DE, 4, 32),
+}
+
+
+def _gpu_env(gpu):
+    names = ("VENDOR_ID", "DRIVER_ID", "WARPS_PER_SM")
+    return {f"VSFEEL_LIMIT_{n}": str(v) for n, v in zip(names, _GPUS[gpu])}
+
+
+@pytest.mark.parametrize(
+    "fixture,dtype",
+    [("clip_gray16", np.uint16), ("clip_grayh", np.float16), ("clip_grays", np.float32)],
+    ids=["u16", "f16", "f32"],
+)
+@pytest.mark.parametrize(
+    "kwargs",
+    [{}, {"iterations": 2, "radius": 8.0}, {"iterations": 4}, {"iterations": 5}],
+    ids=["defaults", "2x8", "4 rounds", "5 rounds"],
+)
+def test_every_gpu_family_gives_the_same_pixels(request, monkeypatch, fixture, dtype, kwargs):
+    """A GPU's workgroup and its shared tile decide the speed only.
 
     The size of the picture is no multiple of any of them.
     """
-    clip = clip_gray16.std.Crop(right=11, bottom=7)
-    # unmeasured, AMD on RADV, NVIDIA
-    monkeypatch.setenv("VSFEEL_LIMIT_DRIVER_ID", "3")
-    outs = []
-    for vendor in (0, 0x1002, 0x10DE):
-        monkeypatch.setenv("VSFEEL_LIMIT_VENDOR_ID", str(vendor))
-        outs.append(_px(_run(clip, iterations=rounds, threshold=10.0), 0, 0))
-    for vendor, out in zip(("AMD", "NVIDIA"), outs[1:]):
-        assert np.array_equal(out, outs[0]), vendor
+    clip = request.getfixturevalue(fixture).std.Crop(right=11, bottom=7)
+    outs = {}
+    for gpu in _GPUS:
+        for name, value in _gpu_env(gpu).items():
+            monkeypatch.setenv(name, value)
+        outs[gpu] = _px(_run(clip, threshold=10.0, **kwargs), 0, 0, dtype)
+    for gpu, out in outs.items():
+        assert np.array_equal(out, outs["unmeasured"]), gpu
+
+
+_TILE_PROBE = r"""
+import sys
+import vapoursynth as vs
+
+clip = vs.core.std.BlankClip(width=64, height=64, format=getattr(vs, sys.argv[1]), length=1)
+for radius in (3.9, 4.0, 9.9, 10.0, 16.0, 16.1):
+    vs.core.vsfeel.Deband(clip, radius=radius)
+"""
+
+
+@pytest.mark.parametrize(
+    "gpu,fmt,used",
+    [
+        ("unmeasured", "GRAY16", "000000"),
+        ("AMD", "GRAY16", "000000"),
+        ("AMD", "GRAYS", "000110"),
+        ("NVIDIA", "GRAY16", "000110"),
+        ("NVIDIA", "GRAYS", "000000"),
+        ("Turing", "GRAY16", "011110"),
+        ("Turing", "GRAYS", "011110"),
+    ],
+)
+def test_the_tile_is_used_where_it_is_faster(gpu, fmt, used):
+    """And never where a tap can lie outside of it, more than 16 samples away."""
+    proc = subprocess.run(
+        [sys.executable, "-c", _TILE_PROBE, fmt],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        env={**os.environ, "MANGOHUD": "0", "VSFEEL_DEBUG": "1", **_gpu_env(gpu)},
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert "".join(re.findall(r" tile=(\d)", proc.stderr)) == used, proc.stderr[-2000:]
 
 
 def test_unprocessed_planes_are_copied_verbatim(clip_yuv420p16):
@@ -610,15 +667,19 @@ def _rtz_half(values):
     ],
     ids=["defaults", "extreme"],
 )
-def test_f16_is_the_f32_result_rounded_toward_zero(clip_grayh, kwargs):
+@pytest.mark.parametrize("right", [0, 1], ids=["even", "odd"])
+def test_f16_is_the_f32_result_rounded_toward_zero(clip_grayh, kwargs, right):
     """Half is a storage width here: same kernel, same f32 arithmetic.
 
     Widening the half fixture is exact, so the f32 path computes the very value
     the f16 path stores; the f16 output must therefore be that value rounded
     once, toward zero. This catches a store that rounds to nearest or clamps.
+    The two formats can also differ in how many samples a thread computes and in
+    whether it taps a shared tile, so the last column of an odd width counts.
     """
-    half = _run(clip_grayh, **kwargs)
-    wide = _run(widen_half(clip_grayh), **kwargs)
+    clip = clip_grayh.std.Crop(right=right)
+    half = _run(clip, **kwargs)
+    wide = _run(widen_half(clip), **kwargs)
     for n in (0, 1, 11):
         got = _px(half, 0, n, np.float16)
         want = _rtz_half(_px(wide, 0, n, np.float32))
