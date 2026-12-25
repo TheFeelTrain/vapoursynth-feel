@@ -859,6 +859,67 @@ float exact_distance(int p, int q) {
     return ((s.x + s.y) + s.z) + s.w;
 }
 
+// Sums of eight samples from each of a tile's columns on, clamped to `range`.
+void row_sums(int at, vec2 range, out float sum[TILE]) {
+    float v[12];
+    [[unroll]] for (int i = 0; i < 12; i += 4) {
+        const vec4 w = clamp(vec4(src[at + i], src[at + i + 1], src[at + i + 2], src[at + i + 3]),
+                             vec4(range.x), vec4(range.y));
+        v[i] = w.x;
+        v[i + 1] = w.y;
+        v[i + 2] = w.z;
+        v[i + 3] = w.w;
+    }
+    const float middle = (v[4] + v[5]) + (v[6] + v[7]);
+    sum[0] = middle + ((v[0] + v[1]) + (v[2] + v[3]));
+    sum[1] = middle + ((v[1] + v[2]) + (v[3] + v[8]));
+    sum[2] = middle + ((v[2] + v[3]) + (v[8] + v[9]));
+    sum[3] = middle + ((v[3] + v[8]) + (v[9] + v[10]));
+    sum[4] = middle + ((v[8] + v[9]) + (v[10] + v[11]));
+}
+
+// Which of the origins of the tile at `at` can be within `limit` of the loaded block, at
+// `p`, a bit each: an exact distance is at least 64 times the square of the means'
+// difference. At 8 bits all samples beyond the block's range look alike, so with motion
+// most of a window gets past them. Clamping only brings the tile nearer, and it bounds
+// the rounding, which `most` has room for.
+uint near_in_mean(int p, int at, float limit) {
+    const float far = sqrt(limit) * 1.0001f;
+    const float lo = -to8_add / to8_mul;
+    const vec2 range = vec2(lo - far, lo + 1.0f / to8_mul + far);
+    const float most = 8.0f * far + 4e-4f * max(abs(range.x), abs(range.y));
+    float sum[TILE];
+    float row[TILE];
+    [[unroll]] for (int c = 0; c < 5; ++c) {
+        sum[c] = 0.0f;
+    }
+    [[dont_unroll]] for (int r = 0; r < 8; r += 2) {
+        [[unroll]] for (int i = 0; i < 2; ++i) {
+            const int q = p + (r + i) * STRIDE;
+            const float own = ((src[q] + src[q + 1]) + (src[q + 2] + src[q + 3])) +
+                              ((src[q + 4] + src[q + 5]) + (src[q + 6] + src[q + 7]));
+            row_sums(at + (r + i) * STRIDE, range, row);
+            [[unroll]] for (int c = 0; c < 5; ++c) {
+                sum[c] += row[c] - own;
+            }
+        }
+    }
+    uint near = 0u;
+    [[dont_unroll]] for (int k = 0; k < 5; ++k) {
+        [[unroll]] for (int c = 0; c < 5; ++c) {
+            near |= abs(sum[c]) > most ? 0u : 1u << (k * 5 + c);
+        }
+        // The next row of origins; the last round's is not used.
+        float next[TILE];
+        row_sums(at + min(k + 8, 11) * STRIDE, range, next);
+        row_sums(at + k * STRIDE, range, row);
+        [[unroll]] for (int c = 0; c < 5; ++c) {
+            sum[c] += next[c] - row[c];
+        }
+    }
+    return near;
+}
+
 // The last list entry whose exact distance may still be `limit`.
 uint reach(float limit) {
     const float r = (sqrt(limit) * 1.0001f + slack) / scale_step;
@@ -961,6 +1022,47 @@ void share_out(int b, bool keeper, int n) {
     }
 }
 
+// The list entries of a task's tile, its place (x, y), and which of its origins count:
+// every origin of the union once, and never the block itself.
+uint task_tile(uint task, bool in_centre, int range, int frame, inout int loaded,
+               out uint q[TILE * TILE], out int x, out int y) {
+    const int t = int(task & 255u);
+    if (t != loaded) {
+        get_block(t);
+        loaded = t;
+    }
+    int k = int(task >> 8);
+    const ivec4 r0 = unpack_rect(s_rect[t][0]);
+    const bool second = k >= tiles(r0);
+    const ivec4 rect = second ? unpack_rect(s_rect[t][1]) : r0;
+    k -= second ? tiles(r0) : 0;
+    const int across = (rect.z - rect.x + TILE) / TILE;
+    const int tx = rect.x + k % across * TILE;
+    const int ty = rect.y + k / across * TILE;
+    // A tile's samples stay inside the plane.
+    x = max(min(tx, WIDTH - SPAN), 0);
+    y = max(min(ty, HEIGHT - SPAN), 0);
+    uint valid = inside(ivec4(tx, ty, min(rect.zw, ivec2(tx, ty) + TILE - 1)), x, y);
+    const uint s0 = s_seed[t][0];
+    const uint s1 = s_seed[t][1];
+    if (in_centre) {
+        valid &= ~inside(window(s0, 0), x, y);
+    } else if (s1 != NO_SEED) {
+        const uint m = inside(window(s0, range), x, y);
+        valid &= second                    ? ~m
+                 : is_empty(s_rect[t][1]) ? m | inside(window(s1, range), x, y)
+                                          : m;
+    }
+    tile_distances(frame + y * STRIDE + x, q);
+    const ivec2 off = ivec2(x, y) - corner(t);
+    const uint place = uint(off.y * (1 << SIDE_BITS) + off.x);
+    [[unroll]] for (int i = 0; i < 25; ++i) {
+        q[i] = (q[i] >> Q_DROP << PLACE_BITS) + place +
+               uint(i / 5 * (1 << SIDE_BITS) + i % 5);
+    }
+    return valid;
+}
+
 // Leaves the group of each block in s_list, 17 words: its members as (x and y, z),
 // then their number.
 void search_blocks() {
@@ -1049,11 +1151,8 @@ void search_blocks() {
             share_out(b, keeper, n);
         }
 
-        // Pass 0 ranks the tiles' origins, pass 1 measures what the lists left out.
-        [[dont_unroll]] for (int pass = 0; pass < 2 && pooled > 0; ++pass) {
-            const bool ranking = pass == 0;
-            const bool dealt = step == 0 && ranking;
-            const int hop = dealt ? GROUPS : 1;
+        if (pooled > 0) {
+            const int hop = step == 0 ? GROUPS : 1;
             int done = 0;
             uint list[KEEP];
             [[unroll]] for (int i = 0; i < 16; ++i) {
@@ -1076,89 +1175,16 @@ void search_blocks() {
                     v[i] = ~0u;
                 }
                 if (task != ~0u) {
-                    const int t = int(task & 255u);
-                    if (t != loaded) {
-                        get_block(t);
-                        loaded = t;
-                    }
-                    int k = int(task >> 8);
-                    const ivec4 r0 = unpack_rect(s_rect[t][0]);
-                    const bool second = k >= tiles(r0);
-                    const ivec4 rect = second ? unpack_rect(s_rect[t][1]) : r0;
-                    k -= second ? tiles(r0) : 0;
-                    const int across = (rect.z - rect.x + TILE) / TILE;
-                    const int tx = rect.x + k % across * TILE;
-                    const int ty = rect.y + k / across * TILE;
-                    // A tile's samples stay inside the plane.
-                    const int x = max(min(tx, WIDTH - SPAN), 0);
-                    const int y = max(min(ty, HEIGHT - SPAN), 0);
-                    // Every origin of the union once, and never the block itself.
-                    uint valid =
-                        inside(ivec4(tx, ty, min(rect.zw, ivec2(tx, ty) + TILE - 1)), x, y);
-                    const uint s0 = s_seed[t][0];
-                    const uint s1 = s_seed[t][1];
-                    if (step == 0) {
-                        valid &= ~inside(window(s0, 0), x, y);
-                    } else if (s1 != NO_SEED) {
-                        const uint m = inside(window(s0, range), x, y);
-                        valid &= second                    ? ~m
-                                 : is_empty(s_rect[t][1]) ? m | inside(window(s1, range), x, y)
-                                                          : m;
-                    }
                     uint q[TILE * TILE];
-                    tile_distances(frame + y * STRIDE + x, q);
-                    const ivec2 off = ivec2(x, y) - corner(t);
-                    const uint place = uint(off.y * (1 << SIDE_BITS) + off.x);
-                    [[unroll]] for (int i = 0; i < 25; ++i) {
-                        q[i] = (q[i] >> Q_DROP << PLACE_BITS) + place +
-                               uint(i / 5 * (1 << SIDE_BITS) + i % 5);
+                    int x, y;
+                    const uint valid = task_tile(task, step == 0, range, frame, loaded, q, x, y);
+                    [[unroll]] for (int i = 0; i < 32; ++i) {
+                        wire[i] = i < 25 && (valid >> min(i, 24) & 1u) != 0u ? q[min(i, 24)]
+                                                                             : ~0u;
                     }
-                    if (ranking) {
-                        [[unroll]] for (int i = 0; i < 32; ++i) {
-                            wire[i] = i < 25 && (valid >> min(i, 24) & 1u) != 0u ? q[min(i, 24)]
-                                                                                 : ~0u;
-                        }
-                        sort32();
-                        [[unroll]] for (int i = 0; i < 16; ++i) {
-                            v[i] = wire[i];
-                        }
-                    } else {
-                        const uvec2 rest = s_rest[t];
-                        const vec4 gate = uintBitsToFloat(s_gate[t]);
-                        const ivec4 gate_key = ivec4(s_gate[t]);
-                        uint left = 0u;
-                        [[unroll]] for (int i = 0; i < 25; ++i) {
-                            left |= q[i] > rest.x && q[i] <= rest.y ? 1u << i : 0u;
-                        }
-                        left &= valid;
-                        bool unused;
-                        const ivec2 p = block_origin(t, unused);
-                        float errs[TAIL];
-                        int keys[TAIL];
-                        [[unroll]] for (int i = 0; i < 7; ++i) {
-                            errs[i] = FLT_MAX_;
-                            keys[i] = INT_MAX_;
-                        }
-                        uint hits = 0u;
-                        while (left != 0u) {
-                            const int i = findLSB(left);
-                            left &= left - 1u;
-                            const int at = (y + i / TILE) * STRIDE + x + i % TILE;
-                            const int key = frame_key + at;
-                            const float e =
-                                exact_distance(centre + p.y * STRIDE + p.x, frame + at);
-                            hits += e <= TH_SSE ? 1u : 0u;
-                            if (e <= TH_SSE &&
-                                (e < gate.x || (e == gate.x && key < gate_key.y) ||
-                                 e < gate.z || (e == gate.z && key < gate_key.w))) {
-                                keep_tail(errs, keys, e, key);
-                            }
-                        }
-                        [[unroll]] for (int i = 0; i < 7; ++i) {
-                            v[2 * i] = floatBitsToUint(errs[i]);
-                            v[2 * i + 1] = uint(keys[i]);
-                        }
-                        v[14] = hits;
+                    sort32();
+                    [[unroll]] for (int i = 0; i < 16; ++i) {
+                        v[i] = wire[i];
                     }
                 }
                 [[unroll]] for (int i = 0; i < 16; ++i) {
@@ -1171,29 +1197,15 @@ void search_blocks() {
                     [[unroll]] for (int i = 0; i < 16; ++i) {
                         w[i] = s_list[at + i];
                     }
-                    if (ranking) {
-                        [[unroll]] for (int i = 0; i < 16; ++i) {
-                            wire[i] = list[i];
-                            wire[i + 16] = w[i];
-                        }
-                        merge32();
-                        [[unroll]] for (int i = 0; i < 16; ++i) {
-                            list[i] = wire[i];
-                        }
-                    } else {
-                        found += int(w[14]);
-                        [[unroll]] for (int i = 0; i < 7; ++i) {
-                            const float e = uintBitsToFloat(w[2 * i]);
-                            if (e < FLT_MAX_) {
-                                keep_tail(tail_err, tail_key, e, int(w[2 * i + 1]));
-                                keep_best(e, int(w[2 * i + 1]));
-                            }
-                        }
+                    [[unroll]] for (int i = 0; i < 16; ++i) {
+                        wire[i] = list[i];
+                        wire[i + 16] = w[i];
+                    }
+                    merge32();
+                    [[unroll]] for (int i = 0; i < 16; ++i) {
+                        list[i] = wire[i];
                     }
                 }
-            }
-            if (!ranking) {
-                break;
             }
 
             barrier();
@@ -1293,6 +1305,84 @@ void search_blocks() {
                                         seeding ? best_key[k] : 0);
             }
             share_out(b, keeper, n);
+        }
+
+        // What the lists left out: the tiles once more, and everything in them that may
+        // still count is measured. Inside of the loop above it would slow down the ranking.
+        int done = 0;
+        [[dont_unroll]] for (int base = 0; base < pooled; base += THREADS) {
+            barrier();
+            s_task[lid] = ~0u;
+            barrier();
+            const int from = done;
+            if (keeper) {
+                for (; done < n && first + done < base + THREADS; ++done) {
+                    s_task[first + done - base] = uint(b) | uint(done) << 8;
+                }
+            }
+            barrier();
+            const uint task = s_task[lid];
+            float errs[TAIL];
+            int keys[TAIL];
+            [[unroll]] for (int i = 0; i < 7; ++i) {
+                errs[i] = FLT_MAX_;
+                keys[i] = INT_MAX_;
+            }
+            uint hits = 0u;
+            if (task != ~0u) {
+                uint q[TILE * TILE];
+                int x, y;
+                const uint valid = task_tile(task, step == 0, range, frame, loaded, q, x, y);
+                const int t = int(task & 255u);
+                const uvec2 rest = s_rest[t];
+                const vec4 gate = uintBitsToFloat(s_gate[t]);
+                const ivec4 gate_key = ivec4(s_gate[t]);
+                uint left = 0u;
+                [[unroll]] for (int i = 0; i < 25; ++i) {
+                    left |= q[i] > rest.x && q[i] <= rest.y ? 1u << i : 0u;
+                }
+                left &= valid;
+                bool unused;
+                const ivec2 p = block_origin(t, unused);
+                const float limit = min(max(gate.x, gate.z), TH_SSE);
+                // The means only tell more than 8 bits where the limit is wide against the
+                // block's range. A trace wants the full count.
+                if (left != 0u && TRACE == 0 && limit * to8_mul * to8_mul > 4.0f) {
+                    left &= near_in_mean(centre + p.y * STRIDE + p.x, frame + y * STRIDE + x,
+                                         limit);
+                }
+                while (left != 0u) {
+                    const int i = findLSB(left);
+                    left &= left - 1u;
+                    const int at = (y + i / TILE) * STRIDE + x + i % TILE;
+                    const int key = frame_key + at;
+                    const float e = exact_distance(centre + p.y * STRIDE + p.x, frame + at);
+                    hits += e <= TH_SSE ? 1u : 0u;
+                    if (e <= TH_SSE && (e < gate.x || (e == gate.x && key < gate_key.y) ||
+                                        e < gate.z || (e == gate.z && key < gate_key.w))) {
+                        keep_tail(errs, keys, e, key);
+                    }
+                }
+            }
+            [[unroll]] for (int i = 0; i < 7; ++i) {
+                s_list[lid * KEEP + 2 * i] = floatBitsToUint(errs[i]);
+                s_list[lid * KEEP + 2 * i + 1] = uint(keys[i]);
+            }
+            s_list[lid * KEEP + 14] = hits;
+            barrier();
+            for (int k = from; k < done; ++k) {
+                const int at = (first + k - base) * KEEP;
+                found += int(s_list[at + 14]);
+                for (int i = 0; i < 7; ++i) {
+                    const float e = uintBitsToFloat(s_list[at + 2 * i]);
+                    if (e == FLT_MAX_) {
+                        break;
+                    }
+                    const int key = int(s_list[at + 2 * i + 1]);
+                    keep_tail(tail_err, tail_key, e, key);
+                    keep_best(e, key);
+                }
+            }
         }
 
         found = min(found, step == 0 ? TAIL : 8);
