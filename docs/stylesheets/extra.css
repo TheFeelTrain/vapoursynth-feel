@@ -14,6 +14,11 @@
   white-space: nowrap;
 }
 
+/* A gap where a second half of a table begins beside the first. */
+.md-typeset table:not([class]) [style*="right"] + :not([style]) {
+  padding-inline-start: 2.5rem;
+}
+
 /* Keep the spaces that put the slashes of a column below each other. */
 .md-typeset td[style*="right"] code {
   white-space: pre;

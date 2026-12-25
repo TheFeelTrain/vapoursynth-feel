@@ -220,11 +220,11 @@ filter replaces a vs-jetpack function, two blocks titled `vs-jetpack` and `vsfee
 show the same calls in the same order. Plain words that a beginner understands,
 nothing about how it works inside.
 
-`tools/benchmark_page.py` writes `docs/performance.md` and the README's tables from
-`docs/benchmarks/`, so don't edit those by hand. With a GPU's name it measures the
-installed one first, with `cpu` the installed CPU, for the references that run there. A
-new filter gets a row in its `FILTERS`, or in `tools/benchmark_chains.py` if it replaces a
-vs-jetpack function.
+`tools/benchmark_page.py` writes `docs/performance.md` and the tables of the README and
+of `docs/vram.md` from `docs/benchmarks/`, so don't edit those by hand. With a GPU's name
+it measures the installed one first, with `cpu` the installed CPU, for the references that
+run there, and with `vram` how much VRAM the filters take. A new filter gets a row in its
+`FILTERS`, or in `tools/benchmark_chains.py` if it replaces a vs-jetpack function.
 
 ```bash
 uv run --isolated --only-group docs zensical serve           # preview on http://localhost:8000

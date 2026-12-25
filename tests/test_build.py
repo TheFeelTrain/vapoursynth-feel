@@ -626,6 +626,33 @@ def test_benchmark_page_measures(monkeypatch, tmp_path, page, name):
             page.measure(name, ["Repair"])
 
 
+def test_benchmark_page_measures_vram(monkeypatch, tmp_path, page):
+    """The highest number a script notes becomes its cell, and the other rows and text stay."""
+    seen = []
+
+    def run_vspipe(script, seconds, timeout, no_download, requests):
+        text = script.read_text()
+        seen.append((no_download, requests, "core.max_vram_cache_size = 5000" in text))
+        note = re.search(r'open\("?\'?([^"\')]+)', text)[1]
+        Path(note).write_text(str((2 if "width * 2" in text else 1) << 30))
+
+    results = shutil.copytree(page.DOCS / "benchmarks", tmp_path / "benchmarks")
+    monkeypatch.setattr(page, "DOCS", tmp_path)
+    monkeypatch.setattr(page.B, "run_vspipe", run_vspipe)
+    before = json.loads((results / "vram.json").read_text())
+    page.measure_vram(["Grainer, gauss", "Deblock"])
+    assert seen == [(False, 16, True)] * 12
+    after = json.loads((results / "vram.json").read_text())
+    assert after == before | dict.fromkeys(("Grainer", "Deblock"), [1.0, 2.0])
+    text = page.pages()[tmp_path / "vram.md"]
+    assert text.count("| 1.0 GB | 2.0 GB |") >= 2 and "[Grainer](filters/grainer.md " in text
+    halves = [re.findall(r"\[(\w+)\]\(", x) for x in text.splitlines() if x.startswith("| [")]
+    left, right = ([x[i] for x in halves if i < len(x)] for i in (0, 1))
+    assert left + right == sorted(after, key=str.lower) and len(left) - len(right) in (0, 1)
+    by_hand = page.VRAM.read_text().partition("\n\nNote that")
+    assert by_hand[1] and text.endswith("".join(by_hand[1:]))
+
+
 def test_benchmark_page_names_the_cpu(monkeypatch, tmp_path, page):
     """A GPU is compared with the CPU of its machine if that was measured, else with DEFAULT_CPU."""
     results = shutil.copytree(page.DOCS / "benchmarks", tmp_path / "benchmarks")
