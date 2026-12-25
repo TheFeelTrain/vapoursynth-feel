@@ -517,35 +517,81 @@ def test_benchmark_page_names_the_versions(page):
     assert "3.0.0</span>" in mixed and "3.1.0</span>" in mixed
 
 
+def _stub_measuring(monkeypatch, tmp_path, page, bench):
+    """Measure in ``tmp_path``, with ``bench(row, fmt, arms)`` for the fps."""
+    (tmp_path / "clip.mkv").write_bytes(b"")
+    (tmp_path / "benchmarks").mkdir()
+    monkeypatch.setattr(page, "DOCS", tmp_path)
+    monkeypatch.setattr(page, "installed", lambda kind: "this one")
+    names = {*page.FILTERS.values(), "vs-jetpack"}
+    monkeypatch.setattr(page, "versions", lambda: {name: f"{name} 2" for name in names})
+    monkeypatch.setattr(page.B, "DEFAULT_CLIP", str(tmp_path / "clip.mkv"))
+    monkeypatch.setattr(page, "CLIP_SHA256", hashlib.sha256(b"").hexdigest())
+    monkeypatch.setattr(
+        page.B, "bench_filter", lambda row, ns, _: bench(row, ns.format, ns.plugins)
+    )
+    monkeypatch.setattr(
+        page.C, "bench_row", lambda row, fmt, *a: bench(page.C._name(row.vsfeel), fmt, a[-1])
+    )
+
+
+def test_benchmark_page_new_version_that_fails(monkeypatch, tmp_path, page):
+    """A new version of a reference that fails in a format it takes isn't saved as 0."""
+
+    def bench(row, fmt, arms):
+        return dict.fromkeys(arms[:1] if (row, fmt) == ("eedi3", "f32") else arms, 5.0)
+
+    _stub_measuring(monkeypatch, tmp_path, page, bench)
+    results = tmp_path / "benchmarks" / "card.json"
+    before = {"reference": "vszip 1", **dict.fromkeys(("u16", "f16", "f32"), [7.0, 6.0])}
+    results.write_text(json.dumps({"gpu": "this one", "fps": {"EEDI3": before}}))
+    with pytest.raises(SystemExit, match=r"failed: EEDI3 \(f32\)$"):
+        page.measure("card", [])
+    assert json.loads(results.read_text())["fps"]["EEDI3"] == {
+        "reference": "vszip 2",
+        "u16": [5.0, 5.0],
+        "f16": [5.0, 5.0],
+    }
+
+
+def test_benchmark_page_reference_that_fails_at_first(monkeypatch, tmp_path, page):
+    """On a new machine, only the formats a reference doesn't take are saved as 0."""
+    lacks = [("hysteresis", "f16"), ("Grainer, poisson", "f32")]
+
+    def bench(row, fmt, arms):
+        failed = row == "AWarpSharp" or (row, fmt) in lacks
+        return {} if failed else dict.fromkeys(arms, 5.0)
+
+    _stub_measuring(monkeypatch, tmp_path, page, bench)
+    with pytest.raises(SystemExit, match=r"failed: AWarpSharp \(u16\), AWarpSharp \(f32\)$"):
+        page.measure("cpu", [])
+    fps = json.loads((tmp_path / "benchmarks" / "cpu-this-one.json").read_text())["fps"]
+    assert "AWarpSharp" not in fps
+    assert fps["Hysteresis"]["f16"] == fps["Grainer, poisson"]["f32"] == [0.0]
+
+
 @pytest.mark.parametrize("name", ["card", "cpu"])
 def test_benchmark_page_measures(monkeypatch, tmp_path, page, name):
     """A GPU's file gets vsfeel and the references on the GPU, a CPU's the other references.
     A failed run leaves what is there."""
     asked = {}
 
-    def bench(row, arms):
+    def bench(row, fmt, arms):
         asked[row] = arms
         return {} if row == "wnnm" else dict.fromkeys(arms, 5.0)
 
-    clip = tmp_path / "clip.mkv"
-    clip.write_bytes(b"")
+    _stub_measuring(monkeypatch, tmp_path, page, bench)
     results = tmp_path / "benchmarks" / f"{name.replace('cpu', 'cpu-this-one')}.json"
-    results.parent.mkdir()
     before = {"WNNM": {"u16": [7.0, 6.0]}}
     for row, reference in {"Repair": "zsmooth 1", "BM3D": "vszip 1", "EEDI3": "vszip 2"}.items():
         before[row] = {"reference": reference, "u8": [7.0]}
     results.write_text(json.dumps({name.replace("card", "gpu"): "this one", "fps": before}))
-    monkeypatch.setattr(page, "DOCS", tmp_path)
-    monkeypatch.setattr(page, "installed", lambda kind: "this one")
-    names = {*page.FILTERS.values(), "vs-jetpack"}
-    monkeypatch.setattr(page, "versions", lambda: {name: f"{name} 2" for name in names})
-    monkeypatch.setattr(page.B, "DEFAULT_CLIP", str(clip))
-    monkeypatch.setattr(page.B, "bench_filter", lambda row, ns, _: bench(row, ns.plugins))
-    monkeypatch.setattr(page.C, "bench_row", lambda row, *a: bench(page.C._name(row.vsfeel), a[-1]))
 
+    clip = tmp_path / "clip.mkv"
+    clip.write_bytes(b"another")
     with pytest.raises(SystemExit, match="same clip"):
         page.measure(name, [])
-    monkeypatch.setattr(page, "CLIP_SHA256", hashlib.sha256(b"").hexdigest())
+    clip.write_bytes(b"")
     if name == "cpu":
         page.measure(name, [])
         rows = page.names()

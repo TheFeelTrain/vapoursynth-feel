@@ -60,6 +60,12 @@ FILTERS = {
     "wnnm": "nss_vk",
 }
 ON_CPU = ("hysteresis", "zsmooth")
+NOT_TAKEN = {  # formats that the reference of a filter doesn't support
+    "bm3d": ("u16", "f16"),
+    "dfttest": ("f16",),
+    "hysteresis": ("f16",),
+    "wnnm": ("u16", "f16"),
+}
 PACKAGES = {  # else vapoursynth-<name>
     "dctf": "vapoursynth-dctfilter",
     "nss_vk": "vapoursynth-nssfactory",
@@ -121,16 +127,20 @@ def measure(name: str, wanted: list[str]) -> None:
     failed = []
 
     def add(
-        row: str, fmt: str, reference: str, on_cpu: bool, run: Callable[[list[str]], dict]
+        row: str,
+        fmt: str,
+        reference: str,
+        taken: bool,
+        on_cpu: bool,
+        run: Callable[[list[str]], dict],
     ) -> None:
         arms = ["vsfeel"] * (kind == "gpu") + [reference] * (on_cpu == (kind == "cpu"))
         if not arms or wanted and row not in wanted:
             return
         got = run(arms)
         fps = [round(got.get(arm, 0.0), 1) for arm in arms]
-        # Only a reference may lack a format, and only if it hasn't been measured before.
-        old = data["fps"].get(row, {}).get(fmt, [kind == "gpu"])
-        if any(before and not now for before, now in zip(old, fps)):
+        # Only a reference may have no fps, in a format it doesn't take.
+        if any(not now and (taken or arm == "vsfeel") for arm, now in zip(arms, fps)):
             failed.append(f"{row} ({fmt})")
             return
         entry = data["fps"].setdefault(row, {})
@@ -152,12 +162,14 @@ def measure(name: str, wanted: list[str]) -> None:
                 ns.plugins = arms
                 return B.bench_filter(fname, ns, schedule)
 
-            add(B.FILTERS[fname].title, ns.format, reference, reference in ON_CPU, run)
+            taken = ns.format not in NOT_TAKEN.get(fname, ())
+            add(B.FILTERS[fname].title, ns.format, reference, taken, reference in ON_CPU, run)
         for row in (row for table in C.TABLES.values() for row in table if ns.format in C.FORMATS):
             add(
                 C._name(row.vsfeel),
                 ns.format,
                 "vs-jetpack",
+                ns.format in row.formats,
                 not row.on_gpu,
                 lambda arms, row=row: C.bench_row(row, ns.format, ns, schedule, arms),
             )
