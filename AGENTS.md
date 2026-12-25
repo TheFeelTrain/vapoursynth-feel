@@ -217,9 +217,8 @@ argument, what those comments leave open, examples, and what it replaces in
 vs-jetpack. Plain words, nothing about how it works inside.
 
 ```bash
-uv sync --only-group docs
-uv run --no-sync zensical serve           # preview
-uv run --no-sync zensical build --strict  # as the workflow does, fails on broken links
+uv run --isolated --only-group docs zensical serve           # preview on http://localhost:8000
+uv run --isolated --only-group docs zensical build --strict  # as the workflow does, fails on broken links
 ```
 
 ## Environment (uv)
