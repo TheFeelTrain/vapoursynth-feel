@@ -35,6 +35,7 @@ struct MvSuperGeometry {
     int ss_w {}, ss_h {}; // chroma subsampling, as shifts
     int chroma {};        // 0 for a Gray clip
     int bits { 16 };      // of the clip's integers; 16 for floats
+    int sharp { 2 };      // the filter for the half pixels; 2 with pel 1
 
     bool operator==(const MvSuperGeometry &) const = default;
 };
@@ -151,6 +152,7 @@ struct MvVectorGeometry {
     int ss_w {}, ss_h {};
     int chroma {};   // whether the SADs count chroma
     int bits { 16 }; // the super's, which the SADs are made from
+    int sharp { 2 }; // the super's
     int directions {};
 
     bool operator==(const MvVectorGeometry &) const = default;

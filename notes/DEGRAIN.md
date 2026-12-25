@@ -4,8 +4,8 @@
 neighbours, `core.vsfeel.Super` prepares the search clip, and `vsfeel.feel_degrain` runs
 the whole of vs-jetpack's `mc_degrain`. Integers of 8 to 16 bits are bit-exact against
 MVUtensils 11, for u16 the whole chain included; f32 is exact against its build without
-fused multiply-adds; f16 is the rounded f32 output. Blocks from 8 to 128 at half overlap,
-`pel` 1 and 2, `sharp=2`, every `rfilter`; anything else is refused.
+fused multiply-adds; f16 is the rounded f32 output. Blocks from 4 to 128 with overlaps
+from 0 to half, `pel` 1 and 2, every `sharp` and `rfilter`; anything else is refused.
 
 | ms per frame, 1080p 4:2:0 u16 | Radeon 8060S | RTX 5070 | RTX 5070 Ti | RTX 3060 | RTX 2080 Ti |
 |---|---:|---:|---:|---:|---:|
@@ -29,7 +29,13 @@ of the super and vector frames, which the search shares.
   and blends them at once.
 - **Blocks that share a vector share its samples.** Four blocks per cell and direction
   have 1.15 to 1.49 distinct vectors on real pictures.
-- **Degrain takes no super clip.** It computes a half-pel sample where it needs one, from
+- **The rest has a kernel of its own, `ENTRY_GENERAL`,** which reads the moved samples from the
+  `super` clip: other overlaps, blocks of 4, `sharp` 0 and 1, and a padding below 10 (5 in
+  chroma). The options alone decide which one runs, never whether `super` was given. With the
+  same blocks at `radius=3` (`sharp=1`) it takes 3 to 4 times as long as the other on an RTX
+  3060, RTX 2080 Ti and Radeon 8060S, 1.3 to 1.7 times on an RTX 5070 and 5090. Probably the
+  cache: the super's half-pel planes are four times the memory.
+- **The usual kernel takes no super clip.** It computes a half-pel sample where it needs one, from
   the clip itself, with clamped coordinates. That equals MVUtensils' padded half-pel
   planes for integers when the padding is at least 10, 5 in chroma: its special
   rules for the outermost rows then only see the repeated edge. In f32 only samples of
@@ -132,8 +138,7 @@ The same sum is 177 us on an RTX 5070 and 437 us on an RTX 3060.
   different tile sizes.
 - WEIGHT inside RENDER: saves a pass and a barrier, repeats each block's weights for
   every tile.
-- `pel=4`, other `sharp` values, other overlaps. Only half overlap
-  has the four-blocks-per-cell structure.
+- `pel=4`.
 
 ## Do not retry
 

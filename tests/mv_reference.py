@@ -23,6 +23,7 @@ SUPER_FIELDS = (
     "SsH",
     "Chroma",
     "Bits",
+    "Sharp",
 )
 VECTOR_FIELDS = (*SUPER_FIELDS[:11], "NBlkX", "NBlkY", *SUPER_FIELDS[12:], "Directions")
 
@@ -32,6 +33,7 @@ def _pitch(samples: int, to: int = 16) -> int:
 
 
 def super_geometry(frame: vs.VideoFrame) -> dict[str, int]:
+    """What a super frame of either plugin was made with; MVUtensils does not tell its "sharp"."""
     p = frame.props
     if "FeelSuper" in p:
         return dict(zip(SUPER_FIELDS, p["FeelSuper"][1:], strict=True))
@@ -55,7 +57,7 @@ def super_geometry(frame: vs.VideoFrame) -> dict[str, int]:
                 q("VPad"),
             ]
             + [q("Pel"), q("Levels"), q("XRatioUV") - 1, q("YRatioUV") - 1, q("Chroma")]
-            + [min(q("BitsPerSample"), 16)],
+            + [min(q("BitsPerSample"), 16), 2],
             strict=True,
         )
     )
@@ -167,6 +169,7 @@ def vectors_from_mvu(clips: list[vs.VideoNode]) -> vs.VideoNode:
         q(f, "YRatioUV") - 1,
         chroma,
         min(q(f, "BitsPerSample"), 16),
+        2,
         len(clips),
     ]
     deltas = [q(c.get_frame(0), "DeltaFrame") for c in clips]
