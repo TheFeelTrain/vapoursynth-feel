@@ -37,10 +37,11 @@ from .vsaa import ensure_resident
 # What mc_degrain takes from a preset, and what AnalyseMany's own refinement steps
 # take over from the search.
 SUPER = ("sharp", "rfilter", "pelclip")
-SHARED = ("mvlambda", "pnew", "satd", "search")
-RECALCULATE = (*SHARED, "smooth", "searchparam", "meander")
+SHARED = ("mvlambda", "pnew", "satd")
+RECALCULATE = (*SHARED, "search", "smooth", "searchparam", "meander")
 ANALYZE = (
-    *(*SHARED, "searchparam", "pelsearch", "lsad", "plevel", "globalmv", "pzero", "pglobal"),
+    *(*SHARED, "search", "searchparam", "pelsearch", "lsad", "plevel", "globalmv"),
+    *("pzero", "pglobal"),
     *("badsad", "badrange", "meander", "trymany"),
 )
 
@@ -167,6 +168,7 @@ def feel_degrain(
         )
         built_in = (
             again.get("smooth", True)
+            and again.get("search", 2) == 2
             and again.get("searchparam", 2) == 2
             and all(again.get(k) == analyze.get(k) for k in SHARED)
         )

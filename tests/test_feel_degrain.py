@@ -62,6 +62,12 @@ def clip_of(fmt, size=None):
             (320, 180),
             {**BAD, "thsad_recalc": 0, "preset": {key: {"searchparam": 5} for key in SEARCHES}},
         ),
+        (
+            "YUV420P16",
+            (320, 180),
+            {**BAD, "thsad_recalc": 0, "preset": {key: {"search": 3} for key in SEARCHES}},
+        ),
+        ("YUV420P16", (320, 180), {**BAD, "preset": {"analyze_args": {"search": 1}}}),
         # mc_degrain takes the weights from here, but not the levels, and fills in the pad.
         (
             "YUV420P16",
@@ -78,7 +84,7 @@ def clip_of(fmt, size=None):
         ),
     ],
     ids=(
-        "default main main-odd tr3-444 8-bit 10-bit gray filters scene coherence recalculate range preset"
+        "default main main-odd tr3-444 8-bit 10-bit gray filters scene coherence recalculate range search-3 search-1 preset"
     ).split(),
 )
 def test_matches_reference(fmt, size, kwargs, tmp_path):

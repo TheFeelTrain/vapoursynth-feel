@@ -42,8 +42,10 @@ core.vsfeel.Recalculate(
     (int, default: 1): Set to `0` to search luma (brightness) only and ignore chroma (color).
 - ### `satd`
     (int, default: 0): Set to `1` to score block matches with SATD (a transform-based check) instead of plain pixel differences (SAD). Runs slower.
-- ### `searchparam`, `pnew`, `meander`, `search`
-    (int, defaults: 2, 25, 1, 2): Fine-tuning parameters matching MVUtensils (`search` accepts only `2`).
+- ### `search`, `searchparam`
+    (int, defaults: 2, 2): How to search and how far, like `search` and `pelsearch` in [AnalyseMany](analysemany.md).
+- ### `pnew`, `meander`
+    (int, defaults: 25, 1): Fine-tuning parameters matching MVUtensils.
 
 See also [Differences from MVUtensils](super.md#differences-from-mvutensils).
 

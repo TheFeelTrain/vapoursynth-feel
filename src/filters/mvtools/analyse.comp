@@ -202,8 +202,9 @@ void main() {
 shared uvec2 parts[8 * THREADS]; // luma and chroma of a candidate, per thread
 
 // Whether a step has a candidate c that can still win, and what its distance costs.
-bool offered(Search s, Step step, int c, int way, Best best, out ivec2 v, out uint far) {
-    const bool there = candidate(step, c, way, best.v, best.v, v);
+bool offered(Search s, Step step, int c, int way, ivec2 start, Best best, out ivec2 v,
+             out uint far) {
+    const bool there = candidate(step, c, way, start, best.v, v);
     far = distance_cost(s.lambda, s.predictor, v);
     return there && all(greaterThanEqual(v, s.lo)) && all(lessThan(v, s.hi)) &&
            far < best.cost;
@@ -216,7 +217,7 @@ float chroma_of_vector(Search s, vec4 centre[MAX_HIGH][4][GROUPS], ivec2 v) {
 }
 
 // This thread's part of the 8 candidates.
-void measure_all(Search s, Step step, int way, Best best, out float luma[8],
+void measure_all(Search s, Step step, int way, ivec2 start, Best best, out float luma[8],
                  out float chroma[8]) {
     const int pattern = pattern_of(step);
     const bool whole = is_whole(s, pattern, best.v);
@@ -255,12 +256,13 @@ void measure_all(Search s, Step step, int way, Best best, out float luma[8],
                 }
             }
         }
-        return;
     }
-    [[dont_unroll]] for (int c = 0; c < 8; ++c) {
+    // No early return: with one, and with blocks beside it that come here, NVIDIA's driver 620
+    // gave a ring the zeros of the hexagon before it.
+    [[dont_unroll]] for (int c = whole ? 8 : 0; c < 8; ++c) {
         ivec2 v;
         uint far;
-        if (offered(s, step, c, way, best, v, far)) {
+        if (offered(s, step, c, way, start, best, v, far)) {
             float sum = 0.0;
             [[dont_unroll]] for (int n = 0; n < HIGH; ++n) {
                 vec4 tile[4][GROUPS];
@@ -296,14 +298,15 @@ void main() {
     s.predictor = best.v;
     s.lambda = b.y == 0 ? 0u : uint(g.lambda);
     int way = -1;
-    Step step = Step(g.range > 1 ? HEXAGON : LAST_RING, 0, 0, g.range, false);
+    Step step = first_step(true, SEARCH == EXHAUSTIVE);
     [[dont_unroll]] while (step.kind != DONE) {
+        const ivec2 start = SEARCH == HEXAGONS ? best.v : s.predictor; // the former unused
         if (live) {
             for (int n = 0; n < PORTIONS; ++n) {
                 Search q = s;
                 q.place = portion(s.place, n);
                 float luma[8], chroma[8];
-                measure_all(q, step, way, best, luma, chroma);
+                measure_all(q, step, way, start, best, luma, chroma);
                 [[unroll]] for (int c = 0; c < 8; ++c) {
                     const int i = (s.at + c) * LANES + s.lane;
                     parts[i] = uvec2(add_portion(n, parts[i].x, luma[c]),
@@ -322,7 +325,7 @@ void main() {
             const uint a = to_sad(luma), b = to_sad(chroma);
             ivec2 v;
             uint far;
-            const bool on = live && offered(s, step, c, way, best, v, far);
+            const bool on = live && offered(s, step, c, way, start, best, v, far);
             sad[s.at + c] = a + b;
             const uint with_a = plus(plus(far, a), penalty(PNEW, a));
             cost[s.at + c] = on ? plus(plus(with_a, b), penalty(PNEW, b)) : NONE;
@@ -338,11 +341,11 @@ void main() {
         }
         if (winner >= 0) {
             ivec2 v;
-            candidate(step, winner, way, best.v, best.v, v);
+            candidate(step, winner, way, start, best.v, v);
             best.v = v;
             best.sad = sad[s.at + winner];
         }
-        way = winner < 0 ? -1 : step.kind == TURN ? (way + 5 + winner) % 6 : winner;
+        way = way_of(step, way, winner);
         step = next_step(step);
     }
     if (live && s.lane == 0) {
@@ -730,16 +733,10 @@ void main() {
                 any_moved = any_moved || note[i].moved;
             }
             sync();
-            step = Step(!any_moved       ? DONE
-                        : g.coarse != 0 ? RINGS
-                        : g.range > 1   ? HEXAGON
-                                        : LAST_RING,
-                        1, 0, g.range, false);
+            step = first_step(any_moved, g.coarse != 0);
         } else {
             const int winner = pick(s, best);
-            way = winner < 0           ? -1
-                  : step.kind == TURN ? (way + 5 + winner) % 6
-                                      : winner;
+            way = way_of(step, way, winner);
             step = next_step(step);
         }
 #ifdef ENTRY_FINISH

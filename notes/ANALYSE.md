@@ -10,7 +10,7 @@ equal ones; it did in none of 146,000. Where sharpened half pixels are beyond 0 
 and white, SADs came out up to 0.06% smaller, and with `pnew=0` 4 of 320 vectors were others.
 Without that the sum starts again at 0, and at any block size most vectors can be wrong.
 f16 is exact against f32 on the same samples. Blocks of 8, 16, 32, 64 and 128 at half
-overlap, `pel` 1 or 2, `search=2`, `trymany=0`; anything else is refused.
+overlap, `pel` 1 or 2, `search` 1 to 3, `trymany=0`; anything else is refused.
 
 | GPU ms per frame, vectors only, 1080p 4:2:0 u16 | Radeon 8060S | RTX 5090 | RTX 5070 Ti | RTX 5070 | RTX 3060 | RTX 2080 Ti |
 |---|---:|---:|---:|---:|---:|---:|
@@ -60,8 +60,8 @@ frames.
   that holds only their own patterns (`SearchSpec::together`).
 - **Blocks from 32x32 up remember their last 32 candidates** (`seen[]`), so a later round
   measures only what is new.
-- **Nearly all searches use other kernels**, see below. The ones above serve padding below 4,
-  and `searchparam` or `pelsearch` other than 2 (`is_small()`).
+- **Nearly all searches use other kernels**, see below. The ones above serve padding below 4
+  (`is_small()`).
 - **Barriers wait for the lists' counts only before a dispatch that reads one.** Most passes of a
   quiet frame find nothing to do, and there it is the barriers that take the time: about 4% of a
   clean clip at blocks 16 on the RTX 5090, 2% on the RTX 5070.
@@ -165,6 +165,12 @@ them only find out that nothing changes, and far too much with grain.
   Exactly 239 words put the next array across the 32 that threads read side by side: 9.5
   instead of 8.4 ms with noise of sigma 3 on the RTX 5070.
 - **The top level has no rows.** Its vectors start from SADs, which `used` does not hold.
+- **Any `search` and range can go through the tables** (`STEP_BY_STEP`): settling and rows then
+  take their steps from `next_step()`, as the general kernels do. Rings and hexagons with a
+  range of 2 keep their shorter ways. With `search=1` the finest level is searched like a coarse one.
+- **`search=1` stops at a range of 4.** Vectors outside the windows are measured again whenever a
+  block has another turn, and with noise that is most of them: a 1080p frame at tr=1 with sigma 10
+  takes an RTX 3060 0.28 s at a range of 4, 1.5 s at 8. The CPU has every block once.
 
 ### Exactness traps
 
@@ -235,7 +241,17 @@ Other formats, search only, the clip of 32 frames, with the general rounds and w
 | blocks 8 | 4.4 / 3.9 | 9.2 / 10.8 | 7.3 / 8.2 | 6.1 / 6.8 |
 | the same, sigma 3 | 39 / 18 | 85 / 46 | 67 / 34 | 52 / 27 |
 
-Half of that clip is cuts and fast motion, where most vectors lie outside the windows. In its
+Longer searches of the finest level against MVUtensils on the CPU: 1080p, blocks 16, tr=1, ms:
+
+| clean / sigma 3 | RTX 5090 | Core Ultra 9 285K | RTX 3060 | RTX 2080 Ti | RTX 5070 |
+|---|---:|---:|---:|---:|---:|
+| `search=2` | 1.3 / 5.5 | 3.8 / 4.4 | 5.3 / 19 | 3.8 / 14 | 1.9 / 6.8 |
+| `search=1` | 1.4 / 7.8 | 4.8 / 5.9 | 5.5 / 24 | 4.1 / 18 | 2.2 / 9.6 |
+| `search=1, pelsearch=4` | 3.7 / 37 | 9.9 / 14 | 15 / 90 | 12 / 89 | 5.2 / 53 |
+| `search=3` | 2.4 / 19 | 5.7 / 7.8 | 9.0 / 55 | 7.2 / 44 | 3.3 / 24 |
+| `search=3, pelsearch=16` | 8.8 / 102 | 12 / 18 | 29 / 290 | 23 / 203 | 11 / 131 |
+
+Half of the clip of 32 frames is cuts and fast motion, where most vectors lie outside the windows. In its
 ordinary frames the tables are 1.4 to 1.9 times as fast at blocks 16 and 1.2 to 1.4 times at
 blocks 64 on all four cards. Blocks 8 come out even, except on the RTX 5070, where they are 1.3
 times as fast.

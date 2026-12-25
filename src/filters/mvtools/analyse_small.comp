@@ -539,6 +539,7 @@ const bool PATTERNS = BLK > 16;
 #define ON_COARSE 0
 #define IS_HEXAGON(pattern) true // if it is not FIRST_OF_8
 #endif
+const bool BY_STEPS = TOGETHER == STEP_BY_STEP;
 shared uint wished_luma[WISHES], wished_chroma[WISHES];
 
 // For the rings of the coarser levels, which are done for JOBS blocks at once: the sums of all
@@ -859,8 +860,11 @@ uint pattern_around(int step, ivec2 middle, ivec2 lo, ivec2 hi) {
                          : step == 2      ? SECOND_OF_8
                                           : LAST_OF_8;
     const int reach = pattern == FIRST_OF_8 ? 1 : 2;
-    // measure_pattern() has the hexagon at half a pixel's distance only.
-    const bool there = pattern != HEXAGON_OF_6 || g.pel_shift != 0;
+    // measure_pattern() has the hexagon at half a pixel's distance only, and the outer ring
+    // at a whole one.
+    const bool there = SEARCH == EXHAUSTIVE
+                           ? pattern == FIRST_OF_8 || g.pel_shift == 0
+                           : pattern != HEXAGON_OF_6 || g.pel_shift != 0;
     return there && all(greaterThanEqual(middle - reach, lo)) &&
                    all(lessThan(middle + reach, hi))
                ? pattern
@@ -895,10 +899,11 @@ uint lacking(ivec2 middle) {
     return uint(SQUARE - have.x * have.y);
 }
 
-// Whether they are measured as a square. All of it has to be within bounds.
+// Whether they are measured as a square. All of it has to be within bounds, and on whole
+// pixels, as it is not on the finest level at pel 2.
 bool is_square(uint lack, ivec2 middle, ivec2 lo, ivec2 hi) {
-    return lack > FEW && all(greaterThanEqual(middle - 2, lo)) &&
-           all(lessThan(middle + 2, hi));
+    return (SEARCH != EXHAUSTIVE || g.pel_shift == 0) && lack > FEW &&
+           all(greaterThanEqual(middle - 2, lo)) && all(lessThan(middle + 2, hi));
 }
 
 // Puts a square on the list.
@@ -1076,6 +1081,29 @@ uint look_up_step(int step, Search s, ivec2 middle, inout Best best, inout int p
     return open;
 }
 
+// The same for a step of any search. Its candidates stay in cand[].
+uint look_up_any(Step step, int way, ivec2 centre, Search s, inout Best best,
+                 inout int place) {
+    uint open = 0u;
+    const uint limit = best.cost;
+    const ivec2 middle = best.v;
+    [[unroll]] for (int c = 0; c < CANDIDATES; ++c) {
+        ivec2 v;
+        const bool there = candidate(step, c, way, centre, middle, v);
+        cand[c] = pack_vector(v);
+        if (there && all(greaterThanEqual(v, s.lo)) && all(lessThan(v, s.hi)) &&
+            distance_cost(s.lambda, s.predictor, v) < limit) {
+            look_up(c, v);
+            if (missing[c]) {
+                open |= 1u << c;
+            } else {
+                judge(s, c, v, answers[c], best, place);
+            }
+        }
+    }
+    return open;
+}
+
 // Measures the candidates of `open`. They are `pattern` around `middle`, all of it within
 // bounds, or SINGLE.
 void measure_open(Turn t, int step, Search s, uint open, uint pattern, ivec2 middle,
@@ -1100,8 +1128,9 @@ void measure_open(Turn t, int step, Search s, uint open, uint pattern, ivec2 mid
                         wished_chroma[first + c] = 0u;
                     }
                     if (pattern == SINGLE && (open >> c & 1u) != 0u) {
-                        const uint v = LATER(step) ? pack_vector(middle + step_to(step, c))
-                                                   : cand[c];
+                        const uint v = LATER(step) && !BY_STEPS
+                                           ? pack_vector(middle + step_to(step, c))
+                                           : cand[c];
                         wish[(at >> 16) + i] = uvec3(v, uint(t.id), uint(first) + i);
                         ++i;
                     }
@@ -1123,7 +1152,9 @@ void measure_open(Turn t, int step, Search s, uint open, uint pattern, ivec2 mid
                 if ((open >> c & 1u) != 0u) {
                     const Sums sums = sums_of(wished_luma[first], wished_chroma[first]);
                     if (LATER(step)) {
-                        judge(s, c, middle + step_to(step, c), sums, best, place);
+                        const ivec2 v = BY_STEPS ? unpack_vector(cand[c])
+                                                 : middle + step_to(step, c);
+                        judge(s, c, v, sums, best, place);
                     } else {
                         sad[c] = total(sums);
                     }
@@ -1399,17 +1430,21 @@ void main() {
         const int steps = g.coarse != 0 ? 1 : 3;
         Best best = Best(ivec2(0), 0u, NONE);
         bool moved = live;
-        ivec2 middle = ivec2(0);
-        [[dont_unroll]] for (int step = 0; step < steps; ++step) {
+        ivec2 middle = ivec2(0), centre = ivec2(0);
+        Step now = Step(START, 0, 0, g.range, false); // the same for all threads
+        int way = -1;
+        [[dont_unroll]] for (int step = 0; BY_STEPS ? now.kind != DONE : step < steps; ++step) {
             int place = -1;
             uint open = 0u;
-            if (LATER(step) ? moved : live) {
+            if (BY_STEPS && LATER(step)) {
+                open = moved ? look_up_any(now, way, centre, s, best, place) : 0u;
+            } else if (LATER(step) ? moved : live) {
                 open = look_up_step(step, s, middle, best, place);
             }
 #ifdef COARSE
             const uint pattern = SINGLE;
 #else
-            const uint pattern = PATTERNS && step > 0 && moved
+            const uint pattern = PATTERNS && !BY_STEPS && step > 0 && moved
                                      ? pattern_around(step, middle, s.lo, s.hi)
                                      : SINGLE;
 #endif
@@ -1422,6 +1457,13 @@ void main() {
                     s.lambda = note[0].lambda;
                     best = Best(unpack_vector(note[0].v), note[0].sad, note[0].cost);
                 }
+                if (BY_STEPS) {
+                    centre = best.v;
+                    now = first_step(true, g.coarse != 0);
+                }
+            } else if (BY_STEPS) {
+                way = way_of(now, way, place);
+                now = next_step(now);
             }
             middle = best.v;
         }
@@ -1620,7 +1662,9 @@ Best search_block(ivec2 b, int id, int direction, bool there) {
     Best best = Best(unpack_vector(fixed_one.x), fixed_one.y, fixed_one.z);
     ivec2 middle = ivec2(0);
     const int steps = g.coarse != 0 ? 4 : 3;
-    [[dont_unroll]] for (int step = 0; step < steps; ++step) {
+    Step now = Step(START, 0, 0, g.range, false); // the same for all teams
+    int way = -1;
+    [[dont_unroll]] for (int step = 0; BY_STEPS ? now.kind != DONE : step < steps; ++step) {
         ivec2 u = ivec2(0);
         bool is_on = there;
         if (step == 0) {
@@ -1634,9 +1678,14 @@ Best search_block(ivec2 b, int id, int direction, bool there) {
                 }
             }
         } else {
-            u = middle + step_to(step, min(lane, CANDIDATES - 1));
-            is_on = is_on && (g.coarse != 0 || step != 1 || lane < 6) &&
-                    all(greaterThanEqual(u, lo)) && all(lessThan(u, hi));
+            const int c = min(lane, CANDIDATES - 1);
+            if (BY_STEPS) {
+                is_on = candidate(now, c, way, middle, best.v, u) && is_on;
+            } else {
+                u = middle + step_to(step, c);
+                is_on = is_on && (g.coarse != 0 || step != 1 || lane < 6);
+            }
+            is_on = is_on && all(greaterThanEqual(u, lo)) && all(lessThan(u, hi));
         }
         const uint far = distance_cost(fixed_one.w, v[2], u);
         is_on = is_on && (step == 0 || far < best.cost);
@@ -1655,7 +1704,7 @@ Best search_block(ivec2 b, int id, int direction, bool there) {
             offers[first + lane] = mine_now;
         }
         uint pattern = SINGLE;
-        if (PATTERNS && step > 0) {
+        if (PATTERNS && !BY_STEPS && step > 0) {
             if (missing[0]) {
                 atomicOr(lanes_missing[TEAM], 1u << lane);
             }
@@ -1726,6 +1775,15 @@ Best search_block(ivec2 b, int id, int direction, bool there) {
                 starts[TEAM] = uvec2(pack_vector(best.v), best.cost);
             }
             middle = best.v;
+            if (BY_STEPS) {
+                now = first_step(true, g.coarse != 0);
+            }
+        } else if (BY_STEPS) {
+            ivec2 won;
+            candidate(now, max(winner, 0), way, middle, best.v, won);
+            best.v = winner < 0 ? best.v : won;
+            way = way_of(now, way, winner);
+            now = next_step(now);
         } else {
             best.v = winner < 0 ? best.v : middle + step_to(step, winner);
             middle = g.coarse != 0 ? middle : best.v;
