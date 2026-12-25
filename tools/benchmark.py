@@ -89,11 +89,8 @@ import ast
 import contextlib
 import hashlib
 import importlib.util
-import html
-import json
 import math
 import os
-import platform
 import re
 import shutil
 import signal
@@ -106,17 +103,13 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 # The benchmark clip is machine-local and untracked, so the default is a repo
 # path rather than one user's absolute file; a checkout without it runs
 # --synthetic instead.
 DEFAULT_CLIP = str(REPO_ROOT / "clip.mkv")
-CLIP_URL = "https://thefeeltra.in/clip.mkv"
-NO_CLIP = (
-    f"--json needs the clip that all results are measured with: save {CLIP_URL} as {DEFAULT_CLIP}"
-)
 DEFAULT_TIMEOUT = 900  # seconds per vspipe run (H1: a hang must not hang the harness)
 # The fixed schedule a pinned --seconds/--repeat pair gets. Each run is timed by
 # vspipe's own progress reports.
@@ -1674,49 +1667,6 @@ FILTERS: dict[str, FilterSpec] = {
     ),
 }
 
-DOCS_URL = "https://thefeeltrain.github.io/vapoursynth-feel/"
-# The README's filter table: its rows and the reference each is graded against,
-# the fastest plugin that does the same work on GPU frames. No plugin does that
-# for Repair and Hysteresis, so zsmooth and hysteresis stand in, which run on the CPU.
-README_ROWS = {
-    "bilateral": "vszip",
-    "bm3d": "vszip",
-    "deband": "vszip",
-    "dfttest": "vszip",
-    "eedi3": "vszip",
-    "gaussblur": "vszip",
-    "hysteresis": "hysteresis",
-    "nlmeans": "vszip",
-    "nnedi3": "vszip",
-    "repair": "zsmooth",
-    "wnnm": "nss_vk",
-}
-ON_CPU = ("hysteresis", "zsmooth")
-# vsfeel arguments that make a row the same work (see _bilateral_build).
-README_ARGS = {"bilateral": "fast=1"}
-# Frames vspipe asks for at once, instead of its default, the thread count, which differs
-# between machines. zsmooth's Repair gets slower with more than 8.
-README_REQUESTS = {**dict.fromkeys(README_ROWS, 16), "repair": 8}
-README_CACHE_FRAMES = 100  # more only fill the VRAM, which slows some filters down
-README_NOTE = (
-    "Output of `tools/benchmark.py --readme` with 16 frames in flight (8 for Repair). Frames stay "
-    "in VRAM, or in RAM for the references with a *, which run on the CPU. Bilateral runs with "
-    "`fast=1`, the counterpart of vszip's. Hover names for parameters."
-)
-# Arguments the rows pass that are the plugins' defaults anyway, so the table's hover
-# text leaves them out.
-README_DEFAULTS = {
-    "bilateral": "sigma_spatial=3.0, sigma_color=0.02",
-    "bm3d": "bm_range=9, ps_range=4, block_step=8",
-    "deband": "threshold=3.0, radius=16.0",
-    "dfttest": "ftype=0, sigma=8.0, sigma2=8.0, pmin=0.0, pmax=500.0, sbsize=16, sosize=12, "
-    "tbsize=3, swin=0, twin=7, sbeta=2.5, tbeta=2.5, zmean=1, f0beta=1.0",
-    "eedi3": "mdis=20, nrad=2, beta=0.25, vcheck=2, vthresh2=4.0",
-    "nlmeans": "a=2, s=4, wmode=0, wref=1.0",
-    "nnedi3": "dh=0, etype=0",
-    "wnnm": "block_size=8, block_step=8, group_size=8, bm_range=7, ps_num=2, ps_range=4",
-}
-
 
 # ---------------------------------------------------------------------------
 # vspipe timing
@@ -2698,135 +2648,6 @@ def bench_filter(fname: str, ns: argparse.Namespace, schedule: RunSchedule) -> d
     return dict(valid)
 
 
-def add_results(ns: argparse.Namespace, results: dict[str, Any]) -> dict[str, Any]:
-    """Add ``results`` to the file --json names, if any, and return what it holds then.
-
-    One file per system, which both benchmark tools write to: {"gpu", "driver", "cpu",
-    "threads": [used, all], "copy": fps, "fps": {row: {format: [vsfeel, reference]}}}. tools/benchmark_page.py
-    makes the docs' page from it.
-    """
-    path = Path(ns.json) if ns.json else None
-    data = json.loads(path.read_text()) if path and path.exists() else {"fps": {}}
-    for row, columns in results.pop("fps", {}).items():
-        for fmt, pair in columns.items():
-            old = data["fps"].get(row, {}).get(fmt, [1, 0])  # a reference may lack the format
-            if all(now or not before for before, now in zip(old, pair)):  # else a run failed
-                data["fps"].setdefault(row, {})[fmt] = pair
-    data.update(results)
-    if path and "gpu" not in data:
-        probe = "import vapoursynth as vs; print(vs.core.vulkan_device_info['name'])"
-        gpu = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
-        cpu = Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else ""
-        model = re.search(r"model name\s*: (.*)", cpu)
-        data["gpu"] = gpu.stdout.strip()
-        data["driver"] = ns.driver
-        name = model[1] if model else platform.processor()
-        name = re.sub(r"\((R|TM)\)| CPU| @.*| \d+-Core.*| w/ .*", "", name)
-        data["cpu"] = name.strip()
-        data["threads"] = [ns.threads, os.cpu_count()]  # rented machines often give only a part
-    if path:
-        # one line per row
-        text = json.dumps(data, indent=1)
-        text = re.sub(r"\[\s+([\d.]+),\s+([\d.]+)\s+\]", r"[\1, \2]", text)
-        path.write_text(text + "\n")
-    return data
-
-
-def cpu_name(data: dict[str, Any]) -> str:
-    return "{cpu} ({threads[0]} of {threads[1]} threads)".format(**data)
-
-
-def system_note(data: dict[str, Any]) -> str:
-    """What the results in ``data`` were measured on, for the line below a table."""
-    if "gpu" not in data:
-        return ""
-    return f" Measured on {data['gpu']}, driver {data['driver']}, {cpu_name(data)}."
-
-
-def readme_name(name: str, call: str, defaults: str = "") -> str:
-    """``name`` with the call behind it as hover text, without ``defaults``.
-
-    A name of vsfeel's own also links to its page.
-    """
-    call = re.sub(r"\(core\.std\.Trim.*\)\)", "ref", call)  # Repair's second clip
-    call = re.sub(r"\[(\w+)\]", r"\1", call)  # one value for all planes
-    first, *rest = re.split(r", (?=\w+=)", call.removesuffix(")"))
-    shown = [arg for arg in rest if arg not in defaults.split(", ")]
-    call = html.escape(f"{', '.join([first, *shown])})")  # a quote ends the hover text in the docs
-    if match := re.match(r"(core\.)?vsfeel\.(\w+)", call):
-        group = "filters" if match[1] else "functions"
-        return f'[{name}]({DOCS_URL}{group}/{match[2].lower()}/ "{call}")'
-    return f'<span title="{call}">{name}</span>'
-
-
-def print_readme_table(
-    head: str, names: dict[str, list[str]], fps: dict[str, dict[str, list[float]]], note: str
-) -> None:
-    """Print one of the README's tables: a (vsfeel, reference) fps pair per row and format."""
-    rows = [row for row in names if row in fps]
-    columns = [fmt for fmt in FORMAT_TYPES if any(fmt in fps[row] for row in rows)]
-    printed = []
-    for fmt in columns:
-        cells = []
-        for row in rows:
-            feel, ref = fps[row].get(fmt, (0, 0))
-            # 0 = the reference doesn't take this format
-            ratio = f"({feel / ref:.2f}x)" if ref else ""
-            cells.append((*(f"{x:.0f}" if x else "---" for x in (feel, ref)), ratio))
-        a, b, c = (max(map(len, part)) for part in zip(*cells))
-        printed.append([f"`{x:>{a}} / {y:<{b}} {z:>{c}}`" for x, y, z in cells])
-    print(head + "".join(f" {fmt} |" for fmt in columns))
-    print("|---|---|" + "---:|" * len(columns))
-    for row, cells in zip(rows, zip(*printed)):
-        print("| " + " | ".join([*names[row], *cells]) + " |")
-    print(f"\n{note}")
-
-
-def _readme_ns(ns: argparse.Namespace, fname: str) -> None:
-    """Set ``ns`` up for a row of the README's filter table."""
-    ns.plugins = ["vsfeel", README_ROWS[fname]]
-    ns.requests = README_REQUESTS[fname]
-    if fname in README_ARGS:
-        setattr(ns, f"{fname}_args", README_ARGS[fname])
-
-
-def print_filter_table(ns: argparse.Namespace, fps: dict[str, Any], note: str) -> None:
-    """Print the README's filter table from the results in ``fps``."""
-    names = {}
-    for fname, reference in README_ROWS.items():
-        spec, defaults = FILTERS[fname], README_DEFAULTS.get(fname, "")
-        _readme_ns(ns, fname)
-        _apply_filter_args(ns, fname, spec)
-        calls = spec.build(ns, "clip", spec)
-        # * = runs on the CPU
-        shown = f"{reference}*" if reference in ON_CPU else reference
-        names[spec.title] = [
-            readme_name(name, calls[plugin], defaults)
-            for name, plugin in ((spec.title, "vsfeel"), (shown, reference))
-        ]
-    print_readme_table("| Filter | Reference |", names, fps, note)
-
-
-def bench_readme(ns: argparse.Namespace, schedule: RunSchedule) -> None:
-    """Run README_ROWS, or the one --filter names, in every format or the one --format
-    names, and print the table of these and of the results --json already has."""
-    ns.adaptive_cache = True  # no arm pays a transfer, zsmooth on the CPU included
-    ns.cache_frames = README_CACHE_FRAMES
-    fps: dict[str, dict[str, list[float]]] = {}
-    for ns.format in [ns.format] if ns.format else list(FORMAT_TYPES):
-        for fname in README_ROWS if ns.filter == "all" else [ns.filter]:
-            _readme_ns(ns, fname)
-            got = bench_filter(fname, ns, schedule)
-            pair = [round(got.get(plugin, 0.0), 1) for plugin in ns.plugins]
-            fps.setdefault(FILTERS[fname].title, {})[ns.format] = pair
-    data = add_results(ns, {"fps": fps})
-    print_filter_table(ns, data["fps"], f"<sub>{README_NOTE}{system_note(data)}</sub>")
-    kept = data["fps"]
-    failed = [f"{r} ({f})" for r in fps for f in fps[r] if kept.get(r, {}).get(f) != fps[r][f]]
-    if failed:
-        sys.exit(f"a filter failed in: {', '.join(failed)}")
-
-
 # ---------------------------------------------------------------------------
 # A/B mode: same-session comparison of two builds or two env configs
 # ---------------------------------------------------------------------------
@@ -3229,17 +3050,7 @@ def check_fresh(install_so: Path | None, build_so: Path | None) -> None:
 # ---------------------------------------------------------------------------
 
 
-def add_json_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--json",
-        metavar="FILE",
-        help="add the results of the README's rows to this file, and print the table of all "
-        "it has. docs/benchmarks/ has one file per system",
-    )
-    parser.add_argument("--driver", default="", help="the GPU's driver, for the --json file")
-
-
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cache_mb = default_cache_mb()
     parser = argparse.ArgumentParser(
         description="Benchmark vsfeel filters against the reference implementations."
@@ -3474,15 +3285,6 @@ def parse_args() -> argparse.Namespace:
         "build and is newer than every source",
     )
     parser.add_argument(
-        "--readme",
-        action="store_true",
-        help="run the rows of the README's filter table, or the one --filter "
-        "names, vsfeel against one reference each, in every format or the one "
-        "--format names, and print the table. Sets --cache-frames and the "
-        "number of requests itself",
-    )
-    add_json_args(parser)
-    parser.add_argument(
         "--verbose",
         action="store_true",
         help="print the generated scripts' regime line "
@@ -3516,7 +3318,7 @@ def parse_args() -> argparse.Namespace:
             f"{', '.join(a.key for a in spec.args)}; defaults: {defaults})",
         )
 
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def main() -> None:
@@ -3534,8 +3336,6 @@ def main() -> None:
     # to a synthetic BlankClip instead of failing on a missing path. An
     # explicit --clip still has to exist.
     if ns.clip == DEFAULT_CLIP and not Path(ns.clip).exists() and not ns.synthetic:
-        if ns.json:
-            sys.exit(NO_CLIP)
         print(
             f"note: default clip {DEFAULT_CLIP!r} not found; using --synthetic BlankClip instead",
             file=sys.stderr,
@@ -3584,11 +3384,6 @@ def main() -> None:
     if ns.check_fresh:
         check_fresh(ns.vsfeel_so or _default_plugin_so(), ns.build_so)
     ab = _ab_active(ns)
-    if ns.readme:
-        if ab or ns.plugins or ns.filter not in ("all", *README_ROWS):
-            sys.exit("--readme picks its own filters and plugins")
-        bench_readme(ns, schedule)
-        return
     filters = list(FILTERS) if ns.filter == "all" else [ns.filter]
     for fname in FILTERS:
         if getattr(ns, f"{fname}_args", None) and fname not in filters:

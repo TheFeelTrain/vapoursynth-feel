@@ -1,111 +1,256 @@
 #!/usr/bin/env uv run
-"""Write docs/benchmarks.md from the results of all systems in docs/benchmarks/.
+"""Measure a GPU for the docs, and write docs/benchmarks.md and the README's tables.
 
-To add a system, run this in the repository's root with nothing else running. All results are
-from the same clip, others don't compare:
+    uv run tools/benchmark_page.py rx-7900-xtx                # measure it, then write both
+    uv run tools/benchmark_page.py rx-7900-xtx --rows Deband  # measure only this row again
+    uv run tools/benchmark_page.py                            # only write both
 
-    curl -fLO https://thefeeltra.in/clip.mkv
-    uv run tools/benchmark.py --readme --json docs/benchmarks/rx-7900-xtx.json --driver "Mesa 26.3"
-    uv run tools/benchmark_chains.py --json docs/benchmarks/rx-7900-xtx.json
-    uv run tools/benchmark_page.py
-
---filter and --chain measure single rows again.
+Nothing else should run meanwhile. The results are in docs/benchmarks/, a file per GPU.
+References that run on the CPU aren't measured with a GPU: cpu.json has them for all, and
+`cpu` instead of a GPU's name measures them. Every row is one of FILTERS below, or of the
+tables in tools/benchmark_chains.py.
 """
 
 import argparse
-import contextlib
-import io
+import hashlib
+import html
 import json
 import re
+import subprocess
+import sys
 import textwrap
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import benchmark as B
 import benchmark_chains as C
 
 DOCS = B.REPO_ROOT / "docs"
-INTRO = """\
-# Benchmarks
+README = B.REPO_ROOT / "README.md"
+README_GPU = "rtx-5070-ti"
+RADEON = "The Radeon 8060S was measured only once, on a shared machine."
+DOCS_URL = "https://thefeeltrain.github.io/vapoursynth-feel/"
+CLIP_URL = "https://thefeeltra.in/clip.mkv"
+CLIP_SHA256 = "b402bc5f79c3d09f9b8bd058d27280b0b1eb5527987156e07983739ac7b60ef5"
 
-Frames per second at 1080p. The number in brackets is how many times as fast vsfeel is as the \
-reference on the same system. vszip and nss_vk run on the GPU, the references with a * on the CPU. \
-vs-jetpack runs on the CPU too, except for the NNEDI3 in `based_aa`.
-
-Frames stay where each version works: in video memory on the GPU, in RAM on the CPU. In a script \
-that otherwise runs on the CPU, no filter can be faster than copying every frame to the GPU and \
-back, which is the last column of this table.
-
-| GPU | Driver | CPU | Copy, fps |
-|---|---|---|---:|"""
-NOTE = """
-Where the brackets are missing, there is no fair comparison: the reference doesn't take the format, \
-or it runs on the CPU and the system could use less than 80% of its threads.
-
-The fastest filters often wait for the CPU that feeds the GPU. That's why Repair is no faster on \
-the RTX 5090 than on the RTX 5070, and why the RTX 3060's highest numbers are too low."""
-END = """
-Output of `tools/benchmark.py --readme` and `tools/benchmark_chains.py` with the first 100 frames \
-of [this clip](https://thefeeltra.in/clip.mkv) in a loop, 16 frames in flight (Repair 8, \
-DebandDetailMask 24). Bilateral runs with `fast=1`, the counterpart of vszip's.
-
-vs-jetpack can also run EEDI3 on the GPU, with `backend=EEDI3.Backend.VULKAN`. On the RTX 5070 Ti, \
-that makes `based_aa` 1.9 times as fast with 16-bit integer clips and 1.4 times with 32-bit float. \
-BasedAA is still 16 and 20 times as fast as that.
-
-The Radeon 8060S's numbers come from one pass on a shared machine. On the RTX 5070 Ti, AWarpSharp \
-gets about 6% slower after a few seconds. The numbers here are from the first seconds. DehaloAlpha, \
-BM3D, and DFTTest stay within 3% of them over 30 seconds.
-"""
-
-
-def tables(ns: argparse.Namespace, title: str, fps: dict) -> str:
-    """The README's table ``title`` from ``fps``, with links that work inside the docs."""
-    with contextlib.redirect_stdout(io.StringIO()) as out:
-        if title == "Filters":
-            B.print_filter_table(ns, fps, "")
-        else:
-            C.print_table(C.TABLES[title], fps, "")
-    return re.sub(re.escape(B.DOCS_URL) + r"(\w+/\w+)/", r"\1.md", out.getvalue()).strip()
+# The filters and what they are compared with: the fastest plugin that does the same work, on
+# the GPU where there is one.
+FILTERS = {
+    "bilateral": "vszip",
+    "bm3d": "vszip",
+    "deband": "vszip",
+    "dfttest": "vszip",
+    "eedi3": "vszip",
+    "gaussblur": "vszip",
+    "hysteresis": "hysteresis",
+    "nlmeans": "vszip",
+    "nnedi3": "vszip",
+    "repair": "zsmooth",
+    "wnnm": "nss_vk",
+}
+ON_CPU = ("hysteresis", "zsmooth")
+ARGS = {"bilateral": "fast=1"}  # the counterpart of vszip's, see _bilateral_build
+REQUESTS = {"repair": 8}  # frames in flight, else 16: zsmooth gets slower with more
+# Arguments the calls pass that are the defaults anyway, so the hover text leaves them out.
+DEFAULTS = {
+    "bilateral": "sigma_spatial=3.0, sigma_color=0.02",
+    "bm3d": "bm_range=9, ps_range=4, block_step=8",
+    "deband": "threshold=3.0, radius=16.0",
+    "dfttest": "ftype=0, sigma=8.0, sigma2=8.0, pmin=0.0, pmax=500.0, sbsize=16, sosize=12, "
+    "tbsize=3, swin=0, twin=7, sbeta=2.5, tbeta=2.5, zmean=1, f0beta=1.0",
+    "eedi3": "mdis=20, nrad=2, beta=0.25, vcheck=2, vthresh2=4.0",
+    "nlmeans": "a=2, s=4, wmode=0, wref=1.0",
+    "nnedi3": "dh=0, etype=0",
+    "wnnm": "block_size=8, block_step=8, group_size=8, bm_range=7, ps_num=2, ps_range=4",
+}
 
 
-def cell(fps: float, reference: float) -> str:
-    ratio = fps / reference if reference else 0
-    return (f"{fps:,.0f}" if fps else "---") + (
-        f" ({ratio:.{1 if ratio >= 10 else 2}f}x)" if ratio else ""
+def installed(kind: str) -> str:
+    """The name of this machine's ``cpu`` or ``gpu``."""
+    if kind == "cpu":
+        name = re.search(r"model name\s*: (.*)", Path("/proc/cpuinfo").read_text())[1]
+        return re.sub(r"\((R|TM)\)", "", name)
+    probe = "import vapoursynth as vs; print(vs.core.vulkan_device_info['name'])"
+    return subprocess.check_output([sys.executable, "-c", probe], text=True).strip()
+
+
+def measure(name: str, wanted: list[str]) -> None:
+    """Add the fps of the ``wanted`` rows, or of all, to the file of a GPU or of the CPU."""
+    clip = Path(B.DEFAULT_CLIP)
+    if not clip.exists() or hashlib.sha256(clip.read_bytes()).hexdigest() != CLIP_SHA256:
+        sys.exit(f"all results are from the same clip: curl -fL {CLIP_URL} -o {clip}")
+    path = DOCS / "benchmarks" / f"{name}.json"
+    data = json.loads(path.read_text()) if path.exists() else {"fps": {}}
+    kind = "cpu" if name == "cpu" else "gpu"
+    this = installed(kind)
+    if data.setdefault(kind, this) != this:
+        sys.exit(f"{path.name} has the results of another {kind.upper()}: {data[kind]}")
+
+    ns = B.parse_args([])
+    ns.threads = B._even_threads(B._effective_cpu_limit())
+    ns.adaptive_cache = True  # no arm pays a transfer
+    ns.cache_frames = C.CACHE_FRAMES
+    schedule = B._make_schedule(ns)
+    failed = []
+
+    def add(row: str, fmt: str, reference: str, run: Callable[[list[str]], dict]) -> None:
+        on_cpu = reference in (*ON_CPU, "vs-jetpack")
+        arms = ["vsfeel"] * (kind == "gpu") + [reference] * (on_cpu == (kind == "cpu"))
+        if not arms or wanted and row not in wanted:
+            return
+        got = run(arms)
+        fps = [round(got.get(arm, 0.0), 1) for arm in arms]
+        # Only a reference may lack a format, and only if it hasn't been measured before.
+        old = data["fps"].get(row, {}).get(fmt, [kind == "gpu"])
+        if any(before and not now for before, now in zip(old, fps)):
+            failed.append(f"{row} ({fmt})")
+            return
+        data["fps"].setdefault(row, {})[fmt] = fps
+        text = json.dumps(data, indent=1)
+        text = re.sub(r"\[\s+([^]]*?)\s+\]", lambda m: f"[{' '.join(m[1].split())}]", text)
+        path.write_text(text + "\n")
+
+    for ns.format in B.FORMAT_TYPES:
+        for fname, reference in FILTERS.items():
+            ns.requests = REQUESTS.get(fname, 16)
+            setattr(ns, f"{fname}_args", ARGS.get(fname))
+
+            def run(arms: list[str], fname: str = fname) -> dict[str, float]:
+                ns.plugins = arms
+                return B.bench_filter(fname, ns, schedule)
+
+            add(B.FILTERS[fname].title, ns.format, reference, run)
+        for row in (row for table in C.TABLES.values() for row in table if ns.format in C.FORMATS):
+            add(
+                C._name(row.vsfeel),
+                ns.format,
+                "vs-jetpack",
+                lambda arms, row=row: C.bench_row(row, ns.format, ns, schedule, arms),
+            )
+    if failed:
+        sys.exit(f"failed: {', '.join(failed)}")
+
+
+def link(name: str, call: str, defaults: str = "") -> str:
+    """``name`` with the call behind it as hover text, and vsfeel's own linked to its page."""
+    call = re.sub(r"\(core\.std\.Trim.*\)\)", "ref", call)  # Repair's second clip
+    call = re.sub(r"\[(\w+)\]", r"\1", call)  # one value for all planes
+    first, *rest = re.split(r", (?=\w+=)", call.removesuffix(")"))
+    shown = [arg for arg in rest if arg not in defaults.split(", ")]
+    call = html.escape(f"{', '.join([first, *shown])})")  # a quote ends the hover text
+    if match := re.match(r"(core\.)?vsfeel\.(\w+)", call):
+        folder = "filters" if match[1] else "functions"
+        return f'[{name}]({folder}/{match[2].lower()}.md "{call}")'
+    return f'<span title="{call}">{name}</span>'
+
+
+def names() -> dict[str, dict[str, str]]:
+    """The first two cells of every row, by table."""
+    ns = B.parse_args([])
+    filters = {}
+    for fname, reference in FILTERS.items():
+        spec = B.FILTERS[fname]
+        ns.plugins = ["vsfeel", reference]
+        setattr(ns, f"{fname}_args", ARGS.get(fname))
+        B._apply_filter_args(ns, fname, spec)
+        calls = spec.build(ns, "clip", spec)
+        shown = {spec.title: "vsfeel", f"{reference}{'*' * (reference in ON_CPU)}": reference}
+        filters[spec.title] = " | ".join(
+            link(name, calls[plugin], DEFAULTS.get(fname, "")) for name, plugin in shown.items()
+        )
+    return {"Filters": filters} | {
+        title: {
+            C._name(row.vsfeel): " | ".join(link(C._name(x), x) for x in (row.vsfeel, row.jetpack))
+            for row in rows
+        }
+        for title, rows in C.TABLES.items()
+    }
+
+
+def table(title: str, rows: dict[str, str], gpu: dict[str, Any], cpu: dict[str, Any]) -> str:
+    """One table of a GPU: vsfeel's fps, the reference's and the ratio, per row and format."""
+    rows = {row: cells for row, cells in rows.items() if row in gpu["fps"]}
+    formats = B.FORMAT_TYPES if title == "Filters" else C.FORMATS
+    head = "Filter | Reference" if title == "Filters" else "vsfeel | vs-jetpack"
+    lines = [f"| {head} | {' | '.join(formats)} |", "|---|---|" + "---:|" * len(formats)]
+    columns = []
+    for fmt in formats:
+        cells = []
+        for row in rows:
+            fps = gpu["fps"][row].get(fmt)
+            if not fps:  # not measured
+                cells.append(("---", "", ""))
+                continue
+            feel, reference = (*fps, *cpu["fps"].get(row, {}).get(fmt, []), 0)[:2]
+            other = (f"/ {reference:.0f}", f"({feel / reference:.2f}x)") if reference else ("", "")
+            cells.append((f"{feel:.0f}", *other))  # it may not take this format
+        a, b, c = (max(map(len, part)) for part in zip(*cells))
+        columns.append([f"`{x:>{a}} {y:<{b}} {z:>{c}}`" for x, y, z in cells])
+    lines += [f"| {' | '.join(row)} |" for row in zip(rows.values(), *columns)]
+    return "\n".join(lines)
+
+
+def short(gpu: dict[str, Any]) -> str:
+    return re.sub(r"^NVIDIA GeForce |^AMD | Graphics| \(.*", "", gpu["gpu"])
+
+
+def pages() -> dict[Path, str]:
+    """The text of docs/benchmarks.md and of the README."""
+    systems = {p.stem: json.loads(p.read_text()) for p in (DOCS / "benchmarks").glob("*.json")}
+    cpu = systems.pop("cpu")
+    rows = names()
+    intro = (
+        "Frames per second at 1080p{}, as vsfeel / reference. Hover over a name for its settings.\n"
     )
+    on_cpu = (
+        "vs-jetpack and the references with a * run on the CPU, except for `based_aa`'s NNEDI3. "
+        f"Their numbers are all from an {cpu['cpu']}."
+    )
+    page = [f"# Benchmarks\n\n{intro.format('')}\n{on_cpu} {RADEON}\n"]
+    speed = {
+        short(gpu): sum(x.get("u16", [0])[0] for x in gpu["fps"].values())
+        for gpu in systems.values()
+    }
+    for gpu in sorted(systems.values(), key=lambda gpu: -speed[short(gpu)]):
+        page.append(f'=== "{short(gpu)}"\n')
+        for title in rows:
+            if not gpu["fps"].keys() & rows[title].keys():  # nothing measured
+                continue
+            text = f"**{title}**\n\n{table(title, rows[title], gpu, cpu)}\n"
+            page.append(textwrap.indent(text, "    "))
+
+    gpu = systems[README_GPU]
+    own = [
+        intro.format(f" on an {short(gpu)}"),
+        f"{on_cpu} More GPUs are in the [docs](benchmarks.md).\n",
+    ]
+    own += [f"#### {title}\n\n{table(title, rows[title], gpu, cpu)}\n" for title in rows]
+    text = re.sub(r"\]\(([\w/]+)\.md", rf"]({DOCS_URL}\1/", "\n".join(own))
+    before, rest = README.read_text().split("## Performance\n\n")
+    after = rest[rest.index("## License") :]
+    return {
+        DOCS / "benchmarks.md": "\n".join(page),
+        README: f"{before}## Performance\n\n{text}\n{after}",
+    }
 
 
 def main() -> None:
-    ns = B.parse_args()
-    kinds = {"Filters": [B.FILTERS[name].title for name in B.README_ROWS]}
-    kinds |= {title: [C._name(row.vsfeel) for row in rows] for title, rows in C.TABLES.items()}
-    systems = [json.loads(path.read_text()) for path in (DOCS / "benchmarks").glob("*.json")]
-    on_cpu = {B.FILTERS[name].title for name, ref in B.README_ROWS.items() if ref in B.ON_CPU}
-    on_cpu |= {row for title in C.TABLES for row in kinds[title]}
-    for data in systems:  # rows that weren't measured show ---
-        data["fps"] = {row: data["fps"].get(row, {}) for rows in kinds.values() for row in rows}
-        if data["threads"][0] < 0.8 * data["threads"][1]:  # no fair reference with part of a CPU
-            for row in on_cpu:
-                data["fps"][row] = {fmt: [x[0], 0] for fmt, x in data["fps"][row].items()}
-    systems.sort(
-        key=lambda data: -sum(row["u16"][0] for row in data["fps"].values() if "u16" in row)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    cards = [re.sub(r"^NVIDIA GeForce |^AMD | Graphics| \(.*", "", data["gpu"]) for data in systems]
-    page, tabs = [INTRO], ["\n## By card"]
-    for card, data in zip(cards, systems):
-        page.append(f"| {card} | {data['driver']} | {B.cpu_name(data)} | {data['copy']:,.0f} |")
-        tabs.append(f'\n=== "{card}"')
-        for title in kinds:
-            table = textwrap.indent(tables(ns, title, data["fps"]), "    ")
-            tabs.append(f"\n    **{title}**\n\n{table}")
-    page.append(NOTE)
-    for title, rows in kinds.items():
-        page.append(f"\n## {title}\n\n16-bit integer clips.\n\n| | {' | '.join(cards)} |")
-        page.append("|---|" + "---:|" * len(cards))
-        names = [x.split(" | ")[0] for x in tables(ns, title, systems[0]["fps"]).splitlines()[2:]]
-        for name, row in zip(names, rows):
-            cells = [cell(*data["fps"][row].get("u16", (0, 0))) for data in systems]
-            page.append(" | ".join([name, *cells]) + " |")
-    (DOCS / "benchmarks.md").write_text("\n".join([*page, *tabs, END]))
+    parser.add_argument("gpu", nargs="?", help="measure the installed GPU for this file, or `cpu`")
+    parser.add_argument("--rows", nargs="+", default=[], metavar="NAME", help="only these rows")
+    ns = parser.parse_args()
+    if unknown := set(ns.rows) - {row for rows in names().values() for row in rows}:
+        sys.exit(f"no such row: {', '.join(sorted(unknown))}")
+    try:
+        if ns.gpu:
+            measure(ns.gpu, ns.rows)
+    finally:
+        for path, text in pages().items():
+            path.write_text(text)
 
 
 if __name__ == "__main__":

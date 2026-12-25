@@ -2,7 +2,7 @@
 half-rounding patcher, and the shipped build tools (the shader-limits checker,
 benchmark script generation, wheel staging)."""
 
-import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -461,85 +461,92 @@ def test_benchmark_all_arms_failed_is_reported(monkeypatch):
     assert not bench.bench_filter("box", ns, bench._make_schedule(ns))
 
 
-def test_benchmark_readme_table(monkeypatch, capsys):
-    """--readme prints one row per filter, also where the reference has no result."""
-    bench = _load_module("benchmark", BENCHMARK)
-    monkeypatch.setattr(sys, "argv", ["benchmark.py", "--readme", "--synthetic"])
+@pytest.fixture
+def page():
+    return _load_module("benchmark_page", BENCHMARK.with_name("benchmark_page.py"))
 
-    def fake_bench(fname, ns, schedule):
-        spec, reference = bench.FILTERS[fname], bench.README_ROWS[fname]
-        assert ns.plugins == ["vsfeel", reference]
-        assert ns.requests == (8 if fname == "repair" else 16)
-        bench._apply_filter_args(ns, fname, spec)
-        calls = spec.build(ns, "clip", spec)
-        assert reference in calls
-        assert ("fast=1" in calls["vsfeel"]) == (fname == "bilateral")
-        fps = {"vsfeel": 12345.6}
-        return fps if (fname, ns.format) == ("dfttest", "f16") else {**fps, reference: 987.6}
 
-    monkeypatch.setattr(bench, "bench_filter", fake_bench)
-    bench.main()
-    rows = capsys.readouterr().out.splitlines()
-    assert rows[0] == "| Filter | Reference | u16 | f16 | f32 |"
-    assert rows[2 + len(bench.README_ROWS) :] == ["", f"<sub>{bench.README_NOTE}</sub>"]
-    full, none = "`12346 / 988 (12.50x)`", "`12346 / ---         `"
+def test_benchmark_page_and_readme_are_current(page):
+    """Both are made from docs/benchmarks/. After a change there, to a call or to the text, run
+    tools/benchmark_page.py."""
+    for path, text in page.pages().items():
+        assert path.read_text() == text, path.name
+
+
+def test_benchmark_page_cells(page):
+    rows = page.names()["Filters"]
     # the name links to its page, and the hover text is the call without default arguments
-    dfttest = (
-        f'[DFTTest]({bench.DOCS_URL}filters/dfttest/ "core.vsfeel.DFTTest(clip)")',
-        '<span title="core.vszip.DFTTest(clip)">vszip</span>',
+    assert rows["DFTTest"] == (
+        '[DFTTest](filters/dfttest.md "core.vsfeel.DFTTest(clip)") '
+        '| <span title="core.vszip.DFTTest(clip)">vszip</span>'
     )
-    assert f"| {dfttest[0]} | {dfttest[1]} | {full} | {none} | {full} |" in rows
-    table = "\n".join(rows)
-    assert '"core.vsfeel.Bilateral(clip, fast=1)")' in table
-    assert '<span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth*</span>' in table
-    assert '"core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)")' in table
-    assert "channels=&#x27;UV&#x27;)" in table  # Zensical ends the hover text at a quote
+    assert '"core.zsmooth.Repair(clip, ref, mode=3)">zsmooth*<' in rows["Repair"]
+    assert "channels=&#x27;UV&#x27;)" in rows["NLMeans"]  # a quote ends the hover text
+    gpu = {"fps": {"Hysteresis": {"u16": [1000.4], "f16": [900.0], "f32": [80.0]}}}
+    cpu = {"fps": {"Hysteresis": {"u16": [250.0], "f16": [0.0], "f32": [100.0]}}}
+    table = page.table("Filters", rows, gpu, cpu).splitlines()
+    assert len(table) == 3
+    assert table[2].endswith("| `1000 / 250 (4.00x)` | `900  ` | `80 / 100 (0.80x)` |")
+    gpu["fps"] = {"Hysteresis": {"u16": [1000.4]}}  # a failed run leaves no fps
+    assert page.table("Filters", rows, gpu, cpu).endswith(
+        "| `1000 / 250 (4.00x)` | `---  ` | `---  ` |"
+    )
 
 
-@pytest.mark.parametrize("name,args", [("benchmark", ["--readme"]), ("benchmark_chains", [])])
-def test_benchmark_results_need_the_clip(monkeypatch, tmp_path, name, args):
-    """Without the clip there is only a stand-in, which must not get into the results."""
-    tool = _load_module(name, BENCHMARK.with_name(f"{name}.py"))
-    bench = getattr(tool, "B", tool)
-    monkeypatch.setattr(bench, "DEFAULT_CLIP", str(tmp_path / "clip.mkv"))
-    results = tmp_path / "card.json"
-    monkeypatch.setattr(sys, "argv", [name, *args, "--json", str(results)])
-    with pytest.raises(SystemExit, match="needs the clip"):
-        tool.main()
-    assert not results.exists()
+@pytest.mark.parametrize("name", ["card", "cpu"])
+def test_benchmark_page_measures(monkeypatch, tmp_path, page, name):
+    """A GPU's file gets vsfeel and the references on the GPU, cpu.json the other references.
+    A failed run leaves what is there."""
+    asked = {}
+
+    def bench(row, arms):
+        asked[row] = arms
+        return {} if row == "wnnm" else dict.fromkeys(arms, 5.0)
+
+    clip = tmp_path / "clip.mkv"
+    clip.write_bytes(b"")
+    results = tmp_path / "benchmarks" / f"{name}.json"
+    results.parent.mkdir()
+    before = {"WNNM": {"u16": [7.0, 6.0]}}
+    results.write_text(json.dumps({name.replace("card", "gpu"): "this one", "fps": before}))
+    monkeypatch.setattr(page, "DOCS", tmp_path)
+    monkeypatch.setattr(page, "installed", lambda kind: "this one")
+    monkeypatch.setattr(page.B, "DEFAULT_CLIP", str(clip))
+    monkeypatch.setattr(page.B, "bench_filter", lambda row, ns, _: bench(row, ns.plugins))
+    monkeypatch.setattr(page.C, "bench_row", lambda row, *a: bench(page.C._name(row.vsfeel), a[-1]))
+
+    with pytest.raises(SystemExit, match="same clip"):
+        page.measure(name, [])
+    monkeypatch.setattr(page, "CLIP_SHA256", hashlib.sha256(b"").hexdigest())
+    if name == "cpu":
+        page.measure(name, [])
+        rows = page.names()
+        chains = {*rows["vs-jetpack replacements"], *rows["Functions"]}
+        assert set(asked) == {"hysteresis", "repair"} | chains
+        assert (asked["repair"], asked["Unsharpen"]) == (["zsmooth"], ["vs-jetpack"])
+    else:
+        with pytest.raises(SystemExit, match=r"failed: WNNM \(u16\)"):
+            page.measure(name, [])
+        assert asked["bm3d"] == ["vsfeel", "vszip"]
+        assert asked["repair"] == asked["Unsharpen"] == ["vsfeel"]
+    fps = json.loads(results.read_text())["fps"]
+    assert fps["WNNM"]["u16"] == [7.0, 6.0]
+    assert fps["Unsharpen"] == {"u16": [5.0], "f32": [5.0]}
+
+    monkeypatch.setattr(page, "installed", lambda kind: "another")
+    with pytest.raises(SystemExit, match="this one"):
+        page.measure(name, ["Repair"])
 
 
-def test_benchmark_results_survive_a_failed_run(tmp_path):
-    bench = _load_module("benchmark", BENCHMARK)
-    ns = argparse.Namespace(json=str(tmp_path / "card.json"))
-    results = {"gpu": "card", "fps": {"Box": {"u16": [5, 4], "f16": [6, 0]}}}
-    (tmp_path / "card.json").write_text(json.dumps(results))
-    rerun = {"Box": {"u16": [0, 0], "f16": [7, 0], "f32": [0, 3]}}
-    assert bench.add_results(ns, {"fps": rerun})["fps"] == {"Box": {"u16": [5, 4], "f16": [7, 0]}}
-
-
-def test_benchmark_chains_tables(monkeypatch, capsys):
-    """Both tables, with every row vsfeel has and a note for the one it doesn't."""
+def test_benchmark_chains_reports_a_failed_call(monkeypatch):
     chains = _load_module("benchmark_chains", BENCHMARK.with_name("benchmark_chains.py"))
     monkeypatch.setattr(sys, "argv", ["benchmark_chains.py", "--clip", str(BENCHMARK)])
-    monkeypatch.setattr(chains, "_probe", lambda *a: (1080, {"HQDering": "no such function"}))
-    monkeypatch.setattr(chains, "bench_copy", lambda *a: 1782.6)
-    monkeypatch.setattr(chains, "bench_row", lambda *a: (1000.4, 250.0))
-    monkeypatch.setenv("PYTHONPATH", "")
+    fps = {"vsfeel": 2.0, "vs-jetpack": 1.0}
+    monkeypatch.setattr(chains, "bench_row", lambda row, fmt, *a: fps)
     chains.main()
-    out, err = capsys.readouterr()
-    rows = [line for line in out.splitlines() if line.startswith("| [")]
-    assert len(rows) == len(chains.REPLACEMENTS) + len(chains.FUNCTIONS) - 1
-    cell = "`1000 / 250 (4.00x)`"
-    page = f"{chains.B.DOCS_URL}filters/awarpsharp/"
-    assert rows[0] == (
-        f'| [AWarpSharp]({page} "core.vsfeel.AWarpSharp(clip)") '
-        '| <span title="vsrgtools.awarpsharp(clip)">awarpsharp</span> '
-        f"| {cell} | {cell} |"
-    )
-    assert out.index("#### vs-jetpack replacements") < out.index("#### Functions")
-    assert out.count("at about 1,800 fps for 1080p 16-bit video") == 2
-    assert "HQDering" not in out and "HQDering is skipped: no such function" in err
+    monkeypatch.setattr(chains, "bench_row", lambda row, fmt, *a: {} if fmt == "f32" else fps)
+    with pytest.raises(SystemExit, match=r"AWarpSharp \(f32\), .*feel_degrain \(f32\)$"):
+        chains.main()
 
 
 def test_plugin_library_name_follows_the_platform(monkeypatch):

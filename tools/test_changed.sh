@@ -173,7 +173,7 @@ for path in "${paths[@]}"; do
             esac ;;
         src/*)
             add_shared "$path" ;;
-        tools/*|hatch_build.py|.github/*)
+        tools/*|hatch_build.py|.github/*|README.md|docs/benchmarks*)
             add_test tests/test_build.py ;;
         pyproject.toml|uv.lock|.python-version|CMakeLists.txt)
             add_shared "$path" ;;
@@ -189,7 +189,7 @@ for path in "${paths[@]}"; do
             add_test tests/test_vsaa.py ;;
         vsfeel/*)
             add_test tests/test_python_backend.py ;;
-        AGENTS.md|README.md|CHANGELOG.md|LICENSE|THIRD-PARTY-LICENSES|docs/*|zensical.toml)
+        AGENTS.md|CHANGELOG.md|LICENSE|THIRD-PARTY-LICENSES|docs/*|zensical.toml)
             continue ;;
         .clang-format|.clang-tidy|.editorconfig|.gitignore|.gitattributes)
             continue ;;

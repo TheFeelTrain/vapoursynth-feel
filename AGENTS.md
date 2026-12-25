@@ -210,11 +210,16 @@ The notes files carry the mechanism; the changelog carries the result.
 
 `docs/` is the user documentation, one page per filter and Python function,
 published by `.github/workflows/docs.yml`. A new or changed argument goes onto
-the filter's page, and a new page into `nav` in `zensical.toml` and the list in
-`docs/index.md`. Keep the shape of the other pages: what it does in one or two
+the filter's page, and a new page into its group in `nav` in `zensical.toml` and
+in `docs/index.md`. Keep the shape of the other pages: what it does in one or two
 sentences, whose filter it is based on, the signature with a comment per
 argument, what those comments leave open, examples, and what it replaces in
 vs-jetpack. Plain words, nothing about how it works inside.
+
+`tools/benchmark_page.py` writes the benchmark page and the README's tables from
+`docs/benchmarks/`, so don't edit those by hand. With a GPU's name it measures the
+installed one first. A new filter gets a row in its `FILTERS`, or in
+`tools/benchmark_chains.py` if it replaces a vs-jetpack function.
 
 ```bash
 uv run --isolated --only-group docs zensical serve           # preview on http://localhost:8000
