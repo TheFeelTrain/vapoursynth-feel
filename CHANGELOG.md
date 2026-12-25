@@ -50,7 +50,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - BM3D 1.5x to 2.3x on NVIDIA GPUs, up to 4.7x on Turing, and 1.1x to 1.7x on AMD GPUs
   - DFTTest 1.7x to 5x, most with `sosize` above 8
   - NNEDI3 1.6x to 3.6x
-  - GaussBlur 1.4x to 3x
+  - GaussBlur 1.4x to 3.2x
   - Deband 1.1x to 2.5x on NVIDIA GPUs, and up to 1.8x on AMD GPUs at 4 or more rounds
   - Box 1.2x to 2x at half size
   - Repair 1.1x to 1.3x on NVIDIA GPUs
