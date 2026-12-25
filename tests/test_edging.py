@@ -81,8 +81,12 @@ def assert_matches(clip, tmp_path, frames=(0, 11, 23), detector=None, **kwargs):
             assert_same(a, b, tmp_path, f"{kwargs}, frame {n}")
             continue
         for p, (x, y) in enumerate(zip(a, b, strict=True)):
-            flips = np.count_nonzero(~(np.abs(x - y) <= FLOAT_ROUNDING)) / x.size
-            assert flips <= FLOAT_FLIPS, f"{kwargs}, frame {n}, plane {p}"
+            flips = ~(np.abs(x - y) <= FLOAT_ROUNDING)
+            # For these two the reference's AWarp multiplies the sample behind the plane by
+            # 0. If that memory holds a NaN or infinity, they are wrong in the reference.
+            flips[-2:, -1] = False
+            share = np.count_nonzero(flips) / x.size
+            assert share <= FLOAT_FLIPS, f"{kwargs}, frame {n}, plane {p}"
 
 
 @pytest.mark.parametrize("fmt,kwargs,size", CASES, ids=str)

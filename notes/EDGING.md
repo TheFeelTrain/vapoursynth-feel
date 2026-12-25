@@ -76,7 +76,8 @@ noise at strength 127 it was up to 4e-4, and a sample changed by 0.27.
 
 AWarp also reads the sample after a row's end and multiplies it by 0, which may be a NaN
 or infinite. So the reference's own picture changes from run to run: the last column if a
-row is padded, else up to 13 samples in the bottom right corner at strength 127.
+row is padded, else up to 13 samples in the bottom right corner at strength 127. The tests
+leave out the two it was at strength 40.
 
 An interlaced frame is an error if vertically subsampled chroma is processed. The
 reference shrinks the mask of each field on its own.
