@@ -213,6 +213,19 @@ hands its super and vector frames over, so nothing else can hide or cause an err
 test clip has a cut, which leaves work for the serial last step in every case. `test_pans` has
 fast pans in four directions, whose global vectors lie outside each other's tables.
 
+**Two wrong pictures on one Radeon 8060S are put down to that machine.** On 25 December 2026
+`test_reuses_vectors_and_stays_on_the_gpu` failed once, and a loop of the same comparison once, both
+with vectors made in the first seconds of a process and with other programs on the GPU. The
+second one's numbers of wrong samples are those of a single super frame, number 3, that is blank
+or garbage: super frames come before the search. The first one's could not be repeated. That
+machine is known to lose or blank whole pictures of other filters under such load, too.
+
+- Not the cause: old contents of the scratch buffers (filled with garbage, 105 of 105 cases exact)
+  and the order of the lists (shuffled, exact on the Radeon, an RTX 5070 Ti and the CPU driver).
+- It did not come back: 592 new processes on that Radeon made 1,184 right results, half of them
+  without `search` 1 and 3 and other overlaps, and longer runs about 57,000. An RTX 5070 Ti made
+  526 in 263 new processes.
+
 ## Performance
 
 The same runs by step, all levels together, on the RTX 5070:
