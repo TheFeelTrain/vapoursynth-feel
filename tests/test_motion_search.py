@@ -63,6 +63,8 @@ def assert_same_vectors(actual, expected, sad_tolerance=0.0, share=0.0):
         ("YUV422P16", 32, 16, {}),
         ("YUV444P16", 16, 8, {"satd": 1}),
         ("GRAY16", 32, 16, {"satd": 1, "pel": 1}),
+        ("YUV420P8", 16, 8, {"satd": 1, "thsad": 101}),
+        ("YUV444P10", 8, 32, {"thsad": 33, "mvlambda": 77}),
         ("YUV420PS", 64, 32, {"satd": 1}),
         ("YUV420PS", 16, 8, {}),
     ],
@@ -80,6 +82,28 @@ def test_recalculate(fmt, blk, new, args):
     )
     rounding = (2e-6, 1e-3) if fmt == "YUV420PS" else ()
     assert_same_vectors(actual, expected, *rounding)
+
+
+# Every other block then begins at an odd sample, in the second half of a word.
+@pytest.mark.parametrize(
+    "fmt,blk,overlap", [("GRAY16", 16, [1, 3]), ("YUV444P16", 8, [3, 1]), ("GRAYH", 16, [1, 3])]
+)
+def test_odd_overlap(fmt, blk, overlap):
+    mvu, vsfeel = reference_or_skip("mvu"), vs.core.vsfeel
+    clip = moving_clip("GRAYS" if fmt == "GRAYH" else fmt)
+    old = mvu.AnalyseMany(mvu.Super(clip, blksize=16, overlap=8), radius=2, mvlambda=100)
+    sup = mvu.Super(clip, blksize=blk, overlap=overlap)
+    args = {"blksize": blk, "overlap": overlap, "thsad": 0}
+    ours, vectors = mv.super_from_mvu(sup), mv.vectors_from_mvu(old)
+    if fmt == "GRAYH":  # MVUtensils has no f16: against f32 with the same samples
+        half = ours.resize.Point(format=vs.GRAYH)
+        full = half.resize.Point(format=vs.GRAYS)
+        a, b = (cpu_node(vsfeel.Recalculate(c, vectors, **args)) for c in (half, full))
+        for n in range(LENGTH):
+            assert_equal(*(mv.vectors(c.get_frame(n)) for c in (a, b)))
+    else:
+        actual = vsfeel.Recalculate(ours, vectors, **args)
+        assert_same_vectors(actual, mvu.Recalculate(sup, old, **args))
 
 
 def flash(clip):
@@ -122,6 +146,10 @@ def flash(clip):
         ("YUV444P16", 64, {"satd": 1, "mvlambda": 100, "refine": 3}),
         ("YUV444P16", 32, {"searchparam": 3}),
         ("GRAY16", 16, {"levels": 1, "pel": 1}),
+        ("YUV420P8", 16, {"lsad": 333, "badsad": 2001, "refine": 1}),
+        ("YUV420P10", 64, {"satd": 1, "mvlambda": 77, "badsad": 1001}),
+        ("YUV444P12", 32, {"satd": 1, "mvlambda": 100, "lsad": 1001}),
+        ("GRAY14", 8, {"badsad": 1003}),
         ("YUV420PS", 64, {"satd": 1, "mvlambda": 100, "refine": 3}),
         ("YUV420PS", 16, {}),
         ("YUV444PS", 32, {"satd": 1, "mvlambda": 100}),
@@ -311,12 +339,14 @@ def test_other_clips_are_refused():
     sup = core.vsfeel.Super(clip, blksize=16, overlap=8)
     vectors = core.vsfeel.AnalyseMany(sup)
     small = core.vsfeel.Super(clip.std.CropAbs(64, 64), blksize=16, overlap=8)
+    ten_bits = core.vsfeel.Super(clip.resize.Point(format=vs.YUV420P10), blksize=16, overlap=8)
     for call, message in (
         (lambda: core.vsfeel.AnalyseMany(clip), "Super"),
         (lambda: core.vsfeel.AnalyseMany(sup.std.CropAbs(sup.width, 64)), "cropped"),
         (lambda: core.vsfeel.Recalculate(sup, sup), "AnalyseMany"),
         (lambda: core.vsfeel.Recalculate(sup, vectors[0]), "equally long"),
         (lambda: core.vsfeel.Recalculate(small, vectors), "another frame size"),
+        (lambda: core.vsfeel.Recalculate(ten_bits, vectors), "bit depth"),
     ):
         with pytest.raises(vs.Error, match=message):
             call()

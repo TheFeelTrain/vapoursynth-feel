@@ -34,6 +34,7 @@ struct MvSuperGeometry {
     int levels { 1 };
     int ss_w {}, ss_h {}; // chroma subsampling, as shifts
     int chroma {};        // 0 for a Gray clip
+    int bits { 16 };      // of the clip's integers; 16 for floats
 
     bool operator==(const MvSuperGeometry &) const = default;
 };
@@ -42,7 +43,8 @@ struct MvSuperGeometry {
 // Luma: sample (x, y) of half-pel plane q, x and y including the padding, is at
 // offset + (q * rows + y) * pitch + x. Chroma holds U and V side by side: U is
 // at offset + (q * rows + y) * pitch + 2 * x, V is the next sample.
-// q = (X & 1) | (Y & 1) << 1 for position (X, Y) in half pixels.
+// q = (X & 1) | (Y & 1) << 1 for position (X, Y) in half pixels; with pel 1 there is
+// only q = 0, with pel 4 q = (X & 3) | (Y & 3) << 2 in quarters.
 struct MvPlane {
     int64_t offset {};
     int pitch {};   // samples from one row to the next, a multiple of 16
@@ -57,8 +59,9 @@ struct MvLevel {
 
 struct MvSuperLayout {
     std::array<MvLevel, kMvMaxLevels> level {};
-    // The frame that holds it: Gray, the clip's sample type. Its rows leave no
-    // gap (mv_frame_width), so it is one array of samples.
+    // The frame that holds it: Gray, the clip's sample type, but 16 bits for integers
+    // of any depth. Its rows leave no gap (mv_frame_width), so it is one array of
+    // samples.
     int frame_w {}, frame_h {};
 };
 
@@ -146,7 +149,8 @@ struct MvVectorGeometry {
     int pel { 1 };
     int nbx {}, nby {};
     int ss_w {}, ss_h {};
-    int chroma {}; // whether the SADs count chroma
+    int chroma {};   // whether the SADs count chroma
+    int bits { 16 }; // the super's, which the SADs are made from
     int directions {};
 
     bool operator==(const MvVectorGeometry &) const = default;
@@ -172,12 +176,17 @@ inline int mv_vector_frame_h(const MvVectorGeometry & g) {
     return g.nby * g.directions;
 }
 
+// The largest sample. Floats count as 16-bit integers in SADs.
+constexpr int mv_peak(int bits) {
+    return (1 << bits) - 1;
+}
+
 // The factor that turns a threshold for an 8x8 luma block of 8-bit samples (thsad, thscd1)
-// into the vectors' SADs, which are always on the 16-bit scale.
+// into the vectors' SADs.
 inline double mv_sad_scale(const MvVectorGeometry & g) {
     const double chroma =
         g.chroma ? 1.0 + 2.0 / ((1 << g.ss_w) * (1 << g.ss_h)) : 1.0;
-    return g.blk_x * g.blk_y / 64.0 * chroma * 257.0;
+    return g.blk_x * g.blk_y / 64.0 * chroma * (mv_peak(g.bits) / 255.0);
 }
 
 namespace mv_detail {
@@ -230,7 +239,8 @@ inline bool mv_import(const VSFrame * frame, MvSuperGeometry & g,
                       const VSAPI * vsapi) {
     return mv_detail::unpack(vsapi->getFramePropertiesRO(frame), kMvSuperProp,
                              vsapi, g) &&
-           g.levels >= 1 && g.levels <= kMvMaxLevels;
+           g.levels >= 1 && g.levels <= kMvMaxLevels && g.bits >= 8 &&
+           g.bits <= 16;
 }
 
 inline bool mv_import(const VSFrame * frame, MvVectors & m,
@@ -241,7 +251,8 @@ inline bool mv_import(const VSFrame * frame, MvVectors & m,
     }
     constexpr int head = 1 + sizeof(MvVectorGeometry) / sizeof(int);
     const int n = m.geometry.directions;
-    if (n < 1 || n > kMvMaxDirections ||
+    if (n < 1 || n > kMvMaxDirections || m.geometry.bits < 8 ||
+        m.geometry.bits > 16 ||
         vsapi->mapNumElements(props, kMvVectorsProp) != head + 2 * n) {
         return false;
     }
