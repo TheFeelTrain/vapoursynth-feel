@@ -69,8 +69,14 @@ layout(std430, binding = 7) readonly buffer WindowsBy4 { uvec4 window_by_4[]; };
 #endif
 #endif
 
+// With another overlap than half every block has four cells of its own.
+ivec2 cells() { return HALF ? ivec2(g.nbx, g.nby) + 1 : 2 * ivec2(g.nbx, g.nby); }
+
+// The i-th cell of a block.
+ivec2 cell_of(ivec2 b, int i) { return (HALF ? b : 2 * b) + ivec2(i & 1, i >> 1); }
+
 int window_of(ivec2 cell, int direction) {
-    return MARGIN + ((direction * (g.nby + 1) + cell.y) * (g.nbx + 1) + cell.x) * RECORD;
+    return MARGIN + ((direction * cells().y + cell.y) * cells().x + cell.x) * RECORD;
 }
 
 // Sums are whole numbers: codes for integers, fractions of a code of 16 bits for floats,
@@ -152,9 +158,16 @@ const int TEAMS = THREADS / TEAM;
 shared uint luma_part[PARTIAL][VECTORS];
 shared uint chroma_part[PARTIAL][CHROMA_VECTORS + 2];
 
+// Where a cell begins, padding included.
+ivec2 begin_of(ivec2 cell) {
+    const ivec2 half_cell = cell & 1;
+    const ivec2 own = (cell >> 1) * ivec2(STEP_X, STEP_Y) + half_cell * CELL;
+    return ivec2(PAD_X, PAD_Y) + (HALF ? cell * CELL : own);
+}
+
 // The nearest vector with which a cell stays `margin` pixels inside the picture.
 ivec2 fitting(ivec2 v, ivec2 cell, int margin) {
-    const ivec2 at = ivec2(PAD_X, PAD_Y) + cell * CELL;
+    const ivec2 at = begin_of(cell);
     const ivec2 size = ivec2(g.width + 2 * PAD_X, g.luma_rows);
     return min(max(v, (margin - at) << g.pel_shift),
                (size - at - CELL - margin) << g.pel_shift);
@@ -165,7 +178,7 @@ ivec2 centre_of(ivec2 cell, int direction) {
     ivec2 sum = ivec2(0);
     int n = 0;
     [[unroll]] for (int i = 0; i < 4; ++i) {
-        const ivec2 b = cell - ivec2(i & 1, i >> 1);
+        const ivec2 b = HALF ? cell - ivec2(i & 1, i >> 1) : cell >> 1;
         if (all(greaterThanEqual(b, ivec2(0))) && b.x < g.nbx && b.y < g.nby) {
             sum += unpack_vector(
                 vectors[g.vec_at + (direction * g.nby + b.y) * g.vec_pitch + b.x].x);
@@ -253,10 +266,10 @@ void main() {
     const int slot = team * SLOTS + (member >> 2);
     const ivec2 cell = ivec2(int(gl_WorkGroupID.x) * TEAMS + team, gl_WorkGroupID.y);
     const int direction = int(gl_WorkGroupID.z);
-    const bool there = cell.x <= g.nbx;
+    const bool there = cell.x < cells().x;
     const ivec2 centre = there ? centre_of(cell, direction) : ivec2(0);
     const uvec2 reference = frame[1 + direction];
-    const ivec2 at = ivec2(PAD_X, PAD_Y) + cell * CELL;
+    const ivec2 at = begin_of(cell);
     // Two members of a tile and two of a row do the vectors outside the window.
     const bool outside_too = (member & 2) == 0;
     const bool is_global = (member & 1) != 0;
@@ -791,7 +804,7 @@ void measure_pattern(uint pattern, uvec2 centre, uvec2 reference, Place p, ivec2
     vec4 mine[2][4];
     [[unroll]] for (int i = 0; i < 2; ++i) {
         vec4 a[4][GROUPS];
-        load(centre, p.luma + 4 * i * g.luma_pitch, g.luma_pitch, 4, 1, (PAD_X & 1) == 0, a);
+        load(centre, p.luma + 4 * i * g.luma_pitch, g.luma_pitch, 4, 1, CENTRE_EVEN, a);
         [[unroll]] for (int r = 0; r < 4; ++r) {
             mine[i][r] = across(a[r][0]);
         }
@@ -926,7 +939,7 @@ void measure_column(uvec2 centre, uvec2 reference, Place p, ivec2 v, uint slot) 
     [[dont_unroll]] for (int i = 0; i < 2; ++i) {
         const int down = 4 * i * g.luma_pitch;
         vec4 m[4][GROUPS], low[4][GROUPS], high[4][GROUPS];
-        load(centre, p.luma + down, g.luma_pitch, 4, 1, (PAD_X & 1) == 0, m);
+        load(centre, p.luma + down, g.luma_pitch, 4, 1, CENTRE_EVEN, m);
         load(reference, from + down, g.luma_pitch, 4, 1, low);
         load(reference, from + down + 4 * g.luma_pitch, g.luma_pitch, 4, 1, high);
         const vec4 a = across(m[0][0]), b = across(m[1][0]);
@@ -1022,7 +1035,7 @@ void measure_wishes(uint n) {
         vec4 a[2][4][GROUPS], b[2][4][GROUPS];
         [[unroll]] for (int i = 0; i < 2; ++i) {
             load(centre, p.luma + 4 * i * g.luma_pitch, g.luma_pitch, 4, 1,
-                 (PAD_X & 1) == 0, a[i]);
+                 CENTRE_EVEN, a[i]);
             load(reference, to + 4 * i * g.luma_pitch, g.luma_pitch, 4, 1, b[i]);
         }
         add_luma(w.z, tile_sum(a[0], b[0]) + tile_sum(a[1], b[1]));
@@ -1414,7 +1427,7 @@ void main() {
             state[t.id].used = uvec4(a.before ? side.x : 0u, a.above ? above.x : 0u,
                                      a.beyond ? beyond.x : 0u, 0u);
             [[unroll]] for (int i = 0; i < 4; ++i) {
-                const int record = window_of(t.b + ivec2(i & 1, i >> 1), direction);
+                const int record = window_of(cell_of(t.b, i), direction);
                 window_centre[i] = window[record];
                 window_at[i] = record + 1;
             }
@@ -1945,11 +1958,11 @@ void main() {
         const int place = live ? start + by : 0;
         if (thread < AT_A_TIME * 4) {
             const int of = max(place_of[thread / 4], 0);
-            const ivec2 cell = ivec2(way > 0 ? of : g.nbx - 1 - of, y);
+            const ivec2 of_b = ivec2(way > 0 ? of : g.nbx - 1 - of, y);
             record_of[thread] =
                 place_of[thread / 4] < 0
                     ? 0
-                    : window_of(cell + ivec2(thread & 1, thread >> 1 & 1), direction);
+                    : window_of(cell_of(of_b, thread & 3), direction);
         }
         sync();
 

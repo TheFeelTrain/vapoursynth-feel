@@ -633,8 +633,14 @@ static std::string plan_recalculate(SearchData * d, const Grid & old,
 // Whether analyse_small.comp can do it. It keeps its windows inside the luma plane;
 // with less padding a coarse chroma plane can be a pixel short of half of that.
 static bool is_small(const MvVectorGeometry & g) {
-    return g.overlap_x * 2 == g.blk_x && g.overlap_y * 2 == g.blk_y &&
-           g.pad_x >= 4 && g.pad_y >= 4;
+    return g.pad_x >= 4 && g.pad_y >= 4;
+}
+
+// Its cells of half a block, as in the shader.
+static std::array<int, 2> cells(const Grid & g) {
+    const bool half = g.step_x * 2 == g.blk && g.step_y * 2 == g.blk;
+    return half ? std::array { g.nbx + 1, g.nby + 1 }
+                : std::array { 2 * g.nbx, 2 * g.nby };
 }
 
 // Rounds over lists where no rows follow. A change travels along the scan and down, one
@@ -729,13 +735,13 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
     d->scratch_bytes[kState] = kBlockBytes * blocks;
     const bool small = is_small(to);
     if (small) {
-        const int64_t cells =
-            int64_t { to.nbx + 1 } * (to.nby + 1) * directions;
+        const auto [wide, high] = cells(grid_of(to));
         const int chroma = (to.ss_w ? 6 : 10) * (to.ss_h ? 6 : 10) + 2;
         const int words =
             kWindowWords + (d->sample_type == 0 && to.blk_x <= 16 ? 0 : chroma);
         d->scratch_bytes[kSeenVectors] =
-            sizeof(uint32_t) * (words * cells + 2 * kWindowMargin);
+            sizeof(uint32_t) *
+            (int64_t { words } * wide * high * directions + 2 * kWindowMargin);
     } else if (layout.lanes() >= kSeen) {
         d->scratch_bytes[kSeenVectors] =
             VkDeviceSize { kSeen } * 4 * sizeof(uint32_t) * blocks;
@@ -1068,11 +1074,12 @@ struct Recorder {
         barrier(false);
         if (plan.small) {
             // Four cells to a group, 16 of the smallest, or one of the largest.
-            const int cells = plan.grid.blk > 64  ? 1
-                              : plan.grid.blk > 8 ? 4
-                                                  : 16;
-            run(kernels.window, push, plan.grid.nbx / cells + 1,
-                plan.grid.nby + 1, directions);
+            const int in_group = plan.grid.blk > 64  ? 1
+                                 : plan.grid.blk > 8 ? 4
+                                                     : 16;
+            const auto [wide, high] = cells(plan.grid);
+            run(kernels.window, push, (wide - 1) / in_group + 1, high,
+                directions);
             barrier(false);
         }
         const int per_group =
@@ -1634,14 +1641,14 @@ static void VS_CC SearchCreate(const VSMap * in, VSMap * out, void * userData,
         return set_error(e);
     }
     const int refine = recalculate ? 0 : number("refine", 0);
-    if (refine < 0 || blk[0] >> refine < 8) {
+    if (refine < 0 || blk[0] >> std::min(refine, 8) < 8) {
         return set_error("\"refine\" must not be negative, and the last step's "
                          "blocks not smaller than 8.");
     }
-    if (!recalculate &&
-        (overlap[0] * 2 != blk[0] || overlap[1] * 2 != blk[1])) {
-        return set_error("only an \"overlap\" of half of \"blksize\" is "
-                         "available so far.");
+    // Otherwise the smaller blocks can need more than this super holds.
+    if (refine > 0 && (overlap[0] * 2 != blk[0] || overlap[1] * 2 != blk[1])) {
+        return set_error("\"refine\" needs an \"overlap\" of half of "
+                         "\"blksize\"; use Recalculate with others.");
     }
     const int directions = static_cast<int>(d->out.direction.size());
     const auto geometry = [&](int step) {

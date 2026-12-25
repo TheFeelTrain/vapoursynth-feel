@@ -148,6 +148,13 @@ def flash(clip):
         ("YUV420P16", 16, {"search": 3, "pad": 2, "pelsearch": 6}),
         ("YUV420P16", 64, {"search": 3, "satd": 1, "mvlambda": 100, "refine": 2}),
         ("YUV420PS", 32, {"search": 3, "pelsearch": 8}),
+        ("YUV420P16", 16, {"overlap": 0, "satd": 1, "mvlambda": 100}),
+        ("YUV420P16", 16, {"overlap": [4, 6], "badsad": 2000}),
+        ("YUV420P16", 16, {"overlap": 0, "pad": 2}),
+        ("YUV420P16", 64, {"overlap": 16, "satd": 1, "mvlambda": 100}),
+        ("YUV422P10", 8, {"overlap": 2, "search": 3}),
+        ("YUV444PS", 32, {"overlap": [8, 0]}),
+        ("GRAY16", 16, {"overlap": [1, 3], "satd": 1}),
         ("YUV420P16", 8, {"satd": 1, "mvlambda": 100}),
         ("YUV420P16", 8, {"pel": 1, "pelsearch": 2}),
         ("YUV420P16", 8, {"satd": 1, "searchparam": 1}),
@@ -244,9 +251,9 @@ def compare_analyse(clip, blk, args):
     super_args = {"pel": args.pop("pel", 2)}
     if "pad" in args:
         super_args["pad"] = args.pop("pad")
-    own = args.pop("super_blk", blk)
-    sup = mvu.Super(clip, blksize=own, overlap=own // 2, **super_args)
-    args |= {"blksize": blk, "overlap": blk // 2}
+    own, overlap = args.pop("super_blk", blk), args.pop("overlap", blk // 2)
+    sup = mvu.Super(clip, blksize=own, overlap=overlap if own == blk else own // 2, **super_args)
+    args |= {"blksize": blk, "overlap": overlap}
     expected = mvu.AnalyseMany(sup, radius=2, **args)
     steps = {k: v for k, v in args.items() if k in ("satd", "mvlambda", "chroma", "pnew")}
     for b in (blk >> i for i in range(1, refine + 1)):
@@ -372,10 +379,11 @@ def test_directions_in_batches():
         ({"blksize": 4, "overlap": 2}, "blksize"),
         ({"blksize": [32, 16]}, "blksize"),
         ({"overlap": 24}, "overlap"),
-        ({"overlap": 8}, "half of"),
+        ({"overlap": 8, "refine": 1}, "half of"),
         ({"radius": 0}, "radius"),
         ({"delta": 0}, "delta"),
         ({"refine": 3}, "refine"),
+        ({"refine": 32}, "refine"),
         ({"levels": 9}, "levels"),
         ({"search": 4}, "search"),
         ({"search": 1, "pelsearch": 5}, "at most 4"),

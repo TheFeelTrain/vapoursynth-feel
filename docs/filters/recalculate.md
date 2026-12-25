@@ -35,7 +35,7 @@ core.vsfeel.Recalculate(
 - ### `blksize`
     (int[], default: from `Super`): New square block size (`8`, `16`, `32`, `64`, or `128`).
 - ### `overlap`
-    (int[], default: from `Super`): Block overlap in pixels, up to half of `blksize` ([Degrain](degrain.md) requires half of it). Pass it together with a smaller `blksize`.
+    (int[], default: from `Super`): Block overlap in pixels, up to half of `blksize`. Pass it together with a smaller `blksize`.
 - ### `mvlambda`
     (int, default: 1000): Keeps neighboring vectors pointing in similar directions.
 - ### `chroma`

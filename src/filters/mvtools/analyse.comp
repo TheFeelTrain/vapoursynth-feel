@@ -359,7 +359,26 @@ void main() {
 // ---------------------------------------------------------------------------
 
 #ifdef ENTRY_PREDICT
-// The weights are for an overlap of half a block, where they are whole 16ths.
+// The sum of four products divided by `all`, without leaving 32 bits. The weights add up to
+// 16 times the step's area.
+uint weighted(uvec4 weight, uvec4 v, uint all, uint more, out uint rest) {
+    uint sum = 0u, rests = more;
+    [[unroll]] for (int i = 0; i < 4; ++i) {
+        sum += multiply_divide(weight[i], v[i], all, rest);
+        rests += rest;
+    }
+    rest = rests % all;
+    return sum + rests / all;
+}
+
+// The same for a vector's component, rounded towards zero.
+int weighted(uvec4 weight, ivec4 v, uint area) {
+    uint rest;
+    const int down =
+        int(weighted(weight, uvec4(v + 0x8000), area, 0u, rest)) - 16 * 0x8000;
+    return down < 0 && rest != 0u ? down + 1 : down;
+}
+
 void main() {
     const int id = int(gl_GlobalInvocationID.x);
     if (id >= g.nbx * g.nby * pc.directions) {
@@ -384,21 +403,39 @@ void main() {
         at[2] = at[0] + (edge_y ? ivec2(edge_x ? 0 : to.x, 0) : ivec2(0, to.y));
         at[3] = at[0] + (edge_y ? ivec2(edge_x ? 0 : to.x, 0)
                                 : ivec2(edge_x ? 0 : to.x, to.y));
-        const ivec2 near = 2 + 2 * odd;
-        const int weight[4] = int[](near.x * near.y, (4 - near.x) * near.y,
-                                    near.x * (4 - near.y),
-                                    (4 - near.x) * (4 - near.y));
+        ivec2 near = 2 + 2 * odd, far = 4 - near;
+        if (!HALF) {
+            near.x = 3 * BLK - (4 - 2 * odd.x) * (BLK - STEP_X);
+            near.y = 3 * BLK - (4 - 2 * odd.y) * (BLK - STEP_Y);
+            far.x = 4 * STEP_X - near.x;
+            far.y = 4 * STEP_Y - near.y;
+        }
+        const ivec4 weight =
+            ivec4(near.x * near.y, far.x * near.y, near.x * far.y, far.x * far.y);
         uint low = 0u;
+        ivec4 x, y;
+        uvec4 sads;
         [[unroll]] for (int i = 0; i < 4; ++i) {
             const uvec2 o = old[g.old_at +
                                 (id / (g.nbx * g.nby) * g.old_nby + at[i].y) *
                                     g.old_pitch + at[i].x];
+            x[i] = unpack_vector(o.x).x;
+            y[i] = unpack_vector(o.x).y;
+            sads[i] = o.y;
             v += weight[i] * unpack_vector(o.x);
             sad += uint(weight[i]) * (o.y >> 4);
             low += uint(weight[i]) * (o.y & 15u);
         }
-        v >>= 3 - g.pel_shift;
         sad += low >> 4;
+        if (!HALF) {
+            const uint area = uint(STEP_X * STEP_Y);
+            v = ivec2(weighted(uvec4(weight), x, area), weighted(uvec4(weight), y, area));
+            // Only without any overlap MVUtensils rounds.
+            const uint half_up = STEP_X == BLK && STEP_Y == BLK ? 8u * area : 0u;
+            uint rest;
+            sad = weighted(uvec4(weight), sads, 16u * area, half_up, rest);
+        }
+        v >>= 3 - g.pel_shift;
     }
     const uvec2 predicted = uvec2(pack_vector(v), sad);
     if (pc.turns != 0 && id < g.nby * pc.directions) {

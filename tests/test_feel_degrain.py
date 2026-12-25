@@ -17,7 +17,6 @@ from harness import assert_same, make_clip, pixels
 require_optional("vsdenoise")
 reference_or_skip("mvu", "Super")
 
-from jetpytools import CustomValueError
 from vsdenoise import MVToolsPreset, mc_degrain, prefilter_to_full_range
 
 from vsfeel import feel_degrain
@@ -68,6 +67,11 @@ def clip_of(fmt, size=None):
             {**BAD, "thsad_recalc": 0, "preset": {key: {"search": 3} for key in SEARCHES}},
         ),
         ("YUV420P16", (320, 180), {**BAD, "preset": {"analyze_args": {"search": 1}}}),
+        ("YUV420P16", (320, 180), {"overlap_div": 4}),
+        ("YUV420P16", (322, 182), {**MAIN, "tr": 1, "overlap_div": 4}),
+        ("YUV420P16", (322, 182), {"overlap_div": 0}),
+        ("YUV420P16", (320, 180), {"overlap_div": (2, 4), "refine": 0}),
+        ("YUV420P16", (320, 180), {"preset": {"super_args": {"sharp": 1}}}),
         # mc_degrain takes the weights from here, but not the levels, and fills in the pad.
         (
             "YUV420P16",
@@ -84,7 +88,8 @@ def clip_of(fmt, size=None):
         ),
     ],
     ids=(
-        "default main main-odd tr3-444 8-bit 10-bit gray filters scene coherence recalculate range search-3 search-1 preset"
+        "default main main-odd tr3-444 8-bit 10-bit gray filters scene coherence recalculate range search-3 search-1 "
+        "quarter quarter-main none two-overlaps sharp preset"
     ).split(),
 )
 def test_matches_reference(fmt, size, kwargs, tmp_path):
@@ -139,10 +144,6 @@ def test_reuses_vectors_and_stays_on_the_gpu(tmp_path):
     assert_same(pixels(again, 3), pixels(first, 3), tmp_path, "the same vectors")
     nearest, expected = feel_degrain(clip, vectors), feel_degrain(clip)
     assert_same(pixels(nearest, 3), pixels(expected, 3), tmp_path, "tr=1 of tr=2's vectors")
-
-
-def test_rejects_what_is_not_built():
-    clip = core.std.BlankClip(format=vs.YUV420P16, width=64, height=64, length=2)
-    for overlap_div in (0, 4):
-        with pytest.raises(CustomValueError, match="overlap"):
-            feel_degrain(clip, overlap_div=overlap_div)
+    first, vectors = feel_degrain(clip, overlap_div=4, export_globals=True)
+    again = feel_degrain(clip, vectors)
+    assert_same(pixels(again, 3), pixels(first, 3), tmp_path, "vectors of another overlap")

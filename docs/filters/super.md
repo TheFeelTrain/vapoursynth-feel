@@ -22,7 +22,7 @@ core.vsfeel.Super(
 - ### `blksize`
     (int[]): Square block size (`8`, `16`, `32`, `64`, or `128`), given as one value.
 - ### `overlap`
-    (int[]): Block overlap in pixels. Must be half of `blksize`.
+    (int[]): Block overlap in pixels, from `0` to half of `blksize`, as one value or `[horizontal, vertical]`.
 - ### `pad`
     (int[], default: `[16, 16]`, range: 1..1024): Border padding in pixels, as one value or `[horizontal, vertical]`, so motion vectors can point past the frame edge. Must be even for 4:2:0 clips. With less than `10`, [Degrain](degrain.md) can need its `super` argument.
 - ### `pel`
@@ -48,7 +48,8 @@ denoised = core.vsfeel.Degrain(clip, vectors)
 
 For Super, Analyse, AnalyseMany, Recalculate, and Degrain together:
 
-- Blocks must be square, from 8 to 128 pixels, and overlap by half.
+- Blocks must be square, from 8 to 128 pixels.
+- `refine` in Analyse and AnalyseMany needs an overlap of half. With others, call Recalculate for each step, with a Super made for the smaller blocks.
 - Only `pel` 1 and 2, `search` 1 to 3, and `trymany=0` are supported.
 - With `search=1`, `pelsearch` goes up to 4 only (in Recalculate, `searchparam`), because larger ranges would take seconds per frame in noisy video.
 - `pelclip` and `prefix` do not exist. Degrain needs its [`super`](degrain.md) clip only for some settings, and `center` replaces `centersuper`.

@@ -9,8 +9,8 @@ equal ones; it did in none of 146,000. Where sharpened half pixels are beyond 0 
 4:4:4 stops at what fits in 32 bits, and MVUtensils' goes on: with blocks of 128 that swap black
 and white, SADs came out up to 0.06% smaller, and with `pnew=0` 4 of 320 vectors were others.
 Without that the sum starts again at 0, and at any block size most vectors can be wrong.
-f16 is exact against f32 on the same samples. Blocks of 8, 16, 32, 64 and 128 at half
-overlap, `pel` 1 or 2, `search` 1 to 3, `trymany=0`; anything else is refused.
+f16 is exact against f32 on the same samples. Blocks of 8, 16, 32, 64 and 128 with any
+overlap up to half, `pel` 1 or 2, `search` 1 to 3, `trymany=0`; anything else is refused.
 
 | GPU ms per frame, vectors only, 1080p 4:2:0 u16 | Radeon 8060S | RTX 5090 | RTX 5070 Ti | RTX 5070 | RTX 3060 | RTX 2080 Ti |
 |---|---:|---:|---:|---:|---:|---:|
@@ -90,6 +90,13 @@ them only find out that nothing changes, and far too much with grain.
 - **Windows.** Each cell of half a block is compared once with 10x10 vectors around the mean of
   the coarser level's vectors of the four blocks on it, and with zero and the global one.
   All rounds then only add four table entries per candidate.
+- **With another overlap than half every block has four cells of its own** (`HALF`), as no two
+  blocks share a whole one. Without any overlap that is as much work as the shared ones at
+  half. Through the general kernels sigma 3 took 39 instead of 1.9 ms on the RTX 5090 at blocks 16
+  without overlap, and 71 instead of 5.3 on the RTX 3060. On clean footage the 3060 is up to
+  1.6 times as slow with tables, and still 1.5 to 2.3 times as fast as MVUtensils on its box's CPU.
+- **`refine` only takes half overlaps.** With others the grid of the smaller blocks can be larger
+  than the super's, depending on the size of the clip.
 - **An entry of a u16 cell of 8x8 is luma plus chroma, with luma's lowest byte on top.** MVUtensils
   rounds the penalties of luma and chroma down separately; the low byte is enough to repeat
   that (`with_penalty()`). Larger cells and floats keep the two apart.
@@ -303,7 +310,7 @@ times as fast.
   and the Radeon with grain of sigma 2 already. mvutensilsvk is quicker with noise up to sigma
   4, and beside the RTX 5090 on a clean clip as well. See the tables in `DEGRAIN.md`. Nearly all
   of the time goes into the rows.
-- Overlaps other than half, `pel=4`, the other values of `search`, and `trymany`.
+- `pel=4`, the other values of `search`, and `trymany`.
 
 ## Do not retry
 
