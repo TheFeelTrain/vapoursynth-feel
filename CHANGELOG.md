@@ -74,6 +74,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - EEDI3, EEDI3H, EEDI3AA, and WNNM no longer depend on driver behavior that Vulkan does not guarantee, which could have caused wrong output or a hang
 - NLMeans no longer turns single pixels black with `wref=0`
 - Deband and Repair no longer reject per-plane values for planes the clip does not have
+- `vsfeel.NNEDI3` no longer fails when it scales a clip with chroma
 
 ## [v1.5.1] - 2026-12-03
 
