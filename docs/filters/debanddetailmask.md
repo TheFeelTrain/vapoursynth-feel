@@ -2,20 +2,28 @@
 
 Vulkan version of `deband_detail_mask` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy.
 
-Builds an edge and detail mask, including faint detail in dark areas, to protect real detail during debanding.
+Builds a grayscale mask (an image marking edges and fine detail, including faint detail in dark areas) so you can protect real texture while running [Deband](deband.md).
 
 ```python
-core.vsfeel.DebandDetailMask(clip clip[,
-    float   sigma=1.0,              # scale of detail to detect, > 0 and <= 12
-    float[] rxsigma=[50, 200, 350], # Retinex blur sigmas used to lift dark detail first
-    float   pf_sigma=1.0,           # prefilter blur against noise, <= 12; 0 = off
-    float[] brz=[0.038, 0.068],     # detail and edge thresholds, 0..1; lower = more white
-    int     rg_mode=17])            # RemoveGrain mode for cleaning the mask, 0..28; 0 = off
+core.vsfeel.DebandDetailMask(
+    clip clip[,
+    float sigma=1.0,
+    float[] rxsigma=[50, 200, 350],
+    float pf_sigma=1.0,
+    float[] brz=[0.038, 0.068],
+    int rg_mode=17]
+)
 ```
 
-- Accepts gray and YUV clips, including 8- to 15-bit integer clips. Processes luma only and outputs a gray mask at the same bit depth.
-- `brz` takes exactly two values.
-- For `rxsigma`, see `sigma` in [Retinex](retinex.md).
+## Parameters
+
+- `sigma` (float, default: 1.0, range: > 0 and <= 12): Scale of detail to pick up.
+- `rxsigma` (float[], default: `[50, 200, 350]`): Blur strengths used by [Retinex](retinex.md) to lift faint detail in dark areas first. See `sigma` in [Retinex](retinex.md).
+- `pf_sigma` (float, default: 1.0, range: <= 12): Prefilter blur to keep noise out of the mask. Set to `0` to turn it off.
+- `brz` (float[], default: `[0.038, 0.068]`, range: 0..1): Two thresholds (for detail and edges) deciding what becomes white in the mask. Must have two values; lower values protect more detail (more white).
+- `rg_mode` (int, default: 17, range: 0..28): RemoveGrain mode that cleans noise out of the mask. Set to `0` to turn it off.
+
+Accepts gray and YUV clips, including 8- to 15-bit integer clips. Processes luma (brightness) only and outputs a gray mask at the same bit depth.
 
 ## Examples
 

@@ -2,30 +2,47 @@
 
 Vulkan version of `hq_dering` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by mawen1250.
 
-Removes ringing artifacts next to lines while leaving the lines themselves and the rest of the frame untouched.
+Removes ringing artifacts right next to lines while leaving the lines themselves and the rest of the frame untouched.
 
 ```python
-core.vsfeel.HQDering(clip clip[,
-    clip    smooth,                 # custom smoothed clip; default: light blur and median of clip
-    clip    ringmask,               # custom mask of areas to smooth; default: built from lines
-    int     mrad=1,                 # outer radius of the ring mask around lines, 0..14
-    int     msmooth=1,              # mask edge softness, 1..7; mrad + msmooth <= 15
-    int     minp=1,                 # inner reach of the ring mask into lines, 0..16
-    float   mthr=60,                # edge threshold for line detection, 0..255
-    int     incedge=0,              # 1 = include the lines themselves in smoothing
-    float   contra=1.4,             # contra-sharpening applied to smooth; 0 = off
-    int[]   drrep=24,               # Repair mode restoring detail, 0..24 or 26..28; 0 = off
-    clip    ref,                    # reference clip for the limits below; default: clip
-    float[] dark_thr=12,            # max darkening per pixel, 0..255
-    float[] bright_thr=dark_thr/4,  # max brightening per pixel, 0..255
-    float[] elast=2,                # change that is undone, as a multiple of the limit; in between it fades out
-    int[]   planes=0])              # planes to process; default: luma only
+core.vsfeel.HQDering(
+    clip clip[,
+    clip smooth,
+    clip ringmask,
+    int mrad=1,
+    int msmooth=1,
+    int minp=1,
+    float mthr=60,
+    int incedge=0,
+    float contra=1.4,
+    int[] drrep=24,
+    clip ref,
+    float[] dark_thr=12,
+    float[] bright_thr=dark_thr/4,
+    float[] elast=2,
+    int[] planes=0]
+)
 ```
 
-- Also accepts 8- to 15-bit integer clips.
-- Recommended `drrep` modes are `24`, `23`, `13`, `12`, and `1` (see [Repair](repair.md)).
-- `drrep`, `dark_thr`, `bright_thr`, and `elast` accept one value for all planes or one per plane.
-- `smooth` and `ref` must match the format, dimensions, and frame count of `clip`. They may be gray when processing luma only. `ringmask` may always be gray.
+## Parameters
+
+`drrep`, `dark_thr`, `bright_thr`, and `elast` take one value for all planes or one per plane.
+
+- `smooth` (clip, optional): Custom smoothed clip blended in around lines; by default, a light blur and median of `clip`. Must match `clip` in format, dimensions, and frame count (may be gray when processing luma, the brightness plane, only).
+- `ringmask` (clip, optional): Custom mask (a grayscale image marking where to smooth); by default, built around detected lines. May always be gray.
+- `mrad` (int, default: 1, range: 0..14): How far outward from lines the ringing mask reaches, in pixels.
+- `msmooth` (int, default: 1, range: 1..7): Softness of the ringing mask edges (`mrad + msmooth` must be at most `15`).
+- `minp` (int, default: 1, range: 0..16): How far inward into lines the mask reaches, in pixels.
+- `mthr` (float, default: 60, range: 0..255): Edge threshold for line detection. Lower values catch fainter lines.
+- `incedge` (int, default: 0): Set to `1` to smooth the lines themselves along with the area beside them.
+- `contra` (float, default: 1.4): Strength of sharpening applied to `smooth` to recover lost crispness. `0` turns it off.
+- `drrep` (int[], default: 24, range: 0..24 or 26..28): [Repair](repair.md) mode (plus modes `26` to `28`) used to restore detail; `0` turns it off. Recommended modes are `24`, `23`, `13`, `12`, and `1`.
+- `ref` (clip, optional): Reference clip used for `dark_thr` and `bright_thr`; defaults to `clip`. Same format rules as `smooth`.
+- `dark_thr`, `bright_thr` (float[], defaults: 12, `dark_thr / 4`, range: 0..255): Maximum darkening and brightening allowed per pixel, on an 8-bit scale.
+- `elast` (float[], default: 2): Smoothly fades out changes above `dark_thr` and `bright_thr`, undoing them completely once a change reaches this multiple of the limit.
+- `planes` (int[], default: 0): Which planes to process. Defaults to `0` (luma only).
+
+Also accepts 8- to 15-bit integer clips.
 
 ## Examples
 

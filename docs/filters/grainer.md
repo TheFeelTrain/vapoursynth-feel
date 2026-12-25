@@ -2,43 +2,62 @@
 
 Vulkan version of `Grainer` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, with the noise of [vs-noise](https://github.com/wwww-wwww/vs-noise) by w and of [libplacebo](https://github.com/haasn/libplacebo) by haasn.
 
-Adds [film grain](https://en.wikipedia.org/wiki/Film_grain) or synthetic noise with optional scaling, temporal blending, and brightness or edge protection.
+Adds [film grain](https://en.wikipedia.org/wiki/Film_grain) or synthetic noise, with options to make it coarser, change slowly across frames, or avoid bright, dark, or neutral areas.
 
 ```python
-core.vsfeel.Grainer(clip clip,
-    float[] strength[,              # grain strength; one value, or [luma, chroma]
-    string  type="gauss",           # grain type, see below
-    int     static=0,               # 1 = keep the same grain pattern on every frame
-    float[] size=2,                 # pattern size (width, height) for perlin, simplex, fbm_simplex
-    int     seed=-1,                # RNG seed for a different pattern; ignored by placebo
-    float[] scale=1,                # coarseness scale factor (width, height), >= 1
-    float   sharp,                  # Bicubic sharpness for scaling grain; default: Lanczos
-    float[] temporal=[0, 0],        # temporal grain blend: [weight (0..1), radius (0..15)]
-    float[] protect_edges=1,        # avoid grain that clips black/white; 0 = off
-    float   protect_edges_blend=0,  # transition range for fading grain near these limits
-    int     protect_neutral_chroma, # 1 = no chroma grain on gray; default: on for YUV
-    float   protect_neutral_chroma_blend, # fade range around gray; default: 2 on an 8-bit scale
-    float   luma_scaling,           # reduce grain in bright areas (higher = less); < 0 in dark; 0 = off
-    int[]   planes,                 # planes to process; default: all
-    int     neutral_out=0,          # 1 = output only the grain on neutral gray
-    int     norm_brightness=0,      # 1 = preserve frame average brightness
-    float   hcorr=0,                # horizontal grain correlation, 0..1; gauss only
-    float   vcorr=0,                # vertical grain correlation, 0..1; gauss only
-    int     every=1])               # update grain every N frames
+core.vsfeel.Grainer(
+    clip clip,
+    float[] strength[,
+    string type="gauss",
+    int static=0,
+    float[] size=2,
+    int seed=-1,
+    float[] scale=1,
+    float sharp,
+    float[] temporal=[0, 0],
+    float[] protect_edges=1,
+    float protect_edges_blend=0,
+    int protect_neutral_chroma,
+    float protect_neutral_chroma_blend,
+    float luma_scaling,
+    int[] planes,
+    int neutral_out=0,
+    int norm_brightness=0,
+    float hcorr=0,
+    float vcorr=0,
+    int every=1]
+)
 ```
 
-| `type` | Grain |
-|---|---|
-| `gauss` | fine and even, like film or a camera sensor |
-| `perlin`, `simplex` | soft blobs of one size, set by `size` |
-| `fbm_simplex` | blobs of five sizes at once |
-| `poisson` | like photons on a camera sensor; here a **higher** `strength` means less grain |
-| `placebo` | the grain of libplacebo, each value equally likely |
+## Parameters
 
-- Also accepts 8- to 15-bit integer clips.
-- `protect_edges` also accepts custom `[low, high]` limits per plane.
-- These limits, `protect_edges_blend`, and `protect_neutral_chroma_blend` use the clip's native sample scale: in 16-bit integer, `256` equals one 8-bit step.
-- If the clip is on the CPU, `gauss` can be faster on CPU because of upload and download overhead. The other grain types take the CPU about 3 to 170 times as long as `gauss`, so the GPU is normally faster for them.
+- `strength` (float[]): How strong the grain is: one value for all planes, or `[luma, chroma]` (brightness and color). For `poisson`, higher values mean less grain.
+- `type` (string, default: `"gauss"`): Look of the grain:
+
+    | `type` | Look |
+    |---|---|
+    | `gauss` | Fine and even, like film or a camera sensor |
+    | `perlin`, `simplex` | Soft blobs of one size, controlled by `size` |
+    | `fbm_simplex` | Soft blobs of five sizes layered together |
+    | `poisson` | Camera-sensor style; higher `strength` gives **less** grain |
+    | `placebo` | libplacebo's uniform grain |
+
+- `static` (int, default: 0): Set to `1` to freeze the same grain pattern on every frame.
+- `size` (float[], default: 2): Pattern size as one value or `[width, height]` for `perlin`, `simplex`, and `fbm_simplex`.
+- `seed` (int, default: -1): Starting number for the random pattern; change it to get a different pattern. Ignored by `placebo`.
+- `scale` (float[], default: 1, range: >= 1): Makes grain coarser by generating it smaller and upscaling it, as one value or `[width, height]`.
+- `sharp` (float, default: Lanczos): Bicubic sharpness used when `scale` upscales grain.
+- `temporal` (float[], default: `[0, 0]`): Blends grain across neighboring frames so it shimmers less, given as `[weight (0..1), radius (0..15)]`.
+- `protect_edges`, `protect_edges_blend` (float[] / float, defaults: 1, 0): Keeps grain from pushing near-black or near-white pixels out of range (`0` turns it off, or pass custom `[low, high]` limits per plane). `protect_edges_blend` fades grain out smoothly near those limits, in the clip's native scale (in 16-bit integer, `256` equals one 8-bit step).
+- `protect_neutral_chroma`, `protect_neutral_chroma_blend` (int / float, defaults: on for YUV, 2 on an 8-bit scale): Keeps color grain off neutral gray areas. `protect_neutral_chroma_blend` is the fade range around gray, in the clip's native scale.
+- `luma_scaling` (float, default: 0): Reduces grain in bright areas (higher removes more from highlights) or in dark areas when negative. `0` turns it off.
+- `planes` (int[], default: all): Which planes to process (`0` is luma, `1` is U, and `2` is V in YUV).
+- `neutral_out` (int, default: 0): Set to `1` to output only the grain on neutral gray instead of adding it to `clip`.
+- `norm_brightness` (int, default: 0): Set to `1` to keep each frame's average brightness unchanged.
+- `hcorr`, `vcorr` (float, defaults: 0, 0, range: 0..1): Streaks grain horizontally or vertically (`gauss` only).
+- `every` (int, default: 1): Updates the grain pattern every `N` frames instead of every frame.
+
+Also accepts 8- to 15-bit integer clips. If the clip is on the CPU, `gauss` can be faster on CPU because of transfer overhead; the other grain types are normally much faster on the GPU.
 
 ## Examples
 

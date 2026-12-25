@@ -2,29 +2,48 @@
 
 Vulkan version of `fine_dehalo` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
 
-Runs [DehaloAlpha](dehaloalpha.md) only within a narrow band around detected lines, leaving both the lines themselves and the rest of the frame untouched.
+Removes halos around lines by running [DehaloAlpha](dehaloalpha.md) only inside a narrow band next to detected lines, leaving both the lines and the rest of the picture untouched.
 
 ```python
-core.vsfeel.FineDehalo(clip clip[,
-    float[] blur=1.4, float[] lowsens=50, float[] highsens=50,
-    float   ss=1.5, float[] darkstr=0, float[] brightstr=1,  # as in DehaloAlpha
-    int     rx=2,                   # horizontal halo band radius around lines, 0..6
-    int     ry=rx,                  # vertical halo band radius around lines, 0..6
-    float[] thmi=80,                # lower edge threshold, 0..255; below this is not a line
-    float[] thma=128,               # upper edge threshold, 0..255; above is a line, faded in between
-    float[] thlimi=50,              # lower threshold for exclude mask
-    float[] thlima=100,             # upper threshold for exclude mask
-    int[]   exclude=1,              # 1 = skip areas with closely packed lines, such as text
-    int     pre_ss=1,               # 2 or 4 = supersample with NNEDI3 first; cleaner, slower
-    int[]   planes=0,               # planes to process; default: luma only
-    clip    edgemask,               # custom edge mask; default: Robinson3
-    clip    dehaloed,               # custom dehaloed clip, applied only inside the halo band
-    int     show_mask=0])           # 1 = return the halo mask instead of the filtered clip
+core.vsfeel.FineDehalo(
+    clip clip[,
+    float[] blur=1.4,
+    float[] lowsens=50,
+    float[] highsens=50,
+    float ss=1.5,
+    float[] darkstr=0,
+    float[] brightstr=1,
+    int rx=2,
+    int ry=rx,
+    float[] thmi=80,
+    float[] thma=128,
+    float[] thlimi=50,
+    float[] thlima=100,
+    int[] exclude=1,
+    int pre_ss=1,
+    int[] planes=0,
+    clip edgemask,
+    clip dehaloed,
+    int show_mask=0]
+)
 ```
 
-- Accepts gray and YUV clips.
-- `edgemask` and `dehaloed` must match the format, dimensions, and frame count of `clip`. They may be gray when processing luma only. Neither can be used with `pre_ss` above `1`.
-- Relative frame time against the defaults: `pre_ss=2` takes 3.6x, `pre_ss=4` takes 13x, and `ss=1` takes 0.65x.
+## Parameters
+
+Parameters with `[]` (except `planes`) take one value for all planes or one per plane.
+
+- `blur`, `lowsens`, `highsens`, `ss`, `darkstr`, `brightstr`: Halo-removal settings passed to [DehaloAlpha](dehaloalpha.md). Setting `ss=1` runs faster.
+- `rx`, `ry` (int, defaults: 2, `rx`, range: 0..6): Horizontal and vertical width in pixels of the halo band around detected lines.
+- `thmi`, `thma` (float[], defaults: 80, 128, range: 0..255): Lower and upper edge thresholds for finding lines. Below `thmi` is not a line, above `thma` is a line, and values in between fade smoothly.
+- `thlimi`, `thlima` (float[], defaults: 50, 100): Lower and upper thresholds for the mask that excludes closely packed lines.
+- `exclude` (int[], default: 1): Set to `1` to skip areas with closely packed lines, such as text.
+- `pre_ss` (int, default: 1, values: 1, 2, or 4): Upscale with [NNEDI3](nnedi3.md) before dehaloing for cleaner results. `2` is about 3.6x as slow and `4` is much slower; cannot be used with `edgemask` or `dehaloed`.
+- `planes` (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only).
+- `edgemask` (clip, optional): Custom edge mask (a clip marking lines); by default, built with Robinson3. Must match `clip` in format, dimensions, and frame count (may be gray when processing luma only).
+- `dehaloed` (clip, optional): Custom dehaloed clip to apply inside the halo band instead of running DehaloAlpha. Same format rules as `edgemask`.
+- `show_mask` (int, default: 0): Set to `1` to output the halo mask instead of the filtered clip, useful when tuning `rx` and `thmi`/`thma`.
+
+Accepts gray and YUV clips.
 
 ## Examples
 

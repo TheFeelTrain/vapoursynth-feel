@@ -2,20 +2,27 @@
 
 Vulkan version of [VapourSynth-EEDI3](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-EEDI3) by HolyWu. Original Avisynth version by tritical.
 
-Full-frame antialiasing using [EEDI3](eedi3.md). For edge-masked antialiasing with supersampling and postfiltering, use [BasedAA](basedaa.md).
-
-Replaces a four-step vs-jetpack chain in one call: double-rate EEDI3 averaged across both fields, followed by the same pass horizontally with EEDI3H.
+Applies full-frame antialiasing using [EEDI3](eedi3.md), replacing a four-step vertical and horizontal vs-jetpack chain in one call. For edge-masked antialiasing that leaves flat areas untouched, use [BasedAA](basedaa.md).
 
 ```python
-core.vsfeel.EEDI3AA(clip clip, int field[, ...,     # accepts all EEDI3 parameters
-    clip    sclip,                  # same format and size as clip, with 2 frames per input frame
-    clip    mclip])                 # edge mask; black pixels get plain cubic interpolation
+core.vsfeel.EEDI3AA(
+    clip clip,
+    int field[,
+    ...,
+    clip sclip,
+    clip mclip]
+)
 ```
 
-- `field` must be `2` or `3`. Both produce the same output unless the two `sclip` frames in a pair differ.
-- `dh` is not supported.
-- Every processed plane must have even width and height.
-- `mclip` must be gray and match the dimensions and frame count of `clip` (any bit depth). Black pixels still get interpolated. To leave parts of the frame untouched, use [BasedAA](basedaa.md).
+## Parameters
+
+Accepts all parameters of [EEDI3](eedi3.md) except `dh`, with these differences:
+
+- `field` (int, values: 2 or 3): Double-rate field order. Both values give the same result unless the two frames of a pair in `sclip` differ.
+- `sclip` (clip, optional): Fallback clip for failed checks. Must match `clip` in format and size, with 2 frames per input frame.
+- `mclip` (clip, optional): Grayscale mask (a clip marking which pixels get the edge search). Black pixels still fall back to cubic interpolation rather than staying untouched; use [BasedAA](basedaa.md) to skip flat areas. Must be gray and match `clip` in dimensions and frame count (any bit depth).
+
+Every processed plane must have even width and height.
 
 ## Examples
 

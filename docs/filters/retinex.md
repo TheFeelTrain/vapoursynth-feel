@@ -2,18 +2,23 @@
 
 Vulkan version of [VapourSynth-Retinex](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-Retinex) by mawen, in the faster form of vs-jetpack's `retinex`.
 
-Multi-scale [Retinex](https://en.wikipedia.org/wiki/Color_constancy#Retinex_theory) filter that evens out lighting and lifts detail in dark areas, typically used as a prefilter before building edge or detail masks.
+Evens out lighting and brings up detail hidden in dark areas using multi-scale [Retinex](https://en.wikipedia.org/wiki/Color_constancy#Retinex_theory). Usually used as a prefilter before building edge or detail masks.
 
 ```python
-core.vsfeel.Retinex(clip clip[,
-    float[] sigma=[25, 80, 250],    # two or more Gaussian blur sigmas, each >= 1
-    float   lower_thr=0.001,        # fraction of darkest pixels clipped to black, 0..1
-    float   upper_thr=0.001])       # fraction of brightest pixels clipped to white, 0..1
+core.vsfeel.Retinex(
+    clip clip[,
+    float[] sigma=[25, 80, 250],
+    float lower_thr=0.001,
+    float upper_thr=0.001]
+)
 ```
 
-- Accepts gray and YUV clips. Processes luma only and outputs a full-range gray clip.
-- For the largest `sigma`, it compares against the frame average.
-- Interlaced clips are not supported.
+## Parameters
+
+- `sigma` (float[], default: `[25, 80, 250]`, range: >= 1): Two or more Gaussian blur sizes used to measure local lighting at different scales. For the largest value, the frame average is used.
+- `lower_thr`, `upper_thr` (float, defaults: 0.001, 0.001, range: 0..1): Fraction of the darkest and brightest pixels clipped to pure black and white to boost contrast.
+
+Accepts gray and YUV clips, processes luma (brightness) only, and outputs a full-range gray clip. Interlaced clips are not supported.
 
 ## Examples
 

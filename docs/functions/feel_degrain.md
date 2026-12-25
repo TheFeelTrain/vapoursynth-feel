@@ -2,30 +2,47 @@
 
 Vulkan version of `mc_degrain` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy.
 
-Motion-compensated temporal denoiser that runs [Super](../filters/super.md), [AnalyseMany](../filters/analysemany.md), and [Degrain](../filters/degrain.md) in one call.
+Removes noise across neighboring frames using motion tracking, running [Super](../filters/super.md), [AnalyseMany](../filters/analysemany.md), and [Degrain](../filters/degrain.md) in one call.
 
 ```python
-vsfeel.feel_degrain(clip,
-    vectors=None,                   # motion vectors from a prior export_globals call; skips search
-    prefilter=None,                 # prefiltered clip or callable used for motion search
-    mfilter=None,                   # fallback clip or callable used where matches fail
-    preset=MVToolsPreset.HQ_SAD,    # motion search preset
-    tr=1,                           # temporal radius in frames, 1..25
-    blksize=16,                     # block size: 8, 16, 32, or 64; larger = faster, less exact
-    overlap_div=2,                  # overlap divisor; only 2 (half overlap) is supported
-    refine=1,                       # times to halve block size, down to 8x8 minimum
-    thsad=400,                      # block SAD threshold for averaging, or (luma, chroma)
-    thsad2=None,                    # threshold for the farthest frames; default: thsad
-    thsad_recalc=None,              # SAD threshold for re-searching refined blocks; default: thsad / 2
-    limit=None,                     # max change per pixel, 0..255, or (luma, chroma)
-    thscd=None,                     # scene change thresholds; see thscd1 and thscd2 in Degrain
-    export_globals=False,           # True = also return motion vectors for reuse
-    planes=None)                    # planes to process; default: all
+vsfeel.feel_degrain(
+    clip,
+    vectors=None,
+    prefilter=None,
+    mfilter=None,
+    preset=MVToolsPreset.HQ_SAD,
+    tr=1,
+    blksize=16,
+    overlap_div=2,
+    refine=1,
+    thsad=400,
+    thsad2=None,
+    thsad_recalc=None,
+    limit=None,
+    thscd=None,
+    export_globals=False,
+    planes=None
+)
 ```
 
-- Accepts gray and YUV clips.
-- Performs best with large block sizes. At the defaults and 1080p, `mc_degrain` on a Core Ultra 9 285K (22 of its 24 threads) was faster than RTX 50 cards only with very strong noise, but faster than an RTX 3060, RTX 2080 Ti, or Radeon 8060S from moderate grain on.
-- In a `preset`, `pel`, `sharp`, `rfilter`, `search`, and `trymany` must use values supported by [Super](../filters/super.md) and [AnalyseMany](../filters/analysemany.md).
+## Parameters
+
+- `vectors` (default: `None`): Motion vectors from an earlier `export_globals=True` call, skipping motion search.
+- `prefilter` (default: `None`): Prefiltered clip or function used for motion search, helpful on noisy sources.
+- `mfilter` (default: `None`): Fallback clip or function used where motion matches fail.
+- `preset` (default: `MVToolsPreset.HQ_SAD`): Motion search preset. Any `pel`, `sharp`, `rfilter`, `search`, and `trymany` settings in it must be supported by [Super](../filters/super.md) and [AnalyseMany](../filters/analysemany.md).
+- `tr` (int, default: 1, range: 1..25): How many frames before and after the current one to use.
+- `blksize` (int, default: 16, values: 8, 16, 32, or 64): Starting block size in pixels. Larger blocks run faster (especially on the GPU), but track fine motion less closely.
+- `overlap_div` (int, default: 2): Block overlap divisor. Only `2` (half overlap) is supported.
+- `refine` (int, default: 1): How many times to split blocks in half after the first search, down to 8x8.
+- `thsad`, `thsad2` (default: `400`, `thsad`): How different a neighboring block can be and still get averaged in, as one value or `(luma, chroma)` (brightness and color). Higher values remove more noise, and `thsad2` sets the limit for the farthest frames.
+- `thsad_recalc` (default: `thsad / 2`): Match error above which refined blocks are searched again.
+- `limit` (default: `None`, range: 0..255): Largest allowed change per pixel, as one value or `(luma, chroma)`.
+- `thscd` (default: `None`): Scene-change limits; see `thscd1` and `thscd2` in [Degrain](../filters/degrain.md).
+- `export_globals` (bool, default: `False`): Set to `True` to also return the motion vectors for reuse.
+- `planes` (default: `None`): Which planes to process; defaults to all planes.
+
+Accepts gray and YUV clips. Performs best with large block sizes: at the defaults and 1080p, `mc_degrain` on a Core Ultra 9 285K (22 of its 24 threads) was faster than RTX 50 cards only with very strong noise, but faster than an RTX 3060, RTX 2080 Ti, or Radeon 8060S from moderate grain on.
 
 ## Examples
 

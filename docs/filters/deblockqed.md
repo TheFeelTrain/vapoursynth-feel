@@ -2,21 +2,33 @@
 
 Vulkan version of [VapourSynth-Deblock](https://github.com/HolyWu/VapourSynth-Deblock) by HolyWu, as used in vs-jetpack's `deblock_qed`. Original Avisynth version by Manao and Fizick.
 
-Reduces visible 8x8 [blocking artifacts](https://en.wikipedia.org/wiki/Deblocking_filter) in heavily compressed video while preserving stronger edges that belong to the image.
+Reduces visible 8x8 [blocking artifacts](https://en.wikipedia.org/wiki/Deblocking_filter) in heavily compressed video while keeping real edges intact.
 
 ```python
-core.vsfeel.DeblockQED(clip clip[,
-    int[]   quant=[24, 26],         # deblocking strength for block borders and interiors, 0..60
-    int[]   alpha=[1, 1],           # offset added to quant for max smoothed step and max change
-    int[]   beta=[2, 2],            # offset added to quant for how flat both sides of a border must be
-    int     chroma_mode=0,          # chroma handling: 0 = match luma; 1 or 2 = plain deblocking
-    int     interlaced=0,           # 1 = treat each frame as a single field
-    int[]   planes])                # planes to process; default: all
+core.vsfeel.DeblockQED(
+    clip clip[,
+    int[] quant=[24, 26],
+    int[] alpha=[1, 1],
+    int[] beta=[2, 2],
+    int chroma_mode=0,
+    int interlaced=0,
+    int[] planes]
+)
 ```
 
-- `quant`, `alpha`, and `beta` each take `[border, interior]`, not per-plane values. A single value sets only the border.
-- `chroma_mode=1` deblocks chroma using the border settings. `chroma_mode=2` uses the interior settings.
-- `alpha` and `beta` can be negative. The sums `quant + alpha` and `quant + beta` are limited to 0..60, and no deblocking occurs where either is below 16.
+## Parameters
+
+`quant`, `alpha`, and `beta` each take `[border, interior]` (for block borders and interiors, not per plane); a single value sets only the border.
+
+- `quant` (int[], default: `[24, 26]`, range: 0..60): Overall deblocking strength. Higher values smooth stronger blocking (for example, `[30, 32]`).
+- `alpha` (int[], default: `[1, 1]`): Offset added to `quant` for the largest step that gets smoothed and the largest change allowed. Can be negative; `quant + alpha` is clamped to `0..60`, and values below `16` do nothing.
+- `beta` (int[], default: `[2, 2]`): Offset added to `quant` for how flat both sides of a border must be before deblocking runs. Can be negative; `quant + beta` is clamped to `0..60`, and values below `16` do nothing.
+- `chroma_mode` (int, default: 0): How chroma (color) planes are deblocked:
+    - `0`: Match luma (brightness).
+    - `1`: Plain deblocking using border settings.
+    - `2`: Plain deblocking using interior settings.
+- `interlaced` (int, default: 0): Set to `1` to treat each frame as a single field.
+- `planes` (int[], default: all): Which planes to process (`0` is luma, `1` is U, and `2` is V in YUV).
 
 ## Examples
 

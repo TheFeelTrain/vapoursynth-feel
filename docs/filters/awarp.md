@@ -2,22 +2,27 @@
 
 Vulkan version of [AWarp](https://github.com/HolyWu/VapourSynth-AWarp) by HolyWu, based on [vapoursynth-awarpsharp2](https://github.com/dubhater/vapoursynth-awarpsharp2) by dubhater. Original Avisynth version by SEt.
 
-Warps pixels toward bright areas of a mask. With a blurred edge mask, this thins and sharpens lines without introducing halos. [AWarpSharp](awarpsharp.md) builds the edge mask automatically.
+Pulls pixels toward bright areas of a mask (a grayscale image marking edges). Given a blurred edge mask, this thins and sharpens soft lines without adding halos. Use [AWarpSharp](awarpsharp.md) to build the edge mask automatically.
 
 ```python
-core.vsfeel.AWarp(clip clip, clip mask[,
-    int[]   depth_h=3,              # horizontal warp strength, -128..127; negative values blur
-    int[]   depth_v=depth_h,        # vertical warp strength, -128..127; negative values blur
-    int     mask_first_plane,       # 1 = use mask luma for all planes; default: 1 for YUV
-    int[]   planes])                # planes to process; default: all
+core.vsfeel.AWarp(
+    clip clip,
+    clip mask[,
+    int[] depth_h=3,
+    int[] depth_v=depth_h,
+    int mask_first_plane,
+    int[] planes]
+)
 ```
 
-- Also accepts 8- to 15-bit integer clips.
-- `depth_h` and `depth_v` accept one value per plane. If only luma is given, chroma uses half of it in each subsampled direction: both in 4:2:0, only `depth_h` in 4:2:2.
-- `mask` must match the format, dimensions, and frame count of `clip`. Alternatively, `clip` can be 4x the width and height of `mask` for higher precision, producing output at the dimensions of `mask`.
-- On 4:4:4 clips, each plane uses its own plane of `mask`, whatever `mask_first_plane` is.
+## Parameters
 
-Integer clips match the original output exactly. Float clips differ only by rounding.
+- `mask` (clip): Edge mask guiding the warp. Must match `clip` in format, dimensions, and frame count, or `clip` can be 4x the width and height of `mask` for higher precision (output matches `mask`'s size).
+- `depth_h`, `depth_v` (int[], default: 3, range: -128..127): Horizontal and vertical warp strength (`depth_v` defaults to `depth_h`). Higher positive values pull lines thinner; negative values blur. Accepts one value per plane, or one value for luma (brightness) with subsampled chroma (color) halved in each subsampled direction.
+- `mask_first_plane` (int, default: 1 for YUV): Set to `1` to use the mask's luma plane for all planes. Ignored on 4:4:4 clips, where each plane uses its own plane of `mask`.
+- `planes` (int[], default: all): Which planes to process (`0` is luma, `1` is U, and `2` is V in YUV).
+
+Also accepts 8- to 15-bit integer clips. Integer clips match the original output exactly, and float clips differ only by rounding.
 
 ## Examples
 

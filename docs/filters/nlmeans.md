@@ -2,24 +2,36 @@
 
 Vulkan version of [KNLMeansCL](https://github.com/Khanattila/KNLMeansCL) by Khanattila.
 
-Spatial or temporal denoiser using [non-local means](https://en.wikipedia.org/wiki/Non-local_means), averaging pixels across a search window weighted by the similarity of their surrounding patches.
+Removes noise using [non-local means](https://en.wikipedia.org/wiki/Non-local_means), averaging pixels with nearby pixels whose surrounding patches look similar. Works within a single frame or across neighboring frames.
 
 ```python
-core.vsfeel.NLMeans(clip clip[,
-    int     d=1,                    # temporal search radius in frames, 0..16; 0 = spatial only
-    int     a=2,                    # spatial search window radius in pixels, 1..64
-    int     s=4,                    # comparison patch radius in pixels, 0..8
-    float   h=1.2,                  # denoising strength, > 0; consistent across bit depths
-    int     wmode=0,                # patch-distance weighting function, 0..3, see below
-    float   wref=1.0,               # center pixel weight relative to the best match, >= 0
-    string  channels="auto",        # planes to process jointly with one shared patch distance
-    clip    rclip])                 # guide clip for weights; values still come from clip
+core.vsfeel.NLMeans(
+    clip clip[,
+    int d=1,
+    int a=2,
+    int s=4,
+    float h=1.2,
+    int wmode=0,
+    float wref=1.0,
+    string channels="auto",
+    clip rclip]
+)
 ```
 
-- `channels` accepts `"Y"`, `"UV"`, `"YUV"` (4:4:4 only), `"RGB"`, or `"auto"`. `"auto"` selects `"RGB"` for RGB clips and `"Y"` for all others, leaving chroma untouched on YUV clips. On subsampled YUV clips, run `"Y"` and `"UV"` in separate calls.
-- `wmode` sets the weight from patch distance `x`: `0` = `exp(-x)`, `1` = `max(1 - x, 0)`, `2` = `max(1 - x, 0) ** 2`, `3` = `max(1 - x, 0) ** 8`.
-- `rclip` must match the format, dimensions, and frame count of `clip`.
-- Relative frame time against the defaults: `d=0` takes 0.33x, `d=2` takes 1.7x, `a=4` takes 2.8x, and `a=8` takes 10x. `s` has little cost (`1.3x` at `s=8`).
+## Parameters
+
+- `d` (int, default: 1, range: 0..16): How many frames before and after the current one to use. `0` works on each frame alone (about 3x faster); `2` is slower.
+- `a` (int, default: 2, range: 1..64): Search window radius in pixels within each frame. Larger windows get much slower (about 3x as slow at `4`, 10x at `8`).
+- `s` (int, default: 4, range: 0..8): Radius in pixels of the patch compared around each pixel. Costs little speed even at `8`.
+- `h` (float, default: 1.2, range: > 0): How strong the denoising is, consistent across bit depths. Higher values remove more noise but also soften detail.
+- `wmode` (int, default: 0, range: 0..3): How quickly a patch's weight drops as its difference `x` grows:
+    - `0`: `exp(-x)`
+    - `1`: `max(1 - x, 0)`
+    - `2`: `max(1 - x, 0) ** 2`
+    - `3`: `max(1 - x, 0) ** 8`
+- `wref` (float, default: 1.0, range: >= 0): Weight given to the pixel itself relative to its best match.
+- `channels` (string, default: `"auto"`): Which planes to denoise together: `"Y"` (luma, brightness), `"UV"` (chroma, color), `"YUV"` (4:4:4 only), `"RGB"`, or `"auto"` (`"RGB"` for RGB clips, `"Y"` for others, leaving chroma untouched). On subsampled YUV clips, run `"Y"` and `"UV"` in separate calls.
+- `rclip` (clip, optional): Guide clip used to measure similarity while still denoising `clip`. Must match `clip` in format, dimensions, and frame count.
 
 Compared with vszip: arguments and defaults match, except `channels` comes before `wmode` in vszip.
 

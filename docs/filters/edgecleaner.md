@@ -2,22 +2,30 @@
 
 Vulkan version of `edge_cleaner` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, with the warp of [AWarp](https://github.com/HolyWu/VapourSynth-AWarp) by HolyWu.
 
-Cleans light ringing and edge artifacts alongside lines by slightly warping pixels toward them.
+Cleans light ringing and halo artifacts next to lines by gently warping pixels toward them.
 
 ```python
-core.vsfeel.EdgeCleaner(clip clip[,
-    int     strength=5,         # warp strength, -128..127; higher values also thin lines
-    int     rmode=17,           # Repair mode limiting output to source, 0..24 or 26..28
-    int     hot=0,              # 1 = extra limiting pass where edges get too strong
-    int     smode=0,            # 1 = warp harder, then restore fine detail
-    clip    edgemask,           # mask of edges to protect; default: built with Prewitt
-    int[]   planes=0])          # planes to process; default: luma only
+core.vsfeel.EdgeCleaner(
+    clip clip[,
+    int strength=5,
+    int rmode=17,
+    int hot=0,
+    int smode=0,
+    clip edgemask,
+    int[] planes=0]
+)
 ```
 
-- Also accepts 8- to 15-bit integer clips.
-- `rmode` uses the modes of [Repair](repair.md) (plus modes `26` to `28`).
-- `smode=1` adds `4` to `strength` internally, capping the allowed `strength` input at `123` instead of `127`.
-- `edgemask` must match the format, dimensions, and frame count of `clip`. Pixels where `edgemask` exceeds `32` (on an 8-bit scale) keep the source unchanged. The filter blurs the mask slightly on its own, so threshold out weak edges first as in the second snippet below.
+## Parameters
+
+- `strength` (int, default: 5, range: -128..127): How strongly pixels are warped toward lines. Higher values clean more ringing, but also thin lines; capped at `123` when `smode=1`.
+- `rmode` (int, default: 17, range: 0..24 or 26..28): [Repair](repair.md) clamping mode (plus modes `26` to `28`) that limits how far the output can stray from the source.
+- `hot` (int, default: 0): Set to `1` for an extra limiting pass where edges get too strong.
+- `smode` (int, default: 0): Set to `1` to warp harder (adds `4` to `strength` internally), then restore fine detail.
+- `edgemask` (clip, optional): Custom mask (a clip marking edges to protect); by default, built with Prewitt. Pixels above `32` (on an 8-bit scale) stay untouched, and the filter blurs the mask slightly on its own, so threshold out weak edges first. Must match `clip` in format, dimensions, and frame count.
+- `planes` (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only).
+
+Also accepts 8- to 15-bit integer clips.
 
 ## Examples
 

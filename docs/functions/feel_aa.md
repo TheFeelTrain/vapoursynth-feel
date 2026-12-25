@@ -2,25 +2,38 @@
 
 Vulkan version of `based_aa` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy.
 
-Removes [aliasing](https://en.wikipedia.org/wiki/Jaggies) from edges with any upscaler. When using NNEDI3 as the upscaler, [BasedAA](../filters/basedaa.md) is faster.
+Smooths [aliasing](https://en.wikipedia.org/wiki/Jaggies) (jagged lines) on edges using any upscaler. When using NNEDI3 as the upscaler, [BasedAA](../filters/basedaa.md) is faster.
 
 ```python
-vsfeel.feel_aa(clip,
-    rfactor=2.0,                    # supersampling scale factor
-    mask=Prewitt,                   # edge detector, custom mask, or False for full frame
-    mask_thr=60,                    # edge detection threshold, 0..255
-    pscale=0.0,                     # fraction of rescale-only change to preserve
-    downscaler=None,                # default: Box, or Catrom for non-integer rfactor
-    supersampler=ArtCNN,            # upscaler used for supersampling
-    antialiaser=EEDI3,              # default: vsfeel EEDI3 with based_aa settings
-    prefilter=False,                # prefiltered clip or callable applied before AA
-    postfilter=...,                 # callable, settings for default postfilter, or False
-    show_mask=False)                # True = output the edge mask
+vsfeel.feel_aa(
+    clip,
+    rfactor=2.0,
+    mask=Prewitt,
+    mask_thr=60,
+    pscale=0.0,
+    downscaler=None,
+    supersampler=ArtCNN,
+    antialiaser=EEDI3,
+    prefilter=False,
+    postfilter=...,
+    show_mask=False
+)
 ```
 
-- Accepts gray and YUV clips with even width and height.
-- Extra keyword arguments are forwarded to `antialiaser`.
-- `Point`, `Bilinear`, `Bicubic`, `Lanczos`, and `Spline` supersamplers run on the GPU. Other supersamplers, such as `ArtCNN`, are uploaded once after upscaling.
+## Parameters
+
+- `rfactor` (float, default: 2.0): Upscaling factor used before antialiasing.
+- `mask` (default: `Prewitt`): Edge detector, custom edge mask (a grayscale image marking lines), or `False` to process the full frame.
+- `mask_thr` (int, default: 60, range: 0..255): Edge threshold for the built-in mask. Higher values restrict antialiasing to stronger edges.
+- `pscale` (float, default: 0.0): How much of the rescale-only change to keep.
+- `downscaler` (default: `None`): Scaler used to shrink back to the original size. Defaults to `Box`, or `Catrom` when `rfactor` is not a whole number.
+- `supersampler` (default: `ArtCNN`): Upscaler used before antialiasing. `Point`, `Bilinear`, `Bicubic`, `Lanczos`, and `Spline` run on the GPU; others like `ArtCNN` upload once after upscaling.
+- `antialiaser` (default: `EEDI3`): Antialiaser run on the upscaled clip; defaults to vsfeel's [EEDI3](../filters/eedi3.md) with `based_aa` settings. Extra keyword arguments are forwarded to it.
+- `prefilter` (default: `False`): Prefiltered clip or function applied before antialiasing.
+- `postfilter` (default: built-in bilateral): Function, settings for the default postfilter, or `False` to skip postfiltering.
+- `show_mask` (bool, default: `False`): Set to `True` to output the edge mask instead of the filtered clip.
+
+Accepts gray and YUV clips with even width and height.
 
 The default supersampler, `ArtCNN`, accepts float clips only and requires downloading its model once (either in your script's folder or globally):
 

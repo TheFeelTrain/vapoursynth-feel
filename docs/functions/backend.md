@@ -34,19 +34,25 @@ vs-jetpack has NNEDI3 and EEDI3 as Python classes in `vsaa`. These two are the s
 
 ```python
 vsfeel.NNEDI3(
-    nsize=0,                        # predictor neighborhood size, 0..6
-    nns=4,                          # predictor neurons, 0..4
-    qual=2,                         # 1 or 2; number of predictor networks averaged
-    etype=0,                        # 0 = trained on absolute error; 1 = squared error
-    pscrn=4,                        # prescreener mode, 0..4
-    scaler=Catrom,                  # corrects the shift from doubling and resizes to the final size
-    noshift=False,                  # True = leave the shift in
-    tff=None,                       # field order; default when deinterlacing: from the clip
-    double_rate=True,               # deinterlace to two frames per input frame, antialias from both fields
-    transpose_first=False)          # True = horizontal before vertical
+    nsize=0,
+    nns=4,
+    qual=2,
+    etype=0,
+    pscrn=4,
+    scaler=Catrom,
+    noshift=False,
+    tff=None,
+    double_rate=True,
+    transpose_first=False
+)
 ```
 
-The first five are the arguments of [NNEDI3](../filters/nnedi3.md), with defaults for higher quality.
+- `nsize`, `nns`, `qual`, `etype`, `pscrn` (int, defaults: 0, 4, 2, 0, 4): Passed to [NNEDI3](../filters/nnedi3.md), using higher-quality defaults here.
+- `scaler` (default: `Catrom`): Resizer used to fix the half-pixel shift from doubling and scale to the final size.
+- `noshift` (bool, default: `False`): Set to `True` to skip fixing the half-pixel shift.
+- `tff` (bool, default: `None`): Field order when deinterlacing; defaults to reading it from the clip.
+- `double_rate` (bool, default: `True`): Deinterlace to two frames per input frame, or antialias from both fields.
+- `transpose_first` (bool, default: `False`): Set to `True` to process horizontally before vertically.
 
 ```python
 import vsfeel
@@ -61,19 +67,24 @@ aa = vsfeel.feel_aa(clip, supersampler=vsfeel.NNEDI3(nns=2, qual=1))
 
 ```python
 vsfeel.EEDI3(
-    alpha=0.125,                    # these work as in the EEDI3 filter
+    alpha=0.125,
     beta=0.25,
     gamma=40.0,
     nrad=2,
     mdis=20,
     hp=False,
     vcheck=2,
-    vthresh=(12.0, 24.0, 4.0),      # vthresh0, vthresh1, and vthresh2
-    sclip=None,                     # clip, or a function that makes it from the input
-    mclip=None)                     # the same for the edge mask
+    vthresh=(12.0, 24.0, 4.0),
+    sclip=None,
+    mclip=None
+)
 ```
 
-`alpha`, `gamma`, and `vthresh` default to what `based_aa` uses, not to `vsaa.EEDI3`'s defaults. The last five arguments of `vsfeel.NNEDI3` work here too.
+- `alpha`, `beta`, `gamma`, `nrad`, `mdis`, `hp`, `vcheck`: Passed to [EEDI3](../filters/eedi3.md). `alpha`, `gamma`, and `vthresh` default to `based_aa`'s settings rather than `vsaa.EEDI3`'s.
+- `vthresh` (tuple, default: `(12.0, 24.0, 4.0)`): Sets `vthresh0`, `vthresh1`, and `vthresh2` in [EEDI3](../filters/eedi3.md).
+- `sclip`, `mclip` (default: `None`): Fallback clip and edge mask, passed as a clip or a function that builds one from the input.
+
+The last five parameters of `vsfeel.NNEDI3` (`scaler`, `noshift`, `tff`, `double_rate`, `transpose_first`) work on `vsfeel.EEDI3` as well.
 
 ```python
 import vsfeel

@@ -2,27 +2,35 @@
 
 Vulkan version of [vapoursynth-nnedi3](https://github.com/dubhater/vapoursynth-nnedi3) by dubhater, with parts of [VapourSynth-nnedi3vk](https://github.com/HolyWu/VapourSynth-nnedi3vk) by HolyWu and [vapoursynth-zipcu](https://github.com/dnjulek/vapoursynth-zipcu) by dnjulek. Original Avisynth version by tritical.
 
-Neural-network interpolator for missing lines, used for deinterlacing and upscaling.
+Rebuilds missing lines using a small neural network. Use it for deinterlacing or 2x vertical upscaling.
 
 ```python
-core.vsfeel.NNEDI3(clip clip, int field[,
-    int     dh=0,                   # 1 = double height, keeping all source lines
-    int[]   planes,                 # planes to process; default: all
-    int     nsize=6,                # predictor neighborhood size, 0..6, see below
-    int     nns=1,                  # predictor neurons, 0..4: 16, 32, 64, 128, or 256
-    int     qual=1,                 # 1 or 2; number of predictor networks averaged
-    int     etype=0,                # 0 = trained on absolute error; 1 = squared error
-    int     pscrn=2])               # prescreener mode, 0..4, see below
+core.vsfeel.NNEDI3(
+    clip clip,
+    int field[,
+    int dh=0,
+    int[] planes,
+    int nsize=6,
+    int nns=1,
+    int qual=1,
+    int etype=0,
+    int pscrn=2]
+)
 ```
 
-- `nsize`: `0` = 8x6, `1` = 16x6, `2` = 32x6, `3` = 48x6, `4` = 8x4, `5` = 16x4, `6` = 32x4 pixels.
-- `pscrn` controls the prescreener that routes simple pixels to cubic interpolation instead of the neural network. `0` disables it so every pixel goes through the predictor. `1` uses the original prescreener. `2`, `3`, and `4` use the new prescreener at levels 0, 1, and 2: higher levels send more pixels to the predictor, trading speed for slightly higher quality.
-- Relative frame time against the defaults: `nns=3` takes 2x, `nns=4` takes 3.7x, `qual=2` takes 1.4x, `nsize=3` takes 1.8x, and `pscrn=4` takes 2x. `pscrn=0` can take 10x to 20x as long. Actual cost depends on the clip, since detailed frames skip the predictor less often.
+## Parameters
 
-`field` works the same as in [EEDI3](eedi3.md): `0` keeps odd lines, `1` keeps even lines, and `2` and `3` output double-rate frames (not allowed with `dh=1`). Frame properties override `field` differently than in EEDI3:
-
-- `_FieldBased` sets field order only for `field=2` and `field=3`. It never overrides `0` or `1`.
-- With `dh=1`, `_Field=0` acts as `field=1`, and `_Field=1` acts as `field=0`.
+- `field` (int): Which lines to keep, using the same `0`..`3` values as [EEDI3](eedi3.md) (`0` keeps odd lines, `1` keeps even lines, `2` and `3` output double-rate frames and cannot be used with `dh=1`). Frame properties behave differently than in EEDI3: `_FieldBased` overrides only `2` and `3`, and with `dh=1`, `_Field=0` acts as `1` and `_Field=1` acts as `0`.
+- `dh` (int, default: 0): Set to `1` (or `True`) to double the height, keeping all source lines and filling the gaps between them.
+- `planes` (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV).
+- `nsize` (int, default: 6, range: 0..6): Area around each pixel inspected by the predictor (`3` is slower): `0` = 8x6, `1` = 16x6, `2` = 32x6, `3` = 48x6, `4` = 8x4, `5` = 16x4, `6` = 32x4 pixels.
+- `nns` (int, default: 1, range: 0..4): Number of neurons in the predictor: `16`, `32`, `64`, `128`, or `256`. Higher values look cleaner, but `3` is about 2x as slow and `4` is nearly 4x as slow.
+- `qual` (int, default: 1, values: 1 or 2): How many neural networks to average. `2` is slightly cleaner and slower.
+- `etype` (int, default: 0, values: 0 or 1): Which trained weights to use: `0` for absolute error, `1` for squared error.
+- `pscrn` (int, default: 2, range: 0..4): Prescreener that sends simple pixels to fast cubic interpolation instead of the neural network:
+    - `0`: Off (every pixel uses the neural network; 10x to 20x slower).
+    - `1`: Original prescreener.
+    - `2`, `3`, `4`: New prescreener at levels 0, 1, and 2; higher sends more pixels to the network for slightly better quality (`4` is about 2x as slow).
 
 Compared with vszip: 16-bit output differs by at most 1. vszip's `int16_predictor` does not exist here.
 

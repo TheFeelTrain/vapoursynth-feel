@@ -5,22 +5,29 @@ Vulkan version of `dehalo_alpha` from [vs-jetpack](https://github.com/Jaded-Enco
 Removes bright or dark sharpening halos around lines and edges.
 
 ```python
-core.vsfeel.DehaloAlpha(clip clip[,
-    float[] blur=1.4,               # sigma of the blur, > 0 and <= 7; higher for wider halos
-    float[] lowsens=50,             # 0..100; higher removes more halos, lower keeps more detail
-    float[] highsens=50,            # 0..100; higher keeps more detail
-    float   ss=1.5,                 # 1..4; supersampling factor to keep lines smooth; 1 = off
-    float[] darkstr=0,              # dark halo removal strength, normally 0..1; 1 = full
-    float[] brightstr=1,            # bright halo removal strength, normally 0..1; 1 = full
-    int[]   planes=0,               # planes to process; default: luma only
-    clip    blurred])               # custom blurred clip instead of internal blur
+core.vsfeel.DehaloAlpha(
+    clip clip[,
+    float[] blur=1.4,
+    float[] lowsens=50,
+    float[] highsens=50,
+    float ss=1.5,
+    float[] darkstr=0,
+    float[] brightstr=1,
+    int[] planes=0,
+    clip blurred]
+)
 ```
 
-- Every parameter except `ss` accepts one value for all planes or one per plane.
-- For RGB clips, pass `planes=[0, 1, 2]`.
-- Setting both `lowsens=-1` and `highsens=-1` disables detail protection.
-- `blurred` must match the format, dimensions, and frame count of `clip`. It may be gray when processing luma only.
-- Relative frame time against the defaults: `ss=1` takes 0.5x, and `ss=2` takes 1.5x.
+## Parameters
+
+Parameters with `[]` (except `planes`) take one value for all planes or one per plane.
+
+- `blur` (float[], default: 1.4, range: > 0 and <= 7): Blur width in pixels used to isolate halos. Raise it for wider halos.
+- `lowsens`, `highsens` (float[], defaults: 50, 50, range: 0..100): Balance between halo removal and detail protection. Higher `lowsens` removes more halos; higher `highsens` keeps more detail. Set both to `-1` to turn off detail protection.
+- `ss` (float, default: 1.5, range: 1..4): Upscaling factor used internally to keep lines smooth. `1` turns it off (about twice as fast); `2` is about 1.5x as slow.
+- `darkstr`, `brightstr` (float[], defaults: 0, 1, normally 0..1): Strength of dark and bright halo removal (`1` is full strength).
+- `planes` (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only); for RGB clips, pass `[0, 1, 2]`.
+- `blurred` (clip, optional): Custom blurred clip to use instead of the built-in blur. Must match `clip` in format, dimensions, and frame count (may be gray when processing luma only).
 
 ## Examples
 

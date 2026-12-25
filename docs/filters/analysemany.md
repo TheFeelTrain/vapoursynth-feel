@@ -2,32 +2,55 @@
 
 Vulkan version of [MVUtensils](https://github.com/myrsloik/mvutensils) by Fredrik Mellbin, which continues [MVTools](https://github.com/dubhater/vapoursynth-mvtools) by Manao, Fizick, dubhater, and others.
 
-Multi-frame motion search that tracks each block across preceding and following frames to produce motion vectors for [Degrain](degrain.md).
+Tracks how blocks move across nearby past and future frames to produce motion vectors for [Degrain](degrain.md). Use it after [Super](super.md) when building a motion-compensated denoising chain.
 
 ```python
-core.vsfeel.AnalyseMany(clip super[,    # prepared clip from Super
-    int     radius=1,               # temporal search radius in frames, 1..25
-    int     refine=0,               # times to halve block size for finer motion tracking
-    int[]   blksize,                # square block size: 8, 16, 32, or 64; default: from Super
-    int[]   overlap,                # block overlap; must be half of blksize; default: from Super
-    int     mvlambda=1000,          # coherence penalty for vectors differing from neighbors
-    int     satd=0,                 # 1 = match with SATD (Hadamard) instead of SAD; slower
-    int     chroma=1,               # 0 = search luma only
-    int     thsad=200,              # with refine: SAD above which halved blocks are re-searched
-    int     badsad=10000,           # SAD threshold to trigger a wider search,
-    int     badrange=24,            #   up to this many pixels
-    # Remaining fine-tuning parameters work as in MVUtensils.
-    int     levels=0, int searchparam=2, int pelsearch=2, int delta=1, int lsad=400, int plevel=1,
-    int     globalmv=1, int pnew=25, int pzero=pnew, int pglobal=0, int meander=1,
-    int     search=2, int trymany=0])
+core.vsfeel.AnalyseMany(
+    clip super[,
+    int radius=1,
+    int refine=0,
+    int[] blksize,
+    int[] overlap,
+    int mvlambda=1000,
+    int satd=0,
+    int chroma=1,
+    int thsad=200,
+    int badsad=10000,
+    int badrange=24,
+    int levels=0,
+    int searchparam=2,
+    int pelsearch=2,
+    int delta=1,
+    int lsad=400,
+    int plevel=1,
+    int globalmv=1,
+    int pnew=25,
+    int pzero=pnew,
+    int pglobal=0,
+    int meander=1,
+    int search=2,
+    int trymany=0]
+)
 ```
 
-- Pass arguments by name. Positional order follows MVUtensils, not the listing above.
-- Raising `mvlambda` produces a smoother vector field in flat or noisy areas, but can miss small moving objects.
-- `thsad` and `badsad` use the same scale as [Degrain](degrain.md)'s `thsad` (SAD per 8x8 block on an 8-bit scale).
-- The final `refine` pass cannot shrink blocks below 8x8.
-- `delta` is the step between the frames, 1 or more: `radius=2, delta=2` searches 2 and 4 frames before and after.
-- `search` and `trymany` currently accept only their default values (`2` and `0`).
+## Parameters
+
+- `super` (clip): Prepared clip from [Super](super.md).
+- `radius` (int, default: 1, range: 1..25): How many frames before and after the current one to search.
+- `refine` (int, default: 0): How many times to split blocks in half for finer motion tracking. Blocks never shrink below 8x8.
+- `blksize` (int[], default: from `Super`): Square block size (`8`, `16`, `32`, or `64`).
+- `overlap` (int[], default: from `Super`): Block overlap in pixels. Must be half of `blksize`.
+- `mvlambda` (int, default: 1000): Keeps neighboring motion vectors pointing in similar directions. Raising it gives smoother motion in flat or noisy areas, but can miss small moving objects.
+- `satd` (int, default: 0): Set to `1` to score block matches with SATD (a transform-based check) instead of plain pixel differences (SAD). Runs slower.
+- `chroma` (int, default: 1): Set to `0` to track motion using luma (brightness) only and ignore chroma (color).
+- `thsad` (int, default: 200): Used with `refine`: halves and re-searches blocks whose match error is above this limit. Uses the same scale as [Degrain](degrain.md)'s `thsad`.
+- `badsad` (int, default: 10000): Match error that triggers a wider search, on the same scale as [Degrain](degrain.md)'s `thsad`.
+- `badrange` (int, default: 24): Search distance in pixels used when `badsad` triggers a wider search.
+- `delta` (int, default: 1, range: >= 1): Step in frames between searched neighbors. For example, `radius=2, delta=2` searches 2 and 4 frames before and after.
+- `levels`, `searchparam`, `pelsearch`, `lsad`, `plevel`, `globalmv`, `pnew`, `pzero`, `pglobal`, `meander`: Fine-tuning parameters matching MVUtensils.
+- `search`, `trymany` (int, defaults: 2, 0): Currently accept only their default values.
+
+Pass arguments by name. Positional order follows MVUtensils, not the listing above.
 
 ## Examples
 

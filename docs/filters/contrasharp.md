@@ -2,20 +2,31 @@
 
 Vulkan version of `contrasharpening` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
 
-Contra-sharpens a denoised clip without adding halos or noise by limiting sharpening on each pixel to what denoising removed from its neighborhood.
+Brings back sharpness lost during denoising without adding halos or noise. It limits sharpening on each pixel to what the denoiser removed from that pixel's neighborhood.
 
 ```python
-core.vsfeel.ContraSharp(clip flt, clip src[,    # denoised clip and its original source
-    int     radius=1,               # neighborhood radius; only 1 is supported
-    clip    sharp,                  # pre-sharpened flt; default: built-in mild sharpening
-    int[]   mode=3,                 # Repair clamping mode, 0..24 or 26..28; one per plane
-    int[]   planes=0,               # planes to process; default: luma only
-    int     fine=0])                # 1 = sharpen flt with FineSharp (faster than a separate call)
+core.vsfeel.ContraSharp(
+    clip flt,
+    clip src[,
+    int radius=1,
+    clip sharp,
+    int[] mode=3,
+    int[] planes=0,
+    int fine=0]
+)
 ```
 
-- Also accepts 8- to 15-bit integer clips.
-- All input clips must match in format, dimensions, and frame count.
-- `mode` uses the modes of [Repair](repair.md) (plus modes `26` to `28`). `fine=1` cannot be combined with `sharp`.
+## Parameters
+
+- `flt` (clip): The denoised clip to sharpen.
+- `src` (clip): The original clip before denoising, used to limit how much sharpening is allowed.
+- `radius` (int, default: 1): Neighborhood size in pixels. Only `1` is supported.
+- `sharp` (clip, optional): Pre-sharpened version of `flt`; by default, a built-in mild sharpening is used. Cannot be combined with `fine=1`.
+- `mode` (int[], default: 3, range: 0..24 or 26..28): Clamping mode from [Repair](repair.md) (plus modes `26` to `28`). Takes one value for all planes or one per plane.
+- `planes` (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only).
+- `fine` (int, default: 0): Set to `1` to sharpen `flt` with [FineSharp](finesharp.md) internally, which is faster than a separate call. Cannot be combined with `sharp`.
+
+Also accepts 8- to 15-bit integer clips. All input clips must match in format, dimensions, and frame count.
 
 ## Examples
 

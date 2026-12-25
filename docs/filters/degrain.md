@@ -2,30 +2,36 @@
 
 Vulkan version of [MVUtensils](https://github.com/myrsloik/mvutensils) by Fredrik Mellbin, which continues [MVTools](https://github.com/dubhater/vapoursynth-mvtools) by Manao, Fizick, dubhater, and others.
 
-Temporal denoiser using [motion compensation](https://en.wikipedia.org/wiki/Motion_compensation): averages each block with matching blocks in neighboring frames, excluding poor matches and frames across scene changes.
-
-[`vsfeel.feel_degrain`](../functions/feel_degrain.md) runs all steps in one call.
+Removes noise by averaging each block with matching blocks in nearby frames using [motion compensation](https://en.wikipedia.org/wiki/Motion_compensation), skipping poor matches and scene cuts. [`vsfeel.feel_degrain`](../functions/feel_degrain.md) runs the full chain in one call.
 
 ```python
-core.vsfeel.Degrain(clip clip,
-    clip    vectors[,               # motion vectors from AnalyseMany or Recalculate
-    int     radius,                 # temporal radius in frames; default: all frames in vectors
-    int[]   thsad=[400, 400],       # soft SAD threshold for averaging a block (luma, chroma)
-    int[]   thsad2=thsad,           # threshold for the farthest frames; interpolated in between
-    int[]   planes,                 # planes to process; default: all
-    float[] limit,                  # max change per pixel (luma, chroma); default: unlimited
-    int[]   weights,                # per-frame weights; default: equal
-    int     thscd1=400,             # block SAD above which a block counts as changed, 0..16320
-    float   thscd2=51.0,            # percentage of changed blocks for a scene change, 0..100
-    clip    center])                # clip to denoise, using neighboring frames from clip
+core.vsfeel.Degrain(
+    clip clip,
+    clip vectors[,
+    int radius,
+    int[] thsad=[400, 400],
+    int[] thsad2=thsad,
+    int[] planes,
+    float[] limit,
+    int[] weights,
+    int thscd1=400,
+    float thscd2=51.0,
+    clip center]
+)
 ```
 
-- Accepts gray and YUV clips.
-- `thsad`, `thsad2`, and `thscd1` are sums of absolute differences (SAD) normalized to an 8x8 block on an 8-bit scale, regardless of clip format or block size.
-- Neighboring blocks receive less weight as their SAD approaches `thsad`. Raising `thsad` removes more noise, but blurs areas where motion tracking misses.
-- `limit` uses the clip's native sample scale: in 16-bit integer, `256` equals one 8-bit step.
-- `weights` takes `2 * radius + 1` non-negative integers, ordered from the last frame to the first with the current frame in the middle. Values are relative weights, and `0` excludes a frame.
-- `vectors` must come from [AnalyseMany](analysemany.md) or [Recalculate](recalculate.md). Vectors from [Analyse](analyse.md) or other plugins are rejected.
+## Parameters
+
+- `vectors` (clip): Motion vectors from [AnalyseMany](analysemany.md) or [Recalculate](recalculate.md). Vectors from [Analyse](analyse.md) or other plugins are rejected.
+- `radius` (int, default: all frames in `vectors`): How many frames before and after the current one to average.
+- `thsad`, `thsad2` (int[], defaults: `[400, 400]`, `thsad`): How different a neighboring block can be and still get averaged in, as `[luma, chroma]` (brightness and color) on an 8-bit 8x8-block scale. Higher values remove more noise, but can blur areas where motion tracking misses. `thsad2` sets the limit for the farthest frames, blending from `thsad` in between.
+- `planes` (int[], default: all): Which planes to process (`0` is luma, `1` is U, and `2` is V in YUV).
+- `limit` (float[], default: unlimited): Largest allowed change per pixel, as `[luma, chroma]` in the clip's native scale (in 16-bit integer, `256` equals one 8-bit step).
+- `weights` (int[], default: equal): Relative weight for each frame: `2 * radius + 1` non-negative integers from the last frame to the first, with the current frame in the middle. `0` excludes a frame.
+- `thscd1`, `thscd2` (int / float, defaults: 400, 51.0, ranges: 0..16320, 0..100): Scene-change detection limits so frames across a cut are not blended. `thscd1` is the difference (same scale as `thsad`) that marks a block as changed, and `thscd2` is the percentage of changed blocks that triggers a scene change.
+- `center` (clip, optional): Clip to denoise while pulling neighboring frames from `clip`.
+
+Accepts gray and YUV clips.
 
 ## Examples
 

@@ -2,25 +2,31 @@
 
 Vulkan version of `awarpsharp` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, with the warp of [AWarp](https://github.com/HolyWu/VapourSynth-AWarp) by HolyWu. Based on [vapoursynth-awarpsharp2](https://github.com/dubhater/vapoursynth-awarpsharp2) by dubhater, original Avisynth version by SEt.
 
-Thins and sharpens lines without halos by warping pixels toward detected edges.
+Thins and sharpens soft lines without halos by finding edges and warping pixels toward them.
 
 ```python
-core.vsfeel.AWarpSharp(clip clip[,
-    clip    mask,                   # custom edge mask; default: built from clip
-    float   thresh=127.5,           # cap on the internal mask, 0..255; lower moves strong edges less; 0 = no cap
-    int     blur=3,                 # mask blur passes, 0..30
-    int[]   depth_h=3,              # horizontal warp strength, -128..127; negative values blur
-    int[]   depth_v=depth_h,        # vertical warp strength, -128..127; negative values blur
-    int     mask_first_plane,       # 1 = use luma edges for all planes; default: 1 for YUV
-    int[]   planes])                # planes to process; default: all
+core.vsfeel.AWarpSharp(
+    clip clip[,
+    clip mask,
+    float thresh=127.5,
+    int blur=3,
+    int[] depth_h=3,
+    int[] depth_v=depth_h,
+    int mask_first_plane,
+    int[] planes]
+)
 ```
 
-- Also accepts 8- to 15-bit integer clips.
-- `depth_h` and `depth_v` accept one value per plane. If only luma is given, chroma uses half of it in each subsampled direction: both in 4:2:0, only `depth_h` in 4:2:2.
-- `thresh` uses an 8-bit scale (0 to 255) and applies only to the internal mask, not a supplied `mask`.
-- `mask` must match the format, dimensions, and frame count of `clip`. Alternatively, `clip` can be 4x the width and height of `mask` for higher precision, producing output at the dimensions of `mask`.
-- A supplied `mask` is also blurred by `blur` passes. If your mask is already blurred, set `blur=0`.
-- On 4:4:4 clips without a `mask`, chroma is left unchanged by default apart from rounding, matching `awarpsharp`. Set `mask_first_plane=0` to detect edges on each plane independently.
+## Parameters
+
+- `mask` (clip, optional): Custom edge mask (a clip marking edges); by default, one is built from `clip`. Must match `clip` in format, dimensions, and frame count, or `clip` can be 4x the width and height of `mask` for higher precision (output matches `mask`'s size).
+- `thresh` (float, default: 127.5, range: 0..255): Caps how bright the internal edge mask can get, on an 8-bit scale. Lower values move strong edges less; `0` removes the cap. Ignored when you pass `mask`.
+- `blur` (int, default: 3, range: 0..30): How many times to blur the edge mask before warping. Applies to a custom `mask` too, so set `0` if yours is already blurred.
+- `depth_h`, `depth_v` (int[], default: 3, range: -128..127): Horizontal and vertical warp strength (`depth_v` defaults to `depth_h`). Higher positive values thin lines more; negative values blur. Accepts one value per plane, or one value for luma (brightness) with subsampled chroma (color) halved in each subsampled direction.
+- `mask_first_plane` (int, default: 1 for YUV): Set to `1` to use luma edges for all planes. On 4:4:4 clips without a `mask`, chroma stays unchanged apart from rounding; set `0` to detect edges on each plane.
+- `planes` (int[], default: all): Which planes to process (`0` is luma, `1` is U, and `2` is V in YUV).
+
+Also accepts 8- to 15-bit integer clips.
 
 ## Examples
 

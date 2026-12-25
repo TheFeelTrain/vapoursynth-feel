@@ -2,31 +2,40 @@
 
 Vulkan version of [VapourSynth-WNNM](https://github.com/WolframRhodium/VapourSynth-WNNM) by WolframRhodium, based on the CPU version in [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) by dnjulek.
 
-Spatial or temporal denoiser that groups similar blocks like [BM3D](bm3d.md), but denoises each group by shrinking its singular values (weighted nuclear norm minimization) instead of filtering frequencies.
+Removes noise by grouping similar blocks within a frame or across neighboring frames, like [BM3D](bm3d.md), and filtering each group with weighted nuclear norm minimization instead of frequency filtering.
 
 ```python
-core.vsfeel.WNNM(clip clip[,
-    float[] sigma=3.0,              # denoising strength on an 8-bit scale; 0 skips the plane
-    int     block_size=8,           # block width and height in pixels, 1..64
-    int     block_step,             # reference block spacing, 1..block_size; default: block_size
-    int     group_size=8,           # matched blocks per group, 1..64
-    int     bm_range=7,             # spatial search radius in pixels, 0..4096
-    int[]   radius=0,               # temporal search radius in frames, 0..15; 0 = spatial only
-    int     ps_num=2,               # motion-predicted candidates seeding each temporal search, 1..64
-    int     ps_range=4,             # search radius around each predicted candidate, in pixels, 0..4096
-    int     residual=0,             # 1 = subtract the group mean first; 0 = keep the largest singular value
-    int     adaptive_aggregation=1, # 1 = weight each group inversely by the number of kept singular values
-    clip    rclip])                 # guide clip used for block matching
+core.vsfeel.WNNM(
+    clip clip[,
+    float[] sigma=3.0,
+    int block_size=8,
+    int block_step,
+    int group_size=8,
+    int bm_range=7,
+    int[] radius=0,
+    int ps_num=2,
+    int ps_range=4,
+    int residual=0,
+    int adaptive_aggregation=1,
+    clip rclip]
+)
 ```
 
-- `sigma` and `radius` accept one value for all planes or one per plane.
-- The same `sigma` denoises less than in [BM3D](bm3d.md). WNNM needs roughly 1.5x to 1.7x BM3D's `sigma` for a similar effect.
-- Lowering `block_step` reduces artifacts at the cost of speed.
-- `min(block_size ** 2, group_size)` must be 32 or less.
-- With `bm_range=0`, a block only matches itself in the current frame. With `radius=0` that returns the input unchanged, and with `radius` above 0 matches come only from neighboring frames.
-- `ps_num` and `ps_range` only take effect when `radius` is above 0.
-- `rclip` must match the format, dimensions, and frame count of `clip`.
-- Relative frame time against the defaults: about 2x for `block_step=4`, `group_size=16`, or `bm_range=14`, and 1.5x for `radius=1`.
+## Parameters
+
+`sigma` and `radius` take one value for all planes or one per plane.
+
+- `sigma` (float[], default: 3.0): How strong the denoising is, on an 8-bit scale. `0` skips a plane. Needs roughly 1.5x to 1.7x [BM3D](bm3d.md)'s `sigma` for a similar strength.
+- `block_size` (int, default: 8, range: 1..64): Width and height of each block in pixels. `min(block_size ** 2, group_size)` must be `32` or less.
+- `block_step` (int, default: `block_size`, range: 1..`block_size`): Spacing in pixels between processed blocks. Lower values leave fewer artifacts, but run slower (about 2x as slow at `4`).
+- `group_size` (int, default: 8, range: 1..64): How many similar blocks are grouped together. Higher values are slower (about 2x as slow at `16`), and `min(block_size ** 2, group_size)` must be `32` or less.
+- `bm_range` (int, default: 7, range: 0..4096): How far in pixels to look for matching blocks inside each frame (about 2x as slow at `14`). `0` matches only the block itself in the current frame (leaving input unchanged if `radius` is also `0`, or using only neighboring frames if `radius` is above `0`).
+- `radius` (int[], default: 0, range: 0..15): How many frames before and after the current one to use. `0` works on each frame alone; `1` is about 1.5x as slow.
+- `ps_num` (int, default: 2, range: 1..64): How many starting locations to check in each neighboring frame when `radius` is above `0`.
+- `ps_range` (int, default: 4, range: 0..4096): Search distance in pixels around each starting location in neighboring frames when `radius` is above `0`.
+- `residual` (int, default: 0): Set to `1` to subtract each group's average before filtering, instead of always keeping its largest component (singular value).
+- `adaptive_aggregation` (int, default: 1): Set to `1` to give simpler groups (with fewer kept singular values) higher weight when combining overlapping blocks.
+- `rclip` (clip, optional): Guide clip used to find matching blocks while still denoising `clip`. Must match `clip` in format, dimensions, and frame count.
 
 Compared with vszip: vszip takes only 32-bit float clips, uses one `radius` for all planes, and allows `group_size` and `ps_num` up to 256.
 

@@ -2,20 +2,34 @@
 
 Vulkan version of `fine_sharp` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
 
-Sharpens fine detail on clean sources while holding back on hard edges to avoid halos. Also sharpens noise and grain.
+Sharpens fine detail on clean video while holding back on hard edges to avoid halos. It also sharpens noise and grain.
 
 ```python
-core.vsfeel.FineSharp(clip clip[,
-    int     mode=0,                 # 0 or 1; 1 sharpens slightly more
-    float   sstr=2.0,               # sharpening strength
-    float   cstr,                   # how much of the blurred sharpening is subtracted again; default: from sstr
-    float   xstr=0.19,              # final XSharpen-style sharpening strength, 0..1
-    float   lstr=1.49,              # difference divisor in the sharpening curve, > 0; lower = sharper
-    float   pstr=1.272,             # curve inverse exponent, > 0; higher treats differences more evenly
-    float   ldmp,                   # small-difference damping; default: sstr + 0.1
-    float   hdmp=0.01,              # small-difference damping, milder than ldmp
-    int[]   planes])                # planes to process; default: all
+core.vsfeel.FineSharp(
+    clip clip[,
+    int mode=0,
+    float sstr=2.0,
+    float cstr,
+    float xstr=0.19,
+    float lstr=1.49,
+    float pstr=1.272,
+    float ldmp,
+    float hdmp=0.01,
+    int[] planes]
+)
 ```
+
+## Parameters
+
+- `mode` (int, default: 0, values: 0 or 1): Sharpening mode. `1` sharpens slightly more than `0`.
+- `sstr` (float, default: 2.0): Overall sharpening strength.
+- `cstr` (float, default: depends on `sstr`): How much of the blurred sharpening effect to subtract back out to keep halos down.
+- `xstr` (float, default: 0.19, range: 0..1): Strength of the final sharpening pass (XSharpen-style).
+- `lstr` (float, default: 1.49, range: > 0): Scaling divisor in the sharpening curve. Lower values sharpen harder.
+- `pstr` (float, default: 1.272, range: > 0): Exponent shaping the sharpening curve. Higher values sharpen small and large differences more evenly.
+- `ldmp` (float, default: `sstr + 0.1`): Holds back sharpening on very small pixel differences (such as faint noise).
+- `hdmp` (float, default: 0.01): Milder damping for small pixel differences than `ldmp`.
+- `planes` (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV).
 
 Also accepts 8- to 15-bit integer clips.
 
