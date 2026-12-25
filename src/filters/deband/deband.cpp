@@ -24,18 +24,24 @@ using namespace std::string_literals;
 // ---------------------------------------------------------------------------
 //
 // Deband ports libplacebo's pl_shader_deband exactly as vs-placebo applies it:
-// one dispatch per processed plane, one thread per sample, every constant a
+// one dispatch per processed plane, one thread per sample or two, every constant a
 // push constant except the round count and whether grain runs, which are
-// specialization constants (the reference bakes both into its generated GLSL,
-// and a compile-time trip count is what lets the loop stay unrolled).
+// specialization constants like the workgroup's shape (the reference bakes both into
+// its generated GLSL, and a compile-time trip count is what lets the loop stay
+// unrolled).
 //
-// A plane's rounding count and grain switch are per-plane, so the kernel set is
-// deduplicated over (iterations, grain on) rather than built per plane. This is
-// what the measured reference does, and what notes/DEBAND.md records.
+// A plane's round count, grain switch and tile are per-plane, so the kernel set is
+// deduplicated over the three rather than built per plane.
 
 // For a device that cannot run the workgroup of its GPU's tuning: the 256
 // invocations Vulkan 1.4 guarantees.
 constexpr GpuWorkgroup kSmallGroup { .x = 32, .y = 8 };
+
+// With the shared tile of deband.comp a group covers 32x32 samples: four blocks of
+// 16x8 threads with two samples each.
+constexpr GpuWorkgroup kTileGroup { .x = 16, .y = 8 };
+constexpr int kTileSamples = 64 * 64;
+constexpr float kTileReach = 16.0F;
 
 // vszipcl and vszipcu refuse more rounds than this; vsfeel follows them.
 constexpr int kMaxIterations = 32;
@@ -46,6 +52,9 @@ struct DebandPlane {
     int iterations {};
     bool grain_on {};
     int blocks {}; // BLOCKS in deband.comp
+    int pair {};   // PAIR in deband.comp
+    bool tile {};  // TILE in deband.comp
+    GpuWorkgroup group {};
     float threshold {}, radius {}, grain {};
     VkPipeline pipeline {};
 };
@@ -60,7 +69,6 @@ struct DebandData {
     std::shared_ptr<GPUDevice> gpu;
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
-    GpuWorkgroup group {};
     std::array<DebandPlane, 3> planes {};
     std::array<bool, 3> process {};
     std::array<int, 3> rank {}; // this plane's index among the selected ones
@@ -121,22 +129,28 @@ struct DebandSpec {
     int32_t grain_on;
     int32_t blocks;
     uint32_t group_x, group_y;
+    int32_t pair;
+    int32_t tile;
 };
 
-static constexpr std::array<VkSpecializationMapEntry, 5> spec_entries { {
+static constexpr std::array<VkSpecializationMapEntry, 7> spec_entries { {
     { 0, 0, sizeof(int32_t) },
     { 1, 4, sizeof(int32_t) },
     { 2, 8, sizeof(int32_t) },
     { 3, 12, sizeof(uint32_t) },
     { 4, 16, sizeof(uint32_t) },
+    { 5, 20, sizeof(int32_t) },
+    { 6, 24, sizeof(int32_t) },
 } };
 
 static std::variant<VkPipeline, std::string>
 create_pipeline(const GPUDevice & gpu, VkPipelineLayout layout,
                 const uint32_t * code, size_t code_size,
-                const DebandSpec & spec) {
+                const DebandSpec & spec, uint32_t shared_bytes) {
 
-    const GpuWorkgroup workgroup { .x = spec.group_x, .y = spec.group_y };
+    const GpuWorkgroup workgroup { .x = spec.group_x,
+                                   .y = spec.group_y,
+                                   .shared_bytes = shared_bytes };
     return gpu_create_pipeline(gpu, code, code_size, layout,
                                spec_entries.data(), &spec,
                                static_cast<uint32_t>(spec_entries.size()),
@@ -511,10 +525,6 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
         env_flag_or("VSFEEL_DEBAND_STAGE", vsfeel_stage_default(*d->gpu));
 
     const auto tuning = vsfeel_tuning(*d->gpu);
-    d->group = { .x = tuning.deband_x, .y = tuning.deband_y };
-    if (!gpu_pipeline_error(*d->gpu, "deband", 0, d->group, false).empty()) {
-        d->group = kSmallGroup;
-    }
 
     // Geometry. The row pitch is the core's to choose, so it is read from the
     // live frames at dispatch time (see deband_gpu_frame); what stays here is
@@ -541,12 +551,31 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
                 ": \"radius\" is too large for the kernel's 32-bit "
                 "addressing.");
         }
-        const int64_t gx =
-            (static_cast<int64_t>(cfg.w) + d->group.x - 1) / d->group.x;
+        const float furthest = static_cast<float>(cfg.iterations) * cfg.radius;
+        cfg.tile = furthest <= kTileReach &&
+                   furthest >= (d->elem_bytes == 2 ? tuning.deband_tile
+                                                   : tuning.deband_tile_f32);
+        // Two neighbours per thread are faster up to two rounds. With more they lose
+        // at a large radius.
+        cfg.pair =
+            cfg.tile || (d->elem_bytes == 2 && cfg.iterations <= 2) ? 2 : 1;
+        cfg.group = cfg.tile        ? kTileGroup
+                    : cfg.pair == 2 ? GpuWorkgroup { .x = tuning.deband_pair_x,
+                                                     .y = tuning.deband_pair_y }
+                                    : GpuWorkgroup { .x = tuning.deband_x,
+                                                     .y = tuning.deband_y };
+        if (!cfg.tile &&
+            !gpu_pipeline_error(*d->gpu, "deband", 0, cfg.group, false)
+                 .empty()) {
+            cfg.group = kSmallGroup;
+        }
+        const int64_t columns = static_cast<int64_t>(cfg.group.x) * cfg.pair;
+        const int64_t gx = (cfg.w + columns - 1) / columns;
         // With more rounds the taps of several blocks no longer fit the cache.
-        cfg.blocks =
-            cfg.iterations <= 4 ? std::max(1, tuning.deband_blocks) : 1;
-        const int64_t rows = static_cast<int64_t>(d->group.y) * cfg.blocks;
+        cfg.blocks = cfg.tile              ? 4
+                     : cfg.iterations <= 4 ? std::max(1, tuning.deband_blocks)
+                                           : 1;
+        const int64_t rows = static_cast<int64_t>(cfg.group.y) * cfg.blocks;
         const int64_t gy = (cfg.h + rows - 1) / rows;
         if (gx > d->gpu->limits.maxComputeWorkGroupCount[0] ||
             gy > d->gpu->limits.maxComputeWorkGroupCount[1]) {
@@ -580,36 +609,20 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
         d->pipeline_layout = std::get<VkPipelineLayout>(result);
     }
 
-    // One module per element type; plain assignments rather than a ternary,
-    // because tools/shader_limits.py resolves a module from the symbols assigned
-    // to the variable the creation helper is passed.
-    const uint32_t * code = nullptr;
-    size_t code_size = 0;
-    if (d->half) {
-        code = deband_f16_spv;
-        code_size = deband_f16_spv_size;
-    } else if (d->bits == 16) {
-        code = deband_u16_spv;
-        code_size = deband_u16_spv_size;
-    } else {
-        code = deband_f32_spv;
-        code_size = deband_f32_spv_size;
-    }
-
     for (int p = 0; p < fmt.numPlanes; ++p) {
         if (!d->process[p]) {
             continue;
         }
         DebandPlane & cfg = d->planes[p];
-        // A plane whose round count and grain switch match an already built
-        // kernel shares it: those two are the only per-plane compile-time
-        // values, so three planes cost at most three pipelines.
+        // A plane whose round count, grain switch and tile match an already built
+        // kernel shares it: the other compile-time values follow from these.
         for (int q = 0; q < p; ++q) {
             if (!d->process[q]) {
                 continue;
             }
             if (d->planes[q].iterations == cfg.iterations &&
-                d->planes[q].grain_on == cfg.grain_on) {
+                d->planes[q].grain_on == cfg.grain_on &&
+                d->planes[q].tile == cfg.tile) {
                 cfg.pipeline = d->planes[q].pipeline;
                 break;
             }
@@ -617,13 +630,44 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
         if (cfg.pipeline) {
             continue;
         }
+        // Two modules per element type; plain assignments rather than a ternary,
+        // because tools/shader_limits.py resolves a module from the symbols assigned
+        // to the variable the creation helper is passed.
+        const bool shared = cfg.tile || tuning.deband_shared;
+        const uint32_t * code = nullptr;
+        size_t code_size = 0;
+        if (d->half) {
+            code = deband_f16_spv;
+            code_size = deband_f16_spv_size;
+            if (shared) {
+                code = deband_shared_f16_spv;
+                code_size = deband_shared_f16_spv_size;
+            }
+        } else if (d->bits == 16) {
+            code = deband_u16_spv;
+            code_size = deband_u16_spv_size;
+            if (shared) {
+                code = deband_shared_u16_spv;
+                code_size = deband_shared_u16_spv_size;
+            }
+        } else {
+            code = deband_f32_spv;
+            code_size = deband_f32_spv_size;
+            if (shared) {
+                code = deband_shared_f32_spv;
+                code_size = deband_shared_f32_spv_size;
+            }
+        }
         const DebandSpec spec { .iterations = cfg.iterations,
                                 .grain_on = cfg.grain_on ? 1 : 0,
                                 .blocks = cfg.blocks,
-                                .group_x = d->group.x,
-                                .group_y = d->group.y };
-        const auto result =
-            create_pipeline(*d->gpu, d->pipeline_layout, code, code_size, spec);
+                                .group_x = cfg.group.x,
+                                .group_y = cfg.group.y,
+                                .pair = cfg.pair,
+                                .tile = cfg.tile ? kTileSamples : 1 };
+        const auto result = create_pipeline(
+            *d->gpu, d->pipeline_layout, code, code_size, spec,
+            cfg.tile ? static_cast<uint32_t>(kTileSamples * d->elem_bytes) : 0);
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }
@@ -644,9 +688,10 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
             const DebandPlane & cfg = d->planes[p];
             fprintf(stderr,
                     "[deband]   plane %d rank %d %dx%d iterations=%d grain=%d"
-                    " threshold=%.6g radius=%.6g grain_value=%.6g\n",
+                    " threshold=%.6g radius=%.6g grain_value=%.6g tile=%d\n",
                     p, d->rank[p], cfg.w, cfg.h, cfg.iterations,
-                    cfg.grain_on ? 1 : 0, cfg.threshold, cfg.radius, cfg.grain);
+                    cfg.grain_on ? 1 : 0, cfg.threshold, cfg.radius, cfg.grain,
+                    cfg.tile ? 1 : 0);
         }
     }
 

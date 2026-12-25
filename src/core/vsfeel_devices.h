@@ -48,13 +48,24 @@ struct Tuning {
     uint32_t deband_x = 32;
     uint32_t deband_y = 8;
     int deband_blocks = 1;
+    // The same where a thread computes two neighbours: a 16-bit clip, up to two rounds.
+    uint32_t deband_pair_x = 32;
+    uint32_t deband_pair_y = 8;
+    // Rounds times radius from which a Deband group copies the samples it taps to
+    // shared memory first, for 16-bit and for 32-bit clips. Up to 16, which is how far
+    // the copy reaches, so 17 is never.
+    float deband_tile = 17.0f;
+    float deband_tile_f32 = 17.0f;
+    // Whether Deband's other kernels declare shared memory as well, which they don't
+    // use. The GPU then divides its cache in another way.
+    bool deband_shared = false;
 
     // Whether Deblock's threads walk down strips of the picture instead of taking an
     // 8x8 block each.
     bool deblock_strips = false;
 };
 
-constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver) {
+constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver, uint32_t warps) {
     Tuning t;
     if (vendor == 0x1002 && driver == kDriverRadv) {
         // Measured on a 7900 XTX. Another AMD driver compiles the kernels
@@ -62,8 +73,10 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver) {
         t.name = "AMD RADV 7900 XTX baseline";
         t.bm3d_split_kernel = false;
         // 1.4x faster than 32x8 at four rounds (Radeon 8060S).
-        t.deband_x = 16;
-        t.deband_y = 64;
+        t.deband_x = t.deband_pair_x = 16;
+        t.deband_y = t.deband_pair_y = 64;
+        // 1.04x at the defaults on a Radeon 8060S, 1.27x on an 860M. 16 bit loses.
+        t.deband_tile_f32 = 10.0f;
     } else if (vendor == 0x10de) {
         t.name = "NVIDIA";
         // Two passes overtake one near a radius of 40 (RTX 5070 Ti Laptop).
@@ -75,6 +88,17 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver) {
         // From Turing to Blackwell. 1024 threads are up to 1.8x slower.
         t.deband_x = 64;
         t.deband_blocks = 4;
+        // Up to 1.4x faster than pairs on 64x8 with a radius of 64.
+        t.deband_pair_x = 32;
+        t.deband_pair_y = 16;
+        // 1.2x at the defaults.
+        t.deband_tile = 10.0f;
+        if (warps == 32) { // Turing
+            // 1.9x at the defaults.
+            t.deband_tile = t.deband_tile_f32 = 4.0f;
+            // 1.2x at four rounds. The 50 series loses up to 7% in f32.
+            t.deband_shared = true;
+        }
         // notes/DEBLOCK.md. A Radeon 8060S loses 11% with it.
         t.deblock_strips = true;
     }

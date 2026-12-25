@@ -1,14 +1,15 @@
 #version 450
 #extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_GOOGLE_include_directive : require
 
 /*
  * Deband — libplacebo's pl_shader_deband as vs-placebo applies it, one thread
- * per output sample. libplacebo (https://github.com/haasn/libplacebo) is by haasn,
- * LGPL-2.1-or-later, and vs-placebo (https://github.com/Lypheo/vs-placebo) by Lypheo,
- * LGPL-2.1. The parts used here are under the GPL, version 3, as section 3 of the LGPL
- * allows.
+ * per output sample or per two. libplacebo (https://github.com/haasn/libplacebo) is
+ * by haasn, LGPL-2.1-or-later, and vs-placebo (https://github.com/Lypheo/vs-placebo)
+ * by Lypheo, LGPL-2.1. The parts used here are under the GPL, version 3, as section 3
+ * of the LGPL allows.
  *
  * Buffers 0/1 are the core's GPU frame planes (vnode:gpu in/out), one dispatch
  * per processed plane. Everything a plane needs that is not a specialization
@@ -37,15 +38,13 @@
 #define IO_U16 1
 #endif
 
-#if defined(IO_U16)
-#define IO_SRC uint16_t
-#define IO_DST uint16_t
-#elif defined(IO_F16)
-#define IO_SRC float16_t
-#define IO_DST uint16_t
+// Half samples are 16-bit words here, too: float16_t is optional outside of buffers.
+#if defined(IO_F32)
+#define IO_TYPE float
+#define CHUNK 4 // samples in 16 bytes
 #else
-#define IO_SRC float
-#define IO_DST float
+#define IO_TYPE uint16_t
+#define CHUNK 8
 #endif
 
 // Rounds to perform and whether the grain step runs, both per plane and both
@@ -54,11 +53,22 @@
 layout(constant_id = 0) const int ITERATIONS = 1;
 layout(constant_id = 1) const int GRAIN_ON = 1;
 // Blocks of samples a workgroup covers, one below the other: a thread computes
-// one sample of each.
+// one sample, or PAIR of them, in each.
 layout(constant_id = 2) const int BLOCKS = 1;
+// 2: a thread computes two neighbours in a row and stores 16-bit ones as one word.
+layout(constant_id = 5) const int PAIR = 1;
+// Only in the modules with -DSHARED: samples of the shared tile, 4096, or 1 for none.
+// With it a group covers 32x32 samples, copies them and the 16 around them first, and
+// taps the copy. For rounds that reach no further, on 16x8 threads. The other modules
+// may not even declare shared memory, see deband_shared in vsfeel_devices.h.
+layout(constant_id = 6) const int TILE = 1;
 
-layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_SRC src[]; };
-layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_DST dst[]; };
+layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
+layout(std430, binding = 0) restrict readonly buffer SrcChunks { uvec4 src_chunks[]; };
+layout(std430, binding = 1) writeonly buffer DstBuf { IO_TYPE dst[]; };
+#if !defined(IO_F32)
+layout(std430, binding = 1) writeonly buffer DstPair32 { uint dst_pair32[]; };
+#endif
 
 layout(push_constant) uniform PushConstants {
     int width;
@@ -70,11 +80,11 @@ layout(push_constant) uniform PushConstants {
     float radius;
     float grain;
     // The rounded 1/65535, uniform so no compiler turns the multiply into a
-    // division (see load_sample).
+    // division (see to_float).
     float unorm_rcp;
 } pc;
 
-// One thread per sample of a block. The size is the GPU's (vsfeel_devices.h).
+// The size is the GPU's (vsfeel_devices.h).
 layout(local_size_x_id = 3, local_size_y_id = 4) in;
 
 // A size or a pitch in samples, which fits 24 bits. AMD multiplies such numbers
@@ -83,14 +93,50 @@ layout(local_size_x_id = 3, local_size_y_id = 4) in;
 
 #include "random.glsl"
 
+#if defined(SHARED)
+const int SIDE = 64;
+const int MARGIN = 16;
+shared IO_TYPE tile[TILE];
+
+// Where the tile's first sample lies in the plane.
+ivec2 tile_origin() {
+    return ivec2(gl_WorkGroupID.xy) * 32 - MARGIN;
+}
+
+// A thread loads all its chunks before it stores the first: up to 1.1x on NVIDIA.
+void fill_tile() {
+    const int each = SIDE * SIDE / CHUNK / 128;
+    uvec4 chunks[each];
+    [[unroll]] for (int n = 0; n < each; ++n) {
+        const int i = int(gl_LocalInvocationIndex) + n * 128;
+        const ivec2 at = tile_origin() + ivec2(i * CHUNK % SIDE, i * CHUNK / SIDE);
+        // What lies outside of the plane is never tapped.
+        const ivec2 p = clamp(at, ivec2(0), ivec2(pc.width, pc.height) - 1);
+        chunks[n] = src_chunks[(p.y * pc.src_stride + p.x) / CHUNK];
+    }
+    [[unroll]] for (int n = 0; n < each; ++n) {
+        const int at = (int(gl_LocalInvocationIndex) + n * 128) * CHUNK;
+        [[unroll]] for (int k = 0; k < 4; ++k) {
+#if defined(IO_F32)
+            tile[at + k] = uintBitsToFloat(chunks[n][k]);
+#else
+            tile[at + 2 * k] = uint16_t(chunks[n][k] & 0xFFFFu);
+            tile[at + 2 * k + 1] = uint16_t(chunks[n][k] >> 16);
+#endif
+        }
+    }
+    barrier();
+}
+#endif
+
 // 1/65535 less its f32 value.
 const float UNORM_RCP_REST = 3.5527679e-15;
 
-float load_sample(int idx) {
+float to_float(IO_TYPE raw) {
 #if defined(IO_F32)
-    return src[idx];
+    return raw;
 #elif defined(IO_F16)
-    return float(src[idx]); // half -> float is exact
+    return unpackHalf2x16(uint(raw)).x; // half -> float is exact
 #else
     // The reference samples a UNORM16 texture, whose conversion is the correctly
     // rounded c/65535. The f32 reciprocal gives that for 65024 of the 65536
@@ -99,7 +145,7 @@ float load_sample(int idx) {
     // leaves out: one product and one fma are exact for every code. Other
     // pipelines do without, because the grain hides it. Both switches are
     // specialization constants, so an unused branch is compiled out.
-    const float c = float(uint(src[idx]));
+    const float c = float(uint(raw));
     if (GRAIN_ON != 0 && ITERATIONS < 8) {
         // `precise`, or the NVIDIA compiler merges the product into the sums. Flat
         // areas then come out up to 0.004 codes darker on average.
@@ -111,8 +157,8 @@ float load_sample(int idx) {
         // followed by zeros. The time this takes keeps the reads apart. Without
         // it the RTX 5070 Ti Laptop is 10-15% slower here, where the taps no
         // longer fit its cache.
-        const uint n = uint(findMSB(uint(src[idx])));
-        const uint high = uint(src[idx]) << min(31u - n, 31u); // no shift for 0
+        const uint n = uint(findMSB(uint(raw)));
+        const uint high = uint(raw) << min(31u - n, 31u); // no shift for 0
         const uint low = (high & 0x01FFFFFFu) == 0x00800000u ? 1u : 0u;
         return uintBitsToFloat(floatBitsToUint(c * pc.unorm_rcp) + low);
     }
@@ -123,6 +169,17 @@ float load_sample(int idx) {
         clamp(fma(c, pc.unorm_rcp, c * UNORM_RCP_REST), 0.0, 1.0);
     return p;
 #endif
+}
+
+// The sample at x, y in the plane.
+float load_sample(int x, int y) {
+#if defined(SHARED)
+    if (TILE > 1) {
+        const ivec2 p = ivec2(x, y) - tile_origin();
+        return to_float(tile[p.y * SIDE + p.x]);
+    }
+#endif
+    return to_float(src[int(uint(y) * SMALL(pc.src_stride)) + x]);
 }
 
 // f32 -> f16 bits, round toward zero. The reference writes an R16F render
@@ -148,12 +205,13 @@ uint f16_rtz(float v) {
     return s | (((mag >> 23) - 112u) << 10) | ((mag & 0x7FFFFFu) >> 13);
 }
 
-void store_sample(int idx, float v) {
-#if defined(IO_F32)
-    dst[idx] = v;
-#elif defined(IO_F16)
-    dst[idx] = uint16_t(f16_rtz(v));
-#else
+// What is stored for a 16-bit sample.
+#if defined(IO_F16)
+uint to_bits(float v) {
+    return f16_rtz(v);
+}
+#elif defined(IO_U16)
+uint to_bits(float v) {
     // The reference's UNORM16 render target scales by 65535 in exact arithmetic
     // and rounds to nearest, a true midpoint to even (measured: every grain-off
     // tie had an odd floor and the reference stored the even value). From 2^23
@@ -161,9 +219,9 @@ void store_sample(int idx, float v) {
     // way and leaves the code in its low bits. A separate multiply and add would
     // round twice and store 0.500030517578125 one code too high.
     const float code = fma(clamp(v, 0.0, 1.0), 65535.0, 12582912.0);
-    dst[idx] = uint16_t(floatBitsToUint(code) & 0xFFFFu);
-#endif
+    return floatBitsToUint(code) & 0xFFFFu;
 }
+#endif
 
 // Nearest sample at (px + ox, py + oy) with clamp-to-edge: the reference binds a
 // NEAREST sampler and offsets its own position. The expression is the reference
@@ -174,7 +232,7 @@ void store_sample(int idx, float v) {
 float fetch(int px, int py, float ox, float oy) {
     int cx = clamp(int(float(px) + 0.5 + ox), 0, pc.width - 1);
     uint cy = min(uint(max(int(float(py) + 0.5 + oy), 0)), SMALL(pc.height - 1));
-    return load_sample(int(cy * SMALL(pc.src_stride)) + cx);
+    return load_sample(cx, int(cy));
 }
 
 void deband_round(int i, int gx, int gy, inout uvec3 state, inout float res) {
@@ -196,13 +254,9 @@ void deband_round(int i, int gx, int gy, inout uvec3 state, inout float res) {
     res = diff > bound ? res : avg;
 }
 
-void deband(int gx, int gy) {
-    if (gx >= pc.width || gy >= pc.height) {
-        return;
-    }
-
+float deband(int gx, int gy) {
     uvec3 state = uvec3(uint(gx), uint(gy), pc.zseed);
-    float res = load_sample(int(uint(gy) * SMALL(pc.src_stride)) + gx);
+    float res = load_sample(gx, gy);
 
     if (ITERATIONS <= 16) {
         // No round's taps depend on another's samples, but the NVIDIA compiler
@@ -227,16 +281,45 @@ void deband(int gx, int gy) {
         res = fma(strength, r.x - 0.5, res);
     }
 
-    store_sample(int(uint(gy) * SMALL(pc.dst_stride)) + gx, res);
+    return res;
+}
+
+void deband_and_store(int gx, int gy) {
+    if (gx >= pc.width || gy >= pc.height) {
+        return;
+    }
+    const float res = deband(gx, gy);
+#if defined(IO_F32)
+    dst[int(uint(gy) * SMALL(pc.dst_stride)) + gx] = res;
+    if (PAIR == 2 && gx + 1 < pc.width) {
+        dst[int(uint(gy) * SMALL(pc.dst_stride)) + gx + 1] = deband(gx + 1, gy);
+    }
+#else
+    if (PAIR == 1) {
+        dst[int(uint(gy) * SMALL(pc.dst_stride)) + gx] = uint16_t(to_bits(res));
+    } else {
+        // The pitch is a multiple of 32 bytes, so an odd row ends in padding. It gets
+        // the last sample again.
+        const float right = deband(min(gx + 1, pc.width - 1), gy);
+        dst_pair32[(int(uint(gy) * SMALL(pc.dst_stride)) + gx) >> 1] =
+            to_bits(res) | to_bits(right) << 16;
+    }
+#endif
 }
 
 void main() {
+#if defined(SHARED)
+    if (TILE > 1) {
+        fill_tile();
+    }
+#endif
     const int rows = int(gl_WorkGroupSize.y);
     const int gx =
-        int(SMALL(gl_WorkGroupID.x * gl_WorkGroupSize.x) + gl_LocalInvocationID.x);
+        int(SMALL(gl_WorkGroupID.x * gl_WorkGroupSize.x) + gl_LocalInvocationID.x) *
+        PAIR;
     const int gy =
         int(gl_WorkGroupID.y) * (rows * BLOCKS) + int(gl_LocalInvocationID.y);
     for (int block = 0; block < BLOCKS; ++block) {
-        deband(gx, gy + rows * block);
+        deband_and_store(gx, gy + rows * block);
     }
 }
