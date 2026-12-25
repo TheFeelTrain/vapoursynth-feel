@@ -43,7 +43,14 @@ layout(constant_id = 15) const int REMEMBER = 0;
 #define NONE_TOGETHER 0
 #define HALF_PEL 1 // the finest level's at pel 2: the hexagon, and the last ring
 #define TWO_RINGS 2 // a coarser level's, with "searchparam" 2: both rings
+#define STEP_BY_STEP 3 // analyse_small.comp: none, and a search takes next_step()'s steps
 layout(constant_id = 16) const int TOGETHER = NONE_TOGETHER;
+// "search": how one goes on from its best starting point on the finest level. Coarser ones
+// go through rings (g.coarse), and so does the finest with EXHAUSTIVE.
+#define EXHAUSTIVE 1
+#define HEXAGONS 2
+#define UNEVEN 3 // a cross and a grid of hexagons before that
+layout(constant_id = 19) const int SEARCH = HEXAGONS;
 #ifndef THREADS
 #define THREADS 64
 #endif
@@ -859,7 +866,7 @@ struct Search {
 #define HEXAGON 2 // around the best
 #define TURN 3 // the hexagon moved on, range / 2 - 1 times: its three new corners
 #define LAST_RING 4 // around the best
-#define CROSS 5 // the wide search around no motion: a cross,
+#define CROSS 5 // the wide search around no motion, or UNEVEN: a cross,
 #define GRID 6 // hexagons of 16 with a growing radius, then like HEXAGON
 #define AGAIN 7 // and at pel 2 one more ring
 struct Step {
@@ -868,6 +875,23 @@ struct Step {
     int range;
     bool wide;
 };
+
+#ifdef ENTRY_FINISH
+const bool WITH_CROSS = true;
+#else
+const bool WITH_CROSS = SEARCH == UNEVEN;
+#endif
+
+// The first step behind the starting points, if there is one, on a level of `rings` or not.
+Step first_step(bool any, bool rings) {
+    const bool uneven = SEARCH == UNEVEN && !rings;
+    return Step(!any          ? DONE
+                : rings       ? RINGS
+                : uneven      ? CROSS
+                : g.range > 1 ? HEXAGON
+                              : LAST_RING,
+                uneven ? 0 : 1, 0, g.range, false);
+}
 
 Step next_step(Step s) {
     if (s.kind == RINGS) {
@@ -883,22 +907,22 @@ Step next_step(Step s) {
 #ifdef ENTRY_FINISH
     } else if (s.kind == LAST_RING && s.wide && g.pel_shift > 0) {
         s.kind = AGAIN;
-    } else if (s.kind == CROSS) {
+#endif
+    } else if (WITH_CROSS && s.kind == CROSS) {
         s.first += 8;
         if (s.first >= s.range) {
             s.first = 0;
             ++s.i;
         }
         if (s.i == 2) {
-            s = Step(GRID, 1, 0, s.range, true);
+            s = Step(GRID, 1, 0, s.range, SEARCH != UNEVEN || s.wide);
         }
-    } else if (s.kind == GRID) {
+    } else if (WITH_CROSS && s.kind == GRID) {
         s.i += s.first / 8;
         s.first = 8 - s.first;
         if (s.i > max(s.range / 4, 1)) {
             s.kind = s.range > 1 ? HEXAGON : LAST_RING;
         }
-#endif
     } else {
         s.kind = DONE;
     }
@@ -940,20 +964,24 @@ bool candidate(Step s, int c, int way, ivec2 centre, ivec2 best, out ivec2 v) {
         v = best + HEX[(way + 5 + c) % 6];
         return way >= 0 && c < 3;
     }
-#ifdef ENTRY_FINISH
-    if (s.kind == CROSS) {
+    const ivec2 middle = SEARCH == UNEVEN && !s.wide ? centre : ivec2(0);
+    if (WITH_CROSS && s.kind == CROSS) {
         const int d = 1 + s.first + (c & 6);
         const int e = (c & 1) == 0 ? -d : d;
-        v = s.i == 0 ? ivec2(e, 0) : ivec2(0, e);
+        v = middle + (s.i == 0 ? ivec2(e, 0) : ivec2(0, e));
         return d < s.range;
     }
-    if (s.kind == GRID) {
-        v = s.i * HEX16[s.first + c];
+    if (WITH_CROSS && s.kind == GRID) {
+        v = middle + s.i * HEX16[s.first + c];
         return true;
     }
-#endif
     v = best + ring(1, c);
     return true;
+}
+
+// Which of the hexagon's sides a step's winner is on, -1 without one.
+int way_of(Step s, int way, int winner) {
+    return winner < 0 ? -1 : s.kind == TURN ? (way + 5 + winner) % 6 : winner;
 }
 
 // What distance from the predictor costs. Past 31 bits it stays there: no block

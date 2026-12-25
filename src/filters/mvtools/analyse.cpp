@@ -49,10 +49,14 @@ struct SearchSpec {
     int32_t together;
     int32_t threads; // a group's, ENTRY_SETTLE's and ENTRY_ROWS'
     int32_t widest;  // blocks in a row of ENTRY_ROWS'
+    int32_t search;
 };
 
 // SearchSpec's `together`.
-enum { kNoneTogether, kHalfPel, kTwoRings };
+enum { kNoneTogether, kHalfPel, kTwoRings, kStepByStep };
+
+// "search", as MVUtensils numbers them.
+enum { kExhaustive = 1, kHexagons, kUneven };
 
 // The shader's uniform block: a level, or a grid of Recalculate's.
 struct alignas(256) GridInfo {
@@ -128,6 +132,7 @@ struct SearchArgs {
     int64_t thsad { 200 };
     int pnew { 25 }, pzero { 25 }, pglobal {};
     int plevel { 1 };
+    int search { kHexagons };
     int searchparam { 2 }, pelsearch { 2 };
     int badrange { 24 };
     bool globalmv { true };
@@ -153,8 +158,10 @@ struct LevelPlan {
     int stagger { 1 };   // the turns over which they start
     int first_head {};   // one for every step after the first round
     int row_rounds {};   // the last of them, analyse_small.comp's ENTRY_ROWS
-    int pieces { 1 };    // of ENTRY_FINISH, enough for any picture
-    int piece_steps {};  // of each
+    int work { 1 };     // see plan_levels(): how much longer a turn takes there
+    int turns {};       // a thread's in a round, analyse_small.comp's
+    int pieces { 1 };   // of ENTRY_FINISH, enough for any picture
+    int piece_steps {}; // of each
     // See kMostCost: a round over blocks, one over rows, a piece, a pass over all pixels.
     double round_cost {}, row_cost {}, piece_cost {}, area_cost {};
     bool small {}; // analyse_small.comp's
@@ -341,7 +348,8 @@ static SearchSpec search_spec(const SearchData * d, const Grid & grid,
              .meander = args.meander,
              .smooth = args.smooth,
              .rows = layout.rows,
-             .remember = layout.lanes() >= kSeen };
+             .remember = layout.lanes() >= kSeen,
+             .search = args.search };
 }
 
 // A grid on a level whose planes measure width x height; the vectors it starts
@@ -623,10 +631,9 @@ static std::string plan_recalculate(SearchData * d, const Grid & old,
 
 // Whether analyse_small.comp can do it. It keeps its windows inside the luma plane;
 // with less padding a coarse chroma plane can be a pixel short of half of that.
-static bool is_small(const MvVectorGeometry & g, const SearchArgs & args) {
+static bool is_small(const MvVectorGeometry & g) {
     return g.overlap_x * 2 == g.blk_x && g.overlap_y * 2 == g.blk_y &&
-           g.pad_x >= 4 && g.pad_y >= 4 && args.searchparam == 2 &&
-           args.pelsearch == 2;
+           g.pad_x >= 4 && g.pad_y >= 4;
 }
 
 // Rounds over lists where no rows follow. A change travels along the scan and down, one
@@ -665,26 +672,31 @@ static int piece_steps(const MvVectorGeometry & to) {
     return to.chroma && to.ss_w + to.ss_h < 2 ? steps * 3 / 5 : steps;
 }
 
-// How many steps a block's search has at most, without the wide one.
-static double search_steps(const GridInfo & g) {
-    return g.coarse ? g.range * (g.range + 1) / 2.0
-                    : 1.0 + std::max(g.range / 2, 1) * (g.range > 1);
+// How many steps a cross and a grid of hexagons take, with the hexagon behind them.
+static int cross_steps(int range) {
+    return 2 * ((range + 7) / 8) + 2 * std::max(range / 4, 1) + range / 2 + 3;
+}
+
+// How many a block's search has at most, without the wide one.
+static double search_steps(const GridInfo & g, int search) {
+    return g.coarse            ? g.range * (g.range + 1) / 2.0
+           : search == kUneven ? cross_steps(g.range)
+                               : 1.0 + std::max(g.range / 2, 1) * (g.range > 1);
 }
 
 // How many ENTRY_FINISH takes for a level at most: for every block a look, the starting
 // points and the search, and the wide search of the very bad ones. The n-th of those has a
 // SAD of (15 + n) / 16 times badsad at least, which bounds their number.
 static double finish_steps(const GridInfo & g, const MvVectorGeometry & to,
-                           bool floats) {
+                           int search, bool floats) {
     const double blocks = double { 1 } * g.nbx * g.nby;
     const double luma = to.blk_x * to.blk_y;
     const double chroma = to.chroma ? 2 * luma / (1 << (to.ss_w + to.ss_h)) : 0;
     const double most =
         floats ? 0x1p31 : mv_peak(to.bits) * (2 * luma + chroma);
     const double bad = std::min(blocks, 16 * most / g.badsad + 1);
-    const int r = g.badrange;
-    const int wide = 2 * ((r + 7) / 8) + 2 * std::max(r / 4, 1) + r / 2 + 3;
-    return blocks * (2 + search_steps(g)) + blocks / 256 + 2 + bad * wide;
+    return blocks * (2 + search_steps(g, search)) + blocks / 256 + 2 +
+           bad * cross_steps(g.badrange);
 }
 
 static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
@@ -710,11 +722,11 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
     d->list_blocks = static_cast<int>(blocks);
     // Two lists, then ENTRY_ROWS' table of rows.
     d->scratch_bytes[kLists] = 4 * 2 * blocks;
-    if (is_small(to, args)) {
+    if (is_small(to)) {
         d->scratch_bytes[kLists] += 4 * 3 * int64_t { to.nby } * directions;
     }
     d->scratch_bytes[kState] = kBlockBytes * blocks;
-    const bool small = is_small(to, args);
+    const bool small = is_small(to);
     if (small) {
         const int64_t cells =
             int64_t { to.nbx + 1 } * (to.nby + 1) * directions;
@@ -761,6 +773,7 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
         info.lambda = static_cast<int32_t>(l == 0 ? lambda / (to.pel * to.pel)
                                                   : lambda << up);
         info.range = l == 0 ? args.pelsearch : args.searchparam;
+        info.coarse = l > 0 || args.search == kExhaustive;
         info.top = top;
         info.lsad = static_cast<int32_t>(lsad);
         info.badsad = static_cast<uint32_t>(
@@ -786,20 +799,33 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
         level.stagger = small && l == 0 ? kStagger : 1;
         // The top level's vectors depend on SADs, too, which rows do not watch.
         const bool rows = small && !top && level.grid.nbx <= kWidest;
-        level.row_rounds = rows ? kRowRounds : 0;
-        level.rounds = rows ? kListRounds + kRowRounds
+        // A search with more steps than rings or hexagons of 2 gets fewer turns in a
+        // round and more rounds.
+        level.work =
+            static_cast<int>(std::ceil(search_steps(info, args.search) / 3));
+        // But enough that all blocks have begun after the first round.
+        level.turns =
+            small ? std::max(kTurns / level.work, 2 * level.stagger) : 0;
+        level.row_rounds = rows ? kRowRounds * level.work : 0;
+        level.rounds = rows ? kListRounds + level.row_rounds
                             : rounds_for(level.grid, small, directions);
-        const double steps = finish_steps(info, to, d->sample_type != 0);
+        const double steps =
+            finish_steps(info, to, args.search, d->sample_type != 0);
         level.piece_steps = piece_steps(to);
         const double most = level.piece_steps;
         level.pieces = static_cast<int>(std::ceil(steps / most));
         level.piece_cost = std::min(steps / most, 1.0);
-        level.round_cost = n * (1 + search_steps(info)) / (kAtOnce * most);
+        level.round_cost =
+            n * (1 + search_steps(info, args.search)) / (kAtOnce * most);
         const double area = double { 1 } * plane.w * plane.h * directions;
         level.area_cost = area / kAreaPerCost;
         level.row_cost = more_blocks(to.blk_x) * area / kRowAreaPerCost;
         if (small) {
-            level.round_cost = more_blocks(to.blk_x) * area / kRoundAreaPerCost;
+            const double longer =
+                std::max(1.0 * level.turns * level.work / kTurns, 1.0);
+            level.round_cost = std::max(level.work > 1 ? level.round_cost : 0.0,
+                                        longer * more_blocks(to.blk_x) * area /
+                                            kRoundAreaPerCost);
         }
         d->most_cost += level.area_cost + level.rounds * level.round_cost +
                         level.row_rounds * level.row_cost +
@@ -822,15 +848,20 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
         wanted.push_back({ kWindow, k.window });
         const bool large = to.blk_x > 16;
         const int row = std::clamp(2 * to.blk_x, 32, kMostThreads);
-        wanted.push_back(
-            { kSettle, k.settle, 0, large ? kMostThreads : kThreads });
-        wanted.push_back({ kRows, k.rows, 0, row });
+        // Shorter ways exist for rings and hexagons with a range of 2.
+        const int32_t steps =
+            args.pelsearch == 2 && args.search <= kHexagons ? 0 : kStepByStep;
+        const int32_t coarse = args.searchparam == 2 ? 0 : kStepByStep;
+        const bool rings = !steps && args.search == kExhaustive;
+        wanted.push_back({ rings ? kSettleCoarse : kSettle, k.settle, steps,
+                           large ? kMostThreads : kThreads });
+        wanted.push_back({ kRows, k.rows, steps, row });
         if (levels > 1) {
-            wanted.push_back(
-                { kSettleCoarse, k.settle_coarse, 0, kMostThreads });
+            wanted.push_back({ coarse ? kSettle : kSettleCoarse,
+                               k.settle_coarse, coarse, kMostThreads });
             // From blocks of 32 up the finest level's, which are compiled once.
             wanted.push_back(
-                { kRows, k.rows_coarse, 0, large ? row : kMostThreads });
+                { kRows, k.rows_coarse, coarse, large ? row : kMostThreads });
         }
     } else {
         wanted.push_back(
@@ -1007,7 +1038,7 @@ struct Recorder {
         const int directions = this->directions();
         SearchPush push { .directions = directions,
                           .finish = plan.first_head + plan.rounds - 1,
-                          .turns = plan.small ? kTurns : 0,
+                          .turns = plan.turns,
                           .progress = static_cast<int32_t>(
                               directions * (1 + (&plan - d->levels.data()))),
                           .steps = plan.piece_steps };
@@ -1062,7 +1093,7 @@ struct Recorder {
             } else if (k < lists) {
                 run_listed(search, push, push.from);
             } else {
-                push.turns = kRowTurns;
+                push.turns = kRowTurns / plan.work;
                 run_listed(rows, push, push.from);
             }
             barrier();
@@ -1434,8 +1465,10 @@ static std::string read_arguments(const VSMap * in, const VSAPI * vsapi,
 
     // What MVUtensils has and this port does not. The upper limits keep one
     // frame's work short enough for a GPU.
-    if (number("search", 2) != 2 || number("trymany", 0) != 0) {
-        return "only \"search\"=2 and \"trymany\"=0 are available so far.";
+    args.search = number("search", kHexagons);
+    if (args.search < kExhaustive || args.search > kUneven ||
+        number("trymany", 0) != 0) {
+        return "only \"search\" 1 to 3 and \"trymany\"=0 are available so far.";
     }
     if (args.searchparam > 16 || args.pelsearch > 16) {
         return "\"searchparam\" and \"pelsearch\" must be at most 16.";
@@ -1653,8 +1686,14 @@ static void VS_CC SearchCreate(const VSMap * in, VSMap * out, void * userData,
         return g;
     };
     d->refine.reserve(std::max(refine, 1)); // see add_pipeline()
+    args.pelsearch = recalculate ? args.searchparam : args.pelsearch;
+    // Every vector around: with noise a frame would take seconds.
+    if (args.search == kExhaustive && args.pelsearch > 4) {
+        return set_error("with \"search\"=1, \""s +
+                         (recalculate ? "searchparam" : "pelsearch") +
+                         "\" must be at most 4.");
+    }
     if (recalculate) {
-        args.pelsearch = args.searchparam;
         if (auto e = plan_recalculate(d.get(), grid_of(d->in.geometry),
                                       of_batch(0), true, args);
             !e.empty()) {
@@ -1685,6 +1724,7 @@ static void VS_CC SearchCreate(const VSMap * in, VSMap * out, void * userData,
         }
         Grid old = d->levels[0].grid;
         args.pelsearch = 2;
+        args.search = kHexagons;
         for (int i = 1; i <= refine; ++i) {
             if (auto e = plan_recalculate(d.get(), old, of_batch(i),
                                           i == refine, args);

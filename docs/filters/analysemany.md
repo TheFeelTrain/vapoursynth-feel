@@ -59,10 +59,14 @@ core.vsfeel.AnalyseMany(
     (int, default: 200): Used with `refine`: split blocks whose match error is above this limit are searched again. Uses the same scale as [Degrain](degrain.md)'s `thsad`.
 - ### `radius`
     (int, default: 1, range: 1..25): How many frames before and after the current one to search.
-- ### `levels`, `searchparam`, `pelsearch`, `lsad`, `plevel`, `globalmv`, `pnew`, `pzero`, `pglobal`, `meander`
-    (int, defaults: 0, 2, 2, 400, 1, 1, 25, `pnew`, 0, 1): Fine-tuning parameters matching MVUtensils.
-- ### `search`, `trymany`
-    (int, defaults: 2, 0): Currently accept only their default values.
+- ### `search`
+    (int, default: 2): How to search at full size. `2` follows hexagons to the best match, `1` tries every vector in range, and `3` first looks further out in a coarse pattern. With noise, `1` and `3` are much slower than `2`, and often slower than MVUtensils on a fast CPU.
+- ### `pelsearch`
+    (int, default: 2, range: 1..16): How far `search` goes. With `search=1`, at most `4`.
+- ### `levels`, `searchparam`, `lsad`, `plevel`, `globalmv`, `pnew`, `pzero`, `pglobal`, `meander`
+    (int, defaults: 0, 2, 400, 1, 1, 25, `pnew`, 0, 1): Fine-tuning parameters matching MVUtensils.
+- ### `trymany`
+    (int, default: 0): Currently accepts only its default value.
 
 See also [Differences from MVUtensils](super.md#differences-from-mvutensils).
 

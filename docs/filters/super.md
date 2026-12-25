@@ -49,6 +49,7 @@ denoised = core.vsfeel.Degrain(clip, vectors)
 For Super, Analyse, AnalyseMany, Recalculate, and Degrain together:
 
 - Blocks must be square, from 8 to 128 pixels, and overlap by half.
-- Only `pel` 1 and 2, `sharp=2`, `search=2`, and `trymany=0` are supported.
+- Only `pel` 1 and 2, `sharp=2`, `search` 1 to 3, and `trymany=0` are supported.
+- With `search=1`, `pelsearch` goes up to 4 only (in Recalculate, `searchparam`), because larger ranges would take seconds per frame in noisy video.
 - `pelclip` and `prefix` do not exist. Degrain takes no super clip, and `center` replaces `centersuper`.
 - There is no `Compensate`, `Flow`, `FlowInter`, `FlowFPS`, `FlowBlur`, `SCDetection`, `SADMask`, `OcclusionMask`, `VectorLengthMask`, or Depan filter. Motion vectors do not work across the two plugins.
