@@ -646,7 +646,10 @@ def test_benchmark_page_measures_vram(monkeypatch, tmp_path, page):
     assert after == before | dict.fromkeys(("Grainer", "Deblock"), [1.0, 2.0])
     text = page.pages()[tmp_path / "vram.md"]
     assert text.count("| 1.0 GB | 2.0 GB |") >= 2 and "[Grainer](filters/grainer.md " in text
-    by_hand = page.VRAM.read_text().partition("\n\nThis includes")
+    halves = [re.findall(r"\[(\w+)\]\(", x) for x in text.splitlines() if x.startswith("| [")]
+    left, right = ([x[i] for x in halves if i < len(x)] for i in (0, 1))
+    assert left + right == sorted(after, key=str.lower) and len(left) - len(right) in (0, 1)
+    by_hand = page.VRAM.read_text().partition("\n\nNote that")
     assert by_hand[1] and text.endswith("".join(by_hand[1:]))
 
 

@@ -27,6 +27,7 @@ import tempfile
 import textwrap
 from collections.abc import Callable, Iterable
 from importlib import metadata
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -384,9 +385,13 @@ def pages() -> dict[Path, str]:
     cells["Grainer"] = cells["Grainer, gauss"].replace(", gauss", "", 1)
     for row, call in VRAM_ROWS.items():
         cells[row] = link(row, call).replace("/eedi3h.md", "/eedi3.md")
-    lines = ["| Filter | 1080p | 2160p |\n|---|---:|---:|"]
-    for row, (hd, uhd) in sorted(vram.items(), key=lambda x: x[0].lower()):
-        lines.append(f"| {cells[row]} | {hd:.1f} GB | {uhd:.1f} GB |")
+    # Two halves side by side, the first in the left one.
+    vram = sorted(vram.items(), key=lambda x: x[0].lower())
+    vram = [f"{cells[row]} | {hd:.1f} GB | {uhd:.1f} GB" for row, (hd, uhd) in vram]
+    half = (len(vram) + 1) // 2
+    lines = ["| Filter | 1080p | 2160p " * 2 + "|", "|---|---:|---:" * 2 + "|"]
+    for left, right in zip_longest(vram[:half], vram[half:], fillvalue=" |  | "):
+        lines.append(f"| {left} | {right} |")
     before, rest = README.read_text().split("## Performance\n\n")
     after = rest[rest.index("## License") :]
     return {
