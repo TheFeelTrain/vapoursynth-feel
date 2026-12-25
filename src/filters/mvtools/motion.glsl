@@ -144,6 +144,7 @@ layout(push_constant) uniform PushConstants {
     int rows, row_groups; // the head of ENTRY_ROWS' first round, and its groups
     int row_table; // where in list.item that has its table
     int stagger; // turns over which a group's blocks begin in ENTRY_SETTLE's first round
+    uint samples; // of a super frame, padding and all levels
 } pc;
 
 ivec2 unpack_vector(uint v) { return ivec2(int(v << 16) >> 16, int(v) >> 16); }
@@ -172,9 +173,11 @@ uvec2 further(uvec2 address, uint bytes) {
     return uvec2(low, address.y + carry);
 }
 
-// The word that holds sample `at`. Rows from there on are cheaper to step to.
+// The word that holds sample `at`. Rows from there on are cheaper to step to. No `at` lies
+// outside the frame unless memory fails, which was probably seen once, and such a read resets
+// the GPU. So a wrong start stays inside the frame. The rows after it are not checked.
 uvec2 word_of(uvec2 base, int at) {
-    const uint word = uint(at) / PER_WORD;
+    const uint word = (uint(at) < pc.samples ? uint(at) : 0u) / PER_WORD;
     return further(uvec2(base.x, base.y + (word >> 30)), word << 2);
 }
 
@@ -758,6 +761,14 @@ void bounds(ivec2 b, out ivec2 lo, out ivec2 hi) {
     const ivec2 reach = ivec2(g.reach_x, g.reach_y);
     lo = -((p + reach) << g.pel_shift);
     hi = (ivec2(g.width, g.height) - p - BLK + reach) << g.pel_shift;
+}
+
+// The at-th block on the list, or -1. Checked for the same reason as in word_of(): a wrong
+// number would choose a frame that does not exist.
+int listed(uint at) {
+    const uint id =
+        at < list.head[pc.from].count ? list.item[uint(pc.from_at) + at] : NONE;
+    return id < uint(g.nbx * g.nby * pc.directions) ? int(id) : -1;
 }
 
 // Puts up to three blocks on the list of the next step, those that are not -1.

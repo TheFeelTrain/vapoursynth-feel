@@ -1307,8 +1307,8 @@ void main() {
     uint count = 1u;
     if (first) {
         id = starts && at < uint(g.nbx * g.nby * pc.directions) ? int(at) : -1;
-    } else if (starts && at < list.head[pc.from].count) {
-        id = int(list.item[uint(pc.from_at) + at]);
+    } else if (starts) {
+        id = listed(at);
     }
     // In a row every stagger-th block begins, and the next one in the scan a turn later, with
     // its neighbour's result instead of a guess.
