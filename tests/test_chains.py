@@ -20,7 +20,8 @@ def restored(clip, step):
     search = step(v.Super(step(v.DFTTest(clip, sigma=16, tbsize=1)), **grid))
     ref = step(v.Degrain(clip, step(v.AnalyseMany(search, radius=1, **grid)), radius=1))
     luma = step(v.BM3D(clip, ref=ref, sigma=[2, 0, 0], radius=1, extractor_exp=10))
-    clean = step(v.Bilateral(luma, sigma_spatial=[0, 2], sigma_color=[0, 0.02], ref=ref))
+    chroma = step(v.Bilateral(luma, sigma_spatial=[0, 2], sigma_color=[0, 0.02], ref=ref))
+    clean = step(v.NLMeans(chroma, h=0.4, channels="UV", rclip=ref))
     return step(v.EdgeCleaner(step(v.ContraSharp(clean, clip))))
 
 
