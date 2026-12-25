@@ -18,7 +18,7 @@ pip install vapoursynth-feel[jetpack]
 
 Frames per second at 1080p on an RTX 5070 Ti, as vsfeel / reference. Hover over a name for its settings.
 
-vs-jetpack and the references with a * run on the CPU, except for `based_aa`'s NNEDI3. Their numbers are all from an Intel Core Ultra 9 285K. More GPUs are in the [docs](https://thefeeltrain.github.io/vapoursynth-feel/benchmarks/).
+vs-jetpack and the references with a * run on the CPU, except for `based_aa`'s NNEDI3. Their numbers are all from an Intel Core Ultra 9 285K. More GPUs are in the [docs](https://thefeeltrain.github.io/vapoursynth-feel/performance/).
 
 #### Filters
 

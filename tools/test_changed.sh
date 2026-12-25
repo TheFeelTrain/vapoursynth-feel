@@ -173,7 +173,7 @@ for path in "${paths[@]}"; do
             esac ;;
         src/*)
             add_shared "$path" ;;
-        tools/*|hatch_build.py|.github/*|README.md|docs/benchmarks*)
+        tools/*|hatch_build.py|.github/*|README.md|docs/performance.md|docs/benchmarks/*)
             add_test tests/test_build.py ;;
         pyproject.toml|uv.lock|.python-version|CMakeLists.txt)
             add_shared "$path" ;;

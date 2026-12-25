@@ -14,6 +14,11 @@
   white-space: nowrap;
 }
 
+/* Keep the spaces that put the slashes of a column below each other. */
+.md-typeset td[style*="right"] code {
+  white-space: pre;
+}
+
 /* Monokai's colors for code blocks, on the theme's background, with lighter comments. */
 .highlight {
   --md-code-fg-color: #f8f8f2;

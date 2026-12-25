@@ -219,7 +219,7 @@ it. If it replaces a vs-jetpack function, two blocks titled `vs-jetpack` and
 `vsfeel` show the same calls in the same order. Plain words that a beginner
 understands, nothing about how it works inside.
 
-`tools/benchmark_page.py` writes the benchmark page and the README's tables from
+`tools/benchmark_page.py` writes `docs/performance.md` and the README's tables from
 `docs/benchmarks/`, so don't edit those by hand. With a GPU's name it measures the
 installed one first. A new filter gets a row in its `FILTERS`, or in
 `tools/benchmark_chains.py` if it replaces a vs-jetpack function.

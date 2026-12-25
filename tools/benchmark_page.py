@@ -1,5 +1,5 @@
 #!/usr/bin/env uv run
-"""Measure a GPU for the docs, and write docs/benchmarks.md and the README's tables.
+"""Measure a GPU for the docs, and write docs/performance.md and the README's tables.
 
     uv run tools/benchmark_page.py rx-7900-xtx                # measure it, then write both
     uv run tools/benchmark_page.py rx-7900-xtx --rows Deband  # measure only this row again
@@ -200,7 +200,7 @@ def short(gpu: dict[str, Any]) -> str:
 
 
 def pages() -> dict[Path, str]:
-    """The text of docs/benchmarks.md and of the README."""
+    """The text of docs/performance.md and of the README."""
     systems = {p.stem: json.loads(p.read_text()) for p in (DOCS / "benchmarks").glob("*.json")}
     cpu = systems.pop("cpu")
     rows = names()
@@ -211,7 +211,7 @@ def pages() -> dict[Path, str]:
         "vs-jetpack and the references with a * run on the CPU, except for `based_aa`'s NNEDI3. "
         f"Their numbers are all from an {cpu['cpu']}."
     )
-    page = [f"# Benchmarks\n\n{intro.format('')}\n{on_cpu} {RADEON}\n"]
+    page = [f"# Performance\n\n{intro.format('')}\n{on_cpu} {RADEON}\n"]
     speed = {
         short(gpu): sum(x.get("u16", [0])[0] for x in gpu["fps"].values())
         for gpu in systems.values()
@@ -227,14 +227,17 @@ def pages() -> dict[Path, str]:
     gpu = systems[README_GPU]
     own = [
         intro.format(f" on an {short(gpu)}"),
-        f"{on_cpu} More GPUs are in the [docs](benchmarks.md).\n",
+        f"{on_cpu} More GPUs are in the [docs](performance.md).\n",
     ]
     own += [f"#### {title}\n\n{table(title, rows[title], gpu, cpu)}\n" for title in rows]
     text = re.sub(r"\]\(([\w/]+)\.md", rf"]({DOCS_URL}\1/", "\n".join(own))
     before, rest = README.read_text().split("## Performance\n\n")
     after = rest[rest.index("## License") :]
     return {
-        DOCS / "benchmarks.md": "\n".join(page),
+        # In backticks, the docs would lose the spaces a cell starts with.
+        DOCS / "performance.md": re.sub(
+            r"(?<=\| )`(.+?)`(?= \|)", r"<code>\1</code>", "\n".join(page)
+        ),
         README: f"{before}## Performance\n\n{text}\n{after}",
     }
 
