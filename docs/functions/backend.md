@@ -1,4 +1,4 @@
-# vs-jetpack backend
+# Backend (vs-jetpack)
 
 Lets [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) functions run their filters on the GPU through vapoursynth-feel. Pass `backend=vsfeel.Backend` directly:
 

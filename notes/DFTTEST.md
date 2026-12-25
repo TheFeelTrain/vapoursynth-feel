@@ -116,8 +116,11 @@ bit-identical to f32-rounded (`tests/test_dfttest.py`). Variant keys on `half`, 
 
 - **Instructions per block decide it.** On RADV the first shared-row kernel was
   1.34x / 1.25x / 1.03x shorter per block at tbsize 1 / 3 / 7 and 1.3x / 1.2x /
-  1.0x faster. Count them offline: `RADV_FORCE_FAMILY=strix_halo
-  RADV_DEBUG=asm,shaderstats` compiles without opening the GPU.
+  1.0x faster. `RADV_DEBUG=asm,shaderstats` counts them on the GPU itself, with
+  `VSFEEL_PIPELINE_CACHE=0 MESA_SHADER_CACHE_DISABLE=1`. For another chip, preload Mesa's
+  `libamdgpu_noop_drm_shim.so` (built from source with `-Dtools=drm-shim`) and set
+  `AMDGPU_GPU_ID=navi31`: that compiles and runs nothing. `RADV_FORCE_FAMILY` does nothing
+  in Mesa 26.2.
 - **Then shared memory and loads.** 26 KB per group instead of 17 cost 15% at
   tbsize 3 on a Radeon 8060S (one run). On an RTX 5070 Ti Laptop loading the samples twice,
   to hold fewer in registers, lost 17-33% at tbsize 5 and 7, and spreading a
