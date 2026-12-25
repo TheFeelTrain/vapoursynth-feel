@@ -8,45 +8,53 @@ extra_css = ["stylesheets/extra.css"]
 nav = [
     { "Home" = "index.md" },
     { "Benchmarks" = "benchmarks.md" },
-    { "vszip" = [
-        { "Bilateral" = "filters/bilateral.md" },
+    { "Denoising" = [
         { "BM3D" = "filters/bm3d.md" },
-        { "Deband" = "filters/deband.md" },
         { "DFTTest" = "filters/dfttest.md" },
-        { "EEDI3" = "filters/eedi3.md" },
-        { "GaussBlur" = "filters/gaussblur.md" },
         { "NLMeans" = "filters/nlmeans.md" },
-        { "NNEDI3" = "filters/nnedi3.md" },
         { "WNNM" = "filters/wnnm.md" },
     ] },
-    { "MVUtensils" = [
+    { "Motion (MVUtensils)" = [
         { "Super" = "filters/super.md" },
-        { "AnalyseMany" = "filters/analysemany.md" },
         { "Analyse" = "filters/analyse.md" },
+        { "AnalyseMany" = "filters/analysemany.md" },
         { "Recalculate" = "filters/recalculate.md" },
         { "Degrain" = "filters/degrain.md" },
     ] },
-    { "vs-jetpack" = [
-        { "AWarpSharp" = "filters/awarpsharp.md" },
+    { "Antialiasing and interpolation" = [
         { "BasedAA" = "filters/basedaa.md" },
-        { "ContraSharp" = "filters/contrasharp.md" },
+        { "EEDI3" = "filters/eedi3.md" },
+        { "EEDI3AA" = "filters/eedi3aa.md" },
+        { "NNEDI3" = "filters/nnedi3.md" },
+    ] },
+    { "Debanding and grain" = [
+        { "Deband" = "filters/deband.md" },
         { "DebandDetailMask" = "filters/debanddetailmask.md" },
+        { "Grainer" = "filters/grainer.md" },
+    ] },
+    { "Deblocking, dehaloing, deringing" = [
         { "DeblockQED" = "filters/deblockqed.md" },
         { "DehaloAlpha" = "filters/dehaloalpha.md" },
-        { "EdgeCleaner" = "filters/edgecleaner.md" },
-        { "EEDI3AA" = "filters/eedi3aa.md" },
         { "FineDehalo" = "filters/finedehalo.md" },
-        { "FineSharp" = "filters/finesharp.md" },
-        { "Grainer" = "filters/grainer.md" },
+        { "EdgeCleaner" = "filters/edgecleaner.md" },
         { "HQDering" = "filters/hqdering.md" },
-        { "Retinex" = "filters/retinex.md" },
+    ] },
+    { "Sharpening" = [
+        { "AWarp" = "filters/awarp.md" },
+        { "AWarpSharp" = "filters/awarpsharp.md" },
+        { "ContraSharp" = "filters/contrasharp.md" },
+        { "FineSharp" = "filters/finesharp.md" },
         { "Unsharpen" = "filters/unsharpen.md" },
     ] },
-    { "Other plugins" = [
-        { "AWarp" = "filters/awarp.md" },
+    { "Blurring and resizing" = [
+        { "Bilateral" = "filters/bilateral.md" },
         { "Box" = "filters/box.md" },
+        { "GaussBlur" = "filters/gaussblur.md" },
+    ] },
+    { "Masks and repair" = [
         { "Hysteresis" = "filters/hysteresis.md" },
         { "Repair" = "filters/repair.md" },
+        { "Retinex" = "filters/retinex.md" },
     ] },
     { "Python functions" = [
         { "feel_aa" = "functions/feel_aa.md" },
