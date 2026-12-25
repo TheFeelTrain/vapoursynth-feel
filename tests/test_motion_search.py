@@ -82,6 +82,28 @@ def test_recalculate(fmt, blk, new, args):
     assert_same_vectors(actual, expected, *rounding)
 
 
+# Every other block then begins at an odd sample, in the second half of a word.
+@pytest.mark.parametrize(
+    "fmt,blk,overlap", [("GRAY16", 16, [1, 3]), ("YUV444P16", 8, [3, 1]), ("GRAYH", 16, [1, 3])]
+)
+def test_odd_overlap(fmt, blk, overlap):
+    mvu, vsfeel = reference_or_skip("mvu"), vs.core.vsfeel
+    clip = moving_clip("GRAYS" if fmt == "GRAYH" else fmt)
+    old = mvu.AnalyseMany(mvu.Super(clip, blksize=16, overlap=8), radius=2, mvlambda=100)
+    sup = mvu.Super(clip, blksize=blk, overlap=overlap)
+    args = {"blksize": blk, "overlap": overlap, "thsad": 0}
+    ours, vectors = mv.super_from_mvu(sup), mv.vectors_from_mvu(old)
+    if fmt == "GRAYH":  # MVUtensils has no f16: against f32 with the same samples
+        half = ours.resize.Point(format=vs.GRAYH)
+        full = half.resize.Point(format=vs.GRAYS)
+        a, b = (cpu_node(vsfeel.Recalculate(c, vectors, **args)) for c in (half, full))
+        for n in range(LENGTH):
+            assert_equal(*(mv.vectors(c.get_frame(n)) for c in (a, b)))
+    else:
+        actual = vsfeel.Recalculate(ours, vectors, **args)
+        assert_same_vectors(actual, mvu.Recalculate(sup, old, **args))
+
+
 def flash(clip):
     """A dark and then a bright picture: blocks bad enough for the wide search."""
 
