@@ -38,6 +38,8 @@ nav = [
         { "Grainer" = "filters/grainer.md" },
     ] },
     { "Cleanup" = [
+        { "DCTFilter" = "filters/dctfilter.md" },
+        { "Deblock" = "filters/deblock.md" },
         { "DeblockQED" = "filters/deblockqed.md" },
         { "DehaloAlpha" = "filters/dehaloalpha.md" },
         { "EdgeCleaner" = "filters/edgecleaner.md" },

@@ -40,7 +40,9 @@ CLIP_SHA256 = "b402bc5f79c3d09f9b8bd058d27280b0b1eb5527987156e07983739ac7b60ef5"
 FILTERS = {
     "bilateral": "vszip",
     "bm3d": "vszip",
+    "dctfilter": "dctf",
     "deband": "vszip",
+    "deblock": "deblock",
     "dfttest": "vszip",
     "eedi3": "vszip",
     "gaussblur": "vszip",
@@ -58,6 +60,7 @@ DEFAULTS = {
     "bilateral": "sigma_spatial=3.0, sigma_color=0.02",
     "bm3d": "bm_range=9, ps_range=4, block_step=8",
     "deband": "threshold=3.0, radius=16.0",
+    "deblock": "quant=25",
     "dfttest": "ftype=0, sigma=8.0, sigma2=8.0, pmin=0.0, pmax=500.0, sbsize=16, sosize=12, "
     "tbsize=3, swin=0, twin=7, sbeta=2.5, tbeta=2.5, zmean=1, f0beta=1.0",
     "eedi3": "mdis=20, nrad=2, beta=0.25, vcheck=2, vthresh2=4.0",
