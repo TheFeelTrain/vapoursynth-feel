@@ -33,10 +33,9 @@ using namespace std::string_literals;
 // deduplicated over (iterations, grain on) rather than built per plane. This is
 // what the measured reference does, and what notes/DEBAND.md records.
 
-// One thread per sample of a 32x8 block, the 256-invocation floor Vulkan 1.4
-// guarantees.
-constexpr int kBlkX = 32;
-constexpr int kBlkY = 8;
+// For a device that cannot run the workgroup of its GPU's tuning: the 256
+// invocations Vulkan 1.4 guarantees.
+constexpr GpuWorkgroup kSmallGroup { .x = 32, .y = 8 };
 
 // vszipcl and vszipcu refuse more rounds than this; vsfeel follows them.
 constexpr int kMaxIterations = 32;
@@ -61,6 +60,7 @@ struct DebandData {
     std::shared_ptr<GPUDevice> gpu;
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
+    GpuWorkgroup group {};
     std::array<DebandPlane, 3> planes {};
     std::array<bool, 3> process {};
     std::array<int, 3> rank {}; // this plane's index among the selected ones
@@ -120,12 +120,15 @@ struct DebandSpec {
     int32_t iterations;
     int32_t grain_on;
     int32_t blocks;
+    uint32_t group_x, group_y;
 };
 
-static constexpr std::array<VkSpecializationMapEntry, 3> spec_entries { {
+static constexpr std::array<VkSpecializationMapEntry, 5> spec_entries { {
     { 0, 0, sizeof(int32_t) },
     { 1, 4, sizeof(int32_t) },
     { 2, 8, sizeof(int32_t) },
+    { 3, 12, sizeof(uint32_t) },
+    { 4, 16, sizeof(uint32_t) },
 } };
 
 static std::variant<VkPipeline, std::string>
@@ -133,7 +136,7 @@ create_pipeline(const GPUDevice & gpu, VkPipelineLayout layout,
                 const uint32_t * code, size_t code_size,
                 const DebandSpec & spec) {
 
-    const GpuWorkgroup workgroup { .x = kBlkX, .y = kBlkY, .shared_bytes = 0 };
+    const GpuWorkgroup workgroup { .x = spec.group_x, .y = spec.group_y };
     return gpu_create_pipeline(gpu, code, code_size, layout,
                                spec_entries.data(), &spec,
                                static_cast<uint32_t>(spec_entries.size()),
@@ -507,6 +510,12 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
     d->stage =
         env_flag_or("VSFEEL_DEBAND_STAGE", vsfeel_stage_default(*d->gpu));
 
+    const auto tuning = vsfeel_tuning(*d->gpu);
+    d->group = { .x = tuning.deband_x, .y = tuning.deband_y };
+    if (!gpu_pipeline_error(*d->gpu, "deband", 0, d->group, false).empty()) {
+        d->group = kSmallGroup;
+    }
+
     // Geometry. The row pitch is the core's to choose, so it is read from the
     // live frames at dispatch time (see deband_gpu_frame); what stays here is
     // the plane's shape and the grid it needs.
@@ -532,12 +541,12 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
                 ": \"radius\" is too large for the kernel's 32-bit "
                 "addressing.");
         }
-        const int64_t gx = (static_cast<int64_t>(cfg.w) + kBlkX - 1) / kBlkX;
+        const int64_t gx =
+            (static_cast<int64_t>(cfg.w) + d->group.x - 1) / d->group.x;
         // With more rounds the taps of several blocks no longer fit the cache.
-        cfg.blocks = cfg.iterations <= 2
-                         ? std::max(1, vsfeel_tuning(*d->gpu).deband_blocks)
-                         : 1;
-        const int64_t rows = static_cast<int64_t>(kBlkY) * cfg.blocks;
+        cfg.blocks =
+            cfg.iterations <= 4 ? std::max(1, tuning.deband_blocks) : 1;
+        const int64_t rows = static_cast<int64_t>(d->group.y) * cfg.blocks;
         const int64_t gy = (cfg.h + rows - 1) / rows;
         if (gx > d->gpu->limits.maxComputeWorkGroupCount[0] ||
             gy > d->gpu->limits.maxComputeWorkGroupCount[1]) {
@@ -610,7 +619,9 @@ static void VS_CC DebandCreate(const VSMap * in, VSMap * out,
         }
         const DebandSpec spec { .iterations = cfg.iterations,
                                 .grain_on = cfg.grain_on ? 1 : 0,
-                                .blocks = cfg.blocks };
+                                .blocks = cfg.blocks,
+                                .group_x = d->group.x,
+                                .group_y = d->group.y };
         const auto result =
             create_pipeline(*d->gpu, d->pipeline_layout, code, code_size, spec);
         if (std::holds_alternative<std::string>(result)) {

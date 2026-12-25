@@ -42,8 +42,16 @@ struct Tuning {
     // 32-lane subgroup; 128 threads share a larger one.
     int wnnm_lane_window = 1024;
 
-    // Blocks of 32x8 samples a Deband workgroup covers at one and two rounds.
+    // Threads of a Deband workgroup, one per sample, and how many such blocks it
+    // covers up to four rounds. A large group keeps more of its samples' taps in
+    // the GPU's cache.
+    uint32_t deband_x = 32;
+    uint32_t deband_y = 8;
     int deband_blocks = 1;
+
+    // Whether Deblock's threads walk down strips of the picture instead of taking an
+    // 8x8 block each.
+    bool deblock_strips = false;
 };
 
 constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver) {
@@ -53,6 +61,9 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver) {
         // differently, so it stays unmeasured.
         t.name = "AMD RADV 7900 XTX baseline";
         t.bm3d_split_kernel = false;
+        // 1.4x faster than 32x8 at four rounds (Radeon 8060S).
+        t.deband_x = 16;
+        t.deband_y = 64;
     } else if (vendor == 0x10de) {
         t.name = "NVIDIA";
         // Two passes overtake one near a radius of 40 (RTX 5070 Ti Laptop).
@@ -61,9 +72,11 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver) {
         t.nnedi3_per_neuron = true;
         // From Turing to Blackwell (notes/WNNM.md).
         t.wnnm_lane_window = 4096;
-        // 10-15% faster than one block (RTX 5070 Ti Laptop); on a Radeon 8060S
-        // four are 4% slower.
+        // From Turing to Blackwell. 1024 threads are up to 1.8x slower.
+        t.deband_x = 64;
         t.deband_blocks = 4;
+        // notes/DEBLOCK.md. A Radeon 8060S loses 11% with it.
+        t.deblock_strips = true;
     }
     return t;
 }

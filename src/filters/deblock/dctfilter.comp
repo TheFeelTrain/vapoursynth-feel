@@ -1,0 +1,120 @@
+/*
+ * DCTFilter: weakens frequencies of every 8x8 block.
+ *
+ * The DCT, a factor per frequency and the DCT back are one symmetric 8x8 matrix, once for
+ * the rows and once for the columns. Seen from the middle of a block, half of the
+ * frequencies are even and half are odd. So two 4x4 matrices do it, on the sum and the
+ * difference of a row and its mirror image, and both of these rows come out at once.
+ *
+ * A thread has such a pair of rows, filters both along the row and shares them with the
+ * three other pairs of the block: a frame moves faster in small pieces than in whole blocks.
+ * With 8 bits there is less to move, and a thread that keeps a whole block is faster.
+ *
+ * Ported from DCTFilter (https://github.com/HolyWu/VapourSynth-DCTFilter), Copyright (c)
+ * 2017 HolyWu, MIT licence. Its text is in THIRD-PARTY-LICENSES.
+ */
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "samples.glsl"
+
+layout(local_size_x = 128) in;
+
+layout(constant_id = 0) const float PEAK = 65535.0;
+
+layout(push_constant) uniform PushConstants {
+    int width, height;
+    int src_stride, dst_stride;
+    int edge_width, edge_height; // not used here
+    float even[10], odd[10];     // the upper triangles, row by row
+} pc;
+
+mat4 symmetric(float m[10]) {
+    return mat4(m[0], m[1], m[2], m[3], m[1], m[4], m[5], m[6],
+                m[2], m[5], m[7], m[8], m[3], m[6], m[8], m[9]);
+}
+
+mat4 even = symmetric(pc.even), odd = symmetric(pc.odd);
+
+// Per pair, for the columns 0 to 3 and then 4 to 7: the sum of both rows, the difference.
+#if defined(IO_U8)
+#define PAIRS  4 // of a thread
+#define BLOCKS 128
+vec4 rows[4][PAIRS];
+#else
+#define PAIRS  1
+#define BLOCKS 32
+shared vec4 rows[4][128];
+#endif
+
+// Columns 0 to 3 and 4 to 7 of a row, filtered along it.
+vec4[2] filtered_row(int x0, int y) {
+    // A block that the picture ends in goes on with the last column and row.
+    const int from = min(x0, (pc.width - 1) & ~7), size = pc.width - from;
+    const EIGHT line = eight_at((min(y, pc.height - 1) * pc.src_stride + from) >> 3);
+    float v[8];
+    [[unroll]] for (int c = 0; c < 8; ++c) {
+        v[c] = unpack(line[c >> 1])[c & 1];
+        if (c > 0 && c >= size) v[c] = v[c - 1];
+    }
+    const vec4 left = vec4(v[0], v[1], v[2], v[3]), right = vec4(v[7], v[6], v[5], v[4]);
+    const vec4 a = even * (left + right), b = odd * (left - right);
+    return vec4[2](a + b, (a - b).wzyx);
+}
+
+void main() {
+    const int lane = int(gl_LocalInvocationID.x);
+    const int x0 = 8 * (int(gl_WorkGroupID.x) * BLOCKS + lane % BLOCKS);
+    const int y0 = 8 * int(gl_WorkGroupID.y);
+    // Always 0 with four pairs, which NVIDIA's compiler does not see in the division.
+    const int first = PAIRS == 4 ? 0 : lane / BLOCKS;
+
+    [[unroll]] for (int i = 0; i < PAIRS; ++i) {
+        const int p = first + i;
+        const vec4 upper[2] = filtered_row(x0, y0 + p), lower[2] = filtered_row(x0, y0 + 7 - p);
+        const int at = PAIRS == 4 ? i : lane;
+        [[unroll]] for (int h = 0; h < 2; ++h) {
+            rows[2 * h][at] = upper[h] + lower[h];
+            rows[2 * h + 1][at] = upper[h] - lower[h];
+        }
+    }
+#if !defined(IO_U8)
+    barrier();
+#endif
+    if (x0 >= pc.width) {
+        return;
+    }
+
+    [[unroll]] for (int n = 0; n < PAIRS; ++n) {
+        const int p = first + n;
+        // The matrices' column for this pair, by a product: threads may not index push
+        // constants with a value of their own.
+        const vec4 unit = vec4(equal(ivec4(p), ivec4(0, 1, 2, 3)));
+        const vec4 even_p = even * unit, odd_p = odd * unit;
+        vec4 a[2] = vec4[2](vec4(0.0), vec4(0.0)), b[2] = a;
+        [[unroll]] for (int i = 0; i < 4; ++i) {
+            const int at = PAIRS == 4 ? i : lane + (i - p) * BLOCKS;
+            [[unroll]] for (int h = 0; h < 2; ++h) {
+                a[h] += even_p[i] * rows[2 * h][at];
+                b[h] += odd_p[i] * rows[2 * h + 1][at];
+            }
+        }
+        [[unroll]] for (int j = 0; j < 2; ++j) {
+            const int y = y0 + (j == 0 ? p : 7 - p);
+            if (y >= pc.height) {
+                continue;
+            }
+            EIGHT line;
+            [[unroll]] for (int h = 0; h < 2; ++h) {
+                vec4 v = j == 0 ? a[h] + b[h] : a[h] - b[h];
+#if defined(WHOLE)
+                v = clamp(floor(v + 0.5), 0.0, PEAK);
+#endif
+                line[2 * h] = pack(v.xy);
+                line[2 * h + 1] = pack(v.zw);
+            }
+            store_eight((y * pc.dst_stride + x0) >> 3, line);
+        }
+    }
+}

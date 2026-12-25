@@ -94,6 +94,15 @@ FILTERS = [
     "DeblockQED",
     "DeblockQED_f16",
     "DeblockQED_f32",
+    "Deblock",
+    "Deblock_u8",
+    "Deblock_f16",
+    "Deblock_f32",
+    "Deblock_strips",
+    "DCTFilter",
+    "DCTFilter_u8",
+    "DCTFilter_f16",
+    "DCTFilter_f32",
     "EdgeCleaner",
     "EdgeCleaner_u8",
     "EdgeCleaner_f16",
@@ -338,6 +347,15 @@ _SCRIPT = textwrap.dedent(f"""\
         yuv = core.resize.Bicubic(src, 634, 354, format=vs.YUV420PS)
         yuv = core.resize.Point(yuv, format=fmt[name])
         node = core.vsfeel.DeblockQED(yuv, chroma_mode=1)
+    elif name.startswith(("Deblock", "DCTFilter")):
+        # Luma only, for the reason that HQDering has, and ending inside a block.
+        filter, _, io = name.partition("_")
+        if io == "strips":  # the kernel for NVIDIA's GPUs
+            os.environ["VSFEEL_LIMIT_VENDOR_ID"] = str(0x10DE)
+        clip = dict(u8=core.resize.Point(gs, format=vs.GRAY8), f16=gh, f32=gs).get(io, g16)
+        clip = core.std.Crop(clip, right=5, bottom=3)
+        args = dict(quant=40) if filter == "Deblock" else dict(factors=[1, 1, 0, 0, 0, 0, 0, 0])
+        node = getattr(core.vsfeel, filter)(clip, **args)
     elif name.startswith("AWarp"):
         # Luma only, for the reason that HQDering has.
         filter, _, io = name.partition("_")
@@ -463,6 +481,8 @@ def test_validation_layer_smoke(filter_name):
         ("Repair", {}),
         ("Retinex", {}),
         ("DeblockQED", {}),
+        ("Deblock", {}),
+        ("DCTFilter", {"factors": [1, 1, 0, 0, 0, 0, 0, 0]}),
         ("EdgeCleaner", {}),
         ("HQDering", {}),
         ("Hysteresis", {}),

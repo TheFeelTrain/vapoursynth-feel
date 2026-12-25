@@ -832,6 +832,22 @@ def test_eedi3_search_width_does_not_matter(fmt, hp, nrad):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("name,size", [("EEDI3", (31, 34)), ("EEDI3H", (34, 31))])
+def test_eedi3_writes_no_row_past_the_plane(name, size):
+    """A group of 16 rows gets 1 here, and the other 15 have to stay out of the memory
+    behind the plane, where other frames are.
+
+    With 31 columns RADV (Mesa 26.2) forgets that the row was tested, see in_plane().
+    """
+    grey = {"width": size[0], "height": size[1], "format": vs.GRAYS, "length": 1}
+    clip = vs.core.std.Splice([vs.core.std.BlankClip(color=n / 64, **grey) for n in range(64)])
+    out = getattr(vs.core.vsfeel, name)(vs.core.std.GPUUpload(clip), field=1, mdis=2)
+    kept = [out.get_frame(n) for n in range(64)]  # in VRAM until all are finished
+    out = vs.core.std.ModifyFrame(out, out, lambda n, f: kept[n])
+    changed = [n for n in range(64) if np.any(pixels(out, n)[0] != np.float32(n / 64))]
+    assert not changed
+
+
 def _mask_clip(arr, fmt, length):
     """A Gray mask clip of format ``fmt`` carrying ``arr`` (h, w)."""
     base = vs.core.std.BlankClip(format=fmt, width=arr.shape[1], height=arr.shape[0], length=length)

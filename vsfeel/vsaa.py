@@ -104,31 +104,15 @@ def _fusable_geometry(clip: vs.VideoNode, planes: Any = None) -> bool:
 
 
 class _ResidentScaler(Catrom):
-    """``Catrom`` that scales on the GPU.
+    """``Catrom`` that scales on the GPU, for where a scaler object is used directly.
 
-    Only needed where a scaler object is used directly. vstools wraps scaler
-    calls in a way that moves GPU clips back to the CPU first, so the final
-    small shift came back to the CPU even when the steps before it stayed on
-    the GPU. This keeps that shift on the GPU. Anything beyond a plain shift
-    falls back to the normal version.
-
-    Scalers that ``feel_aa`` calls itself do not need this. They go through
-    ``scale_on_device``, which calls ``core.resize`` directly.
+    vskernels' own takes ``resize2``, which only runs on the CPU. This gives it the
+    core's ``resize``, which takes GPU clips.
     """
 
-    def scale(  # type: ignore[override]
-        self,
-        clip: vs.VideoNode,
-        width: int | None = None,
-        height: int | None = None,
-        shift: tuple[float, float] = (0, 0),
-        **kwargs: Any,
-    ) -> vs.VideoNode:
-        if kwargs.pop("_sar_scale", 1) != 1 or kwargs:
-            return super().scale(clip, width, height, shift, **kwargs)
-
-        w, h = self._wh_norm(clip, width, height)
-        return scale_on_device(self, clip, w, h, shift)
+    @property
+    def scale_function(self) -> Callable[..., vs.VideoNode]:  # type: ignore[override]
+        return core.resize.Bicubic
 
 
 def scale_on_device(

@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - DeblockQED, a GPU version of `vsdenoise.deblock_qed`
+- Deblock and DCTFilter, GPU versions of HolyWu's plugins of the same names
 - DebandDetailMask, a GPU version of `vsdeband.deband_detail_mask`
 - Retinex, a GPU version of `vsmasktools.retinex`
 - EdgeCleaner, a GPU version of `vsdehalo.edge_cleaner`
@@ -26,7 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Grainer, a GPU version of `vsdeband.Grainer`
 - BasedAA, a GPU version of `vsaa.based_aa` with NNEDI3 as the upscaler
 - Bilateral: `fast=1` is about twice as fast and slightly less exact, like vszip's Bilateral
-- Repair supports all of zsmooth's modes, `0-24`, and accepts `repairclip`, zsmooth's name for its reference clip
+- Repair supports all of zsmooth's modes, `0-24`, and vs-jetpack's `26-28`, and accepts `repairclip`, zsmooth's name for its reference clip
 
 ### Removed
 
@@ -49,7 +50,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - DFTTest 2x to 5x, most with `sosize` above 8
   - GaussBlur 1.6x to 2.3x
   - BM3D 1.5x to 1.7x on NVIDIA GPUs and 1.1x to 1.7x on AMD GPUs
-  - Deband about 1.5x on NVIDIA GPUs, and up to 1.4x on AMD GPUs at 4 or more rounds
+  - Deband 1.3x to 2.5x on NVIDIA GPUs, and up to 1.8x on AMD GPUs at 4 or more rounds
   - Box 1.2x to 2x at half size
   - Repair 1.2x on NVIDIA GPUs
 - `feel_aa` uses Bilateral with `fast=1`, which makes it up to 7% faster without a visible difference
@@ -74,6 +75,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - EEDI3, EEDI3H, EEDI3AA, and WNNM no longer depend on driver behavior that Vulkan does not guarantee, which could have caused wrong output or a hang
 - NLMeans no longer turns single pixels black with `wref=0`
 - Deband and Repair no longer reject per-plane values for planes the clip does not have
+- `vsfeel.NNEDI3` no longer fails when it scales a clip with chroma
 
 ## [v1.5.1] - 2026-12-03
 

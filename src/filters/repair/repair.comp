@@ -10,6 +10,8 @@
  * Copyright (c) 2024 Austin Dworaczyk Wiltshire, MIT licence. Its text is in
  * THIRD-PARTY-LICENSES.
  *
+ * Modes 26-28 are the ones vs-jetpack's `repair` adds, in repair_modes.glsl.
+ *
  * Each mode clamps a sample between two bounds taken from the 3x3 neighbourhood
  * of `repair`:
  *
@@ -22,6 +24,7 @@
  *   10           the nearest of the nine samples, as both bounds.
  *   19-21        the centre plus and minus a distance to its neighbours.
  *   22-24        the same around the clip's sample, clamping the centre.
+ *   26-28        like 17, for the pairs of adjacent neighbours, or both kinds.
  *
  * Two neighbouring windows share two of their three columns, so a thread takes a
  * group of samples and, for the ranks, sorts each column once. Only a few of the
@@ -33,7 +36,8 @@
  *
  * The border is zsmooth's single-fold mirror (`-i` past the low edge,
  * `2*(n-1)-i` past the high one), not the core's replicate, so the result
- * matches the reference at the frame edge as well as inside it.
+ * matches the reference at the frame edge as well as inside it. vs-jetpack's modes
+ * repeat the edge sample instead.
  *
  * Buffers: clip/dst are the core's own GPU frame planes, `repair` the
  * reference plane, read in groups of 16 bytes. The row pitch is a multiple of 32
@@ -96,11 +100,13 @@ const int RANK = (MODE - 1) % 10;
 
 // The neighbour one step below and above, folded like zsmooth's mirror but
 // specialized for a +/-1 offset. `min`/`max` keep a one-sample plane at its only
-// sample, where the fold underflows.
+// sample, where the fold underflows. Modes 26-28 repeat the edge sample.
 int step_lo(int i, int n) {
+    if (MODE > 25) return max(i - 1, 0);
     return i > 0 ? i - 1 : min(1, n - 1);
 }
 int step_hi(int i, int n) {
+    if (MODE > 25) return min(i + 1, n - 1);
     return i + 1 < n ? i + 1 : max(n - 2, 0);
 }
 
@@ -126,7 +132,7 @@ void load_row(int y, int x, out PAIR row[PAIRS + 1]) {
     row[PAIRS] = PAIR(ref_sample[base + step_lo(x, WIDTH)],
                       ref_sample[base + step_hi(x + GROUP - 1, WIDTH)]);
     if (WIDTH % GROUP != 0 && x + GROUP > WIDTH) {
-        const PAIR edge = PAIR(ref_sample[base + max(WIDTH - 2, 0)]);
+        const PAIR edge = PAIR(ref_sample[base + step_hi(WIDTH - 1, WIDTH)]);
         [[unroll]] for (int i = 0; i < PAIRS; ++i)
             row[i] = PAIR(x + 2 * i == WIDTH ? edge.x : row[i].x,
                           x + 2 * i + 1 == WIDTH ? edge.y : row[i].y);
@@ -183,6 +189,12 @@ void main() {
             most = max(rank_high(RANK, PAIR[3](top_l, hi[i], top_r),
                                  PAIR[3](med_l, lo[i], med_r),
                                  max(low_l, low_r)), mid[i]);
+        } else if (MODE > 25) {
+            ring_bounds(MODE,
+                        PAIR[8](BEFORE(up, i), up[i], AFTER(up, i), AFTER(mid, i),
+                                AFTER(down, i), down[i], BEFORE(down, i),
+                                BEFORE(mid, i)),
+                        mid[i], least, most);
         } else {
             const PAIR a[4] = PAIR[4](BEFORE(up, i), AFTER(up, i), up[i],
                                       BEFORE(mid, i));

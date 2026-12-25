@@ -26,7 +26,9 @@ from conftest import (
     plane_to_ndarray,
     require_optional,
     source_clip,
+    transfers,
 )
+from harness import make_clip, pixels
 
 require_optional("vstools")
 require_optional("vsaa")
@@ -35,6 +37,7 @@ from vsaa import EEDI3, NNEDI3
 from vsaa import based_aa
 from vsdenoise import bm3d, nl_means
 from vsdenoise.fft import DFTTest
+from vskernels import Catrom
 from vsrgtools import bilateral, gauss_blur
 
 import vsfeel
@@ -242,6 +245,28 @@ def test_nnedi3_supersample_doubles_dims(clip_gray16):
     )
     assert (out.width, out.height) == (2 * clip_gray16.width, 2 * clip_gray16.height)
     assert np.isfinite(frame_to_ndarray(out.get_frame(0), dtype=np.uint16)).all()
+
+
+@pytest.mark.parametrize("scale", [(2, 2), (1.5, 3)])
+@pytest.mark.parametrize(
+    "fmt", ["GRAY16", "YUV420P16", "YUV422P16", "YUV444P16", "YUV420PH", "YUV422PS", "RGBS"]
+)
+def test_nnedi3_scaler_matches_the_host_one(fmt, scale):
+    """Correcting the shift, which differs per plane, on the GPU changes only the rounding.
+
+    In integers the core's resize clips between its two passes on the CPU, so a few pixels
+    beside black or white differ more.
+    """
+    clip = make_clip(fmt)[:2].std.GPUUpload()
+    size = [round(side * factor) for side, factor in zip((clip.width, clip.height), scale)]
+    fast = dict(nns=0, qual=1)
+    out, inserted = transfers(lambda: vsfeel.NNEDI3(**fast).scale(clip, *size))
+    assert out.gpu_resident and inserted == []
+    expect = vsfeel.NNEDI3(**fast, scaler=Catrom).scale(clip, *size)
+    assert (out.width, out.height, out.format) == (*size, clip.format)
+    step = 1 if clip.format.sample_type == vs.INTEGER else 2**-10
+    for a, b in zip(pixels(out, 1), pixels(expect, 1), strict=True):
+        assert np.mean(np.abs(a.astype(np.float64) - b) > 2 * step) <= 1e-3
 
 
 def test_based_aa_with_vsfeel_supersampler_and_antialiaser(clip_grays):
