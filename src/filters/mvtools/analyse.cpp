@@ -278,9 +278,17 @@ static MvVectorGeometry vector_geometry(const MvSuperGeometry & s, int blk_x,
     return g;
 }
 
-// MVUtensils' scaling: thresholds are for an 8x8 block of 8-bit samples.
-static int64_t block_scale(int64_t value, int blk) {
-    return value * 257 * (blk * blk) / 64;
+// MVUtensils' scaling, and its rounding: thresholds are for an 8x8 block of 8-bit samples.
+static int64_t depth_scale(int64_t value, int bits) {
+    return std::llround(static_cast<double>(value) * mv_peak(bits) / 255.0);
+}
+
+static int64_t block_scale(int64_t value, const MvVectorGeometry & to) {
+    return depth_scale(value, to.bits) * (to.blk_x * to.blk_y) / 64;
+}
+
+static int64_t lambda_scale(int64_t mvlambda, const MvVectorGeometry & to) {
+    return depth_scale(mvlambda * (to.blk_x * to.blk_y) / 64, to.bits);
 }
 
 static Grid grid_of(const MvVectorGeometry & g) {
@@ -574,12 +582,11 @@ static std::string plan_recalculate(SearchData * d, const Grid & old,
     if (auto e = reach_error(d, 0, info, step.grid); !e.empty()) {
         return e;
     }
-    int64_t thsad = block_scale(args.thsad, to.blk_x);
+    int64_t thsad = block_scale(args.thsad, to);
     if (to.chroma) {
         thsad += thsad / ((1 << to.ss_w) * (1 << to.ss_h)) * 2;
     }
-    const int64_t lambda =
-        args.mvlambda * (to.blk_x * to.blk_y) / 64 * 257 / (to.pel * to.pel);
+    const int64_t lambda = lambda_scale(args.mvlambda, to) / (to.pel * to.pel);
     if (lambda > INT32_MAX) {
         return "\"mvlambda\" is too large for this block size.";
     }
@@ -667,7 +674,8 @@ static double finish_steps(const GridInfo & g, const MvVectorGeometry & to,
     const double blocks = double { 1 } * g.nbx * g.nby;
     const double luma = to.blk_x * to.blk_y;
     const double chroma = to.chroma ? 2 * luma / (1 << (to.ss_w + to.ss_h)) : 0;
-    const double most = floats ? 0x1p31 : 65535 * (2 * luma + chroma);
+    const double most =
+        floats ? 0x1p31 : mv_peak(to.bits) * (2 * luma + chroma);
     const double bad = std::min(blocks, 16 * most / g.badsad + 1);
     const int r = g.badrange;
     const int wide = 2 * ((r + 7) / 8) + 2 * std::max(r / 4, 1) + r / 2 + 3;
@@ -727,8 +735,8 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
     }
     d->scratch_bytes[kBins] = VkDeviceSize { 4 } * 4 * bins * directions;
 
-    const int64_t lsad = block_scale(args.lsad, to.blk_x);
-    const int64_t lambda = args.mvlambda * (to.blk_x * to.blk_y) / 64 * 257;
+    const int64_t lsad = block_scale(args.lsad, to);
+    const int64_t lambda = lambda_scale(args.mvlambda, to);
     if (lsad >= 1 << 30) {
         return "\"lsad\" is too large for this block size.";
     }
@@ -751,7 +759,7 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
         info.top = top;
         info.lsad = static_cast<int32_t>(lsad);
         info.badsad = static_cast<int32_t>(
-            std::min<int64_t>(block_scale(args.badsad, to.blk_x), INT32_MAX));
+            std::min<int64_t>(block_scale(args.badsad, to), INT32_MAX));
         info.badrange = args.badrange << info.pel_shift;
         info.bins = bins;
         level.info = static_cast<int>(d->infos.size());
@@ -1452,9 +1460,6 @@ static std::string super_error(const VSVideoInfo & vi,
         return "only 4:2:0, 4:2:2, 4:4:0, 4:4:4 and Gray with \"pel\" 1 or 2 are "
                "available.";
     }
-    if (s.bits != 16) {
-        return "only supers of 16-bit and float clips are available so far.";
-    }
     // Every plane, padding included, in the vectors' units.
     if (std::max(int64_t { s.grid_w } + 2 * int64_t { s.pad_x },
                  int64_t { s.grid_h } + 2 * int64_t { s.pad_y }) *
@@ -1472,9 +1477,10 @@ static std::string super_error(const VSVideoInfo & vi,
 static std::string vectors_error(const VSVideoInfo & vi,
                                  const MvVectorGeometry & g,
                                  const MvSuperGeometry & s) {
-    if (g.width != s.width || g.height != s.height || g.pel != s.pel) {
-        return "\"vectors\" were made for another frame size or \"pel\" than "
-               "\"super\".";
+    if (g.width != s.width || g.height != s.height || g.pel != s.pel ||
+        g.bits != s.bits) {
+        return "\"vectors\" were made for another frame size, \"pel\" or bit "
+               "depth than \"super\".";
     }
     if (vi.format.colorFamily != cfGray || vi.format.sampleType != stInteger ||
         vi.format.bitsPerSample != 32 || g.nbx < 1 || g.nby < 1 ||
