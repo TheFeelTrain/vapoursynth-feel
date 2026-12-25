@@ -405,9 +405,6 @@ static Blob pick_tile(int g, int r, int s) {
         if (r == 4 && s == 1) {
             return WNNM_TILE_BLOB(2, 4, 1);
         }
-        if (r == 4 && s == 2) {
-            return WNNM_TILE_BLOB(2, 4, 2);
-        }
     } else if (g == 3) {
         if (r == 2 && s == 1) {
             return WNNM_TILE_BLOB(3, 2, 1);
