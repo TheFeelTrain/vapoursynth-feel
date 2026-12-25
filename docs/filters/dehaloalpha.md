@@ -2,7 +2,7 @@
 
 Vulkan version of `dehalo_alpha` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
 
-Removes bright or dark sharpening halos around lines and edges.
+Removes bright or dark sharpening halos around lines and edges. It works on the whole picture. [FineDehalo](finedehalo.md) runs it only right next to lines and leaves the rest untouched.
 
 ```python
 core.vsfeel.DehaloAlpha(

@@ -2,7 +2,9 @@
 
 Vulkan version of `based_aa` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy.
 
-Smooths [aliasing](https://en.wikipedia.org/wiki/Jaggies) (jagged lines) on edges using any upscaler. When using NNEDI3 as the upscaler, [BasedAA](../filters/basedaa.md) is faster.
+Smooths [aliasing](https://en.wikipedia.org/wiki/Jaggies) (jagged lines) on edges using any upscaler.
+
+feel_aa is a Python function that needs vs-jetpack and chains several filters, so you can pick the upscaler, antialiaser, and other steps. To upscale with NNEDI3, use [BasedAA](../filters/basedaa.md) instead. It is a single filter that runs faster and gives almost the same picture.
 
 ```python
 vsfeel.feel_aa(

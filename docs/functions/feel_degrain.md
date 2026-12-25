@@ -2,7 +2,7 @@
 
 Vulkan version of `mc_degrain` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy.
 
-Removes noise across neighboring frames using motion tracking, running [Super](../filters/super.md), [AnalyseMany](../filters/analysemany.md), and [Degrain](../filters/degrain.md) in one call.
+Removes noise across neighboring frames using motion tracking, running [Super](../filters/super.md), [AnalyseMany](../filters/analysemany.md), and [Degrain](../filters/degrain.md) in one call. It is a Python function that needs vs-jetpack. Without vs-jetpack, call those three filters yourself.
 
 ```python
 vsfeel.feel_degrain(
