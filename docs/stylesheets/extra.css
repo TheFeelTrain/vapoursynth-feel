@@ -14,11 +14,8 @@
   white-space: nowrap;
 }
 
-/* Monokai for code blocks, with lighter comments, which explain the arguments here. */
+/* Monokai's colors for code blocks, on the theme's background, with lighter comments. */
 .highlight {
-  --md-code-bg-color: #272822;
-  --md-code-bg-color--light: #272822e6;
-  --md-code-bg-color--lighter: #2728228a;
   --md-code-fg-color: #f8f8f2;
   --md-code-hl-comment-color: #a59f85;
   --md-code-hl-constant-color: #66d9ef;
