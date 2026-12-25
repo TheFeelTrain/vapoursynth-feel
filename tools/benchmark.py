@@ -2708,7 +2708,10 @@ def add_results(ns: argparse.Namespace, results: dict[str, Any]) -> dict[str, An
     path = Path(ns.json) if ns.json else None
     data = json.loads(path.read_text()) if path and path.exists() else {"fps": {}}
     for row, columns in results.pop("fps", {}).items():
-        data["fps"].setdefault(row, {}).update(columns)
+        for fmt, pair in columns.items():
+            old = data["fps"].get(row, {}).get(fmt, [1, 0])  # a reference may lack the format
+            if all(now or not before for before, now in zip(old, pair)):  # else a run failed
+                data["fps"].setdefault(row, {})[fmt] = pair
     data.update(results)
     if path and "gpu" not in data:
         probe = "import vapoursynth as vs; print(vs.core.vulkan_device_info['name'])"
@@ -2818,6 +2821,10 @@ def bench_readme(ns: argparse.Namespace, schedule: RunSchedule) -> None:
             fps.setdefault(FILTERS[fname].title, {})[ns.format] = pair
     data = add_results(ns, {"fps": fps})
     print_filter_table(ns, data["fps"], f"<sub>{README_NOTE}{system_note(data)}</sub>")
+    kept = data["fps"]
+    failed = [f"{r} ({f})" for r in fps for f in fps[r] if kept.get(r, {}).get(f) != fps[r][f]]
+    if failed:
+        sys.exit(f"a filter failed in: {', '.join(failed)}")
 
 
 # ---------------------------------------------------------------------------

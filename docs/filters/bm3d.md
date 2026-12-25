@@ -19,7 +19,7 @@ core.vsfeel.BM3D(clip clip[,
     int     matrix=2])              # color matrix, see below
 ```
 
-- `sigma`, `block_step`, `bm_range`, `radius`, `ps_num`, and `ps_range` accept one value for all planes or one per plane.
+- `sigma`, `block_step`, `bm_range`, `radius`, `ps_num`, and `ps_range` accept one value for all planes or one per plane. In RGB clips every plane is filtered, even with a `sigma` of 0.
 - Without `ref`, groups are filtered with a hard threshold (basic pass). With `ref`, blocks are matched on `ref` and filtered with a Wiener pass guided by `ref`. `ref` must match the format, dimensions, and frame count of `clip`.
 - `ps_num` and `ps_range` only take effect when `radius` is above 0.
 - For better quality, lower `block_step` or raise `radius` first. Raising `bm_range` gains little, and raising `ps_num` or `ps_range` gained nothing on a test clip.

@@ -307,7 +307,7 @@ def main() -> None:
     if not wanted:
         sys.exit("nothing to run")
     data = B.add_results(ns, {})
-    if "copy" not in data:
+    if not data.get("copy"):
         data = B.add_results(ns, {"copy": round(bench_copy(ns, schedule), 1)})
     if not data["copy"]:
         sys.exit("copying frames to the GPU and back failed")

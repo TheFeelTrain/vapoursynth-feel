@@ -2,6 +2,7 @@
 half-rounding patcher, and the shipped build tools (the shader-limits checker,
 benchmark script generation, wheel staging)."""
 
+import argparse
 import importlib.util
 import json
 import os
@@ -506,6 +507,15 @@ def test_benchmark_results_need_the_clip(monkeypatch, tmp_path, name, args):
     with pytest.raises(SystemExit, match="needs the clip"):
         tool.main()
     assert not results.exists()
+
+
+def test_benchmark_results_survive_a_failed_run(tmp_path):
+    bench = _load_module("benchmark", BENCHMARK)
+    ns = argparse.Namespace(json=str(tmp_path / "card.json"))
+    results = {"gpu": "card", "fps": {"Box": {"u16": [5, 4], "f16": [6, 0]}}}
+    (tmp_path / "card.json").write_text(json.dumps(results))
+    rerun = {"Box": {"u16": [0, 0], "f16": [7, 0], "f32": [0, 3]}}
+    assert bench.add_results(ns, {"fps": rerun})["fps"] == {"Box": {"u16": [5, 4], "f16": [7, 0]}}
 
 
 def test_benchmark_chains_tables(monkeypatch, capsys):

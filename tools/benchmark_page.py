@@ -86,7 +86,9 @@ def main() -> None:
         if data["threads"][0] < 0.8 * data["threads"][1]:  # no fair reference with part of a CPU
             for row in on_cpu:
                 data["fps"][row] = {fmt: [x[0], 0] for fmt, x in data["fps"][row].items()}
-    systems.sort(key=lambda data: -sum(row["u16"][0] for row in data["fps"].values() if row))
+    systems.sort(
+        key=lambda data: -sum(row["u16"][0] for row in data["fps"].values() if "u16" in row)
+    )
     cards = [re.sub(r"^NVIDIA GeForce |^AMD | Graphics| \(.*", "", data["gpu"]) for data in systems]
     page, tabs = [INTRO], ["\n## By card"]
     for card, data in zip(cards, systems):
