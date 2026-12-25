@@ -173,6 +173,9 @@ uvec2 further(uvec2 address, uint bytes) {
     return uvec2(low, address.y + carry);
 }
 
+// Whether every block begins in the first half of a word.
+const bool CENTRE_EVEN = ((PAD_X | STEP_X) & 1) == 0;
+
 // The word that holds sample `at`. Rows from there on are cheaper to step to. No `at` lies
 // outside the frame unless memory fails, which was probably seen once, and such a read resets
 // the GPU. So a wrong start stays inside the frame. The rows after it are not checked.
@@ -391,7 +394,7 @@ void load_window(uvec2 base, int at, int rows, int apart, out vec4 here[WINDOW_R
 void load_centre(Place p, int tile, out vec4 c[4]) {
     vec4 v[4][GROUPS];
     load(frame[0], p.luma + tile * 4 * g.luma_pitch, g.luma_pitch, 4, 1,
-         (PAD_X & 1) == 0, v);
+         CENTRE_EVEN, v);
     [[unroll]] for (int r = 0; r < 4; ++r) {
         c[r] = across(v[r][0]);
     }
@@ -490,7 +493,7 @@ float compare(vec4 centre[4][GROUPS], uvec2 base, int at) {
 
 void load_luma(Place p, int tile, out vec4 v[4][GROUPS]) {
     load(frame[0], p.luma + tile * 4 * g.luma_pitch, g.luma_pitch, 4, 1,
-         (PAD_X & 1) == 0, v);
+         CENTRE_EVEN, v);
 }
 
 // This thread's chroma, rows of a tile by rows of a tile.
