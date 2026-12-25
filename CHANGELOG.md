@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Documentation with a page for every filter and function: https://docs.thefeeltra.in/
 - DeblockQED, a GPU version of `vsdenoise.deblock_qed`
 - Deblock and DCTFilter, GPU versions of HolyWu's plugins of the same names
 - DebandDetailMask, a GPU version of `vsdeband.deband_detail_mask`
@@ -33,8 +34,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Every filter: `device_id` and `num_streams`, which did nothing. GaussBlur still accepts `num_streams` because vs-jetpack 3.0.0 passes it. In Bilateral, the arguments after them move up two places for positional calls.
 - EEDI3, EEDI3H, and EEDI3AA: `opt`, `ucubic`, and `cost3`, which did nothing. `vcheck` and everything after it move up three places for positional calls.
-- `vsfeel.feel_dehalo`, use the filter FineDehalo
 - GaussBlur no longer accepts a blur radius above 8191 (a `sigma` of about 2700)
+- `vsfeel.feel_dehalo`, use `core.vsfeel.FineDehalo`
 - `vsfeel.feel_sharp`, use `core.vsfeel.FineSharp`
 - `vsfeel.feel_contrasharp` and its older name `vsfeel.feel_contrasharpening`, use `core.vsfeel.ContraSharp`
 - macOS x86_64 wheels, because VapourSynth R83 drops GPU API support there
@@ -43,21 +44,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The license is now the GPL, version 3, because many filters are based on GPL filters. Versions up to 1.5.1 were released under the MIT license, which still applies to the plugin's own code in them, but not to the code and data they contain from other projects. `THIRD-PARTY-LICENSES` lists those.
 - Most filters are much faster at 1080p, depending on the GPU and the settings:
-  - WNNM 2.5x to 7x, most with `group_size` above 8
-  - NLMeans 2x to 3x on NVIDIA GPUs and 4x to 9x on AMD GPUs
-  - EEDI3, EEDI3H, and EEDI3AA 3x to 7x, and more on Turing
-  - NNEDI3 1.6x to 3x
-  - DFTTest 2x to 5x, most with `sosize` above 8
-  - GaussBlur 1.6x to 2.3x
-  - BM3D 1.5x to 1.7x on NVIDIA GPUs and 1.1x to 1.7x on AMD GPUs
-  - Deband 1.3x to 2.5x on NVIDIA GPUs, and up to 1.8x on AMD GPUs at 4 or more rounds
+  - EEDI3, EEDI3H, and EEDI3AA 3x to 17x, and up to 24x on Turing, most without `mclip` and less between CPU filters
+  - WNNM 2.5x to 8x, most with `group_size` above 8
+  - NLMeans 2x to 4x on NVIDIA GPUs and 4x to 9x on AMD GPUs
+  - BM3D 1.5x to 2.3x on NVIDIA GPUs, up to 4.7x on Turing, and 1.1x to 1.7x on AMD GPUs
+  - DFTTest 1.7x to 5x, most with `sosize` above 8
+  - NNEDI3 1.6x to 3.6x
+  - GaussBlur 1.4x to 3x
+  - Deband 1.1x to 2.5x on NVIDIA GPUs, and up to 1.8x on AMD GPUs at 4 or more rounds
   - Box 1.2x to 2x at half size
-  - Repair 1.2x on NVIDIA GPUs
+  - Repair 1.1x to 1.3x on NVIDIA GPUs
 - `feel_aa` uses Bilateral with `fast=1`, which makes it up to 7% faster without a visible difference
 - EEDI3, EEDI3H, GaussBlur, NLMeans, and WNNM use less VRAM
 - EEDI3, EEDI3H, and EEDI3AA compute one frame instead of up to eight for a seek, so scrubbing is faster
-- EEDI3, EEDI3H, and EEDI3AA are up to 1.3x faster between CPU filters, because uploads and downloads no longer wait for each other
-- BM3D, WNNM, NNEDI3, EEDI3, EEDI3H, EEDI3AA, GaussBlur, HQDering, and DebandDetailMask start up to 5x faster the first time on a GPU, before its driver has cached them
+- BM3D, WNNM, NNEDI3, EEDI3, EEDI3H, EEDI3AA, and GaussBlur start up to 5x faster the first time on a GPU, before its driver has cached them
 - WNNM is much closer to vszip with a `group_size` up to 16. The other filters above change only by rounding.
 - BM3D picks the same blocks on every NVIDIA GPU, which changes small patches of the output on Turing, Ampere, and Ada
 - NNEDI3 is more exact in 16-bit float, and works on GPU drivers without 32-wide subgroups
@@ -74,8 +74,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - DFTTest and WNNM no longer free GPU memory that earlier frames still read when a frame fails right after running short of VRAM
 - EEDI3, EEDI3H, EEDI3AA, and WNNM no longer depend on driver behavior that Vulkan does not guarantee, which could have caused wrong output or a hang
 - NLMeans no longer turns single pixels black with `wref=0`
+- NLMeans with a very large search no longer risks a driver reset on slower GPUs
+- Deband handles differences of exactly `threshold` correctly, which matters for some thresholds in video that was once 8-bit
 - Deband and Repair no longer reject per-plane values for planes the clip does not have
-- `vsfeel.NNEDI3` no longer fails when it scales a clip with chroma
+- `vsfeel.NNEDI3` no longer fails when it scales a clip with chroma, and stays on the GPU at every size
 - `with vsfeel.Backend():` works with vs-jetpack functions that merge the result with a CPU clip, such as `decrease_size` and `dehalo_alpha`. Bilateral and GaussBlur return a CPU clip there if they get one, which costs an extra download
 
 ## [v1.5.1] - 2026-12-03

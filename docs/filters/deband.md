@@ -20,7 +20,7 @@ core.vsfeel.Deband(
 `iterations`, `threshold`, `radius`, and `grain` take one value for all planes or one per plane.
 
 - ### `iterations`
-    (int[], default: 1, range: 0..32): How many debanding passes to run. `0` skips debanding and adds grain only. More passes are slower: `4` take about 3x to 4x as long as `1`.
+    (int[], default: 1, range: 0..32): How many debanding passes to run. `0` skips debanding and adds grain only. More passes are slower: `4` take about 3x to 5x as long as `1`.
 - ### `threshold`
     (float[], default: 3.0, range: >= 0): How strong the debanding is, out of `1000`. Higher values remove stronger banding but also soften fine detail. `0` leaves only grain.
 - ### `radius`
