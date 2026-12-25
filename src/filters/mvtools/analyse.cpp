@@ -487,6 +487,13 @@ static const Kernel kSettle {
     { .x = kThreads, .shared_bytes = 6680 },
     32
 };
+static const Kernel kSettleCoarse {
+    { { { motion_u16_settle_coarse_spv, motion_u16_settle_coarse_spv_size },
+        { motion_f16_settle_coarse_spv, motion_f16_settle_coarse_spv_size },
+        { motion_f32_settle_coarse_spv, motion_f32_settle_coarse_spv_size } } },
+    { .x = kThreads, .shared_bytes = 15264 },
+    32
+};
 static const Kernel kRows {
     { { { motion_u16_rows_spv, motion_u16_rows_spv_size },
         { motion_f16_rows_spv, motion_f16_rows_spv_size },
@@ -517,7 +524,7 @@ static void add_pipeline(SearchData * d, const Kernel & kernel,
     }
     const Module & module = kernel.module[d->sample_type];
     GpuWorkgroup workgroup = kernel.workgroup;
-    if (&kernel == &kRows || &kernel == &kSettle) {
+    if (&kernel == &kRows || &kernel == &kSettle || &kernel == &kSettleCoarse) {
         workgroup.x = static_cast<uint32_t>(spec.threads);
     }
     d->pipelines.add(out, module.code, module.size, d->pipeline_layout,
@@ -797,15 +804,15 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
                                  { kFinish, k.finish } };
     if (small) {
         wanted.push_back({ kWindow, k.window });
-        // From blocks of 32 up the coarser levels ask for the same two as the finest,
-        // which are compiled once.
         const bool large = to.blk_x > 16;
         const int row = std::max(2 * to.blk_x, 32);
         wanted.push_back(
             { kSettle, k.settle, 0, large ? kMostThreads : kThreads });
         wanted.push_back({ kRows, k.rows, 0, row });
         if (levels > 1) {
-            wanted.push_back({ kSettle, k.settle_coarse, 0, kMostThreads });
+            wanted.push_back(
+                { kSettleCoarse, k.settle_coarse, 0, kMostThreads });
+            // From blocks of 32 up the finest level's, which are compiled once.
             wanted.push_back(
                 { kRows, k.rows_coarse, 0, large ? row : kMostThreads });
         }

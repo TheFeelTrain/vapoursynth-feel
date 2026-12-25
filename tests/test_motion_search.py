@@ -236,6 +236,20 @@ def test_noise(width, height, args):
         assert_equal(got, dict(zip(got, (mv.mvu_vectors(c.get_frame(n)) for c in expected))))
 
 
+# Fast pans, several directions at once: their global vectors lie far apart, outside each other's
+# tables. A thread that searches for another one's block must not use its own direction's. That
+# mistake shows by chance; these pans had it nearly every time on a Radeon and an RTX 3060.
+@pytest.mark.parametrize(
+    "dx,dy,blk", [(28, 10, 8), (14, 6, 8), (40, 28, 8), (22, 14, 8), (24, 4, 16), (28, 12, 16)]
+)
+def test_pans(dx, dy, blk):
+    width, height = 480, 270
+    texture = noise(width + dx * LENGTH, height + dy * LENGTH, 1).std.BoxBlur(hradius=4, vradius=4)
+    texture = texture.std.Expr("x 32768 - 4 * 32768 +")
+    frames = [texture.std.CropAbs(width, height, dx * n, dy * n) for n in range(LENGTH)]
+    compare_analyse(vs.core.std.Splice(frames), blk, {"satd": 1, "mvlambda": 100})
+
+
 def test_directions_in_batches():
     """So many directions at this size are searched in batches of 15, 15 and 14."""
     mvu, vsfeel = reference_or_skip("mvu"), vs.core.vsfeel

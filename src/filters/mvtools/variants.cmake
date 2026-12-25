@@ -13,6 +13,8 @@ foreach(io IN LISTS VK_MOTION_IO_TYPES)
         list(APPEND VK_VARIANTS
             "motion_${io}_${entry}|${CMAKE_CURRENT_LIST_DIR}/analyse_small.comp|-DIO_${io_define} -DENTRY_${entry_define}")
     endforeach()
+    list(APPEND VK_VARIANTS
+        "motion_${io}_settle_coarse|${CMAKE_CURRENT_LIST_DIR}/analyse_small.comp|-DIO_${io_define} -DENTRY_SETTLE -DCOARSE")
 endforeach()
 # Degrain's render kernel exists per sample type and tile: 4x4
 # samples, or 2x2 where half a block of the plane is only 2 wide or high.
