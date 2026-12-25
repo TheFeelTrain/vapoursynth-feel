@@ -39,3 +39,13 @@ prepared = core.vsfeel.Super(clip, blksize=16, overlap=8)
 vectors = core.vsfeel.AnalyseMany(prepared, radius=2)
 denoised = core.vsfeel.Degrain(clip, vectors)
 ```
+
+## Differences from MVUtensils
+
+For Super, Analyse, AnalyseMany, Recalculate, and Degrain together:
+
+- Blocks must be square, from 8 to 64 pixels, and overlap by half.
+- Only `pel=2`, `sharp=2`, `rfilter=1`, `search=2`, and `trymany=0` are supported.
+- `pelclip` and `prefix` do not exist. Degrain takes no super clip, and `center` replaces `centersuper`.
+- Integer clips must be 16-bit.
+- There is no `Compensate`, `Flow`, `FlowInter`, `FlowFPS`, `FlowBlur`, `SCDetection`, `SADMask`, `OcclusionMask`, `VectorLengthMask`, or Depan filter. Motion vectors do not work across the two plugins.

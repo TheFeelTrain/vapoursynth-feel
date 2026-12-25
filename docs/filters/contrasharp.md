@@ -2,7 +2,7 @@
 
 Vulkan version of `contrasharpening` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
 
-Brings back sharpness lost during denoising without adding halos or noise. It limits sharpening on each pixel to what the denoiser removed from that pixel's neighborhood.
+Brings back sharpness lost during denoising. It limits sharpening on each pixel to what the denoiser removed from that pixel's neighborhood, which helps avoid new halos and noise.
 
 ```python
 core.vsfeel.ContraSharp(
@@ -38,8 +38,11 @@ Also accepts 8- to 15-bit integer clips. All input clips must match in format, d
 ## Examples
 
 ```python
-denoised = core.vsfeel.BM3D(clip, sigma=2, radius=1)
-sharpened = core.vsfeel.ContraSharp(denoised, clip, planes=[0, 1, 2])
+import vsfeel
+
+clip = core.std.GPUUpload(clip)  # upload once, because both calls read it
+denoised = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
+sharpened = core.vsfeel.ContraSharp(denoised, clip)
 ```
 
 ## Instead of vs-jetpack's contrasharpening

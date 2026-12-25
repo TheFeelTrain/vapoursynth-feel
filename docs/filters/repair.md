@@ -40,6 +40,8 @@ core.vsfeel.Repair(
 ## Examples
 
 ```python
-blurred = core.vsfeel.GaussBlur(clip, sigma=1.5)
-repaired = core.vsfeel.Repair(blurred, clip, mode=1)
+# Keep antialiasing from damaging fine lines
+clip = core.std.GPUUpload(clip)  # upload once, because both calls read it
+aa = core.vsfeel.EEDI3AA(clip, field=3, planes=0)
+aa = core.vsfeel.Repair(aa, clip, mode=13, planes=0)
 ```

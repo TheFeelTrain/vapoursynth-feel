@@ -29,7 +29,7 @@ Parameters with `[]` (except `planes`) take one value for all planes or one per 
 - ### `ss`
     (float, default: 1.5, range: 1..4): Upscaling factor used internally to keep lines smooth. `1` turns it off (about twice as fast); `2` is about 1.5x as slow.
 - ### `darkstr`, `brightstr`
-    (float[], defaults: 0, 1, normally 0..1): Strength of dark and bright halo removal (`1` is full strength).
+    (float[], defaults: 0, 1, normally 0..1): Strength of dark and bright halo removal (`1` is full strength). By default, only bright halos are removed.
 - ### `planes`
     (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only); for RGB clips, pass `[0, 1, 2]`.
 - ### `blurred`

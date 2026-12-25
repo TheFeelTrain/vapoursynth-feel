@@ -20,13 +20,13 @@ core.vsfeel.Deband(
 `iterations`, `threshold`, `radius`, and `grain` take one value for all planes or one per plane.
 
 - ### `iterations`
-    (int[], default: 1, range: 0..32): How many debanding passes to run. `0` skips debanding and adds grain only. Each pass adds the same cost, so `4` passes take about 4x as long as `1`.
+    (int[], default: 1, range: 0..32): How many debanding passes to run. `0` skips debanding and adds grain only. More passes are slower: `4` take about 3x to 4x as long as `1`.
 - ### `threshold`
     (float[], default: 3.0, range: >= 0): How strong the debanding is, out of `1000`. Higher values remove stronger banding but also soften fine detail. `0` leaves only grain.
 - ### `radius`
-    (float[], default: 16.0, range: >= 0): Sampling distance in pixels for the first pass. Larger values catch wider gradients, while smaller values smooth more strongly. `0` leaves only grain.
+    (float[], default: 16.0, range: >= 0): Sampling distance in pixels for the first pass; later passes reach farther. Larger values catch wider gradients, while smaller values smooth more strongly. `0` leaves only grain.
 - ### `grain`
-    (float[], default: 4.0, range: >= 0): How much grain to add after debanding, out of `1000`. Set to `0` for no grain.
+    (float[], default: 4.0, range: >= 0): How much grain to add after debanding, out of `1000`. Set to `0` for no grain, or to use [Grainer](grainer.md) instead. HDR clips need less, because grain can change their brightness.
 - ### `planes`
     (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV). Unlike vs-placebo, this is a list of plane numbers: here `planes=0` is luma and `planes=1` is U, whereas in vs-placebo `planes=1` is luma.
 

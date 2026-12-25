@@ -24,7 +24,7 @@ Compared with vszip: from `sigma=6` on, vszip approximates the blur on large pla
 blurred = core.vsfeel.GaussBlur(clip, sigma=1.5)
 
 # Chroma only
-blurred = core.vsfeel.GaussBlur(clip, sigma=[0, 1])
+blurred = core.vsfeel.GaussBlur(clip, sigma=[0, 1, 1])
 ```
 
 In vs-jetpack, `gauss_blur` uses this filter with [`backend=vsfeel.Backend`](../functions/backend.md).

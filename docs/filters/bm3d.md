@@ -28,7 +28,7 @@ Parameters with `[]` take one value for all planes or one per plane.
 - ### `ref`
     (clip, optional): Already denoised clip that guides the filter, usually from a motion-compensated denoiser such as [feel_degrain](../functions/feel_degrain.md). BM3D finds matching blocks in it and uses it to tell noise from detail. Must match `clip` in format, dimensions, and frame count.
 - ### `sigma`
-    (float[], default: 3.0, range: >= 0): How strong the denoising is, on an 8-bit scale. Higher values remove more noise but also soften detail. `0` skips a plane, except on RGB clips where every plane is always filtered.
+    (float[], default: 3.0, range: >= 0): How strong the denoising is, on an 8-bit scale. Higher values remove more noise but also soften detail. The default is strong: vs-jetpack's `bm3d` uses `0.5`. `0` skips a plane, except on RGB clips where every plane is always filtered.
 - ### `block_step`
     (int[], default: 8, range: 1..8): Spacing in pixels between processed blocks. Lower values leave fewer artifacts, but cost a lot of speed: about 3x as slow at `4`, 12x at `2`, and much slower at `1`.
 - ### `bm_range`
@@ -42,11 +42,11 @@ Parameters with `[]` take one value for all planes or one per plane.
 - ### `th_mse`
     (float, default: `400 + 80 * sigma`, range: >= 0): How different two blocks can be and still count as a match, on an 8-bit scale. Uses one value for all planes; the default follows the first `sigma` and is `200 + 10 * sigma` with `ref`. Lower it to match only closely similar blocks, or set `0` to disable matching.
 - ### `chroma`
-    (int, default: 0): Set to `1` to match blocks on luma (brightness) and reuse those matches for chroma (color). Works on YUV444 clips only.
+    (int, default: 0): Set to `1` to match blocks on luma (brightness) and reuse those matches for chroma (color). All planes then share the largest `radius` and luma's other settings, except for `sigma`. Works on YUV444 clips only.
 - ### `extractor_exp`
     (int, default: 0, range: 0..127): Controls whether repeated runs give identical pixels. With `0`, pixels can differ slightly between runs; use `8` for bit-identical output (or `10` with `block_step=1`).
 - ### `matrix`
-    (int, default: 2): Color matrix used to scale `sigma` and `th_mse`. The default `2` picks by resolution (`6` up to 1024x576, `9` above 2048x1536, `1` in between); valid [`_Matrix`](https://www.vapoursynth.com/doc/apireference.html#reserved-frame-properties) values are `0`, `1`, `4`, `5`, `6`, `7`, `9`, `10`, and `100` (opponent color space, always used for RGB).
+    (int, default: 2): Color matrix used to scale `sigma` and `th_mse`. The default `2` picks by resolution (`6` up to 1024x576, `9` if wider than 2048 or taller than 1536, `1` in between); valid [`_Matrix`](https://www.vapoursynth.com/doc/apireference.html#reserved-frame-properties) values are `0`, `1`, `4`, `5`, `6`, `7`, `9`, `10`, and `100` (opponent color space, always used for RGB).
 
 For better quality, lower `block_step` or raise `radius` first.
 
@@ -57,13 +57,14 @@ Compared with vszip: vszip takes only 32-bit float clips, has no `th_mse` or `ma
 ```python
 import vsfeel
 
-# Luma only, temporal radius 1
-denoised = core.vsfeel.BM3D(clip, sigma=[2, 0, 0], radius=1)
+# Luma only
+denoised = core.vsfeel.BM3D(clip, sigma=[1.5, 0, 0], radius=1)
 
-# Guided by a motion-compensated denoise
-clip = core.std.GPUUpload(clip)  # upload once, because both calls read it
+# Luma with BM3D and chroma with NLMeans, both guided by feel_degrain
+clip = core.std.GPUUpload(clip)  # upload once for the whole chain
 ref = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
-denoised = core.vsfeel.BM3D(clip, ref=ref, sigma=0.7, radius=2)
+denoised = core.vsfeel.BM3D(clip, ref=ref, sigma=[0.7, 0, 0], radius=2)
+denoised = core.vsfeel.NLMeans(denoised, d=2, h=0.2, channels="UV", rclip=ref)
 ```
 
 In vs-jetpack, `bm3d` uses this filter with [`backend=vsfeel.Backend`](../functions/backend.md).

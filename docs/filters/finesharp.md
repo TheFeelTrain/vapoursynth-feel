@@ -61,4 +61,4 @@ sharpened = fine_sharp(clip, sstr=3)
 sharpened = core.vsfeel.FineSharp(clip, sstr=3)
 ```
 
-Integer clips match the original output exactly. Float clips differ only by rounding. At unusual settings such as `pstr=0.5`, some 16-bit pixels can be off by 1 or 2 steps. Unselected planes are copied unchanged here, whereas `fine_sharp` modifies them.
+Integer clips match the original output exactly, except at unusual settings such as `pstr=0.5`, where some 16-bit pixels can be off by 1 or 2 steps. Float clips differ only by rounding. Unselected planes are copied unchanged here, whereas `fine_sharp` modifies them.

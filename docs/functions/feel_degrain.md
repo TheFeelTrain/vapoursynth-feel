@@ -28,11 +28,11 @@ vsfeel.feel_degrain(
 ## Parameters
 
 - ### `vectors`
-    (default: `None`): Motion vectors from an earlier `export_globals=True` call, skipping motion search.
+    (default: `None`): Motion vectors from an earlier `export_globals=True` call with the same or a higher `tr`, skipping motion search.
 - ### `prefilter`
-    (default: `None`): Prefiltered clip or function used for motion search, helpful on noisy sources.
+    (default: `None`): Prefiltered clip or function used for motion search, helpful on noisy sources. By default, the preset picks one.
 - ### `mfilter`
-    (default: `None`): Fallback clip or function used where motion matches fail.
+    (default: `None`): Clip or function replacing the current frame. It is averaged with matching blocks, or used alone where none match.
 - ### `preset`
     (default: `MVToolsPreset.HQ_SAD`): Motion search preset. Any `pel`, `sharp`, `rfilter`, `search`, and `trymany` settings in it must be supported by [Super](../filters/super.md) and [AnalyseMany](../filters/analysemany.md).
 - ### `tr`
@@ -44,15 +44,15 @@ vsfeel.feel_degrain(
 - ### `refine`
     (int, default: 1): How many times to split blocks in half after the first search, down to 8x8.
 - ### `thsad`, `thsad2`
-    (defaults: 400, `thsad`): How different a neighboring block can be and still get averaged in, as one value or `(luma, chroma)` (brightness and color). Higher values remove more noise, and `thsad2` sets the limit for the farthest frames.
+    (defaults: 400, `thsad`): How different a neighboring block can be and still get averaged in, as one value or `(luma, chroma)` (brightness and color). Higher values remove more noise, and `thsad2` sets the limit for the farthest frames when `tr` is above `1`.
 - ### `thsad_recalc`
     (default: `thsad / 2`): Match error above which refined blocks are searched again.
 - ### `limit`
-    (default: `None`, range: 0..255): Largest allowed change per pixel, as one value or `(luma, chroma)`.
+    (default: `None`, range: > 0): Largest allowed change per pixel on an 8-bit scale, as one value or `(luma, chroma)`.
 - ### `thscd`
     (default: `None`): Scene-change limits; see `thscd1` and `thscd2` in [Degrain](../filters/degrain.md).
 - ### `export_globals`
-    (bool, default: `False`): Set to `True` to also return the motion vectors for reuse.
+    (bool, default: `False`): Set to `True` to return `(denoised, vectors)` for reuse in another call.
 - ### `planes`
     (default: `None`): Which planes to process; defaults to all planes.
 
@@ -66,11 +66,13 @@ import vsfeel
 # Search with 64x64 blocks, then refine through 32, 16, and 8
 denoised = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
 
-# Use the result as the guide clip for BM3D
-clip = core.std.GPUUpload(clip)  # upload once so both calls reuse it
-ref = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
-denoised = core.vsfeel.BM3D(clip, ref=ref, sigma=0.7, radius=2)
+# On noisy sources, search for motion in a denoised clip
+clip = core.std.GPUUpload(clip)  # upload once, because both calls read it
+search = core.vsfeel.DFTTest(clip, sigma=16, tbsize=1)
+denoised = vsfeel.feel_degrain(clip, prefilter=search, tr=2, blksize=64, refine=3)
 ```
+
+The result is also a good guide for other denoisers, as in [BM3D's example](../filters/bm3d.md#examples).
 
 ## Instead of vs-jetpack's mc_degrain
 

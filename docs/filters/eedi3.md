@@ -40,9 +40,9 @@ core.vsfeel.EEDI3(
     With `dh=1`, all source lines are kept (on odd lines for `0`, even lines for `1`), and `2` and `3` are not allowed. The `_FieldBased` frame property always overrides `field`: `_FieldBased=1` forces `0`/`2`, and `_FieldBased=2` forces `1`/`3`.
 
 - ### `dh`
-    (int, default: 0): Set to `1` (or `True`) to double the height (or width for `EEDI3H`), keeping every source line and filling the gaps between them.
+    (int, default: 0): Set to `1` (or `True`) to double the height (or width for `EEDI3H`), keeping every source line and filling the gaps between them. This shifts the picture by half a pixel, which [`vsfeel.EEDI3`](../functions/backend.md#vsfeeleedi3) corrects.
 - ### `planes`
-    (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV).
+    (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV). With `dh=1`, all planes must be processed. Otherwise, each processed plane needs an even height (width for `EEDI3H`).
 - ### `alpha`
     (float, default: 0.2, range: 0..1): How strongly matching neighborhoods connect edges. Higher values connect more edges; `alpha + beta` must be at most `1`.
 - ### `beta`
@@ -58,7 +58,7 @@ core.vsfeel.EEDI3(
 - ### `vcheck`
     (int, default: 2, range: 0..3): How strictly to check rebuilt pixels for errors and blend bad ones toward `sclip` (or vertical cubic interpolation). `0` turns the check off.
 - ### `vthresh0`, `vthresh1`, `vthresh2`
-    (float, defaults: 32.0, 64.0, 4.0, range: > 0): Thresholds controlling the `vcheck` consistency check.
+    (float, defaults: 32.0, 64.0, 4.0, range: > 0): Thresholds for `vcheck`. Lowering `vthresh0` or `vthresh1`, or raising `vthresh2`, uses the fallback more often.
 - ### `sclip`
     (clip, optional): Fallback clip used where `vcheck` catches an error; defaults to vertical cubic interpolation. Must match the output format, dimensions, and frame count, and has no effect when `vcheck=0`.
 - ### `mclip`
@@ -69,12 +69,15 @@ Compared with vszip: vszip has no `planes` parameter, and about 1 in 100 pixels 
 ## Examples
 
 ```python
-# Double-rate deinterlacing (bob), top field first
-bobbed = core.vsfeel.EEDI3(clip, field=3)
+import vsfeel
 
-# 2x upscale (vertical, then horizontal)
-doubled = core.vsfeel.EEDI3(clip, field=1, dh=True)
-doubled = core.vsfeel.EEDI3H(doubled, field=1, dh=True)
+# Double-rate deinterlacing (bob), top field first, with NNEDI3 as the fallback
+clip = core.std.GPUUpload(clip)  # upload once, because both calls read it
+fallback = core.vsfeel.NNEDI3(clip, field=3)
+bobbed = core.vsfeel.EEDI3(clip, field=3, sclip=fallback)
+
+# 2x upscale, without the half-pixel shift
+doubled = vsfeel.EEDI3().supersample(clip)
 ```
 
 For antialiasing, see [BasedAA](basedaa.md) for a full edge-masked chain or [EEDI3AA](eedi3aa.md) for full-frame EEDI3 antialiasing.

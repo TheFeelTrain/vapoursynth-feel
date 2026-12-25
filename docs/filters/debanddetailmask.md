@@ -20,7 +20,7 @@ core.vsfeel.DebandDetailMask(
 - ### `sigma`
     (float, default: 1.0, range: > 0 and <= 12): Scale of detail to pick up.
 - ### `rxsigma`
-    (float[], default: `[50, 200, 350]`, range: >= 1): Blur strengths used by [Retinex](retinex.md) to lift faint detail in dark areas first. See `sigma` in [Retinex](retinex.md).
+    (float[], default: `[50, 200, 350]`, range: >= 1): Two or more blur strengths used by [Retinex](retinex.md) to lift faint detail in dark areas first. See `sigma` in [Retinex](retinex.md).
 - ### `pf_sigma`
     (float, default: 1.0, range: 0..12): Prefilter blur to keep noise out of the mask. Set to `0` to turn it off.
 - ### `brz`

@@ -44,7 +44,7 @@ core.vsfeel.DFTTest(
     | `4` | `sigma * sqrt(psd * pmax / ((psd + pmin) * (psd + pmax)))` |
 
 - ### `sigma`
-    (float, default: 8.0, range: >= 0): Overall denoising strength. Higher values remove more noise but also soften detail.
+    (float, default: 8.0, range: >= 0): How strong the denoising is with `ftype=0` or `1`. Higher values remove more noise but also soften detail. For the other types, see the table above.
 - ### `sigma2`
     (float, default: 8.0, range: >= 0): Strength outside `pmin..pmax` when `ftype=3`.
 - ### `pmin`, `pmax`
@@ -66,7 +66,7 @@ core.vsfeel.DFTTest(
 - ### `ssystem`
     (int, default: 0, values: 0 or 1): How frequency-dependent strengths are combined. `0` multiplies the horizontal, vertical, and temporal lookups; `1` uses one radial lookup from `slocation` (or `sst`).
 - ### `slocation`, `ssx`, `ssy`, `sst`
-    (float[], optional): Frequency-dependent strengths as `[freq, sigma, ...]` pairs from `0.0` (flat areas) to `1.0` (finest detail), with both endpoints required. `slocation` applies to all directions and overrides the per-axis `ssx` (horizontal), `ssy` (vertical), and `sst` (temporal) lists.
+    (float[], optional): Frequency-dependent strengths, used instead of `sigma`, as `[freq, sigma, ...]` pairs from `0.0` (large, coarse shapes) to `1.0` (finest detail and grain), with both endpoints required. `slocation` applies to all directions and overrides the per-axis `ssx` (horizontal), `ssy` (vertical), and `sst` (temporal) lists.
 - ### `planes`
     (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV).
 
@@ -80,9 +80,9 @@ denoised = core.vsfeel.DFTTest(clip, sigma=4)
 # Spatial only (no temporal neighbors)
 denoised = core.vsfeel.DFTTest(clip, sigma=8, tbsize=1)
 
-# Strong denoising in flat areas, none on fine detail
-strength = [0.0, 16.0, 0.5, 8.0, 1.0, 0.0]
+# Keep coarse shapes and filter fine grain the most
+strength = [0.0, 0.0, 0.25, 4.0, 0.5, 8.0, 0.75, 16.0, 1.0, 32.0]
 denoised = core.vsfeel.DFTTest(clip, slocation=strength, ssystem=1)
 ```
 
-In vs-jetpack, `DFTTest` uses this filter with [`backend=vsfeel.Backend`](../functions/backend.md).
+In vs-jetpack, `DFTTest` uses this filter with [`backend=vsfeel.Backend`](../functions/backend.md). It filters each frame alone unless you pass `tr`.

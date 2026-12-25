@@ -16,7 +16,8 @@ vsfeel.feel_aa(
     antialiaser=EEDI3,
     prefilter=False,
     postfilter=...,
-    show_mask=False
+    show_mask=False,
+    **aa_kwargs
 )
 ```
 
@@ -29,7 +30,7 @@ vsfeel.feel_aa(
 - ### `mask_thr`
     (int, default: 60, range: 0..255): Edge threshold for the built-in mask. Higher values restrict antialiasing to stronger edges.
 - ### `pscale`
-    (float, default: 0.0): How much of the rescale-only change to keep.
+    (float, default: 0.0): How much of the change caused by resizing alone to keep. `0` removes it, and `1` keeps all of it.
 - ### `downscaler`
     (default: `None`): Scaler used to shrink back to the original size. Defaults to `Box`, or `Catrom` when `rfactor` is not a whole number.
 - ### `supersampler`
@@ -41,9 +42,9 @@ vsfeel.feel_aa(
 - ### `postfilter`
     (default: built-in bilateral): Function, settings for the default postfilter, or `False` to skip postfiltering.
 - ### `show_mask`
-    (bool, default: `False`): Set to `True` to output the edge mask instead of the filtered clip.
+    (bool, default: `False`): Set to `True` to output the edge mask instead of the filtered clip. Ignored when `mask` is a clip or `False`.
 
-Accepts gray and YUV clips with even width and height.
+Accepts gray and YUV clips with even width and height, and processes luma (brightness) only.
 
 The default supersampler, `ArtCNN`, accepts float clips only and requires downloading its model once (either in your script's folder or globally):
 

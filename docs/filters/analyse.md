@@ -7,7 +7,28 @@ Finds how blocks move between each frame and one neighboring frame, like [Analys
 ```python
 core.vsfeel.Analyse(
     clip super[,
-    int delta=1]
+    int[] blksize,
+    int levels=0,
+    int search=2,
+    int searchparam=2,
+    int pelsearch=2,
+    int mvlambda=1000,
+    int chroma=1,
+    int delta=1,
+    int lsad=400,
+    int plevel=1,
+    int globalmv=1,
+    int pnew=25,
+    int pzero=pnew,
+    int pglobal=0,
+    int[] overlap,
+    int badsad=10000,
+    int badrange=24,
+    int meander=1,
+    int trymany=0,
+    int satd=0,
+    int refine=0,
+    int thsad=200]
 )
 ```
 
@@ -18,7 +39,7 @@ core.vsfeel.Analyse(
 - ### `delta`
     (int, default: 1): Which neighbor frame to search against. `1` searches the next frame and `-1` searches the previous frame.
 
-Accepts all other parameters of [AnalyseMany](analysemany.md) except `radius`.
+Accepts all other parameters of [AnalyseMany](analysemany.md) except `radius`. See also [Differences from MVUtensils](super.md#differences-from-mvutensils).
 
 ## Examples
 

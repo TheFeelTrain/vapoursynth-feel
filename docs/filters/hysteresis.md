@@ -26,6 +26,7 @@ Also accepts 8- to 15-bit integer clips. Both masks must match in format, dimens
 ## Examples
 
 ```python
+# Thresholds for 16-bit integer clips
 edges = core.std.Prewitt(core.std.ShufflePlanes(clip, 0, vs.GRAY))
 strict = core.std.Binarize(edges, 20000)
 loose = core.std.Binarize(edges, 6000)

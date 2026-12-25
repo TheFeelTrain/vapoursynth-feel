@@ -53,4 +53,6 @@ denoised = core.vsfeel.NLMeans(clip, h=0.6, channels="Y")
 denoised = core.vsfeel.NLMeans(denoised, h=0.4, channels="UV")
 ```
 
+To denoise only chroma with NLMeans and luma with BM3D, see [BM3D's example](bm3d.md#examples).
+
 In vs-jetpack, `nl_means` uses this filter with [`backend=vsfeel.Backend`](../functions/backend.md).

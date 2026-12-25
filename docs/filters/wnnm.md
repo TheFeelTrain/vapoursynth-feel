@@ -26,7 +26,7 @@ core.vsfeel.WNNM(
 `sigma` and `radius` take one value for all planes or one per plane.
 
 - ### `sigma`
-    (float[], default: 3.0, range: >= 0): How strong the denoising is, on an 8-bit scale. `0` skips a plane. Needs roughly 1.5x to 1.7x [BM3D](bm3d.md)'s `sigma` for a similar strength.
+    (float[], default: 3.0, range: >= 0): How strong the denoising is, on an 8-bit scale. The default is strong: vs-jetpack suggests `0.35` to `1`. `0` skips a plane. Needs roughly 1.5x to 1.7x [BM3D](bm3d.md)'s `sigma` for a similar strength.
 - ### `block_size`
     (int, default: 8, range: 1..64): Width and height of each block in pixels. `min(block_size ** 2, group_size)` must be `32` or less.
 - ### `block_step`
@@ -53,10 +53,13 @@ Compared with vszip: vszip takes only 32-bit float clips, uses one `radius` for 
 ## Examples
 
 ```python
-# Luma only, temporal radius 1
-denoised = core.vsfeel.WNNM(clip, sigma=[2, 0, 0], radius=1)
+import vsfeel
 
-# Match blocks on a pre-denoised clip
-basic = core.vsfeel.BM3D(clip, sigma=3, radius=1)
-denoised = core.vsfeel.WNNM(clip, sigma=3, radius=1, block_step=4, rclip=basic)
+# Luma only
+denoised = core.vsfeel.WNNM(clip, sigma=[1, 0, 0], radius=1)
+
+# Find matching blocks in an already denoised clip
+clip = core.std.GPUUpload(clip)  # upload once, because both calls read it
+ref = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
+denoised = core.vsfeel.WNNM(clip, sigma=1, radius=1, block_step=4, rclip=ref)
 ```

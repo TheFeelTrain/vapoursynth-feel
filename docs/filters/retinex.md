@@ -2,7 +2,7 @@
 
 Vulkan version of [VapourSynth-Retinex](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-Retinex) by mawen, in the faster form of vs-jetpack's `retinex`.
 
-Evens out lighting and brings up detail hidden in dark areas using multi-scale [Retinex](https://en.wikipedia.org/wiki/Color_constancy#Retinex_theory). Usually used as a prefilter before building edge or detail masks.
+Evens out lighting and brings up detail hidden in dark areas using multi-scale [Retinex](https://en.wikipedia.org/wiki/Color_constancy#Retinex_theory). Usually used as a prefilter before building edge or detail masks. [DebandDetailMask](debanddetailmask.md) already includes it.
 
 ```python
 core.vsfeel.Retinex(

@@ -20,7 +20,7 @@ core.vsfeel.AWarpSharp(
 ## Parameters
 
 - ### `mask`
-    (clip, optional): Custom edge mask (a clip marking edges); by default, one is built from `clip`. Must match `clip` in format, dimensions, and frame count, or `clip` can be 4x the width and height of `mask` for higher precision (output matches `mask`'s size).
+    (clip, optional): Custom edge mask (a clip marking edges); by default, one is built from `clip`. Must match `clip` in format, dimensions, and frame count, or `clip` can be 4x the width and height of `mask`, as in [AWarp](awarp.md).
 - ### `thresh`
     (float, default: 127.5, range: >= 0): Caps how bright the internal edge mask can get, on an 8-bit scale. Lower values move strong edges less; `0` removes the cap. Ignored when you pass `mask`.
 - ### `blur`
@@ -37,8 +37,8 @@ Also accepts 8- to 15-bit integer clips.
 ## Examples
 
 ```python
-# Stronger horizontal warp only
-warped = core.vsfeel.AWarpSharp(clip, depth_h=8, depth_v=0)
+# Thin lines more strongly
+warped = core.vsfeel.AWarpSharp(clip, blur=2, depth_h=8)
 ```
 
 ## Instead of vs-jetpack's awarpsharp

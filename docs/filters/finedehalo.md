@@ -37,7 +37,7 @@ Parameters with `[]` (except `planes`) take one value for all planes or one per 
 - ### `ss`
     (float, default: 1.5, range: 1..4): Internal upscaling factor, passed to [DehaloAlpha](dehaloalpha.md). `1` runs faster.
 - ### `darkstr`, `brightstr`
-    (float[], defaults: 0, 1): Strength of dark and bright halo removal, passed to [DehaloAlpha](dehaloalpha.md).
+    (float[], defaults: 0, 1): Strength of dark and bright halo removal, passed to [DehaloAlpha](dehaloalpha.md). By default, only bright halos are removed.
 - ### `rx`, `ry`
     (int, defaults: 2, `rx`, range: 0..6): Horizontal and vertical width in pixels of the halo band around detected lines.
 - ### `thmi`, `thma`

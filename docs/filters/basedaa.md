@@ -38,8 +38,10 @@ Accepts gray and YUV clips and processes luma (brightness) only. Separate interl
 ## Examples
 
 ```python
-# Antialias only the strongest edges
-aa = core.vsfeel.BasedAA(clip, mask_thr=120)
+# Preview which edges get antialiased, then tune mask_thr
+mask = core.vsfeel.BasedAA(clip, mask_thr=80, show_mask=True)
+
+aa = core.vsfeel.BasedAA(clip, mask_thr=80)
 ```
 
 ## Instead of vs-jetpack's based_aa

@@ -27,7 +27,7 @@ core.vsfeel.EdgeCleaner(
 - ### `smode`
     (int, default: 0): Set to `1` to warp harder (adds `4` to `strength` internally), then restore fine detail.
 - ### `edgemask`
-    (clip, optional): Custom mask (a clip marking edges to protect); by default, built with Prewitt. Pixels above `32` (on an 8-bit scale) stay untouched, and the filter blurs the mask slightly on its own, so threshold out weak edges first. Must match `clip` in format, dimensions, and frame count.
+    (clip, optional): Custom mask (a clip marking edges to protect); by default, built with Prewitt. Values above `32` (on an 8-bit scale) count as edges, and the filter then blurs the mask slightly, so threshold out weak edges first. Must match `clip` in format, dimensions, and frame count.
 - ### `planes`
     (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only).
 
@@ -36,8 +36,8 @@ Also accepts 8- to 15-bit integer clips.
 ## Examples
 
 ```python
-# Stronger cleanup on all planes
-cleaned = core.vsfeel.EdgeCleaner(clip, strength=10, planes=[0, 1, 2])
+# Stronger cleanup, with fine detail restored
+cleaned = core.vsfeel.EdgeCleaner(clip, strength=10, smode=1)
 ```
 
 ## Instead of vs-jetpack's edge_cleaner

@@ -31,7 +31,7 @@ core.vsfeel.HQDering(
 - ### `smooth`
     (clip, optional): Custom smoothed clip blended in around lines; by default, a light blur and median of `clip`. Must match `clip` in format, dimensions, and frame count (may be gray when processing luma, the brightness plane, only).
 - ### `ringmask`
-    (clip, optional): Custom mask (a grayscale image marking where to smooth); by default, built around detected lines. May always be gray.
+    (clip, optional): Custom mask (a grayscale image marking where to smooth); by default, built around detected lines with the five settings below. May always be gray.
 - ### `mrad`
     (int, default: 1, range: 0..14): How far outward from lines the ringing mask reaches, in pixels.
 - ### `msmooth`
@@ -39,7 +39,7 @@ core.vsfeel.HQDering(
 - ### `minp`
     (int, default: 1, range: 0..16): How far inward into lines the mask reaches, in pixels.
 - ### `mthr`
-    (float, default: 60): Edge threshold for line detection, on an 8-bit scale. Lower values catch fainter lines.
+    (float, default: 60): Edge threshold for line detection, on an 8-bit scale. Lower values catch fainter lines, but too low mistakes strong ringing for a line and leaves it.
 - ### `incedge`
     (int, default: 0): Set to `1` to smooth the lines themselves along with the area beside them.
 - ### `contra`

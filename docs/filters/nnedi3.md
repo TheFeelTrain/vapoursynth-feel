@@ -23,9 +23,9 @@ core.vsfeel.NNEDI3(
 - ### `field`
     (int): Which lines to keep, using the same `0`..`3` values as [EEDI3](eedi3.md) (`0` keeps odd lines, `1` keeps even lines, `2` and `3` output double-rate frames and cannot be used with `dh=1`). Frame properties behave differently than in EEDI3: `_FieldBased` overrides only `2` and `3`, and with `dh=1`, `_Field=0` acts as `1` and `_Field=1` acts as `0`.
 - ### `dh`
-    (int, default: 0): Set to `1` (or `True`) to double the height, keeping all source lines and filling the gaps between them.
+    (int, default: 0): Set to `1` (or `True`) to double the height, keeping all source lines and filling the gaps between them. This shifts the picture by half a pixel, which [`vsfeel.NNEDI3`](../functions/backend.md#vsfeelnnedi3) corrects.
 - ### `planes`
-    (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV).
+    (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV). With `dh=1`, all planes must be processed. Otherwise, each processed plane needs an even height.
 - ### `nsize`
     (int, default: 6, range: 0..6): Area around each pixel inspected by the predictor (`3` is slower): `0` = 8x6, `1` = 16x6, `2` = 32x6, `3` = 48x6, `4` = 8x4, `5` = 16x4, `6` = 32x4 pixels.
 - ### `nns`
@@ -46,11 +46,13 @@ Compared with vszip: 16-bit output differs by at most 1. vszip's `int16_predicto
 ## Examples
 
 ```python
-# Double-rate deinterlacing (bob), top field first
-bobbed = core.vsfeel.NNEDI3(clip, field=3)
+import vsfeel
 
-# 2x vertical upscale, higher quality and slower
-doubled = core.vsfeel.NNEDI3(clip, field=1, dh=True, nns=4, qual=2)
+# Double-rate deinterlacing (bob), top field first, higher quality and slower
+bobbed = core.vsfeel.NNEDI3(clip, field=3, nns=4, qual=2)
+
+# 2x upscale in both directions, without the half-pixel shift
+doubled = vsfeel.NNEDI3().supersample(clip)
 ```
 
 To use NNEDI3 as a scaler in vs-jetpack, use [`vsfeel.NNEDI3`](../functions/backend.md#vsfeelnnedi3).

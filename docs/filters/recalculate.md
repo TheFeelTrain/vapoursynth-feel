@@ -11,14 +11,14 @@ core.vsfeel.Recalculate(
     int thsad=200,
     int smooth=1,
     int[] blksize,
-    int[] overlap,
-    int mvlambda=1000,
-    int satd=0,
-    int chroma=1,
+    int search=2,
     int searchparam=2,
+    int mvlambda=1000,
+    int chroma=1,
     int pnew=25,
+    int[] overlap,
     int meander=1,
-    int search=2]
+    int satd=0]
 )
 ```
 
@@ -38,14 +38,14 @@ core.vsfeel.Recalculate(
     (int[], default: from `Super`): Block overlap in pixels, up to half of `blksize` ([Degrain](degrain.md) requires half of it). Pass it together with a smaller `blksize`.
 - ### `mvlambda`
     (int, default: 1000): Keeps neighboring vectors pointing in similar directions.
-- ### `satd`
-    (int, default: 0): Set to `1` to score block matches with SATD (a transform-based check) instead of plain pixel differences (SAD). Runs slower.
 - ### `chroma`
     (int, default: 1): Set to `0` to search luma (brightness) only and ignore chroma (color).
+- ### `satd`
+    (int, default: 0): Set to `1` to score block matches with SATD (a transform-based check) instead of plain pixel differences (SAD). Runs slower.
 - ### `searchparam`, `pnew`, `meander`, `search`
     (int, defaults: 2, 25, 1, 2): Fine-tuning parameters matching MVUtensils (`search` accepts only `2`).
 
-Pass arguments by name. Positional order follows MVUtensils, not the listing above.
+See also [Differences from MVUtensils](super.md#differences-from-mvutensils).
 
 ## Examples
 

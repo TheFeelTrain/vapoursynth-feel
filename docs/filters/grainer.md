@@ -32,7 +32,7 @@ core.vsfeel.Grainer(
 ## Parameters
 
 - ### `strength`
-    (float[], range: >= 0): How strong the grain is: one value for all planes, or `[luma, chroma]` (brightness and color). For `poisson`, higher values mean less grain.
+    (float[], range: >= 0): How strong the grain is: one value for all planes, or `[luma, chroma]` (brightness and color). Scales differ by type: with `gauss`, `4` looks twice as strong as `1`, while higher `poisson` values add less grain.
 - ### `type`
     (string, default: `"gauss"`): Look of the grain:
 
@@ -65,7 +65,7 @@ core.vsfeel.Grainer(
 - ### `planes`
     (int[], default: all): Which planes to process (`0` is luma, `1` is U, and `2` is V in YUV).
 - ### `neutral_out`
-    (int, default: 0): Set to `1` to output only the grain on neutral gray instead of adding it to `clip`.
+    (int, default: 0): Set to `1` to output only the grain on neutral gray (around `0` in float clips) instead of adding it to `clip`.
 - ### `norm_brightness`
     (int, default: 0): Set to `1` to keep each frame's average brightness unchanged.
 - ### `hcorr`, `vcorr`

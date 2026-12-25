@@ -27,7 +27,7 @@ Parameters with `[]` take one value for all planes or one per plane.
 - ### `sigma_color`
     (float[], default: 0.02, range: >= 0): How different a neighbor can be and still get blended, relative to the full sample range. Lower values keep more edges; `0` skips a plane.
 - ### `radius`
-    (int[], default: `3 * sigma_spatial`, range: 1..32767): Window radius in pixels around each pixel. Larger windows take longer to process.
+    (int[], default: `3 * sigma_spatial`, range: 1..32767): Window radius in pixels around each pixel. Larger windows take longer to process. A single value sets only the first plane, and the others keep their default.
 - ### `use_shared_memory`
     (int, default: 1): Set to `0` to turn off the faster GPU path for small windows.
 - ### `ref`
