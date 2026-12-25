@@ -35,7 +35,8 @@ require_optional("vsaa")
 
 from vsaa import EEDI3, NNEDI3
 from vsaa import based_aa
-from vsdenoise import bm3d, nl_means
+from vsdehalo import dehalo_alpha
+from vsdenoise import bm3d, decrease_size, nl_means
 from vsdenoise.fft import DFTTest
 from vskernels import Catrom
 from vsrgtools import bilateral, gauss_blur
@@ -687,3 +688,37 @@ def test_backend_context_nesting_restores_in_order():
         assert bilateral.backend is outer
     assert bilateral.backend == old_bilateral
     assert gauss_blur.backend == old_gauss
+
+
+@pytest.mark.parametrize("name", ["bilateral", "gauss_blur"])
+def test_backend_context_returns_a_clip_where_it_got_it(clip_grays, name):
+    """A CPU clip gives a CPU clip, but only for the default the block swaps in."""
+    wrapper = {"bilateral": bilateral, "gauss_blur": gauss_blur}[name]
+    original = wrapper._func
+    on_gpu = vs.core.std.GPUUpload(clip_grays)
+    with _backend()():
+        out = wrapper(clip_grays)
+        assert not out.gpu_resident
+        assert wrapper(on_gpu).gpu_resident
+        explicit = wrapper(clip_grays, backend=_backend())
+        assert explicit.gpu_resident
+        with vsfeel.FeelBackend()():
+            assert not wrapper(clip_grays).gpu_resident
+        assert not wrapper(clip_grays).gpu_resident
+    assert wrapper._func is original
+    assert wrapper(clip_grays, backend=_backend()).gpu_resident
+    a, b = (frame_to_ndarray(cpu_node(n).get_frame(0)) for n in (out, explicit))
+    np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize(
+    "func,args", [(dehalo_alpha, {}), (decrease_size, dict(min_in=0, max_in=60))]
+)
+def test_backend_context_in_functions_that_merge(func, args):
+    """Both use MaskedMerge, which takes no mix of CPU and GPU clips."""
+    clip = source_clip().resize.Point(format=vs.YUV420P16)
+    with _backend()():
+        out = func(clip, **args)
+    assert not out.gpu_resident
+    a, b = (frame_to_ndarray(n.get_frame(0), np.uint16) for n in (out, clip))
+    assert not np.array_equal(a, b)

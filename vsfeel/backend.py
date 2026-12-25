@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import inspect
 import threading
-from collections.abc import Generator, MutableMapping
+from collections.abc import Callable, Generator, MutableMapping
 from contextlib import contextmanager
+from functools import wraps
 from typing import TYPE_CHECKING, Any, Self
 
 if TYPE_CHECKING:
@@ -37,6 +38,32 @@ def _drop_unsupported(func: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
     if signature is None:
         return kwargs
     return {k: v for k, v in kwargs.items() if k in signature.parameters}
+
+
+def _cpu_in_cpu_out(func: Callable[..., vs.VideoNode]) -> Callable[..., vs.VideoNode]:
+    """Download the result if the clip was in CPU memory. A workaround for vs-jetpack.
+
+    Functions such as ``vsdenoise.decrease_size`` merge what ``bilateral`` or
+    ``gauss_blur`` returns with their own CPU clip. vsfeel returns a GPU clip, and
+    VapourSynth refuses to merge the two. So each of these calls costs an extra
+    download.
+
+    Drop this function and its use in ``FeelBackend.__call__`` when vs-jetpack (3.0.0)
+    handles GPU clips there itself. Nothing else depends on it.
+    """
+    signature = inspect.signature(func)
+
+    @wraps(func)
+    def call(*args: Any, **kwargs: Any) -> vs.VideoNode:
+        out = func(*args, **kwargs)
+        given = signature.bind(*args, **kwargs).arguments
+        # With an explicit backend, the caller expects a GPU clip.
+        explicit = isinstance(given.get("backend"), FeelBackend)
+        if out.gpu_resident and not given["clip"].gpu_resident and not explicit:
+            out = out.std.GPUDownload()
+        return out
+
+    return call
 
 
 class _FeelBM3DPlugin:
@@ -255,6 +282,11 @@ class FeelBackend:
         ``backend=`` keyword always wins, and nesting works (each level
         restores its own values).
 
+        Inside the block, both return a CPU clip for a CPU clip, because vs-jetpack
+        merges the two. That costs an extra download per call and can go when
+        vs-jetpack handles GPU clips there, see ``_cpu_in_cpu_out``. A GPU clip
+        still gives a GPU clip, and so does an explicit ``backend=vsfeel.Backend``.
+
         The singletons check assignments through a ``Backend(value)`` check
         that rejects outside objects, so this writes their ``_backend`` slots
         directly instead of using the setters. A module-level lock keeps
@@ -276,14 +308,15 @@ class FeelBackend:
             except ImportError:
                 pass
         with _backend_lock:
-            saved = [fn._backend for fn in targets]
+            saved = [(fn._backend, fn._func) for fn in targets]
             for fn in targets:
                 fn._backend = self
+                fn._func = _cpu_in_cpu_out(fn._func)
             try:
                 yield self
             finally:
                 for fn, old in zip(targets, saved):
-                    fn._backend = old
+                    fn._backend, fn._func = old
 
 
 Backend = FeelBackend()
