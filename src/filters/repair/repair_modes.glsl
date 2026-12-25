@@ -150,13 +150,31 @@ void pair_bounds(int mode, PAIR a[4], PAIR b[4], PAIR c, PAIR q, out PAIR least,
     }
 }
 
+// The bounds of modes 26-28, which vs-jetpack adds: like 17, for the pairs of
+// neighbours around the ring, and from 27 on for the opposite ones too. One pair of 28
+// is odd in vs-jetpack.
+void ring_bounds(int mode, PAIR ring[8], PAIR c, out PAIR least, out PAIR most) {
+    PAIR low = min(ring[0], ring[1]), high = max(ring[0], ring[1]);
+    [[unroll]] for (int k = 0; k < 8; ++k) {
+        const PAIR a = ring[k], b = ring[k < 7 ? k + 1 : 0];
+        const PAIR other = mode == 28 && k == 7 ? ring[3] : a;
+        low = max(low, min(other, b));
+        high = min(high, max(other, b));
+        if (mode > 26 && k < 4) {
+            low = max(low, min(a, ring[k + 4]));
+            high = min(high, max(a, ring[k + 4]));
+        }
+    }
+    least = min(c, min(low, high));
+    most = max(c, max(low, high));
+}
+
 // A sample and its neighbours, for a kernel that has them at hand.
 struct Window {
     PAIR above[3], here[3], below[3];
 };
 
-// `v` clamped to what a mode makes of the window. Also the modes from 26 on, which
-// vs-jetpack adds.
+// `v` clamped to what a mode makes of the window.
 PAIR repaired(int mode, Window w, PAIR v) {
     const PAIR c = w.here[1];
     PAIR least = c, most = c;
@@ -182,23 +200,9 @@ PAIR repaired(int mode, Window w, PAIR v) {
                                     PAIR[3](med[0], lo[1], med[2]), max(low[0], low[2])));
         }
     } else if (mode > 25) {
-        // Like 17, for the pairs of neighbours around the ring, and from 27 on for
-        // the opposite ones too. One pair of 28 is odd in vs-jetpack.
-        const PAIR ring[8] = PAIR[8](w.above[0], w.above[1], w.above[2], w.here[2],
-                                     w.below[2], w.below[1], w.below[0], w.here[0]);
-        PAIR low = min(ring[0], ring[1]), high = max(ring[0], ring[1]);
-        [[unroll]] for (int k = 0; k < 8; ++k) {
-            const PAIR a = ring[k], b = ring[k < 7 ? k + 1 : 0];
-            const PAIR other = mode == 28 && k == 7 ? ring[3] : a;
-            low = max(low, min(other, b));
-            high = min(high, max(other, b));
-            if (mode > 26 && k < 4) {
-                low = max(low, min(a, ring[k + 4]));
-                high = min(high, max(a, ring[k + 4]));
-            }
-        }
-        least = min(c, min(low, high));
-        most = max(c, max(low, high));
+        ring_bounds(mode, PAIR[8](w.above[0], w.above[1], w.above[2], w.here[2],
+                                  w.below[2], w.below[1], w.below[0], w.here[0]),
+                    c, least, most);
     } else {
         const PAIR a[4] = PAIR[4](w.above[0], w.above[2], w.above[1], w.here[0]);
         const PAIR b[4] = PAIR[4](w.below[2], w.below[0], w.below[1], w.here[2]);

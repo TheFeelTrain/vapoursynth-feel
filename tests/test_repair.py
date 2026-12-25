@@ -1,4 +1,5 @@
-"""``core.vsfeel.Repair`` against zsmooth. Every mode is exact in every format.
+"""``core.vsfeel.Repair`` against zsmooth, and against vs-jetpack for the modes it adds.
+Every mode is exact in every format.
 
 Run from the repository root:  tools/test.sh tests/test_repair.py -q
 """
@@ -35,8 +36,9 @@ class TestRepair(FilterTests):
     cases += [Case("GRAYS", {"mode": [m]}, size=(613, 357)) for m in (3, 12)]
 
     rejects = [
-        ("GRAY16", {"mode": [25]}, "between 0 and 24"),
-        ("YUV420P16", {"mode": [3, -1]}, "between 0 and 24"),
+        ("GRAY16", {"mode": [25]}, "0 to 24 or 26 to 28"),
+        ("YUV420P16", {"mode": [3, -1]}, "0 to 24 or 26 to 28"),
+        ("GRAYS", {"mode": [29]}, "0 to 24 or 26 to 28"),
         ("GRAY8", {}, "bitdepth"),
     ]
 
@@ -71,6 +73,34 @@ def test_ties_and_saturation(fmt, mode, tmp_path):
     expected = reference_or_skip("zsmooth", "Repair").Repair(*clips, [mode])
     actual = vs.core.vsfeel.Repair(*clips, mode=mode)
     assert_same(pixels(actual, 0), pixels(expected, 0), tmp_path, f"{fmt}, mode {mode}")
+
+
+@pytest.mark.parametrize("mode", [26, 27, 28])
+@pytest.mark.parametrize(
+    "fmt", ["GRAY16", "GRAYH", "GRAYS", "YUV420P16", "YUV444PH", "YUV444PS", "RGB48", "RGBS"]
+)
+def test_modes_of_vs_jetpack(fmt, mode, tmp_path):
+    """The real clip against itself mirrored, at a ragged size, and ties and saturation."""
+    vsrgtools = pytest.importorskip("vsrgtools")
+    clip = make_clip(fmt, (630, 358))
+    pairs = [(clip, vs.core.std.FlipHorizontal(clip))]
+    if fmt.startswith("YUV444"):
+        pairs.append((hard_clip(fmt, 1), hard_clip(fmt, 2)))
+    for n, clips in enumerate(pairs):
+        expected = pixels(vsrgtools.repair(*clips, mode), 0)
+        actual = pixels(vs.core.vsfeel.Repair(*clips, mode=mode), 0)
+        assert_same(actual, expected, tmp_path, f"{fmt}, mode {mode}, pair {n}")
+
+
+def test_planes_keep_their_own_edges(tmp_path):
+    """26 to 28 repeat the edge sample, the others mirror around it. vs-jetpack repeats it on
+    every plane when one has such a mode."""
+    clip = make_clip("YUV420P16")
+    clips = clip, vs.core.std.FlipHorizontal(clip)
+    repair = vs.core.vsfeel.Repair
+    mixed = pixels(repair(*clips, mode=[26, 3, 28]), 0)
+    alone = [pixels(repair(*clips, mode=mode), 0)[p] for p, mode in enumerate((26, 3, 28))]
+    assert_same(mixed, alone, tmp_path, "planes")
 
 
 @pytest.mark.parametrize("fmt,size,mode", [("GRAY16", 1, 3), ("YUV420P16", 2, 12)])
