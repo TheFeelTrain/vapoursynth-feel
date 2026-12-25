@@ -222,8 +222,9 @@ nothing about how it works inside.
 
 `tools/benchmark_page.py` writes `docs/performance.md` and the README's tables from
 `docs/benchmarks/`, so don't edit those by hand. With a GPU's name it measures the
-installed one first. A new filter gets a row in its `FILTERS`, or in
-`tools/benchmark_chains.py` if it replaces a vs-jetpack function.
+installed one first, with `cpu` the installed CPU, for the references that run there. A
+new filter gets a row in its `FILTERS`, or in `tools/benchmark_chains.py` if it replaces a
+vs-jetpack function.
 
 ```bash
 uv run --isolated --only-group docs zensical serve           # preview on http://localhost:8000
