@@ -76,6 +76,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - NLMeans no longer turns single pixels black with `wref=0`
 - Deband and Repair no longer reject per-plane values for planes the clip does not have
 - `vsfeel.NNEDI3` no longer fails when it scales a clip with chroma
+- `with vsfeel.Backend():` works with vs-jetpack functions that merge the result with a CPU clip, such as `decrease_size` and `dehalo_alpha`. Bilateral and GaussBlur return a CPU clip there if they get one, which costs an extra download
 
 ## [v1.5.1] - 2026-12-03
 
