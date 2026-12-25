@@ -18,6 +18,8 @@ pip install vapoursynth-feel[jetpack]
 
 FPS measured at 1080p on an RTX 5070 Ti and an Intel Core Ultra 9 285K (vsfeel / reference).
 
+Hover over a name for its settings. See the [Performance page](https://docs.thefeeltra.in/performance/) for f16 and more GPUs.
+
 #### Filters
 
 | Filter | Reference | u16 | f32 |
@@ -62,7 +64,7 @@ FPS measured at 1080p on an RTX 5070 Ti and an Intel Core Ultra 9 285K (vsfeel /
 | [feel_aa](https://docs.thefeeltra.in/functions/feel_aa/ "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | `434 / 38 (11.46x)` | `303 / 28 (10.93x)` |
 | [feel_degrain](https://docs.thefeeltra.in/functions/feel_degrain/ "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | `396 / 70  (5.63x)` | `356 / 34 (10.61x)` |
 
-<sub>Hover over a name for its settings. vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3. See the [Performance page](https://docs.thefeeltra.in/performance/) for f16 and more GPUs.</sub>
+vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3.
 
 ## License
 

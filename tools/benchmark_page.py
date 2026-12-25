@@ -290,10 +290,8 @@ def pages() -> dict[Path, str]:
         return f"FPS measured at 1080p on {both} (vsfeel / reference).\n"
 
     rows = names()
-    notes = (
-        "Hover over a name for its settings. vs-jetpack and references marked * run on the CPU, "
-        "except `based_aa`'s NNEDI3{}."
-    )
+    hover = "Hover over a name for its settings."
+    on_cpu = "vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3"
     page = ["---\nhide:\n  - toc\n---\n\n# Performance\n"]  # the tables need the width
     speed = {
         gpu["gpu"]: sum(x.get("u16", [0])[0] for x in gpu["fps"].values()) for gpu in gpus.values()
@@ -306,10 +304,13 @@ def pages() -> dict[Path, str]:
             formats = B.FORMAT_TYPES if title == "Filters" else C.FORMATS
             text = f"**{title}**\n\n{table(title, rows[title], gpu, cpu_for(gpu), formats)}\n"
             page.append(textwrap.indent(text, "    "))
-    page.append(f"{notes.format(' and `Grainer.PLACEBO`')} {RADEON}\n")
+    page.append(f"{hover} {on_cpu} and `Grainer.PLACEBO`. {RADEON}\n")
 
     gpu = gpus[README_GPU]
-    own = [intro(gpu)]
+    own = [
+        intro(gpu),
+        f"{hover} See the [Performance page](performance.md) for f16 and more GPUs.\n",
+    ]
     for row in NOT_IN_README:
         gpu["fps"].pop(row, None)
     # GitHub's page is narrower: without f16, and a cell never wraps.
@@ -317,10 +318,7 @@ def pages() -> dict[Path, str]:
         text = table(title, rows[title], gpu, cpu_for(gpu), C.FORMATS)
         text = re.sub(CELL, lambda m: m[0].replace(" ", "\N{NO-BREAK SPACE}"), text)
         own.append(f"#### {title}\n\n{text}\n")
-    own.append(
-        f"<sub>{notes.format('')} See the [Performance page](performance.md) for f16 and more "
-        "GPUs.</sub>\n"
-    )
+    own.append(f"{on_cpu}.\n")
     text = re.sub(r"\]\(([\w/]+)\.md", rf"]({DOCS_URL}\1/", "\n".join(own))
     before, rest = README.read_text().split("## Performance\n\n")
     after = rest[rest.index("## License") :]
