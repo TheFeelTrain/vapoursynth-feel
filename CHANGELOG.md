@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - DeblockQED, a GPU version of `vsdenoise.deblock_qed`
+- Deblock and DCTFilter, GPU versions of HolyWu's plugins of the same names
 - DebandDetailMask, a GPU version of `vsdeband.deband_detail_mask`
 - Retinex, a GPU version of `vsmasktools.retinex`
 - EdgeCleaner, a GPU version of `vsdehalo.edge_cleaner`

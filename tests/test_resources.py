@@ -58,6 +58,8 @@ FILTERS = [
     "Retinex",
     "DebandDetailMask",
     "DeblockQED",
+    "Deblock",
+    "DCTFilter",
     "EdgeCleaner",
     "HQDering",
     "Hysteresis",
@@ -97,7 +99,8 @@ CORE.max_cache_size = 64
 
 NAMES = ["AWarp", "AWarpSharp", "Bilateral", "GaussBlur", "DFTTest", "NLMeans", "BM3D",
          "EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Box", "Deband",
-         "Retinex", "DebandDetailMask", "DeblockQED", "EdgeCleaner", "HQDering",
+         "Retinex", "DebandDetailMask", "DeblockQED", "Deblock", "DCTFilter",
+         "EdgeCleaner", "HQDering",
          "Hysteresis", "FineSharp", "ContraSharp", "Unsharpen", "FineDehalo", "Grainer",
          "BasedAA"]
 
@@ -125,6 +128,8 @@ _KWARGS = {
     "Retinex": {},
     "DebandDetailMask": {},
     "DeblockQED": {},
+    "Deblock": {},
+    "DCTFilter": {"factors": [1, 1, 0, 0, 0, 0, 0, 0]},
     "EdgeCleaner": {"smode": 1},
     "HQDering": {},
     "Hysteresis": {},

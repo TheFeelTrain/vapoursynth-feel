@@ -105,6 +105,7 @@ for path in "${paths[@]}"; do
             add_test tests/test_repair.py
             add_test tests/test_retinex.py
             add_test tests/test_deband_mask.py
+            add_test tests/test_deblock.py
             add_test tests/test_edging.py
             add_test tests/test_dering.py
             add_test tests/test_hysteresis.py
