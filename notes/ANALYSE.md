@@ -65,6 +65,17 @@ frames.
   8 requests.
 - **Creation checks every reachable read** (`fits()`): all blocks, with the outermost
   vectors the clipping allows, against the planes of the super.
+- **What decides where a frame is read is checked again on the GPU** (`word_of()`, `listed()`),
+  so that a wrong start stays inside the frame. The rows after it are not checked: a wrong start
+  in the frame's last rows can still read past the end. On 25 December 2026 a Radeon 8060S was
+  reset in a test run by reads at two frames' addresses plus 8 GiB, which is what a sample number
+  slightly below 0 comes to. The same wrong place in the centre and in a reference fits a wrong
+  `luma_at` in `GridInfo`, but not a wrong block number: `%` is `OpSMod`, which keeps
+  negative ones inside the grid, on that Radeon too. With every read of such searches compared
+  with the frame's size on lavapipe, none was outside. So the likely cause is that machine's
+  memory, which had failed in other filters, too. That is not proven. The checks cost less than
+  can be measured. Not covered: a table of frame addresses that reads as zero, seen before as
+  well. The addresses could come with the commands, as `Super` and `Degrain` have them.
 
 ### Tables, settling, rows
 
