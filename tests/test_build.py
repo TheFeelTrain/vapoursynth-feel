@@ -641,12 +641,13 @@ def test_benchmark_page_measures_vram(monkeypatch, tmp_path, page):
     monkeypatch.setattr(page.B, "run_vspipe", run_vspipe)
     before = json.loads((results / "vram.json").read_text())
     page.measure_vram(["Grainer, gauss", "Deblock"])
-    assert seen == [(False, 16, True)] * 4
+    assert seen == [(False, 16, True)] * 12
     after = json.loads((results / "vram.json").read_text())
     assert after == before | dict.fromkeys(("Grainer", "Deblock"), [1.0, 2.0])
     text = page.pages()[tmp_path / "vram.md"]
     assert text.count("| 1.0 GB | 2.0 GB |") >= 2 and "[Grainer](filters/grainer.md " in text
-    assert text.splitlines()[-1] == page.VRAM.read_text().splitlines()[-1]
+    by_hand = page.VRAM.read_text().partition("\n\nThis includes")
+    assert by_hand[1] and text.endswith("".join(by_hand[1:]))
 
 
 def test_benchmark_page_names_the_cpu(monkeypatch, tmp_path, page):

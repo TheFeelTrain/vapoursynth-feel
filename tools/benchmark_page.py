@@ -42,6 +42,12 @@ DEFAULT_CPU = "Intel Core Ultra 9 285K"
 NOT_IN_README = ("Grainer, perlin", "Grainer, simplex", "Grainer, placebo")
 RADEON = "The Radeon 8060S was measured only once, on a shared machine."
 VRAM_LIMIT = 5000  # MB, what VapourSynth takes of a GPU with 8 GB
+# Rows beside those of the Performance page.
+VRAM_ROWS = {
+    name: f"core.vsfeel.{name}(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, "
+    f"vthresh1=24.0, mclip=mclip)"
+    for name in ("EEDI3AA", "EEDI3H")
+}
 # For a script: keep a note of the most VRAM it has used so far.
 VRAM_WATCH = """\
 from threading import Thread
@@ -210,25 +216,29 @@ def link(name: str, call: str, defaults: str = "") -> str:
 
 
 def measure_vram(wanted: list[str]) -> None:
-    """The most VRAM in GB that a script with only this call uses, at 1080p and 2160p."""
+    """The most VRAM in GB that a script with only this call used in three runs, 1080p and 2160p."""
     path = DOCS / "benchmarks" / "vram.json"
     data = json.loads(path.read_text()) if path.exists() else {}
     calls = {B.FILTERS[x].title: calls["vsfeel"] for x, calls in filter_calls().items()}
     for row in (row for table in C.TABLES.values() for row in table):
         calls.setdefault(C._name(row.vsfeel).partition(",")[0], row.vsfeel)  # one Grainer
+    calls |= VRAM_ROWS
     ns = B.parse_args(["--threads", "16"])
     for row, call in calls.items():
         if wanted and row not in {x.partition(",")[0] for x in wanted}:
             continue
         data[row] = []
         for scale in (1, 2):
-            with tempfile.NamedTemporaryFile("r") as note:
-                extra = VRAM_WATCH.format(note.name)
-                vpy = {"scale": scale, "gpu_limit_mb": VRAM_LIMIT}
-                C.run_call(call, "u16", False, 16, 4, ns, extra, True, **vpy)
-                data[row].append(round(int(note.read()) / 2**30, 1))
+            peaks = []
+            for _ in range(3):  # it differs a little from run to run
+                with tempfile.NamedTemporaryFile("r") as note:
+                    extra = VRAM_WATCH.format(note.name)
+                    vpy = {"scale": scale, "gpu_limit_mb": VRAM_LIMIT}
+                    C.run_call(call, "u16", False, 16, 3, ns, extra, True, **vpy)
+                    peaks.append(int(note.read()))
+            data[row].append(round(max(peaks) / 2**30, 1))
         print(row, *data[row], flush=True)
-    path.write_text(json.dumps(data).replace("], ", "],\n ") + "\n")
+        path.write_text(json.dumps(data).replace("], ", "],\n ") + "\n")
 
 
 def filter_calls() -> dict[str, dict[str, str]]:
@@ -372,19 +382,19 @@ def pages() -> dict[Path, str]:
     text = re.sub(r"\]\(([\w/]+)\.md", rf"]({DOCS_URL}\1/", "\n".join(own))
     cells = {row: x.split(" | ")[0] for table in rows.values() for row, x in table.items()}
     cells["Grainer"] = cells["Grainer, gauss"].replace(", gauss", "", 1)
+    for row, call in VRAM_ROWS.items():
+        cells[row] = link(row, call).replace("/eedi3h.md", "/eedi3.md")
     lines = ["| Filter | 1080p | 2160p |\n|---|---:|---:|"]
-    lines += [f"| {cells[row]} | {a:.1f} GB | {b:.1f} GB |" for row, (a, b) in vram.items()]
+    for row, (hd, uhd) in sorted(vram.items(), key=lambda x: x[0].lower()):
+        lines.append(f"| {cells[row]} | {hd:.1f} GB | {uhd:.1f} GB |")
     before, rest = README.read_text().split("## Performance\n\n")
     after = rest[rest.index("## License") :]
     return {
-        # In backticks, the docs would lose the spaces a cell starts with.
-        # only the table, the text is written by hand
+        # Only the first table, the text around it is written by hand.
         DOCS / "vram.md": re.sub(
-            r"^\|.*\|$",
-            lambda _: "\n".join(lines),
-            VRAM.read_text(),
-            flags=re.DOTALL | re.MULTILINE,
+            r"(^\|.*\n)+", "\n".join(lines) + "\n", VRAM.read_text(), count=1, flags=re.MULTILINE
         ),
+        # In backticks, the docs would lose the spaces a cell starts with.
         DOCS / "performance.md": re.sub(CELL, r"<code>\1</code>", "\n".join(page)),
         README: f"{before}## Performance\n\n{text}\n{after}",
     }
@@ -399,7 +409,8 @@ def main() -> None:
     )
     parser.add_argument("--rows", nargs="+", default=[], metavar="NAME", help="only these rows")
     ns = parser.parse_args()
-    if unknown := set(ns.rows) - {row for rows in names().values() for row in rows}:
+    known = {row for rows in names().values() for row in rows} | set(VRAM_ROWS)
+    if unknown := set(ns.rows) - known:
         sys.exit(f"no such row: {', '.join(sorted(unknown))}")
     try:
         if ns.gpu == "vram":
