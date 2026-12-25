@@ -1,0 +1,102 @@
+# FineDehalo
+
+Vulkan version of `fine_dehalo` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
+
+Removes halos around lines by running [DehaloAlpha](dehaloalpha.md) only inside a narrow band next to detected lines, leaving both the lines and the rest of the picture untouched.
+
+```python
+core.vsfeel.FineDehalo(
+    clip clip[,
+    float[] blur=1.4,
+    float[] lowsens=50,
+    float[] highsens=50,
+    float ss=1.5,
+    float[] darkstr=0,
+    float[] brightstr=1,
+    int rx=2,
+    int ry=rx,
+    float[] thmi=80,
+    float[] thma=128,
+    float[] thlimi=50,
+    float[] thlima=100,
+    int[] exclude=1,
+    int pre_ss=1,
+    int[] planes=0,
+    clip edgemask,
+    clip dehaloed,
+    int show_mask=0]
+)
+```
+
+## Parameters
+
+Parameters with `[]` (except `planes`) take one value for all planes or one per plane.
+
+- ### `blur`, `lowsens`, `highsens`
+    (float[], defaults: 1.4, 50, 50): Halo width and detail protection, passed to [DehaloAlpha](dehaloalpha.md).
+- ### `ss`
+    (float, default: 1.5, range: 1..4): Internal upscaling factor, passed to [DehaloAlpha](dehaloalpha.md). `1` runs faster.
+- ### `darkstr`, `brightstr`
+    (float[], defaults: 0, 1): Strength of dark and bright halo removal, passed to [DehaloAlpha](dehaloalpha.md). By default, only bright halos are removed.
+- ### `rx`, `ry`
+    (int, defaults: 2, `rx`, range: 0..6): Horizontal and vertical width in pixels of the halo band around detected lines.
+- ### `thmi`, `thma`
+    (float[], defaults: 80, 128, range: 0..255): Lower and upper edge thresholds for finding lines. Below `thmi` is not a line, above `thma` is a line, and values in between fade smoothly.
+- ### `thlimi`, `thlima`
+    (float[], defaults: 50, 100, range: 0..255): Lower and upper thresholds for the mask that excludes closely packed lines.
+- ### `exclude`
+    (int[], default: 1): Set to `1` to skip areas with closely packed lines, such as text.
+- ### `pre_ss`
+    (int, default: 1, values: 1, 2, or 4): Upscale with [NNEDI3](nnedi3.md) before dehaloing for cleaner results. `2` is about 3.6x as slow and `4` is much slower; cannot be used with `edgemask` or `dehaloed`.
+- ### `planes`
+    (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only).
+- ### `edgemask`
+    (clip, optional): Custom edge mask (a clip marking lines); by default, built with Robinson3. Must match `clip` in format, dimensions, and frame count (may be gray when processing luma only).
+- ### `dehaloed`
+    (clip, optional): Custom dehaloed clip to apply inside the halo band instead of running DehaloAlpha. Same format rules as `edgemask`.
+- ### `show_mask`
+    (int, default: 0): Set to `1` to output the halo mask instead of the filtered clip, useful when tuning `rx` and `thmi`/`thma`.
+
+Accepts gray and YUV clips.
+
+## Examples
+
+```python
+# Inspect the halo mask
+mask = core.vsfeel.FineDehalo(clip, rx=3, show_mask=True)
+
+dehaloed = core.vsfeel.FineDehalo(clip, rx=3, blur=2)
+```
+
+## Instead of vs-jetpack's fine_dehalo
+
+```python title="vs-jetpack"
+from vsdehalo import fine_dehalo
+from vsmasktools import Kirsch
+
+dehaloed = fine_dehalo(clip, pre_ss=2)
+
+# Another edge mask
+dehaloed = fine_dehalo(clip, edgemask=Kirsch)
+
+# Two passes and contra-sharpening
+dehaloed = fine_dehalo(clip, blur=(1.2, 1.8), contra=0.5)
+```
+
+```python title="vsfeel"
+from vsmasktools import Kirsch
+from vsrgtools import contrasharpening_dehalo
+
+dehaloed = core.vsfeel.FineDehalo(clip, pre_ss=2)
+
+# Another edge mask
+dehaloed = core.vsfeel.FineDehalo(clip, edgemask=Kirsch().edgemask(clip))
+
+# Two passes and contra-sharpening, which runs on the CPU
+rounds = core.vsfeel.DehaloAlpha(clip, blur=1.2)
+rounds = core.vsfeel.DehaloAlpha(rounds, blur=1.8)
+rounds = contrasharpening_dehalo(core.std.GPUDownload(rounds), clip, 0.5)
+dehaloed = core.vsfeel.FineDehalo(clip, dehaloed=rounds)
+```
+
+In 16-bit integer clips, a few pixels differ, by up to 5 (out of 65535) with `pre_ss`. Float clips differ only by rounding. `show_mask` replaces `attach_masks`, and `edgeproc` is omitted because it does nothing in vs-jetpack 3.0.

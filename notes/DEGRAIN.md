@@ -68,9 +68,10 @@ samples, in a few cells per frame, come from another vector of nearly the same S
 
 ## Performance
 
-`feel_degrain`, ms per frame, 1080p 4:2:0 u16, from memory to memory, 12 requests. The CPU is a
-Core Ultra 9 285K with vs-jetpack's `mc_degrain`; "vk" is the same chain with mvutensilsvk,
-whose vectors differ from MVUtensils'; "-" was not measured.
+`feel_degrain`, ms per frame, 1080p 4:2:0 u16, from memory to memory, 12 requests. The CPU
+is the same for all cards, 22 of the 24 threads of a Core Ultra 9 285K, with vs-jetpack's
+`mc_degrain`; "vk" is the same chain with mvutensilsvk, whose vectors differ from MVUtensils';
+"-" was not measured.
 
 | tr=2, blksize=64, refine=3 | CPU | Radeon 8060S / vk | RTX 5090 / vk | RTX 5070 / vk | RTX 3060 / vk | RTX 5070 Ti | RTX 2080 Ti |
 |---|---:|---:|---:|---:|---:|---:|---:|

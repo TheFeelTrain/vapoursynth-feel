@@ -248,7 +248,7 @@ times as fast.
 - **Order on a list matters.** Recalculate's blocks once put themselves on it one by one, so
   neighbours ended up far apart and shared no reads: 0.75 instead of 0.33 ms to 8x8 on the RTX
   5090. Now a group puts its blocks there together, a list per direction.
-- **Creation compiles 0.9 s beside the RTX 5090 and 2.5 s beside the RTX 3060**, whose CPU is slow,
+- **Creation compiles 0.9 s beside the RTX 5090 and 2.5 s on 10 CPU threads beside the RTX 3060**
   at blocks 64 refined to 8, and 0.5 and 1.2 s at the defaults. One kernel after the other it was
   3.0 and 8.2, 2.5 and 5.2 s. Now the slowest one counts, settling or rows, to which every copy of
   the comparison or of the look-ups adds. From the cache on disk it takes 0.01 s.
@@ -270,8 +270,11 @@ times as fast.
 - **Compile time.** The patterns doubled it; the rows hold five of them. "Coarse level" and the
   half-pel step as constants of the pipelines take 10 to 15% off that kernel, but at 64x64 they
   would need another one.
-- **Noise at blocks of 16.** At `feel_degrain`'s defaults a fast CPU or mvutensilsvk can be
-  quicker, see the tables in `DEGRAIN.md`. Nearly all of the time goes into the rows.
+- **Noise at blocks of 16.** At `feel_degrain`'s defaults a Core Ultra 9 285K is quicker than
+  the RTX 50 series only with noise of sigma 10, but quicker than the RTX 3060, the RTX 2080 Ti
+  and the Radeon with grain of sigma 2 already. mvutensilsvk is quicker with noise up to sigma
+  4, and beside the RTX 5090 on a clean clip as well. See the tables in `DEGRAIN.md`. Nearly all
+  of the time goes into the rows.
 - Overlaps other than half, `pel=4`, the other values of `search`, and `trymany`.
 
 ## Do not retry

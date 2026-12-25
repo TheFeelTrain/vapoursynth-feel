@@ -213,6 +213,12 @@ GPU time per frame of 1080p luma f32, one pass at a time, RTX 5070 Ti Laptop (dr
   `group_size=16`; its shared DDR5 sets the estimate there.
 - VRAM at 1080p luma: a frame in flight took 126 MiB at `radius=1` and 200 at 2, now 6
   and 11. The shared rings went from 84 to 111 and from 168 to 142 MiB.
+- **If GPU frames leave the script and are freed in the callback**, as in a timing
+  loop, `radius` above 0 gets slower after about 13 s: 331 -> 441 us at `radius=1`,
+  4:2:0, on an RTX 5090. VapourSynth (R82, R83) then frees every frame under its thread
+  pool's lock and waits there for the GPU, threads start in bursts, frames record out of
+  order, and one takes 4.1 searches instead of 3. An encode gets CPU frames and keeps
+  3.0. For timings end the script in a small crop and `std.GPUDownload`.
 
 ## Historical
 

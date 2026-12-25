@@ -1,0 +1,101 @@
+[project]
+site_name = "vapoursynth-feel"
+site_description = "GPU-accelerated filters in Vulkan for VapourSynth"
+site_url = "https://docs.thefeeltra.in/"
+repo_url = "https://github.com/TheFeelTrain/vapoursynth-feel"
+repo_name = "TheFeelTrain/vapoursynth-feel"
+extra_css = ["stylesheets/extra.css"]
+nav = [
+    { "Home" = "index.md" },
+    { "Performance" = "performance.md" },
+    { "vs-jetpack backend" = "functions/backend.md" },
+    { "Denoising" = [
+        { "BM3D" = "filters/bm3d.md" },
+        { "DFTTest" = "filters/dfttest.md" },
+        { "NLMeans" = "filters/nlmeans.md" },
+        { "WNNM" = "filters/wnnm.md" },
+    ] },
+    { "MVUtensils" = [
+        { "feel_degrain" = "functions/feel_degrain.md" },
+        { "Super" = "filters/super.md" },
+        { "Analyse" = "filters/analyse.md" },
+        { "AnalyseMany" = "filters/analysemany.md" },
+        { "Recalculate" = "filters/recalculate.md" },
+        { "Degrain" = "filters/degrain.md" },
+    ] },
+    { "Interpolation" = [
+        { "EEDI3" = "filters/eedi3.md" },
+        { "NNEDI3" = "filters/nnedi3.md" },
+    ] },
+    { "Antialiasing" = [
+        { "BasedAA" = "filters/basedaa.md" },
+        { "EEDI3AA" = "filters/eedi3aa.md" },
+        { "feel_aa" = "functions/feel_aa.md" },
+    ] },
+    { "Debanding" = [
+        { "Deband" = "filters/deband.md" },
+        { "DebandDetailMask" = "filters/debanddetailmask.md" },
+        { "Grainer" = "filters/grainer.md" },
+    ] },
+    { "Cleanup" = [
+        { "DCTFilter" = "filters/dctfilter.md" },
+        { "Deblock" = "filters/deblock.md" },
+        { "DeblockQED" = "filters/deblockqed.md" },
+        { "DehaloAlpha" = "filters/dehaloalpha.md" },
+        { "EdgeCleaner" = "filters/edgecleaner.md" },
+        { "FineDehalo" = "filters/finedehalo.md" },
+        { "HQDering" = "filters/hqdering.md" },
+    ] },
+    { "Sharpening" = [
+        { "AWarp" = "filters/awarp.md" },
+        { "AWarpSharp" = "filters/awarpsharp.md" },
+        { "ContraSharp" = "filters/contrasharp.md" },
+        { "FineSharp" = "filters/finesharp.md" },
+        { "Unsharpen" = "filters/unsharpen.md" },
+    ] },
+    { "Blurring" = [
+        { "Bilateral" = "filters/bilateral.md" },
+        { "GaussBlur" = "filters/gaussblur.md" },
+    ] },
+    { "Masking" = [
+        { "Hysteresis" = "filters/hysteresis.md" },
+        { "Retinex" = "filters/retinex.md" },
+    ] },
+    { "Utility" = [
+        { "Box" = "filters/box.md" },
+        { "Repair" = "filters/repair.md" },
+    ] },
+]
+
+[project.theme]
+features = [
+    "content.code.copy",
+    "navigation.sections",
+    "navigation.top",
+    "search.highlight",
+]
+
+[project.theme.palette]
+scheme = "slate"
+primary = "black"
+accent = "indigo"
+
+[project.validation]
+invalid_links = true
+invalid_link_anchors = true
+
+[project.markdown_extensions.tables]
+
+[project.markdown_extensions.attr_list]
+
+[project.markdown_extensions.toc]
+toc_depth = 3
+permalink = true
+
+[project.markdown_extensions.pymdownx.highlight]
+pygments_lang_class = true
+
+[project.markdown_extensions.pymdownx.superfences]
+
+[project.markdown_extensions.pymdownx.tabbed]
+alternate_style = true

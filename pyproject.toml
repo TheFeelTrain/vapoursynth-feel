@@ -75,6 +75,10 @@ lint = [
     "ruff==0.16.9",
 ]
 
+docs = [
+    "zensical==0.1.8",
+]
+
 [project.urls]
 "Source Code" = "https://github.com/TheFeelTrain/vapoursynth-feel"
 "Bug Tracker" = "https://github.com/TheFeelTrain/vapoursynth-feel/issues"

@@ -5,18 +5,19 @@ per plane, 8 to 16-bit integer, f16 or f32. Integer clips are identical to the r
 
 | 1080p u16, 16 requests, frames stay on the GPU, fps | `edge_cleaner` | from GPU filters | EdgeCleaner |
 |---|---:|---:|---:|
-| Radeon 8060S (RADV 26.2.4) | 717 | 777 | 16 346 |
+| Radeon 8060S (RADV 26.2.4) | - | - | 16 346 |
 | RTX 5090 (615) | 912 | 1275 | 26 065 |
 | RTX 5070 Ti (620) | 456 | 1056 | 18 510 |
-| RTX 5070 (615) | 305 | 345 | 11 939 |
-| RTX 3060 (580) | 440 | 539 | 6 432 |
-| RTX 2080 Ti (595) | 371 | 535 | 4 771 |
+| RTX 5070 (615) | - | - | 11 939 |
+| RTX 3060 (580) | - | - | 6 432 |
+| RTX 2080 Ti (595) | - | - | 4 771 |
 
-The first two columns depend on the CPU and vary by half and more. "From GPU filters" is
-the same chain from core filters, EdgeMasks and Repair, with AWarp on the CPU, as it has
-no GPU version. At 1080p the script limits the RTX 50 cards and the RTX 2080 Ti: at 2160p
-the kernel takes 57 µs per frame on an RTX 5090, 110 on an RTX 5070 Ti, 432 on an RTX
-3060, 268 on an RTX 2080 Ti.
+The first two columns depend on the CPU and vary by half and more: 22 of 24 threads of a Core
+Ultra 9 285K, 18 of 20 of a Core Ultra 7 265KF. The other machines gave half of theirs or less,
+so their numbers are left out. "From GPU filters" is the same chain from core filters, EdgeMasks
+and Repair, with AWarp on the CPU, as it had no GPU version. At 1080p the script limits the RTX
+50 cards and the RTX 2080 Ti: at 2160p the kernel takes 57 µs per frame on an RTX 5090, 110 on
+an RTX 5070 Ti, 432 on an RTX 3060, 268 on an RTX 2080 Ti.
 
 ## Implementation
 

@@ -206,6 +206,31 @@ any `### Added` entry is a minor, and when a change could be argued either way, 
 
 The notes files carry the mechanism; the changelog carries the result.
 
+## Documentation (docs/)
+
+`docs/` is the user documentation, one page per filter and Python function,
+published by `.github/workflows/docs.yml`. A new or changed argument goes onto
+the filter's page, and a new page into its group in `nav` in `zensical.toml` and
+in `docs/index.md`. Keep the shape of the other pages: whose filter it is based
+on, what it does in one or two sentences, the signature in the registered order, a
+list of the parameters, and examples. Every parameter has an entry with its type,
+default, range, and what it does, except an input clip with nothing special about
+it. Its name is a heading (`- ###`), so that the menu on the right lists it. If the
+filter replaces a vs-jetpack function, two blocks titled `vs-jetpack` and `vsfeel`
+show the same calls in the same order. Plain words that a beginner understands,
+nothing about how it works inside.
+
+`tools/benchmark_page.py` writes `docs/performance.md` and the README's tables from
+`docs/benchmarks/`, so don't edit those by hand. With a GPU's name it measures the
+installed one first, with `cpu` the installed CPU, for the references that run there. A
+new filter gets a row in its `FILTERS`, or in `tools/benchmark_chains.py` if it replaces a
+vs-jetpack function.
+
+```bash
+uv run --isolated --only-group docs zensical serve           # preview on http://localhost:8000
+uv run --isolated --only-group docs zensical build --strict  # as the workflow does, fails on broken links
+```
+
 ## Environment (uv)
 
 The dev environment is the project venv, not the system Python or the system
@@ -345,8 +370,8 @@ runs it. Plugins are described separately in `PLUGINS`.
   - `uv run tools/benchmark.py --filter <name>` — one filter
   - `uv run tools/benchmark.py --filter <name> vsfeel vszipcl` — a subset of
     plugins, to compare against references
-  - Timing is adaptive by default: each plugin gets two 3 s runs, and two more
-    5 s runs only when their spread exceeds `--spread` (default 3%), so a
+  - Timing is adaptive by default: each plugin gets three 2 s runs, and three
+    more only when their spread exceeds `--spread` (default 3%), so a
     stable plugin costs 6 s and a noisy one about the old 15 s. `--repeat` and
     `--seconds` pin the classic fixed schedule (3 x 5 s by default) on every
     plugin for runs that must be directly comparable; `--clip PATH` and
@@ -384,12 +409,12 @@ runs it. Plugins are described separately in `PLUGINS`.
   and a cross-machine pair needs the same mode on both sides. Check the reference
   arm's numerics class too: `nnedi3vk` defaults to NVIDIA's fp16
   cooperative-vector path there, and `vszipcu` is a CUDA build.
-- **Every run is timed by wall clock** (3 s per run under the adaptive default,
-  5 s when an arm escalates or `--seconds` pins it): the harness stops vspipe
+- **Every run is timed by wall clock** (2 s per run under the adaptive default,
+  5 s when `--repeat` pins it): the harness stops vspipe
   once its progress reports span the window and reports the frames counted over
-  it, so a slow reference costs no more than a fast filter. The clock ramp is
-  inside the window; do not shrink `--seconds` to iterate faster (the harness
-  warns below 2 s).
+  it, so a slow reference costs no more than a fast filter. The first second is
+  not counted; do not shrink `--seconds` to iterate faster (the harness warns
+  below 2 s).
 
 To benchmark a single filter against the references:
 

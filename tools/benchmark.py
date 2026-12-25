@@ -26,11 +26,10 @@ Usage:
     uv run tools/benchmark.py --filter gaussblur --cpu-cache --download  # old default
     uv run tools/benchmark.py --check-fresh       # refuse to run against a stale .so
 
-Timing is adaptive by default: each plugin gets two 3 s runs, and only if their
-spread exceeds --spread (default 3%) does it get two more 5 s runs, so a stable
+Timing is adaptive by default: each plugin gets three 2 s runs, and only if their
+spread exceeds --spread (default 3%) does it get three more, so a stable
 plugin costs 6 s where the old fixed schedule cost 15 s and a noisy one costs
-about what the old schedule did. fps is comparable across window lengths, so the
-long runs join the same sample set; the median is reported with min/max/spread,
+about what the old schedule did. The median is reported with min/max/spread,
 and the plugin order alternates between runs so clock/thermal drift hits both
 arms of a comparison equally. Passing --repeat and/or --seconds pins the classic
 fixed schedule instead: every plugin gets exactly those runs at that length.
@@ -56,8 +55,9 @@ content for a BlankClip; --no-cache restores live decoding.
 Every run is timed by wall clock, not by frame count: it runs until vspipe's
 progress reports span its window, and fps is the frames it counted over the
 measured span. A slow reference therefore costs the same wall time as vsfeel,
-where a fixed frame count made it dominate the run. The clock ramp is inside
-the window, so do not shrink --seconds to iterate faster.
+where a fixed frame count made it dominate the run. The window starts a second
+after the first frame: until then clocks rise and caches fill, and some plugins
+lose 15% of their speed.
 
 The default path is the chain a GPU filter actually runs in. The cached frames
 are also uploaded to the device and handed to every arm, so a filter that takes
@@ -103,7 +103,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 # The benchmark clip is machine-local and untracked, so the default is a repo
@@ -115,14 +115,15 @@ DEFAULT_TIMEOUT = 900  # seconds per vspipe run (H1: a hang must not hang the ha
 # vspipe's own progress reports.
 DEFAULT_SECONDS = 5.0
 DEFAULT_REPEAT = 3
-# The adaptive default: two short runs per plugin, plus two long ones only when
-# the short pair disagrees by ADAPTIVE_SPREAD_PCT or more. fps is comparable
-# across window lengths, so the long runs join the same sample set.
-ADAPTIVE_SECONDS = 3.0
-ADAPTIVE_REPEATS = 2
-ADAPTIVE_ESCALATE_SECONDS = 5.0
-ADAPTIVE_ESCALATE_REPEATS = 2
+# The adaptive default: three short runs per plugin, plus three more only when they
+# disagree by ADAPTIVE_SPREAD_PCT or more. Not longer ones: 4 s after the first frame,
+# NVIDIA drivers 615 and 620 stall for up to 3 s if the card is at its power limit.
+ADAPTIVE_SECONDS = 2.0
+ADAPTIVE_REPEATS = 3
+ADAPTIVE_ESCALATE_SECONDS = 2.0
+ADAPTIVE_ESCALATE_REPEATS = 3
 ADAPTIVE_SPREAD_PCT = 3.0
+WARMUP_SECONDS = 1.0  # not counted, at the start of every run
 # The generated script's clip length. vspipe stops when the clip runs out, and
 # the clip is a loop over the cached frames, so this is metadata only: it just
 # has to outlast the timed window at even a very high fps.
@@ -1696,47 +1697,6 @@ FILTERS: dict[str, FilterSpec] = {
     ),
 }
 
-# The README's filter table: its rows and the reference each is graded against,
-# the fastest plugin that does the same work on GPU frames. No plugin does that
-# for Repair and Hysteresis, so zsmooth and hysteresis stand in, which run on the CPU.
-README_ROWS = {
-    "bilateral": "vszip",
-    "bm3d": "vszip",
-    "deband": "vszip",
-    "dfttest": "vszip",
-    "eedi3": "vszip",
-    "gaussblur": "vszip",
-    "hysteresis": "hysteresis",
-    "nlmeans": "vszip",
-    "nnedi3": "vszip",
-    "repair": "zsmooth",
-    "wnnm": "nss_vk",
-}
-# vsfeel arguments that make a row the same work (see _bilateral_build).
-README_ARGS = {"bilateral": "fast=1"}
-# Frames vspipe asks for at once, instead of its default, the thread count, which differs
-# between machines. zsmooth's Repair gets slower with more than 8.
-README_REQUESTS = {**dict.fromkeys(README_ROWS, 16), "repair": 8}
-README_CACHE_FRAMES = 100  # more only fill the VRAM, which slows some filters down
-README_NOTE = (
-    "<sub>Output of `tools/benchmark.py --readme`: the clip stays in the GPU's memory, 16 frames "
-    "in flight (Repair 8). Bilateral runs with `fast=1`, the counterpart of vszip's. * runs on "
-    "the CPU. Hover filter names for parameters.</sub>"
-)
-# Arguments the rows pass that are the plugins' defaults anyway, so the table's hover
-# text leaves them out.
-README_DEFAULTS = {
-    "bilateral": "sigma_spatial=3.0, sigma_color=0.02",
-    "bm3d": "bm_range=9, ps_range=4, block_step=8",
-    "deband": "threshold=3.0, radius=16.0",
-    "dfttest": "ftype=0, sigma=8.0, sigma2=8.0, pmin=0.0, pmax=500.0, sbsize=16, sosize=12, "
-    "tbsize=3, swin=0, twin=7, sbeta=2.5, tbeta=2.5, zmean=1, f0beta=1.0",
-    "eedi3": "mdis=20, nrad=2, beta=0.25, vcheck=2, vthresh2=4.0",
-    "nlmeans": "a=2, s=4, wmode=0, wref=1.0",
-    "nnedi3": "dh=0, etype=0",
-    "wnnm": "block_size=8, block_step=8, group_size=8, bm_range=7, ps_num=2, ps_range=4",
-}
-
 
 # ---------------------------------------------------------------------------
 # vspipe timing
@@ -1860,11 +1820,12 @@ def _vspipe_cmd(vpy_path: Path, no_download: bool, requests: int = 0) -> list[st
 
 
 def _timing_from_reports(reports: list[tuple[float, int]], seconds: float) -> Timing | None:
-    """fps over the first report span that reaches ``seconds``, or None."""
-    if len(reports) < 2:
+    """fps over the first report span that reaches ``seconds`` after the warm-up, or None."""
+    warm = [r for r in reports if r[0] - reports[0][0] >= WARMUP_SECONDS]
+    if len(warm) < 2:
         return None
-    t0, n0 = reports[0]
-    for t, n in reports[1:]:
+    t0, n0 = warm[0]
+    for t, n in warm[1:]:
         elapsed = t - t0
         if elapsed >= seconds:
             frames = n - n0
@@ -1951,8 +1912,9 @@ def run_vspipe(
 ) -> Timing | None:
     """Time one vspipe run for ``seconds`` of output and return its throughput.
 
-    The window is vspipe's own progress reports: the first report and the first
-    one at least ``seconds`` later give the frames completed in that span, and
+    The window is vspipe's own progress reports: the first one after
+    WARMUP_SECONDS and the first one at least ``seconds`` later give the frames
+    completed in that span, and
     fps is frames / elapsed. Script evaluation and the cache preload happen
     before the first report and are not counted; the process is stopped once
     the window is reached, so slow and fast arms cost the same wall time.
@@ -2007,7 +1969,7 @@ def run_vspipe(
                 timed_out = True
                 _stop_vspipe(proc, force=True)
                 break
-            if reports and reports[-1][0] - reports[0][0] >= seconds:
+            if _timing_from_reports(list(reports), seconds):
                 break
             if proc.poll() is not None and not reader.is_alive():
                 break
@@ -2334,7 +2296,7 @@ def _run_once(
     """One timed vspipe run of one plugin: the repeat/interleave unit.
 
     ``seconds`` is this run's window, which differs between runs because the
-    adaptive schedule adds 5 s windows to a noisy arm.
+    adaptive schedule can add longer windows to a noisy arm.
     `gpu_cache` (the default) says this arm's chain consumes device-resident
     frames, so the script has to build the GPU cache. `download_inputs` says the
     arm's filter does not accept them and so has to pay std.GPUDownload for
@@ -2714,62 +2676,6 @@ def bench_filter(fname: str, ns: argparse.Namespace, schedule: RunSchedule) -> d
             print(f"  {rank}. {plugin:10s} {speed:9.2f} fps{ratio}")
         print()
     return dict(valid)
-
-
-def readme_name(name: str, call: str, defaults: str = "") -> str:
-    """``name`` with the call behind it as hover text, without ``defaults``."""
-    call = re.sub(r"\(core\.std\.Trim.*\)\)", "ref", call)  # Repair's second clip
-    call = re.sub(r"\[(\w+)\]", r"\1", call)  # one value for all planes
-    first, *rest = re.split(r", (?=\w+=)", call.removesuffix(")"))
-    shown = [arg for arg in rest if arg not in defaults.split(", ")]
-    return f'<span title="{", ".join([first, *shown])})">{name}</span>'
-
-
-def print_readme_table(
-    head: str, names: list[list[str]], columns: dict[str, list[tuple[float, float]]], note: str
-) -> None:
-    """Print one of the README's tables: per format, a (vsfeel, reference) fps pair a row."""
-    printed = []
-    for pairs in columns.values():
-        cells = [
-            (f"{feel:.0f}", f"{ref:.0f}", f"({feel / ref:.2f}x)")
-            if ref
-            else (f"{feel:.0f}", "---", "")  # the reference doesn't take this format
-            for feel, ref in pairs
-        ]
-        a, b, c = (max(map(len, part)) for part in zip(*cells))
-        printed.append([f"`{x:>{a}} / {y:<{b}} {z:>{c}}`" for x, y, z in cells])
-    print(head + "".join(f" {fmt} |" for fmt in columns))
-    print("|---|---|" + "---:|" * len(columns))
-    for (name, reference), cells in zip(names, zip(*printed)):
-        print(f"| {name} | {reference} | " + " | ".join(cells) + " |")
-    print(f"\n{note}")
-
-
-def bench_readme(ns: argparse.Namespace, schedule: RunSchedule) -> None:
-    """Run README_ROWS in every format (or the one --format names) and print the table."""
-    formats = [ns.format] if ns.format else list(FORMAT_TYPES)
-    ns.adaptive_cache = True  # no arm pays a transfer, zsmooth on the CPU included
-    ns.cache_frames = README_CACHE_FRAMES
-    columns: dict[str, list[tuple[float, float]]] = {fmt: [] for fmt in formats}
-    names = {}
-    for ns.format in formats:
-        for fname, reference in README_ROWS.items():
-            ns.plugins = ["vsfeel", reference]
-            ns.requests = README_REQUESTS[fname]
-            if fname in README_ARGS:
-                setattr(ns, f"{fname}_args", README_ARGS[fname])
-            fps = bench_filter(fname, ns, schedule)
-            spec, defaults = FILTERS[fname], README_DEFAULTS.get(fname, "")
-            calls = spec.build(ns, "clip", spec)
-            # * = runs on the CPU
-            shown = f"{reference}*" if reference in ("zsmooth", "hysteresis") else reference
-            names[fname] = [
-                readme_name(name, calls[plugin], defaults)
-                for name, plugin in ((spec.title, "vsfeel"), (shown, reference))
-            ]
-            columns[ns.format].append((fps.get("vsfeel", 0.0), fps.get(reference, 0.0)))
-    print_readme_table("| Filter | Reference |", list(names.values()), columns, README_NOTE)
 
 
 # ---------------------------------------------------------------------------
@@ -3174,7 +3080,7 @@ def check_fresh(install_so: Path | None, build_so: Path | None) -> None:
 # ---------------------------------------------------------------------------
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cache_mb = default_cache_mb()
     parser = argparse.ArgumentParser(
         description="Benchmark vsfeel filters against the reference implementations."
@@ -3197,8 +3103,7 @@ def parse_args() -> argparse.Namespace:
         "stopped once its progress reports span it, and fps is the frames "
         "counted over it. Passing this or --repeat pins the classic fixed "
         "schedule on every plugin instead of the adaptive default, which runs "
-        f"{ADAPTIVE_SECONDS:g}s windows and escalates to "
-        f"{ADAPTIVE_ESCALATE_SECONDS:g}s (pinned default: {DEFAULT_SECONDS:g}s)",
+        f"{ADAPTIVE_SECONDS:g}s windows (pinned default: {DEFAULT_SECONDS:g}s)",
     )
     parser.add_argument(
         "--clip",
@@ -3410,13 +3315,6 @@ def parse_args() -> argparse.Namespace:
         "build and is newer than every source",
     )
     parser.add_argument(
-        "--readme",
-        action="store_true",
-        help="run the rows of the README's filter table, vsfeel against one "
-        "reference each, in every format or the one --format names, and print "
-        "the table. Sets --cache-frames and the number of requests itself",
-    )
-    parser.add_argument(
         "--verbose",
         action="store_true",
         help="print the generated scripts' regime line "
@@ -3450,7 +3348,7 @@ def parse_args() -> argparse.Namespace:
             f"{', '.join(a.key for a in spec.args)}; defaults: {defaults})",
         )
 
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def main() -> None:
@@ -3498,7 +3396,7 @@ def main() -> None:
         print(
             f"warning: --seconds {schedule.initial[0]:g} is short enough that the clock "
             f"ramp and run-to-run swing dominate the fps; the adaptive default uses "
-            f"{ADAPTIVE_SECONDS:g}s and escalates to {ADAPTIVE_ESCALATE_SECONDS:g}s.",
+            f"{ADAPTIVE_SECONDS:g}s.",
             file=sys.stderr,
         )
     if not ns.aa_cache_mb >= 0:
@@ -3516,11 +3414,6 @@ def main() -> None:
     if ns.check_fresh:
         check_fresh(ns.vsfeel_so or _default_plugin_so(), ns.build_so)
     ab = _ab_active(ns)
-    if ns.readme:
-        if ab or ns.plugins or ns.filter != "all":
-            sys.exit("--readme picks its own filters and plugins")
-        bench_readme(ns, schedule)
-        return
     filters = list(FILTERS) if ns.filter == "all" else [ns.filter]
     for fname in FILTERS:
         if getattr(ns, f"{fname}_args", None) and fname not in filters:

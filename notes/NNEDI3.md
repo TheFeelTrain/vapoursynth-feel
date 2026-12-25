@@ -263,6 +263,13 @@ second of standalone loops, as a share of the same loop with literal weights:
 - **Counters reset by the host** to save the first barrier: no change.
 - **Cooperative vectors with more than 64 sums per product**: up to nine times
   slower at 512 on Turing, three on Blackwell. Int8 ones are no faster than half.
+- **Both outputs of a frame in one submission (field=2 and 3).** Submissions never
+  overlap, and on a nearly flat picture most of one is waiting for a single long
+  thread, so two outputs in each give up to 1.4x there. On footage, with 8 threads and a
+  filter behind it, five RTX cards gain 1.04-1.11x while the GPU is the limit, and
+  0.98-1.06x once whole 1080p frames are downloaded; with 4 threads nothing. Left out:
+  about 200 lines, with threads that wait and frames that are held. Built and tested as
+  197cc15.
 
 ## Debug env vars
 

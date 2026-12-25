@@ -2,6 +2,9 @@
 build/
 [Bb]uild*/
 
+# The documentation site (`zensical build`)
+/site/
+
 # Packaging staging (hatch_build.py installs here, then stages the wheel)
 install/
 vapoursynth/

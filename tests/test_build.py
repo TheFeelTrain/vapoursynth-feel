@@ -2,10 +2,12 @@
 half-rounding patcher, and the shipped build tools (the shader-limits checker,
 benchmark script generation, wheel staging)."""
 
+import hashlib
 import importlib.util
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -460,61 +462,201 @@ def test_benchmark_all_arms_failed_is_reported(monkeypatch):
     assert not bench.bench_filter("box", ns, bench._make_schedule(ns))
 
 
-def test_benchmark_readme_table(monkeypatch, capsys):
-    """--readme prints one row per filter, also where the reference has no result."""
-    bench = _load_module("benchmark", BENCHMARK)
-    monkeypatch.setattr(sys, "argv", ["benchmark.py", "--readme", "--synthetic"])
+@pytest.fixture
+def page():
+    return _load_module("benchmark_page", BENCHMARK.with_name("benchmark_page.py"))
 
-    def fake_bench(fname, ns, schedule):
-        spec, reference = bench.FILTERS[fname], bench.README_ROWS[fname]
-        assert ns.plugins == ["vsfeel", reference]
-        assert ns.requests == (8 if fname == "repair" else 16)
-        bench._apply_filter_args(ns, fname, spec)
-        calls = spec.build(ns, "clip", spec)
-        assert reference in calls
-        assert ("fast=1" in calls["vsfeel"]) == (fname == "bilateral")
-        fps = {"vsfeel": 12345.6}
-        return fps if (fname, ns.format) == ("dfttest", "f16") else {**fps, reference: 987.6}
 
-    monkeypatch.setattr(bench, "bench_filter", fake_bench)
-    bench.main()
-    rows = capsys.readouterr().out.splitlines()
-    assert rows[0] == "| Filter | Reference | u16 | f16 | f32 |"
-    assert rows[2 + len(bench.README_ROWS) :] == ["", bench.README_NOTE]
-    full, none = "`12346 / 988 (12.50x)`", "`12346 / ---         `"
-    # the hover text is the call the row runs, without its default arguments
-    dfttest = (
-        '<span title="core.vsfeel.DFTTest(clip)">DFTTest</span>',
-        '<span title="core.vszip.DFTTest(clip)">vszip</span>',
+def test_benchmark_page_and_readme_are_current(page):
+    """Both are made from docs/benchmarks/. After a change there, to a call or to the text, run
+    tools/benchmark_page.py."""
+    for path, text in page.pages().items():
+        assert path.read_text() == text, path.name
+
+
+def test_benchmark_page_cells(page):
+    rows = page.names()["Filters"]
+    # the name links to its page, and the hover text is the call without default arguments
+    assert rows["DFTTest"] == (
+        '[DFTTest](filters/dfttest.md "core.vsfeel.DFTTest(clip)") '
+        '| <span title="core.vszip.DFTTest(clip)">vszip</span>'
     )
-    assert f"| {dfttest[0]} | {dfttest[1]} | {full} | {none} | {full} |" in rows
-    table = "\n".join(rows)
-    assert 'title="core.vsfeel.Bilateral(clip, fast=1)"' in table
-    assert '<span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth*</span>' in table
-    assert 'title="core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)"' in table
+    assert '"core.zsmooth.Repair(clip, ref, mode=3)">zsmooth*<' in rows["Repair"]
+    assert "channels=&#x27;UV&#x27;)" in rows["NLMeans"]  # a quote ends the hover text
+    gpu = {"fps": {"Hysteresis": {"u16": [1000.4], "f16": [900.0], "f32": [80.0]}}}
+    cpu = {"fps": {"Hysteresis": {"u16": [250.0], "f16": [0.0], "f32": [100.0]}}}
+    table = page.table("Filters", rows, gpu, cpu, page.B.FORMAT_TYPES).splitlines()
+    assert len(table) == 3
+    assert table[2].endswith("| `1000 / 250 (4.00x)` | `900 / --- (0.00x)` | `80 / 100 (0.80x)` |")
+    gpu["fps"] = {"Hysteresis": {"u16": [1000.4]}}  # a failed run leaves no fps
+    assert page.table("Filters", rows, gpu, cpu, page.B.FORMAT_TYPES).endswith(
+        "| `1000 / 250 (4.00x)` | `---  ` | `---  ` |"
+    )
 
 
-def test_benchmark_chains_tables(monkeypatch, capsys):
-    """Both tables, with every row vsfeel has and a note for the one it doesn't."""
+def test_benchmark_page_names_the_versions(page):
+    """In every row of the filters. For vs-jetpack in the heading, or per row if they differ."""
+    rows = page.names()
+    fps = {"u16": [2.0, 1.0]}
+    gpu = {"fps": {"WNNM": {"reference": "nss_vk 4.0.0", **fps}, "Repair": {"u16": [2.0]}}}
+    cpu = {"fps": {"Repair": {"reference": "zsmooth 0.20.0", "u16": [1.0]}}}
+    filters = page.table("Filters", rows["Filters"], gpu, cpu, ["u16"])
+    assert ">nss_vk\N{NO-BREAK SPACE}r4</span>" in filters
+    assert ">zsmooth\N{NO-BREAK SPACE}0.20*</span>" in filters
+
+    def functions(version):
+        gpu = {"fps": dict.fromkeys(("feel_aa", "feel_degrain"), {"u16": [2.0]})}
+        used = {"feel_aa": "vs-jetpack 3.0.0", "feel_degrain": f"vs-jetpack {version}"}
+        cpu = {"fps": {row: {"reference": x, "u16": [1.0]} for row, x in used.items()}}
+        return page.table("Functions", rows["Functions"], gpu, cpu, ["u16"])
+
+    assert functions("3.0.0").startswith("| vsfeel | vs-jetpack\N{NO-BREAK SPACE}3.0.0 |")
+    assert functions("3.0.0").count("3.0.0") == 1
+    mixed = functions("3.1.0")
+    assert mixed.startswith("| vsfeel | vs-jetpack |")
+    assert "3.0.0</span>" in mixed and "3.1.0</span>" in mixed
+
+
+def _stub_measuring(monkeypatch, tmp_path, page, bench):
+    """Measure in ``tmp_path``, with ``bench(row, fmt, arms)`` for the fps."""
+    (tmp_path / "clip.mkv").write_bytes(b"")
+    (tmp_path / "benchmarks").mkdir()
+    monkeypatch.setattr(page, "DOCS", tmp_path)
+    monkeypatch.setattr(page, "installed", lambda kind: "this one")
+    names = {*page.FILTERS.values(), "vs-jetpack"}
+    monkeypatch.setattr(page, "versions", lambda: {name: f"{name} 2" for name in names})
+    monkeypatch.setattr(page.B, "DEFAULT_CLIP", str(tmp_path / "clip.mkv"))
+    monkeypatch.setattr(page, "CLIP_SHA256", hashlib.sha256(b"").hexdigest())
+    monkeypatch.setattr(
+        page.B, "bench_filter", lambda row, ns, _: bench(row, ns.format, ns.plugins)
+    )
+    monkeypatch.setattr(
+        page.C, "bench_row", lambda row, fmt, *a: bench(page.C._name(row.vsfeel), fmt, a[-1])
+    )
+
+
+def test_benchmark_page_new_version_that_fails(monkeypatch, tmp_path, page):
+    """A new version of a reference that fails in a format it takes isn't saved as 0."""
+
+    def bench(row, fmt, arms):
+        return dict.fromkeys(arms[:1] if (row, fmt) == ("eedi3", "f32") else arms, 5.0)
+
+    _stub_measuring(monkeypatch, tmp_path, page, bench)
+    results = tmp_path / "benchmarks" / "card.json"
+    before = {"reference": "vszip 1", **dict.fromkeys(("u16", "f16", "f32"), [7.0, 6.0])}
+    results.write_text(json.dumps({"gpu": "this one", "fps": {"EEDI3": before}}))
+    with pytest.raises(SystemExit, match=r"failed: EEDI3 \(f32\)$"):
+        page.measure("card", [])
+    assert json.loads(results.read_text())["fps"]["EEDI3"] == {
+        "reference": "vszip 2",
+        "u16": [5.0, 5.0],
+        "f16": [5.0, 5.0],
+    }
+
+
+def test_benchmark_page_reference_that_fails_at_first(monkeypatch, tmp_path, page):
+    """On a new machine, only the formats a reference doesn't take are saved as 0."""
+    lacks = [("hysteresis", "f16"), ("Grainer, poisson", "f32")]
+
+    def bench(row, fmt, arms):
+        failed = row == "AWarpSharp" or (row, fmt) in lacks
+        return {} if failed else dict.fromkeys(arms, 5.0)
+
+    _stub_measuring(monkeypatch, tmp_path, page, bench)
+    with pytest.raises(SystemExit, match=r"failed: AWarpSharp \(u16\), AWarpSharp \(f32\)$"):
+        page.measure("cpu", [])
+    fps = json.loads((tmp_path / "benchmarks" / "cpu-this-one.json").read_text())["fps"]
+    assert "AWarpSharp" not in fps
+    assert fps["Hysteresis"]["f16"] == fps["Grainer, poisson"]["f32"] == [0.0]
+
+
+@pytest.mark.parametrize("name", ["card", "cpu"])
+def test_benchmark_page_measures(monkeypatch, tmp_path, page, name):
+    """A GPU's file gets vsfeel and the references on the GPU, a CPU's the other references.
+    A failed run leaves what is there."""
+    asked = {}
+
+    def bench(row, fmt, arms):
+        asked[row] = arms
+        return {} if row == "wnnm" else dict.fromkeys(arms, 5.0)
+
+    _stub_measuring(monkeypatch, tmp_path, page, bench)
+    results = tmp_path / "benchmarks" / f"{name.replace('cpu', 'cpu-this-one')}.json"
+    before = {"WNNM": {"u16": [7.0, 6.0]}}
+    for row, reference in {"Repair": "zsmooth 1", "BM3D": "vszip 1", "EEDI3": "vszip 2"}.items():
+        before[row] = {"reference": reference, "u8": [7.0]}
+    results.write_text(json.dumps({name.replace("card", "gpu"): "this one", "fps": before}))
+
+    clip = tmp_path / "clip.mkv"
+    clip.write_bytes(b"another")
+    with pytest.raises(SystemExit, match="same clip"):
+        page.measure(name, [])
+    clip.write_bytes(b"")
+    if name == "cpu":
+        page.measure(name, [])
+        rows = page.names()
+        chains = {*rows["vs-jetpack equivalents"], *rows["Functions"]}
+        assert set(asked) == {"hysteresis", "repair"} | chains - {"Grainer, placebo"}
+        assert (asked["repair"], asked["Unsharpen"]) == (["zsmooth"], ["vs-jetpack"])
+    else:
+        with pytest.raises(SystemExit, match=r"failed: WNNM \(u16\)"):
+            page.measure(name, [])
+        assert asked["bm3d"] == ["vsfeel", "vszip"]
+        assert asked["repair"] == asked["Unsharpen"] == ["vsfeel"]
+        assert asked["Grainer, placebo"] == ["vsfeel", "vs-jetpack"]  # on the GPU, too
+    fps = json.loads(results.read_text())["fps"]
+    assert fps["WNNM"]["u16"] == [7.0, 6.0]
+    # what was measured with another version of the reference goes
+    formats = dict.fromkeys(("u16", "f16", "f32"), [5.0] if name == "cpu" else [5.0, 5.0])
+    if name == "cpu":
+        assert fps["Unsharpen"] == {"reference": "vs-jetpack 2", "u16": [5.0], "f32": [5.0]}
+        assert fps["Repair"] == {"reference": "zsmooth 2", **formats}
+    else:
+        assert fps["Unsharpen"] == {"u16": [5.0], "f32": [5.0]}
+        assert fps["BM3D"] == {"reference": "vszip 2", **formats}
+        assert fps["EEDI3"] == {"reference": "vszip 2", "u8": [7.0], **formats}
+
+    monkeypatch.setattr(page, "installed", lambda kind: "another")
+    if name == "cpu":
+        page.measure(name, ["Repair"])
+        another = json.loads(results.with_name("cpu-another.json").read_text())
+        assert another["cpu"] == "another" and [*another["fps"]] == ["Repair"]
+    else:
+        with pytest.raises(SystemExit, match="this one"):
+            page.measure(name, ["Repair"])
+
+
+def test_benchmark_page_names_the_cpu(monkeypatch, tmp_path, page):
+    """A GPU is compared with the CPU of its machine if that was measured, else with DEFAULT_CPU."""
+    results = shutil.copytree(page.DOCS / "benchmarks", tmp_path / "benchmarks")
+    monkeypatch.setattr(page, "DOCS", tmp_path)
+    ryzen = "AMD Ryzen 9 9950X 16-Core Processor"
+    gpu = {"gpu": "AMD Radeon RX 9070 XT (RADV NAVI48)", "cpu": ryzen}
+    gpu["fps"] = {"Repair": {"u16": [100.0]}, "Unsharpen": {"u16": [100.0]}}
+    (results / "rx-9070-xt.json").write_text(json.dumps(gpu))
+
+    def tab():
+        text = page.pages()[tmp_path / "performance.md"]
+        return re.search(r'=== "Radeon RX 9070 XT"\n(.*?)(?==== |\Z)', text, re.DOTALL)[1]
+
+    assert "on a Radeon RX 9070 XT and an Intel Core Ultra 9 285K (" in tab()
+    cpu = {"cpu": ryzen, "fps": {"Repair": {"u16": [50.0]}, "Unsharpen": {"u16": [25.0]}}}
+    (results / "cpu-ryzen-9-9950x.json").write_text(json.dumps(cpu))
+    assert "on a Radeon RX 9070 XT and an AMD Ryzen 9 9950X (" in tab()
+    assert "<code>100 / 50 (2.00x)</code>" in tab() and "<code>100 / 25 (4.00x)</code>" in tab()
+    others = page.pages()[tmp_path / "performance.md"].replace(tab(), "")
+    assert "on an RTX 5090 and an Intel Core Ultra 9 285K (" in others and "9950X" not in others
+
+
+def test_benchmark_chains_reports_a_failed_call(monkeypatch):
     chains = _load_module("benchmark_chains", BENCHMARK.with_name("benchmark_chains.py"))
     monkeypatch.setattr(sys, "argv", ["benchmark_chains.py", "--clip", str(BENCHMARK)])
-    monkeypatch.setattr(chains, "_probe", lambda *a: (1080, {"HQDering": "no such function"}))
-    monkeypatch.setattr(chains, "bench_copy", lambda *a: 1782.6)
-    monkeypatch.setattr(chains, "bench_row", lambda *a: (1000.4, 250.0))
-    monkeypatch.setenv("PYTHONPATH", "")
+    fps = {"vsfeel": 2.0, "vs-jetpack": 1.0}
+    monkeypatch.setattr(chains, "bench_row", lambda row, fmt, *a: fps)
     chains.main()
-    out, err = capsys.readouterr()
-    rows = [line for line in out.splitlines() if line.startswith("| <span")]
-    assert len(rows) == len(chains.REPLACEMENTS) + len(chains.FUNCTIONS) - 1
-    cell = "`1000 / 250 (4.00x)`"
-    assert rows[0] == (
-        '| <span title="core.vsfeel.AWarpSharp(clip)">AWarpSharp</span> '
-        '| <span title="vsrgtools.awarpsharp(clip)">awarpsharp</span> '
-        f"| {cell} | {cell} |"
-    )
-    assert out.index("#### vs-jetpack replacements") < out.index("#### Functions")
-    assert out.count("to about 1,800 fps at 1080p in 16 bit") == 2
-    assert "HQDering" not in out and "HQDering is skipped: no such function" in err
+    monkeypatch.setattr(chains, "bench_row", lambda row, fmt, *a: {} if fmt == "f32" else fps)
+    with pytest.raises(SystemExit, match=r"AWarpSharp \(f32\), .*feel_degrain \(f32\)$"):
+        chains.main()
 
 
 def test_plugin_library_name_follows_the_platform(monkeypatch):
@@ -607,9 +749,9 @@ def test_vspipe_plugin_path_matches_the_install():
 
 
 def test_benchmark_time_window_counts_frames(monkeypatch):
-    """The window is the first report span at least --seconds long."""
+    """The window is the first report span at least --seconds long after the warm-up."""
     bench = _load_module("benchmark", BENCHMARK)
-    reports = [(0.0, 1), (0.5, 501), (1.0, 1001), (1.5, 1501)]
+    reports = [(0.0, 1), (0.5, 100), (1.0, 400), (1.5, 900), (2.0, 1400), (2.5, 1900)]
     timing = bench._timing_from_reports(reports, 1.0)
     assert timing is not None
     assert timing.frames == 1000

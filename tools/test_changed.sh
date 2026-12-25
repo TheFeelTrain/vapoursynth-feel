@@ -141,12 +141,12 @@ for path in "${paths[@]}"; do
                     add_test tests/test_eedi3aa.py
                     add_test tests/test_eedi3h.py
                     add_test tests/test_basedaa.py ;;
-                gaussblur)
-                    add_test tests/test_gaussblur.py
-                    add_test tests/test_unsharpen.py ;;
                 bilateral|box|dering|nnedi3)
                     add_test "tests/test_${filter}.py"
                     add_test tests/test_basedaa.py ;;
+                gaussblur)
+                    add_test tests/test_gaussblur.py
+                    add_test tests/test_unsharpen.py ;;
                 retinex)
                     add_test tests/test_retinex.py
                     add_test tests/test_deband_mask.py ;;
@@ -174,7 +174,7 @@ for path in "${paths[@]}"; do
             esac ;;
         src/*)
             add_shared "$path" ;;
-        tools/*|hatch_build.py|.github/*)
+        tools/*|hatch_build.py|.github/*|README.md|docs/performance.md|docs/benchmarks/*)
             add_test tests/test_build.py ;;
         pyproject.toml|uv.lock|.python-version|CMakeLists.txt)
             add_shared "$path" ;;
@@ -190,7 +190,7 @@ for path in "${paths[@]}"; do
             add_test tests/test_vsaa.py ;;
         vsfeel/*)
             add_test tests/test_python_backend.py ;;
-        AGENTS.md|README.md|CHANGELOG.md|LICENSE|THIRD-PARTY-LICENSES)
+        AGENTS.md|CHANGELOG.md|LICENSE|THIRD-PARTY-LICENSES|docs/*|zensical.toml)
             continue ;;
         .clang-format|.clang-tidy|.editorconfig|.gitignore|.gitattributes)
             continue ;;

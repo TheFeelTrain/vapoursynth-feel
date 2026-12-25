@@ -19,9 +19,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Hysteresis, a GPU version of the vapoursynth-hysteresis plugin
 - FineSharp, a GPU version of `vsrgtools.fine_sharp`
 - ContraSharp, a GPU version of `vsrgtools.contrasharpening`
+- Unsharpen, a GPU version of `vsrgtools.unsharpen`
 - `vsfeel.feel_degrain`, a GPU version of `vsdenoise.mc_degrain`
 - Super, Analyse, AnalyseMany, Recalculate, and Degrain, GPU versions of MVUtensils' filters
-- Unsharpen, a GPU version of `vsrgtools.unsharpen`
 - DehaloAlpha, a GPU version of `vsdehalo.dehalo_alpha`
 - FineDehalo, a GPU version of `vsdehalo.fine_dehalo`
 - Grainer, a GPU version of `vsdeband.Grainer`
