@@ -630,22 +630,22 @@ def test_benchmark_page_names_the_cpu(monkeypatch, tmp_path, page):
     """A GPU is compared with the CPU of its machine if that was measured, else with DEFAULT_CPU."""
     results = shutil.copytree(page.DOCS / "benchmarks", tmp_path / "benchmarks")
     monkeypatch.setattr(page, "DOCS", tmp_path)
-    ryzen = "AMD Ryzen 9 7950X 16-Core Processor"
-    gpu = {"gpu": "AMD Radeon RX 7900 XTX (RADV NAVI31)", "cpu": ryzen}
+    ryzen = "AMD Ryzen 9 9950X 16-Core Processor"
+    gpu = {"gpu": "AMD Radeon RX 9070 XT (RADV NAVI48)", "cpu": ryzen}
     gpu["fps"] = {"Repair": {"u16": [100.0]}, "Unsharpen": {"u16": [100.0]}}
-    (results / "rx-7900-xtx.json").write_text(json.dumps(gpu))
+    (results / "rx-9070-xt.json").write_text(json.dumps(gpu))
 
     def tab():
         text = page.pages()[tmp_path / "performance.md"]
-        return re.search(r'=== "Radeon RX 7900 XTX"\n(.*?)(?==== |\Z)', text, re.DOTALL)[1]
+        return re.search(r'=== "Radeon RX 9070 XT"\n(.*?)(?==== |\Z)', text, re.DOTALL)[1]
 
-    assert "on a Radeon RX 7900 XTX and an Intel Core Ultra 9 285K (" in tab()
+    assert "on a Radeon RX 9070 XT and an Intel Core Ultra 9 285K (" in tab()
     cpu = {"cpu": ryzen, "fps": {"Repair": {"u16": [50.0]}, "Unsharpen": {"u16": [25.0]}}}
-    (results / "cpu-ryzen-9-7950x.json").write_text(json.dumps(cpu))
-    assert "on a Radeon RX 7900 XTX and an AMD Ryzen 9 7950X (" in tab()
+    (results / "cpu-ryzen-9-9950x.json").write_text(json.dumps(cpu))
+    assert "on a Radeon RX 9070 XT and an AMD Ryzen 9 9950X (" in tab()
     assert "<code>100 / 50 (2.00x)</code>" in tab() and "<code>100 / 25 (4.00x)</code>" in tab()
     others = page.pages()[tmp_path / "performance.md"].replace(tab(), "")
-    assert "on an RTX 5090 and an Intel Core Ultra 9 285K (" in others and "7950X" not in others
+    assert "on an RTX 5090 and an Intel Core Ultra 9 285K (" in others and "9950X" not in others
 
 
 def test_benchmark_chains_reports_a_failed_call(monkeypatch):
