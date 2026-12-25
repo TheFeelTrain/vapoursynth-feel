@@ -770,26 +770,49 @@ def test_bm3d_rejects_oversized_split_handoff(monkeypatch):
         BM3D(src, sigma=SIGMA, radius=0, block_step=1)
 
 
+def _jumping(clip):
+    """The clip with a jump and another brightness in every frame, so that little matches."""
+    return vs.core.std.Splice(
+        [
+            clip[n]
+            .std.CropAbs(clip.width - 64, clip.height - 64, 14 * n % 64, 22 * n % 64)
+            .std.Expr([f"x {n % 3 * 1500} +", ""])
+            for n in range(clip.num_frames)
+        ]
+    )
+
+
 @pytest.mark.parametrize(
-    "radius,bm_range,ps_range",
-    [(0, BM_RANGE, PS_RANGE), (2, BM_RANGE, PS_RANGE), (2, 127, 32)],
-    ids=["spatial", "temporal", "widest"],
+    "radius,bm_range,ps_range,jumping",
+    [
+        (0, BM_RANGE, PS_RANGE, False),
+        (2, BM_RANGE, PS_RANGE, False),
+        (2, BM_RANGE, PS_RANGE, True),
+        (2, 127, 32, False),
+    ],
+    ids=["spatial", "temporal", "motion", "widest"],
 )
-def test_bm3d_split_kernel_matches_fused(clip_yuv420p16, monkeypatch, radius, bm_range, ps_range):
+def test_bm3d_split_kernel_matches_fused(
+    clip_yuv420p16, monkeypatch, radius, bm_range, ps_range, jumping
+):
     """The split's handoff must not race across the three YUV groups.
 
     YUV420 gives one entry per processed plane, and one entry's matcher runs
     beside another's filter; this compares every plane against the fused path.
     The widest ranges are the last ones a place in the fused kernel's lists has
-    bits for.
+    bits for. With motion many of its blocks need the step that measures what the
+    lists left out. Only this test sees a bound there that rules out too much: a
+    traced run, as in test_bm3d_matcher.py, does without the one from the means. It
+    can't see one that rules out too little, which only takes longer.
     """
+    clip = _jumping(clip_yuv420p16) if jumping else clip_yuv420p16
     kwargs = dict(
         sigma=SIGMA, radius=radius, bm_range=bm_range, ps_range=ps_range, block_step=BLOCK_STEP
     )
     monkeypatch.setenv("VSFEEL_BM3D_SPLIT_KERNEL", "0")
-    fused = BM3D(clip_yuv420p16, **kwargs)
+    fused = BM3D(clip, **kwargs)
     monkeypatch.setenv("VSFEEL_BM3D_SPLIT_KERNEL", "1")
-    split = BM3D(clip_yuv420p16, **kwargs)
+    split = BM3D(clip, **kwargs)
     for n in (0, 5, 23):
         a = fused.get_frame(n)
         b = split.get_frame(n)

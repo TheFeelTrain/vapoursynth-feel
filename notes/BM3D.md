@@ -57,12 +57,8 @@ RTX 5090 (driver 620.85), the same at r=1 / 2 and final r=1 / 2: **4287 / 2980 /
 vszip does less there: it keeps two candidates per neighbour frame, not eight, and
 drops a second window that starts within two pixels of the first.
 
-Radeon 8060S (Mesa 26.2), 1080p f32 luma of real footage, fps, medians of two 3 s windows:
-
-| arm | r=0 | r=1 | r=2 |
-|---|---|---|---|
-| vsfeel | **1915** | **1054** | **784** |
-| vszip 25 (Vulkan) | 1364 | 702 | 507 |
+Radeon 8060S (Mesa 26.2), 1080p f32 luma of real footage, r=0 / 1 / 2: **1915 / 1054 /
+784** fps against vszip's 1364 / 702 / 507, before the faster search with motion.
 
 ## Implementation
 
@@ -90,11 +86,10 @@ here are in the code; this section records only what a reader cannot infer.
   frame requests the widest entry's window and the shared rings are sized for it.
 - **Search.** The reference block is group index 0, excluded from the current-frame
   scan by origin. Each neighbour frame is searched over the union of its clipped
-  predictive windows, each origin once (matching the CPU's `GenSearchPos`/`unique`):
-  an
-  origin belongs to the first window that has it. Every candidate gets a direct SSD
-  against the same fixed reference patch — shifted-column reuse is invalid and
-  changes ranks. A frame keeps its best eight qualifying candidates in
+  predictive windows, each origin once (matching the CPU's `GenSearchPos`/`unique`): it
+  belongs to the first window that has it. What decides is a direct SSD against the same
+  fixed reference patch (shifted-column reuse is invalid and changes ranks); bounds only
+  spare it where it can't count. A frame keeps its best eight qualifying candidates in
   `(error, y, x)` order; only its first `ps_num` seed the next frame, and both
   temporal directions restart from the current frame's seeds.
 - **The fused kernel ranks at 8 bits and decides exactly.** A tile is 5x5 origins of
@@ -103,17 +98,17 @@ here are in the code; this section records only what a reader cannot infer.
   samples an instruction. A block keeps its 16 nearest and measures them exactly,
   nearest first, until nothing further down can enter the group or seed the next frame:
   8-9 of 360 origins in the centre frame, 3-4 in each other one. Where the list ends
-  before that, one more pass over the tiles measures the rest (4-18% of the workgroups
-  in the centre frame, 3-6% later, two 1080p clips). Why the bound is safe is in
-  `bm3d.comp`; the scale has to be the block's. One per tile leaves 28-57 candidates.
+  before that, one more pass over the tiles measures the rest: in 2-6% of the workgroups
+  of a calm neighbour frame, but 30-48% with motion, where clamping to the block's range
+  lets 58 origins through and 3 count. The means' difference, another safe bound, leaves 7.
+  Why both are safe is in `bm3d.comp`; the scale has to be the block's, not the tile's.
 - **Its eight blocks share their work.** 64 lanes work off the tiles of all of them, and
   the exact distances too; one lane a block keeps its lists. All of it goes through
   shared memory behind workgroup barriers, so the search needs no subgroup operation.
   A place in a list has up to 16 bits, enough for 256 origins each way: both
   `2*bm_range+1` and `bm_range+2*ps_range*radius+1`, since the windows can move apart by
-  two `ps_range` a frame. There are two seeds. Beyond either, and on AMD GPUs without
-  the dot product (its `...4x8BitPackedUnsignedAccelerated` property), the split pair
-  runs.
+  two `ps_range` a frame. There are two seeds. Beyond either, and on AMD GPUs without the
+  dot product (`...4x8BitPackedUnsignedAccelerated`), the split pair runs.
 - **The split's matcher picks the same groups, bit for bit.** Two lanes own a block and a
   step compares it with 10, 14 or 18 origins side by side (`bm3d_match_tile`), so a sample
   is loaded once for up to eight of them, as aligned vec4s shifted into place. One key,
@@ -241,6 +236,12 @@ Current-frame mechanisms only; superseded numbers live (at most) in Historical.
   with the lists passed on in halves, more waves fit and it is 4-5% slower.
 - **An atomic add costs by the cache line it touches, not by the float** (8060S): 16.6 M
   adds take 256 us in runs of 8 and 92 in runs of 16 or 32. A block's rows are runs of 8.
+- **The pass for the rest stays out of the ranking's loop.** Inside, it cost calm footage 5%,
+  though it hardly ran. With that and the means, r=2 takes 0.87 of the time with motion, other
+  footage 0.92-0.97, r=0 the same. In fps: 1.10-1.15x on the public clip's first 100 frames,
+  which move most, 1.03x on all 1000.
+- **1920x432 on a Radeon 8060S stands in for 1080p on an RX 7900 XTX**: the same load per
+  compute unit. 1249 and 1537 fps on 100 and 1000 frames, the real card 1286 and 1546.
 - **Its worst case is noise far below an 8-bit step** (sd 0.0005): the scale cannot tell
   the origins apart, nearly all blocks need the extra pass, and r=0 takes 1.10 of the old
   kernel's time, r=2 0.89. Room of 1/255 around a block's range makes that 1.24 and 1.05,
@@ -316,6 +317,19 @@ Dead ends and superseded mechanisms only. One or two bullets each; the replaceme
 is named. Correctness-only rounds with no surviving mechanism are omitted — their
 fixes are visible in `src/` and pinned by tests.
 
+- **2026-12-25 — lost on the way to a faster search with motion** (8060S, r=2, kernel time):
+  - The rest's origins handed to all lanes, one each: 0.83-0.87 with motion like the pass
+    that ships, but 1.02-1.07 where many tiles are left. The rounds cost more than idle lanes.
+  - Up to four lanes sharing a tile's origins: the same time. The samples read are the limit.
+  - Testing the means with all rows in registers: 256 VGPRs instead of 144, 1.35-1.40.
+  - By simulation only: the means in the ranking itself would spare most of the pass, but
+    every tile would pay for it; those of a tile's middle columns alone spare almost nothing.
+- **2026-12-25 — two or four centres side by side in one submission, not taken.** A 1080p
+  frame has too few workgroups to fill a large GPU to its end, and the fused kernel only adds,
+  so nothing forbids it. On 1920x432 (see Performance) two took 0.90-0.94 of the kernel's
+  time, and 91% of the centres found a partner at 16 requests, but fps rose by 1-5%, with
+  four by 7%; 1080p on a Radeon 8060S by 2%. It takes an accumulator per centre more and a
+  request that asks for later sources, which can then fail it.
 - **2026-12-24 — a Radeon and an RTX pick different blocks where two are practically
   equal; left as it is.** Mesa turns the first row's `fma(d1, d1, fma(d0, d0, 0))` into
   `fma(d0, d0, d1 * d1)`, which SPIR-V allows, so 3% of the distances are an ulp off. An
@@ -489,16 +503,12 @@ fixes are visible in `src/` and pinned by tests.
 
 ## Open work
 
-- **The fused kernel is measured on a Radeon 8060S only** (RDNA 3.5). RDNA2, whose
-  filter runs on the CAS loop, and the 7900 XTX are open.
+- **RDNA2 is not measured.** Its filter runs on the CAS loop.
 - **Fewer cache lines per atomic add.** With the accumulator in tiles of 4x4 samples a
   whole 8x8 patch touches 7.6 lines instead of 11.5 on average. Not tried.
 - **The rewritten pair** is measured on GB205 only. Turing to GB206 are open.
-- **The 2-byte copy and store are unvectorized and unmeasured.** `bm3d_copy` converts
-  one element per thread and `store_result` writes one, so a 4-element copy
-  (`uint64` in, `vec4` out) and a packed 8-byte store would cut their instruction
-  counts 4x. The store's catch is alignment (an 8-byte guard or scalar tail) and the
-  copy's ceiling is low; measure first.
+- **The 2-byte copy and store take one element per thread,** unmeasured. Four at once would cut
+  their instructions 4x. The store needs 8-byte alignment, and the copy has little to gain.
 
 ## Do not retry
 
