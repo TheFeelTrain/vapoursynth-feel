@@ -240,6 +240,13 @@ So the kernels exist twice. Those with `-DSHARED` have the tile, and Turing uses
 without it, too (`deband_shared`). The others declare no shared memory. A specialization
 constant that turns the tile off is not enough.
 
+- **A declaration alone does nothing.** The module has to refer to the variable. One load
+  that nothing uses is enough, also in code that is compiled out.
+- **Only Deband reacts.** On the RTX 2080 Ti 53 settings of the other filters stay within
+  their scatter with such a word. On the 30 and 50 series the kernels that declare shared
+  memory they don't use (one of BM3D's, EEDI3's `vcheck`, Grainer's generators) are as fast
+  without it.
+
 ### Two neighbours per thread without the tile
 
 For 16-bit clips up to two rounds. Same measure, u16.

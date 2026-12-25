@@ -142,9 +142,9 @@ The "of" rows are cuts of an earlier version, against its total.
   | RTX 3060 | 1.28 | 1.29 | 1.31 | 1.05 |
   | RTX 2080 Ti | 1.21 | 1.08 | 1.05 | 1.18 |
 
-- **Reading one row ahead** gives 1.15x on the 5070, 1.16x on the 5070 Ti, 1.13x on the 5090
-  and 1.16x on the 3060 at 2160p to 2880p u16. The 2080 Ti loses 2% to 5% with it, and
-  at f32 no card gains.
+- **Reading one row ahead** pays off at u16 on the 3060 and the 50 series. The 2080 Ti loses
+  a little with it, and at f32 no card gains. The runs didn't set the number of threads, so
+  they are not quoted.
 - **The strips' length depends on the picture and the GPU's cores.** Long ones do less twice.
   But a strip is a chain of reads, and a small picture has too few of them for a large GPU:
   68 of 8 rows in 1080p, for the 170 cores of a 5090. So they get 4 rows if 8 would make
@@ -159,8 +159,8 @@ The "of" rows are cuts of an earlier version, against its total.
   | RTX 5070 | 50 | **1.06** / 0.96 | **1.11** / 1.02 | **1.06** / 1.03 |
   | RTX 3060 | 28 | **0.96** / 1.01 | 1.10 / **1.16** | 1.03 / **1.01** |
 
-- **Large pictures** lose with 4 rows on the old cards: 12% on the 3060 in 2880p at 16 bits, 13%
-  on the 2080 Ti in 8192x8192 at 8 bits. In 2160p both are within 1% at 16 bits.
+- **Large pictures** lose with 4 rows on the 3060 and the 2080 Ti, from about 2880p on. The
+  same runs, so not quoted either.
 
 ## Historical
 
