@@ -22,10 +22,10 @@ using namespace std::string_literals;
 // Filter state
 // ---------------------------------------------------------------------------
 //
-// Repair has all of zsmooth's modes. One dispatch per processed plane, a group of
-// neighbouring samples per thread. The mode and the plane's size are
-// specialization constants of one module, so three planes cost at most three
-// pipelines.
+// Repair has all of zsmooth's modes, and vs-jetpack's 26 to 28. One dispatch per
+// processed plane, a group of neighbouring samples per thread. The mode and the
+// plane's size are specialization constants of one module, so three planes cost
+// at most three pipelines.
 
 constexpr int kBlkX = 16;
 constexpr int kBlkY = 8;
@@ -426,8 +426,8 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
         if (error) {
             modes[i] = i > 0 ? modes[i - 1] : 3;
         }
-        if (modes[i] < 0 || modes[i] > 24) {
-            return set_error("\"mode\" must be between 0 and 24.");
+        if (modes[i] < 0 || modes[i] == 25 || modes[i] > 28) {
+            return set_error("\"mode\" must be 0 to 24 or 26 to 28.");
         }
     }
 

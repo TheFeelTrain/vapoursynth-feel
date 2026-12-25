@@ -26,7 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Grainer, a GPU version of `vsdeband.Grainer`
 - BasedAA, a GPU version of `vsaa.based_aa` with NNEDI3 as the upscaler
 - Bilateral: `fast=1` is about twice as fast and slightly less exact, like vszip's Bilateral
-- Repair supports all of zsmooth's modes, `0-24`, and accepts `repairclip`, zsmooth's name for its reference clip
+- Repair supports all of zsmooth's modes, `0-24`, and vs-jetpack's `26-28`, and accepts `repairclip`, zsmooth's name for its reference clip
 
 ### Removed
 

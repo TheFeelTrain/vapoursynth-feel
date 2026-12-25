@@ -2,9 +2,9 @@
 
 **Shipped.** `core.vsfeel.Repair(clip, repair, mode)` clamps a clip between two
 bounds taken from the reference's 3x3 neighbourhood, with all 24 of zsmooth's
-modes. One dispatch per processed plane, 16 bytes per thread, Gray/YUV/RGB at
+modes and the three vs-jetpack's `repair` adds, 26 to 28. One dispatch per processed plane, 16 bytes per thread, Gray/YUV/RGB at
 u16, f16 or f32. Every mode is bit-exact against `zsmooth.Repair` 0.20 at every
-depth, the frame edge included.
+depth, the frame edge included, and against `vsrgtools.repair` for 26 to 28.
 
 | 1080p Gray, 16 requests, thousand fps | RTX u16 | RTX f16 | RTX f32 | Radeon u16 | Radeon f16 | Radeon f32 |
 |---|---:|---:|---:|---:|---:|---:|
@@ -63,6 +63,12 @@ element type, and the header of the shader lists what each mode does.
   which is what zsmooth's chain of clamps works out to. 21 and 24 take the pair
   whose farther sample is nearest: the same as zsmooth's larger of
   `max - c` and `c - min`.
+- **Rings (26-28):** like 17, for the eight pairs of adjacent neighbours, and 27 and 28 for
+  the opposite ones as well. 28 pairs the top left sample with the right one where 27 takes
+  the left one. Only minimum and maximum, so exact at any depth.
+  `ring_bounds` is shared with the filters that have a Repair inside. vs-jetpack runs these
+  modes as expressions, which repeat the edge sample. One such mode makes it do so on every
+  plane, whatever their modes. Here a plane's edge depends on its own mode only.
 - **Limits:** integers saturate at 0 and 65535 where the reference does. Float stops
   at 0 and 1, or at -0.5 and 0.5 in the chroma of a YUV clip (`CHROMA`).
 - **u16 works in 16-bit pairs**, two samples per instruction where the GPU has it;
@@ -108,6 +114,7 @@ for two or three roundings per pair.
 
 ## Historical
 
+- **2026-12-25 — modes 26 to 28.** RADV compiles all other modes to the same code as before.
 - **2026-12-24 — the other sixteen modes**, and one module per element type instead of
   two. RADV compiles modes 1-4 and 11-14 to the same code as before.
 - **2026-12-23 — groups of samples instead of one.** Replaces the 28-comparator
