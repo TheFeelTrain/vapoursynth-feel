@@ -44,7 +44,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The license is now the GPL, version 3, because many filters are based on GPL filters. Versions up to 1.5.1 were released under the MIT license, which still applies to the plugin's own code in them, but not to the code and data they contain from other projects. `THIRD-PARTY-LICENSES` lists those.
 - Most filters are much faster at 1080p, depending on the GPU and the settings:
-  - EEDI3, EEDI3H, and EEDI3AA 3x to 17x, and up to 24x on Turing, most without `mclip` and less between CPU filters
+  - EEDI3, EEDI3H, and EEDI3AA 2.8x to 17x, and up to 24x on Turing, most without `mclip` and less between CPU filters
   - WNNM 2.5x to 8x, most with `group_size` above 8
   - NLMeans 2x to 4x on NVIDIA GPUs and 4x to 9x on AMD GPUs
   - BM3D 1.5x to 2.3x on NVIDIA GPUs, up to 4.7x on Turing, and 1.1x to 1.7x on AMD GPUs
