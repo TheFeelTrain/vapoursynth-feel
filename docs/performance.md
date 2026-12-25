@@ -27,7 +27,7 @@ hide:
     | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth 0.20*</span> | <code>36687 / 4361   (8.41x)</code> | <code>36820 / 93    (395.49x)</code> | <code>35318 / 1311  (26.93x)</code> |
     | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk r4</span> | <code> 7910 / ---    (0.00x)</code> | <code> 7973 / ---     (0.00x)</code> | <code> 8250 / 2362   (3.49x)</code> |
 
-    **Equivalents (vs-jetpack)**
+    **Equivalents to vs-jetpack**
 
     | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
     |---|---|---:|---:|
@@ -78,7 +78,7 @@ hide:
     | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth 0.20*</span> | <code>40442 / 4450   (9.09x)</code> | <code>40417 / 54    (751.25x)</code> | <code>37475 / 2129  (17.60x)</code> |
     | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk r4</span> | <code> 3850 / ---    (0.00x)</code> | <code> 3845 / ---     (0.00x)</code> | <code> 4072 / 103   (39.65x)</code> |
 
-    **Equivalents (vs-jetpack)**
+    **Equivalents to vs-jetpack**
 
     | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
     |---|---|---:|---:|
@@ -129,7 +129,7 @@ hide:
     | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth 0.20*</span> | <code>25755 / 4361   (5.91x)</code> | <code>26703 / 93    (286.82x)</code> | <code>27102 / 1311  (20.67x)</code> |
     | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk r4</span> | <code> 4289 / ---    (0.00x)</code> | <code> 4263 / ---     (0.00x)</code> | <code> 4357 / 1573   (2.77x)</code> |
 
-    **Equivalents (vs-jetpack)**
+    **Equivalents to vs-jetpack**
 
     | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
     |---|---|---:|---:|
@@ -180,7 +180,7 @@ hide:
     | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth 0.20*</span> | <code>37486 / 4361   (8.60x)</code> | <code>37009 / 93    (397.52x)</code> | <code>24188 / 1311  (18.44x)</code> |
     | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk r4</span> | <code> 2910 / ---    (0.00x)</code> | <code> 2996 / ---     (0.00x)</code> | <code> 2976 / 1223   (2.43x)</code> |
 
-    **Equivalents (vs-jetpack)**
+    **Equivalents to vs-jetpack**
 
     | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
     |---|---|---:|---:|
@@ -231,7 +231,7 @@ hide:
     | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth 0.20*</span> | <code>11316 / 4361   (2.59x)</code> | <code> 9924 / 93    (106.59x)</code> | <code> 9504 / 1311   (7.25x)</code> |
     | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk r4</span> | <code> 1583 / ---    (0.00x)</code> | <code> 1590 / ---     (0.00x)</code> | <code> 1602 / 917    (1.75x)</code> |
 
-    **Equivalents (vs-jetpack)**
+    **Equivalents to vs-jetpack**
 
     | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
     |---|---|---:|---:|
@@ -282,7 +282,7 @@ hide:
     | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth 0.20*</span> | <code>20132 / 4361  (4.62x)</code> | <code>20290 / 93    (217.94x)</code> | <code> 9726 / 1311   (7.42x)</code> |
     | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk r4</span> | <code> 1439 / ---   (0.00x)</code> | <code> 1527 / ---     (0.00x)</code> | <code> 1424 / 128   (11.13x)</code> |
 
-    **Equivalents (vs-jetpack)**
+    **Equivalents to vs-jetpack**
 
     | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
     |---|---|---:|---:|
@@ -333,7 +333,7 @@ hide:
     | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth 0.20*</span> | <code>16387 / 4361  (3.76x)</code> | <code>18898 / 93    (202.99x)</code> | <code>10824 / 1311 (8.25x)</code> |
     | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk r4</span> | <code>  989 / ---   (0.00x)</code> | <code>  993 / ---     (0.00x)</code> | <code> 1001 / 518  (1.93x)</code> |
 
-    **Equivalents (vs-jetpack)**
+    **Equivalents to vs-jetpack**
 
     | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
     |---|---|---:|---:|

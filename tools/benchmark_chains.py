@@ -90,7 +90,7 @@ FUNCTIONS = (
         "vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)",
     ),
 )
-TABLES = {"Equivalents (vs-jetpack)": EQUIVALENTS, "Functions": FUNCTIONS}
+TABLES = {"Equivalents to vs-jetpack": EQUIVALENTS, "Functions": FUNCTIONS}
 
 # The names the calls use beside `clip` and the modules.
 IMPORTS = f"""\
