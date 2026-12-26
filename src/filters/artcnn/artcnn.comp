@@ -1,14 +1,14 @@
 #version 450
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_control_flow_attributes : require
-#if defined(ENTRY_FIRST) || defined(ENTRY_FIRST_CHROMA) || defined(FP16_ACC) || defined(ENTRY_WINO_COOPMAT) || defined(ENTRY_TAIL_COOPMAT) || defined(IO_F16)
+#if defined(ENTRY_FIRST) || defined(ENTRY_FIRST_CHROMA) || defined(FP16_ACC) || defined(ENTRY_WINO_COOPMAT) || defined(ENTRY_WINO_COOPMAT_AMD) || defined(ENTRY_TAIL_COOPMAT) || defined(IO_F16)
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #endif
 #if defined(ENTRY_WINO) || defined(ENTRY_WINO_T2) || defined(ENTRY_WINO_T4)
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_ballot : require
 #endif
-#if defined(ENTRY_WINO_COOPMAT) || defined(ENTRY_TAIL_COOPMAT)
+#if defined(ENTRY_WINO_COOPMAT) || defined(ENTRY_WINO_COOPMAT_AMD) || defined(ENTRY_TAIL_COOPMAT)
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_shader_subgroup_basic : require
@@ -1347,6 +1347,507 @@ void main() {
         cm_store_corner(y01[ob], sg, tx, ch_half, ob_global, oy0 + 0, ox0 + 1, b0, b1);
         cm_store_corner(y10[ob], sg, tx, ch_half, ob_global, oy0 + 1, ox0 + 0, b0, b1);
         cm_store_corner(y11[ob], sg, tx, ch_half, ob_global, oy0 + 1, ox0 + 1, b0, b1);
+    }
+}
+
+// ===========================================================================
+// ENTRY_WINO_COOPMAT_AMD: F -> F 3x3 Winograd F(2x2, 3x3) tuned for AMD RADV
+// Wave64 VK_KHR_cooperative_matrix (16x16x16 FP16 -> FP32 accumulation).
+//
+// Kernel structure adapted from TheFeelTrain's vulkan-ep Winograd WMMA kernel:
+//   - Swapped GEMM Y[oc, tile] = U[oc, ic] * V[ic, tile] so A=U streams
+//     directly from contiguous global memory (zero weight LDS) and B=V sits in
+//     compact LDS, keeping VGPRs <= 120 and total LDS <= 12 KiB on RDNA3/3.5.
+//   - A=U global loads precede B=V LDS loads to overlap VMEM latency with LDS.
+//   - FP32 accumulation & Winograd output fold, with per-kb ColumnMajor
+//     epilogue staging in dead v_lds.
+//
+//   F=64: 2 Wave64 waves (128 threads), 16x4 px (16 tiles), split OC (KB=2),
+//         2-pass 8-wp shared v_lds (6,144 B) + 6x18 strip4 (3,456 B) = 9,600 B.
+//   F=32: 2 Wave64 waves (128 threads), 16x8 px (32 tiles), split spatial rows
+//         (16 tiles/wave, KB=2 for 2x B reuse), 4-wp per-wave padded v_lds
+//         (6,144 B) + 10x18 strip4 (5,760 B) = 11,904 B.
+//   F=16: 2 Wave64 waves (128 threads), 16x8 px (32 tiles), split spatial rows
+//         (16 tiles/wave, KB=1), 4-wp per-wave padded v_lds (6,144 B) + 10x18
+//         strip4 (5,760 B) = 11,904 B; only 1 workgroup barrier in the kernel.
+// ===========================================================================
+#elif defined(ENTRY_WINO_COOPMAT_AMD)
+
+#if !defined(FP16_ACC)
+#error "ENTRY_WINO_COOPMAT_AMD requires FP16_ACC"
+#endif
+
+#if F == 64
+#define AMD_KB          2
+#define AMD_SPLIT_TILES 0
+#elif F == 32
+#define AMD_KB          2
+#define AMD_SPLIT_TILES 1
+#elif F == 16
+#define AMD_KB          1
+#define AMD_SPLIT_TILES 1
+#else
+#error "Unsupported F for ENTRY_WINO_COOPMAT_AMD"
+#endif
+
+const uint AMD_F16 = uint(F / 16);
+const uint AMD_F4  = uint(F / 4);
+const uint AMD_KBU = uint(AMD_KB);
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(constant_id = 0) const int ACT_MODE = 0;
+layout(constant_id = 1) const int HAS_SKIP = 0;
+
+layout(std430, binding = 0) readonly  buffer InBuf     { f16vec4   in_buf[]; };
+layout(std430, binding = 1) writeonly buffer OutBuf    { f16vec4   out_buf[]; };
+layout(std430, binding = 2) readonly  buffer SkipBuf   { f16vec4   skip_buf[]; };
+layout(std430, binding = 3) readonly  buffer WeightBuf { float16_t w_buf[]; };
+layout(std430, binding = 4) readonly  buffer BiasBuf   { vec4      b_buf[]; };
+
+#define AMD_MAT_A   coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define AMD_MAT_B   coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+#define AMD_MAT_C   coopmat<float,     gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+#define AMD_MAT_C16 coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+
+const uint AMD_V_STRIDE = 24u;
+const uint AMD_V_MAT    = 16u * AMD_V_STRIDE;
+#if AMD_SPLIT_TILES
+const uint AMD_V_WAVE   = 4u * AMD_V_MAT;
+// Per-wave 4-wp V staging (also reused for 4-corner epilogue staging: 1024 fp16/wave <= AMD_V_WAVE).
+shared float16_t v_lds[2 * 4 * 16 * 24];
+// 10x18 input strip x 16 fp16 channels (4 f16vec4/pixel) = 5,760 B.
+shared f16vec4 strip4[10 * 18 * 4];
+#else
+// Shared 8-wp V staging across 2 waves (6,144 B); reused per-kb in epilogue (2 x 1,024 fp16 = 4,096 B).
+shared float16_t v_lds[8 * 16 * 24];
+// 6x18 input strip x 16 fp16 channels (4 f16vec4/pixel) = 3,456 B.
+shared f16vec4 strip4[6 * 18 * 4];
+#endif
+
+vec4 amd_cm_apply_act(vec4 v) {
+    if (ACT_MODE == 1) {
+        return max(v, vec4(0.0));
+    }
+    if (ACT_MODE == 2) {
+        return v / (vec4(1.0) + exp(-v));
+    }
+    return v;
+}
+
+void amd_store_v(uint vbase, uint slot, uint c4, uint nt_local, vec4 val) {
+    [[unroll]] for (uint cc = 0u; cc < 4u; ++cc) {
+        v_lds[vbase + slot * AMD_V_MAT + nt_local * AMD_V_STRIDE + (c4 + cc)] = float16_t(val[cc]);
+    }
+}
+
+void amd_load_B4(uint vbase, uint base_slot,
+                 out AMD_MAT_B B0, out AMD_MAT_B B1, out AMD_MAT_B B2, out AMD_MAT_B B3) {
+    coopMatLoad(B0, v_lds, vbase + (base_slot + 0u) * AMD_V_MAT, AMD_V_STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
+    coopMatLoad(B1, v_lds, vbase + (base_slot + 1u) * AMD_V_MAT, AMD_V_STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
+    coopMatLoad(B2, v_lds, vbase + (base_slot + 2u) * AMD_V_MAT, AMD_V_STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
+    coopMatLoad(B3, v_lds, vbase + (base_slot + 3u) * AMD_V_MAT, AMD_V_STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
+}
+
+#define AMD_FOLD4(Y00, Y01, Y10, Y11, w)                                       \
+    {                                                                          \
+        AMD_MAT_C s0 = C0 + C1 + C2;                                           \
+        AMD_MAT_C s1 = C1 - C2 - C3;                                           \
+        if ((w) == 0u) {                                                       \
+            Y00 = Y00 + s0; Y01 = Y01 + s1;                                    \
+        } else if ((w) == 1u) {                                                \
+            Y00 = Y00 + s0; Y01 = Y01 + s1; Y10 = Y10 + s0; Y11 = Y11 + s1;    \
+        } else if ((w) == 2u) {                                                \
+            Y00 = Y00 + s0; Y01 = Y01 + s1; Y10 = Y10 - s0; Y11 = Y11 - s1;    \
+        } else {                                                               \
+            Y10 = Y10 - s0; Y11 = Y11 - s1;                                    \
+        }                                                                      \
+    }
+
+void amd_load_strip(uint cb, uint wave, uint lane, int wg_x, int wg_y) {
+    const uint c4_off = cb * 4u;
+#if AMD_SPLIT_TILES
+    const uint tid = wave * 64u + lane;
+    [[unroll]] for (uint iter = 0u; iter < 2u; ++iter) {
+        const uint p = tid + iter * 128u;
+        if (p < 180u) {
+            const uint py = p / 18u;
+            const uint px = p - py * 18u;
+            const int h = wg_y - 1 + pc.y0 + int(py);
+            const int w = wg_x - 1 + int(px);
+            const uint s4 = p * 4u;
+            if (h >= 0 && h < pc.in_h && w >= 0 && w < pc.width) {
+                const uint q4 = (uint(h) * uint(pc.width) + uint(w)) * AMD_F4 + c4_off;
+                strip4[s4 + 0u] = in_buf[q4 + 0u];
+                strip4[s4 + 1u] = in_buf[q4 + 1u];
+                strip4[s4 + 2u] = in_buf[q4 + 2u];
+                strip4[s4 + 3u] = in_buf[q4 + 3u];
+            } else {
+                const f16vec4 z = f16vec4(0.0);
+                strip4[s4 + 0u] = z;
+                strip4[s4 + 1u] = z;
+                strip4[s4 + 2u] = z;
+                strip4[s4 + 3u] = z;
+            }
+        }
+    }
+#else
+    if (lane < 54u) {
+        const uint p = wave * 54u + lane;
+        const uint py = p / 18u;
+        const uint px = p - py * 18u;
+        const int h = wg_y - 1 + pc.y0 + int(py);
+        const int w = wg_x - 1 + int(px);
+        const uint s4 = p * 4u;
+        if (h >= 0 && h < pc.in_h && w >= 0 && w < pc.width) {
+            const uint q4 = (uint(h) * uint(pc.width) + uint(w)) * AMD_F4 + c4_off;
+            strip4[s4 + 0u] = in_buf[q4 + 0u];
+            strip4[s4 + 1u] = in_buf[q4 + 1u];
+            strip4[s4 + 2u] = in_buf[q4 + 2u];
+            strip4[s4 + 3u] = in_buf[q4 + 3u];
+        } else {
+            const f16vec4 z = f16vec4(0.0);
+            strip4[s4 + 0u] = z;
+            strip4[s4 + 1u] = z;
+            strip4[s4 + 2u] = z;
+            strip4[s4 + 3u] = z;
+        }
+    }
+#endif
+}
+
+#define AMD_RUN_WPI_PAIR(WPI, VBASE, BSLOT, BLOCK_BASE, CB_OFF)                \
+    {                                                                          \
+        const uint gA0 = w_base + ((BLOCK_BASE) + 0u) * (AMD_F16 * 4096u) +    \
+                         (WPI) * (AMD_F16 * 1024u) + (CB_OFF);                 \
+        AMD_MAT_A A0, A1, A2, A3;                                              \
+        coopMatLoad(A0, w_buf, gA0 + 0u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(A1, w_buf, gA0 + 1u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(A2, w_buf, gA0 + 2u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(A3, w_buf, gA0 + 3u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor); \
+        AMD_MAT_B B0, B1, B2, B3;                                              \
+        amd_load_B4((VBASE), (BSLOT), B0, B1, B2, B3);                         \
+        {                                                                      \
+            AMD_MAT_C C0 = coopMatMulAdd(A0, B0, AMD_MAT_C(0.0));              \
+            AMD_MAT_C C1 = coopMatMulAdd(A1, B1, AMD_MAT_C(0.0));              \
+            AMD_MAT_C C2 = coopMatMulAdd(A2, B2, AMD_MAT_C(0.0));              \
+            AMD_MAT_C C3 = coopMatMulAdd(A3, B3, AMD_MAT_C(0.0));              \
+            AMD_FOLD4(y00_0, y01_0, y10_0, y11_0, (WPI));                      \
+        }                                                                      \
+        const uint gA1 = w_base + ((BLOCK_BASE) + 1u) * (AMD_F16 * 4096u) +    \
+                         (WPI) * (AMD_F16 * 1024u) + (CB_OFF);                 \
+        coopMatLoad(A0, w_buf, gA1 + 0u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(A1, w_buf, gA1 + 1u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(A2, w_buf, gA1 + 2u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor); \
+        coopMatLoad(A3, w_buf, gA1 + 3u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor); \
+        {                                                                      \
+            AMD_MAT_C C0 = coopMatMulAdd(A0, B0, AMD_MAT_C(0.0));              \
+            AMD_MAT_C C1 = coopMatMulAdd(A1, B1, AMD_MAT_C(0.0));              \
+            AMD_MAT_C C2 = coopMatMulAdd(A2, B2, AMD_MAT_C(0.0));              \
+            AMD_MAT_C C3 = coopMatMulAdd(A3, B3, AMD_MAT_C(0.0));              \
+            AMD_FOLD4(y00_1, y01_1, y10_1, y11_1, (WPI));                      \
+        }                                                                      \
+    }
+
+void main() {
+    const uint wave = gl_SubgroupID;
+    const uint lane = gl_SubgroupInvocationID;
+
+    const int wg_x = int(gl_WorkGroupID.x) * 16;
+#if AMD_SPLIT_TILES
+    const int wg_y = int(gl_WorkGroupID.y) * 8;
+    const uint block_base = 0u;
+    const uint ybase = wave * AMD_V_WAVE;
+#else
+    const int wg_y = int(gl_WorkGroupID.y) * 4;
+    const uint block_base = wave * AMD_KBU;
+    const uint ybase = wave * 1024u;
+#endif
+    const uint w_base = uint(pc.w_offset) * 8u;
+
+    AMD_MAT_C y00_0 = AMD_MAT_C(0.0);
+    AMD_MAT_C y01_0 = AMD_MAT_C(0.0);
+    AMD_MAT_C y10_0 = AMD_MAT_C(0.0);
+    AMD_MAT_C y11_0 = AMD_MAT_C(0.0);
+#if AMD_KB == 2
+    AMD_MAT_C y00_1 = AMD_MAT_C(0.0);
+    AMD_MAT_C y01_1 = AMD_MAT_C(0.0);
+    AMD_MAT_C y10_1 = AMD_MAT_C(0.0);
+    AMD_MAT_C y11_1 = AMD_MAT_C(0.0);
+#endif
+
+    amd_load_strip(0u, wave, lane, wg_x, wg_y);
+
+#if AMD_SPLIT_TILES
+    const uint nt_v     = lane >> 2u;
+    const uint c4_v_idx = lane & 3u;
+    const uint c4_v     = c4_v_idx * 4u;
+    const uint row_off  = wave * 4u + ((nt_v >= 8u) ? 2u : 0u);
+    const uint tw_v     = nt_v & 7u;
+    const uint base0    = (row_off * 18u + 2u * tw_v) * 4u + c4_v_idx;
+
+    for (uint cb = 0u; cb < AMD_F16; ++cb) {
+        barrier();
+        const uint cb_off = cb * 1024u;
+
+        [[unroll]] for (uint wpi = 0u; wpi < 4u; ++wpi) {
+            vec4 h0, h1, h2, h3;
+            if (wpi == 0u) {
+                h0 = vec4(strip4[base0 + 0u])  - vec4(strip4[base0 + 144u]);
+                h1 = vec4(strip4[base0 + 4u])  - vec4(strip4[base0 + 148u]);
+                h2 = vec4(strip4[base0 + 8u])  - vec4(strip4[base0 + 152u]);
+                h3 = vec4(strip4[base0 + 12u]) - vec4(strip4[base0 + 156u]);
+            } else if (wpi == 1u) {
+                h0 = vec4(strip4[base0 + 72u]) + vec4(strip4[base0 + 144u]);
+                h1 = vec4(strip4[base0 + 76u]) + vec4(strip4[base0 + 148u]);
+                h2 = vec4(strip4[base0 + 80u]) + vec4(strip4[base0 + 152u]);
+                h3 = vec4(strip4[base0 + 84u]) + vec4(strip4[base0 + 156u]);
+            } else if (wpi == 2u) {
+                h0 = vec4(strip4[base0 + 144u]) - vec4(strip4[base0 + 72u]);
+                h1 = vec4(strip4[base0 + 148u]) - vec4(strip4[base0 + 76u]);
+                h2 = vec4(strip4[base0 + 152u]) - vec4(strip4[base0 + 80u]);
+                h3 = vec4(strip4[base0 + 156u]) - vec4(strip4[base0 + 84u]);
+            } else {
+                h0 = vec4(strip4[base0 + 72u]) - vec4(strip4[base0 + 216u]);
+                h1 = vec4(strip4[base0 + 76u]) - vec4(strip4[base0 + 220u]);
+                h2 = vec4(strip4[base0 + 80u]) - vec4(strip4[base0 + 224u]);
+                h3 = vec4(strip4[base0 + 84u]) - vec4(strip4[base0 + 228u]);
+            }
+            if (wpi > 0u) {
+                controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup,
+                               gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);
+            }
+            amd_store_v(ybase, 0u, c4_v, nt_v, h0 - h2);
+            amd_store_v(ybase, 1u, c4_v, nt_v, h1 + h2);
+            amd_store_v(ybase, 2u, c4_v, nt_v, h2 - h1);
+            amd_store_v(ybase, 3u, c4_v, nt_v, h1 - h3);
+            controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup,
+                           gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);
+
+#if AMD_KB == 2
+            AMD_RUN_WPI_PAIR(wpi, ybase, 0u, 0u, cb_off);
+#else
+            {
+                const uint gA0 = w_base + wpi * (AMD_F16 * 1024u) + cb_off;
+                AMD_MAT_A A0, A1, A2, A3;
+                coopMatLoad(A0, w_buf, gA0 + 0u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+                coopMatLoad(A1, w_buf, gA0 + 1u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+                coopMatLoad(A2, w_buf, gA0 + 2u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+                coopMatLoad(A3, w_buf, gA0 + 3u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+                AMD_MAT_B B0, B1, B2, B3;
+                amd_load_B4(ybase, 0u, B0, B1, B2, B3);
+                AMD_MAT_C C0 = coopMatMulAdd(A0, B0, AMD_MAT_C(0.0));
+                AMD_MAT_C C1 = coopMatMulAdd(A1, B1, AMD_MAT_C(0.0));
+                AMD_MAT_C C2 = coopMatMulAdd(A2, B2, AMD_MAT_C(0.0));
+                AMD_MAT_C C3 = coopMatMulAdd(A3, B3, AMD_MAT_C(0.0));
+                AMD_FOLD4(y00_0, y01_0, y10_0, y11_0, wpi);
+            }
+#endif
+        }
+
+        if (cb + 1u < AMD_F16) {
+            barrier();
+            amd_load_strip(cb + 1u, wave, lane, wg_x, wg_y);
+        }
+    }
+
+    // Per-wave v_lds slice is disjoint across waves; subgroup barrier suffices.
+    controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup,
+                   gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);
+#else
+    for (uint cb = 0u; cb < AMD_F16; ++cb) {
+        barrier();
+        const uint cb_off = cb * 1024u;
+
+        // Pass 0: V transform for wpi=0 (r0 - r2) and wpi=3 (r1 - r3) -> slots 0..7.
+        if (lane < 32u) {
+            const uint idx      = wave * 32u + lane;
+            const uint nt_local = idx >> 2u;
+            const uint c4_idx   = idx & 3u;
+            const uint c4       = c4_idx * 4u;
+            const uint row_off  = (nt_local >= 8u) ? 2u : 0u;
+            const uint tw_local = nt_local & 7u;
+            const uint base0    = (row_off * 18u + 2u * tw_local) * 4u + c4_idx;
+
+            const vec4 h0 = vec4(strip4[base0 + 0u])  - vec4(strip4[base0 + 144u]);
+            const vec4 h1 = vec4(strip4[base0 + 4u])  - vec4(strip4[base0 + 148u]);
+            const vec4 h2 = vec4(strip4[base0 + 8u])  - vec4(strip4[base0 + 152u]);
+            const vec4 h3 = vec4(strip4[base0 + 12u]) - vec4(strip4[base0 + 156u]);
+            amd_store_v(0u, 0u, c4, nt_local, h0 - h2);
+            amd_store_v(0u, 1u, c4, nt_local, h1 + h2);
+            amd_store_v(0u, 2u, c4, nt_local, h2 - h1);
+            amd_store_v(0u, 3u, c4, nt_local, h1 - h3);
+
+            const vec4 k0 = vec4(strip4[base0 + 72u]) - vec4(strip4[base0 + 216u]);
+            const vec4 k1 = vec4(strip4[base0 + 76u]) - vec4(strip4[base0 + 220u]);
+            const vec4 k2 = vec4(strip4[base0 + 80u]) - vec4(strip4[base0 + 224u]);
+            const vec4 k3 = vec4(strip4[base0 + 84u]) - vec4(strip4[base0 + 228u]);
+            amd_store_v(0u, 4u, c4, nt_local, k0 - k2);
+            amd_store_v(0u, 5u, c4, nt_local, k1 + k2);
+            amd_store_v(0u, 6u, c4, nt_local, k2 - k1);
+            amd_store_v(0u, 7u, c4, nt_local, k1 - k3);
+        }
+        barrier();
+        AMD_RUN_WPI_PAIR(0u, 0u, 0u, block_base, cb_off);
+        AMD_RUN_WPI_PAIR(3u, 0u, 4u, block_base, cb_off);
+
+        // Pass 1: V transform for wpi=1 (r1 + r2) and wpi=2 (r2 - r1) -> slots 0..7.
+        barrier();
+        if (lane < 32u) {
+            const uint idx      = wave * 32u + lane;
+            const uint nt_local = idx >> 2u;
+            const uint c4_idx   = idx & 3u;
+            const uint c4       = c4_idx * 4u;
+            const uint row_off  = (nt_local >= 8u) ? 2u : 0u;
+            const uint tw_local = nt_local & 7u;
+            const uint base0    = (row_off * 18u + 2u * tw_local) * 4u + c4_idx;
+
+            const vec4 r10 = vec4(strip4[base0 + 72u]);
+            const vec4 r11 = vec4(strip4[base0 + 76u]);
+            const vec4 r12 = vec4(strip4[base0 + 80u]);
+            const vec4 r13 = vec4(strip4[base0 + 84u]);
+            const vec4 r20 = vec4(strip4[base0 + 144u]);
+            const vec4 r21 = vec4(strip4[base0 + 148u]);
+            const vec4 r22 = vec4(strip4[base0 + 152u]);
+            const vec4 r23 = vec4(strip4[base0 + 156u]);
+
+            const vec4 p0 = r10 + r20, p1 = r11 + r21, p2 = r12 + r22, p3 = r13 + r23;
+            amd_store_v(0u, 0u, c4, nt_local, p0 - p2);
+            amd_store_v(0u, 1u, c4, nt_local, p1 + p2);
+            amd_store_v(0u, 2u, c4, nt_local, p2 - p1);
+            amd_store_v(0u, 3u, c4, nt_local, p1 - p3);
+
+            const vec4 m0 = r20 - r10, m1 = r21 - r11, m2 = r22 - r12, m3 = r23 - r13;
+            amd_store_v(0u, 4u, c4, nt_local, m0 - m2);
+            amd_store_v(0u, 5u, c4, nt_local, m1 + m2);
+            amd_store_v(0u, 6u, c4, nt_local, m2 - m1);
+            amd_store_v(0u, 7u, c4, nt_local, m1 - m3);
+        }
+        barrier();
+        AMD_RUN_WPI_PAIR(1u, 0u, 0u, block_base, cb_off);
+        AMD_RUN_WPI_PAIR(2u, 0u, 4u, block_base, cb_off);
+
+        // Safe to overwrite strip4 here: Pass 1 barrier above ensured all strip4 reads finished.
+        if (cb + 1u < AMD_F16) {
+            amd_load_strip(cb + 1u, wave, lane, wg_x, wg_y);
+        }
+    }
+
+    // Ensure both waves finished reading shared v_lds before reusing it for epilogue staging.
+    barrier();
+#endif
+
+#if AMD_SPLIT_TILES
+    const bool wg_interior = (wg_y + 7 < pc.dst_h) && (wg_x + 15 < pc.width);
+    const uint nt_local = lane >> 2u;
+    const uint k4       = lane & 3u;
+    const uint ko0      = k4 * 4u;
+    const int oh0       = wg_y + int(wave) * 4 + ((nt_local >= 8u) ? 2 : 0);
+    const int ow0       = wg_x + int(nt_local & 7u) * 2;
+#else
+    const bool wg_interior = (wg_y + 3 < pc.dst_h) && (wg_x + 15 < pc.width);
+    const uint nt_local = lane >> 2u;
+    const uint k4       = lane & 3u;
+    const uint ko0      = k4 * 4u;
+    const int oh0       = wg_y + ((nt_local >= 8u) ? 2 : 0);
+    const int ow0       = wg_x + int(nt_local & 7u) * 2;
+#endif
+    const uint ntb      = nt_local * 16u + ko0;
+
+    [[unroll]] for (uint kb = 0u; kb < AMD_KBU; ++kb) {
+        if (kb == 0u) {
+            coopMatStore(AMD_MAT_C16(y00_0), v_lds, ybase + 0u * 256u, 16u, gl_CooperativeMatrixLayoutColumnMajor);
+            coopMatStore(AMD_MAT_C16(y01_0), v_lds, ybase + 1u * 256u, 16u, gl_CooperativeMatrixLayoutColumnMajor);
+            coopMatStore(AMD_MAT_C16(y10_0), v_lds, ybase + 2u * 256u, 16u, gl_CooperativeMatrixLayoutColumnMajor);
+            coopMatStore(AMD_MAT_C16(y11_0), v_lds, ybase + 3u * 256u, 16u, gl_CooperativeMatrixLayoutColumnMajor);
+        }
+#if AMD_KB == 2
+        else {
+            coopMatStore(AMD_MAT_C16(y00_1), v_lds, ybase + 0u * 256u, 16u, gl_CooperativeMatrixLayoutColumnMajor);
+            coopMatStore(AMD_MAT_C16(y01_1), v_lds, ybase + 1u * 256u, 16u, gl_CooperativeMatrixLayoutColumnMajor);
+            coopMatStore(AMD_MAT_C16(y10_1), v_lds, ybase + 2u * 256u, 16u, gl_CooperativeMatrixLayoutColumnMajor);
+            coopMatStore(AMD_MAT_C16(y11_1), v_lds, ybase + 3u * 256u, 16u, gl_CooperativeMatrixLayoutColumnMajor);
+        }
+#endif
+        controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup,
+                       gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);
+
+        const uint k4_global = (block_base + kb) * 4u + k4;
+        const vec4 bias = b_buf[pc.b_offset + int(k4_global)];
+
+        vec4 v00 = vec4(v_lds[ybase + 0u * 256u + ntb + 0u],
+                        v_lds[ybase + 0u * 256u + ntb + 1u],
+                        v_lds[ybase + 0u * 256u + ntb + 2u],
+                        v_lds[ybase + 0u * 256u + ntb + 3u]);
+        vec4 v01 = vec4(v_lds[ybase + 1u * 256u + ntb + 0u],
+                        v_lds[ybase + 1u * 256u + ntb + 1u],
+                        v_lds[ybase + 1u * 256u + ntb + 2u],
+                        v_lds[ybase + 1u * 256u + ntb + 3u]);
+        vec4 v10 = vec4(v_lds[ybase + 2u * 256u + ntb + 0u],
+                        v_lds[ybase + 2u * 256u + ntb + 1u],
+                        v_lds[ybase + 2u * 256u + ntb + 2u],
+                        v_lds[ybase + 2u * 256u + ntb + 3u]);
+        vec4 v11 = vec4(v_lds[ybase + 3u * 256u + ntb + 0u],
+                        v_lds[ybase + 3u * 256u + ntb + 1u],
+                        v_lds[ybase + 3u * 256u + ntb + 2u],
+                        v_lds[ybase + 3u * 256u + ntb + 3u]);
+
+        v00 = amd_cm_apply_act(v00 + bias);
+        v01 = amd_cm_apply_act(v01 + bias);
+        v10 = amd_cm_apply_act(v10 + bias);
+        v11 = amd_cm_apply_act(v11 + bias);
+
+        if (wg_interior) {
+            const uint row_stride = uint(pc.width) * AMD_F4;
+            const uint o00 = (uint(oh0) * uint(pc.width) + uint(ow0)) * AMD_F4 + k4_global;
+            const uint o01 = o00 + AMD_F4;
+            const uint o10 = o00 + row_stride;
+            const uint o11 = o10 + AMD_F4;
+            if (HAS_SKIP != 0) {
+                const uint sk_off = uint(pc.skip_y_off) * row_stride;
+                v00 += vec4(skip_buf[o00 + sk_off]);
+                v01 += vec4(skip_buf[o01 + sk_off]);
+                v10 += vec4(skip_buf[o10 + sk_off]);
+                v11 += vec4(skip_buf[o11 + sk_off]);
+            }
+            out_buf[o00] = f16vec4(v00);
+            out_buf[o01] = f16vec4(v01);
+            out_buf[o10] = f16vec4(v10);
+            out_buf[o11] = f16vec4(v11);
+        } else {
+            if (oh0 < pc.dst_h && ow0 < pc.width) {
+                const uint o = (uint(oh0) * uint(pc.width) + uint(ow0)) * AMD_F4 + k4_global;
+                if (HAS_SKIP != 0) {
+                    v00 += vec4(skip_buf[(uint(oh0 + pc.skip_y_off) * uint(pc.width) + uint(ow0)) * AMD_F4 + k4_global]);
+                }
+                out_buf[o] = f16vec4(v00);
+            }
+            if (oh0 < pc.dst_h && ow0 + 1 < pc.width) {
+                const uint o = (uint(oh0) * uint(pc.width) + uint(ow0 + 1)) * AMD_F4 + k4_global;
+                if (HAS_SKIP != 0) {
+                    v01 += vec4(skip_buf[(uint(oh0 + pc.skip_y_off) * uint(pc.width) + uint(ow0 + 1)) * AMD_F4 + k4_global]);
+                }
+                out_buf[o] = f16vec4(v01);
+            }
+            if (oh0 + 1 < pc.dst_h && ow0 < pc.width) {
+                const uint o = (uint(oh0 + 1) * uint(pc.width) + uint(ow0)) * AMD_F4 + k4_global;
+                if (HAS_SKIP != 0) {
+                    v10 += vec4(skip_buf[(uint(oh0 + 1 + pc.skip_y_off) * uint(pc.width) + uint(ow0)) * AMD_F4 + k4_global]);
+                }
+                out_buf[o] = f16vec4(v10);
+            }
+            if (oh0 + 1 < pc.dst_h && ow0 + 1 < pc.width) {
+                const uint o = (uint(oh0 + 1) * uint(pc.width) + uint(ow0 + 1)) * AMD_F4 + k4_global;
+                if (HAS_SKIP != 0) {
+                    v11 += vec4(skip_buf[(uint(oh0 + 1 + pc.skip_y_off) * uint(pc.width) + uint(ow0 + 1)) * AMD_F4 + k4_global]);
+                }
+                out_buf[o] = f16vec4(v11);
+            }
+        }
+        if (kb + 1u < AMD_KBU) {
+            controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup,
+                           gl_StorageSemanticsShared, gl_SemanticsAcquireRelease);
+        }
     }
 }
 

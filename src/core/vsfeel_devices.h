@@ -76,11 +76,15 @@ struct Tuning {
     // quarters weight loads per tile (+6% over T2 on an RTX 5070,
     // +19% on a 5070 Ti Laptop).
     bool artcnn_wino_t4_f32 = false;
-    // Winograd GEMM on tensor cores via VK_KHR_cooperative_matrix (16x16x16).
-    // On by default on NVIDIA (via the foreign-device module on stock
-    // VapourSynth R81-R83); old Turing drivers are gated in artcnn.cpp for
-    // correctness. Set VSFEEL_ARTCNN_COOPMAT=0 to force the plain path.
+    // Winograd GEMM on tensor/matrix cores via VK_KHR_cooperative_matrix (16x16x16).
+    // On by default on NVIDIA Linux (old Turing drivers gated in artcnn.cpp) and
+    // AMD RADV (RDNA3+ Wave64 FP16->FP32 WMMA, via the foreign-device module on
+    // stock VapourSynth R81-R83). Set VSFEEL_ARTCNN_COOPMAT=0 to force plain.
     bool artcnn_coopmat = false;
+    // AMD RADV Wave64 cooperative-matrix Winograd kernel (16x16x16 FP16->FP32,
+    // global A=U + LDS B=V). Set VSFEEL_ARTCNN_COOPMAT_AMD=0 to fall back to the
+    // Wave32 cooperative-matrix kernel when VSFEEL_ARTCNN_COOPMAT=1.
+    bool artcnn_coopmat_amd = false;
     // Strip height for ArtCNN C4F16: 128 fits RDNA MALL (32 MiB), 256 avoids
     // barrier/halo overhead on NVIDIA's wider L2 (+19% at 720p on RTX 5070 Ti).
     int artcnn_c4f16_strip_h = 128;
@@ -98,6 +102,10 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver, uint32_t warps,
         // Measured on a 7900 XTX. Another AMD driver compiles the kernels
         // differently, so it stays unmeasured.
         t.name = "AMD RADV 7900 XTX baseline";
+        // Wave64 16x16x16 FP16->FP32 WMMA (RDNA3/3.5/4); RDNA2 and older lack
+        // VK_KHR_cooperative_matrix and fall back cleanly to plain Winograd.
+        t.artcnn_coopmat = true;
+        t.artcnn_coopmat_amd = true;
         // Three C4F32 tensors with halos fit the 8060S cache at 1080p.
         t.artcnn_c4f32_strip_h = 64;
         t.bm3d_split_kernel = false;

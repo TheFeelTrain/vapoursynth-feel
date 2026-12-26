@@ -294,6 +294,15 @@ static const SingleShaderRow kWinoCmShaders[3] {
       { .x = 32, .y = 8, .z = 1, .shared_bytes = 22816 } },
 };
 
+static const SingleShaderRow kWinoCmAmdShaders[3] {
+    { { artcnn_wino_cm_amd_f16_fp16_spv, artcnn_wino_cm_amd_f16_fp16_spv_size },
+      { .x = 128, .y = 1, .z = 1, .shared_bytes = 11904 } },
+    { { artcnn_wino_cm_amd_f32_fp16_spv, artcnn_wino_cm_amd_f32_fp16_spv_size },
+      { .x = 128, .y = 1, .z = 1, .shared_bytes = 11904 } },
+    { { artcnn_wino_cm_amd_f64_fp16_spv, artcnn_wino_cm_amd_f64_fp16_spv_size },
+      { .x = 128, .y = 1, .z = 1, .shared_bytes = 9600 } },
+};
+
 // ---------------------------------------------------------------------------
 // Filter state
 // ---------------------------------------------------------------------------
@@ -408,6 +417,7 @@ struct ArtCnnData {
     bool wino_t2 {};
     bool wino_t4 {};
     bool wino_coopmat {};
+    bool wino_coopmat_amd {};
     bool tail_coopmat {};
 
     int strip_h {};           // output strip height in input-res rows
@@ -621,7 +631,9 @@ static void record_wino_layers(const ArtCnnData * d, VkCommandBuffer cmd,
                                const std::vector<int> & y1) {
     const GPUDevice & g = *d->exec_gpu;
     const int W = d->vi->width;
-    const uint32_t gx_wino = static_cast<uint32_t>((W + 31) / 32);
+    const uint32_t gx_wino = d->wino_coopmat_amd
+                                 ? static_cast<uint32_t>((W + 15) / 16)
+                                 : static_cast<uint32_t>((W + 31) / 32);
 
     // Internal layers 1..L-2: ENTRY_WINO (F -> F)
     VkPipeline bound = VK_NULL_HANDLE;
@@ -658,9 +670,12 @@ static void record_wino_layers(const ArtCnnData * d, VkCommandBuffer cmd,
         }
         gpu_push_buffers(g, cmd, d->pipeline_layout, bufs, 5);
         gpu_push_constants(g, cmd, d->pipeline_layout, &pc, sizeof(pc));
-        const uint32_t gy_wino = d->wino_t4
-                                     ? static_cast<uint32_t>((dst_h + 15) / 16)
-                                     : static_cast<uint32_t>((dst_h + 7) / 8);
+        const uint32_t gy_wino =
+            d->wino_coopmat_amd
+                ? (d->channels == 64 ? static_cast<uint32_t>((dst_h + 3) / 4)
+                                     : static_cast<uint32_t>((dst_h + 7) / 8))
+                : (d->wino_t4 ? static_cast<uint32_t>((dst_h + 15) / 16)
+                              : static_cast<uint32_t>((dst_h + 7) / 8));
         g.vk->vkCmdDispatch(cmd, gx_wino, gy_wino, 1);
         gpu_barrier(g, cmd);
     }
@@ -1343,20 +1358,28 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
     const bool want_coopmat =
         !turing_old_driver &&
         env_flag_or("VSFEEL_ARTCNN_COOPMAT", tuning.artcnn_coopmat);
+    const bool want_coopmat_amd =
+        env_flag_or("VSFEEL_ARTCNN_COOPMAT_AMD", tuning.artcnn_coopmat_amd);
     if (want_coopmat && d->channels <= 64 && d->fp16_acc &&
         d->gpu->compute_full_subgroups) {
         std::string foreign_reason;
         auto fdev = ForeignDevice::acquire(core, *d->gpu, kForeignCoopMat,
                                            foreign_reason);
-        if (fdev && fdev->has_coopmat_16x16x16_fp16() &&
+        const bool use_amd =
+            fdev && want_coopmat_amd && fdev->has_coopmat_16x16x16_fp32() &&
+            fdev->gpu().resolve_subgroup_size(64, 128u, coopmat_sg_size);
+        const bool use_nv =
+            fdev && !use_amd && fdev->has_coopmat_16x16x16_fp16() &&
             fdev->gpu().resolve_subgroup_size(
-                32, d->channels == 64 ? 256u : 128u, coopmat_sg_size)) {
+                32, d->channels == 64 ? 256u : 128u, coopmat_sg_size);
+        if (use_amd || use_nv) {
             d->foreign = ForeignSession::create(std::move(fdev), core, *d->gpu,
                                                 ArtCnnData::kMaxInflight,
                                                 foreign_reason);
             if (d->foreign) {
                 d->exec_gpu = &d->foreign->gpu();
                 d->wino_coopmat = true;
+                d->wino_coopmat_amd = use_amd;
                 if (d->scale == 2 &&
                     d->foreign->device().has_coopmat_16x8x16_fp32() &&
                     d->exec_gpu->resolve_subgroup_size(32, 128u,
@@ -1399,9 +1422,11 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
     int default_strip =
         std::max(64, ((target_strip_px / std::max(1, d->vi->width)) + 7) & ~7);
     if (small) {
-        default_strip = d->channels == 16 ? tuning.artcnn_c4f16_strip_h
-                        : d->wino_coopmat ? 0
-                                          : tuning.artcnn_c4f32_strip_h;
+        default_strip = d->channels == 16
+                            ? tuning.artcnn_c4f16_strip_h
+                            : ((d->wino_coopmat && !d->wino_coopmat_amd)
+                                   ? 0
+                                   : tuning.artcnn_c4f32_strip_h);
     }
     const int req_strip = env_int("VSFEEL_ARTCNN_STRIP_H", default_strip);
     if (req_strip <= 0 || req_strip >= d->vi->height) {
@@ -1448,9 +1473,10 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
     const int64_t max_h0 = std::min<int64_t>(
         d->vi->height, static_cast<int64_t>(d->strip_h) + halo_rows);
     const uint64_t max_gx = (static_cast<uint64_t>(d->vi->width) + 15) / 16;
-    const uint64_t max_gy = d->tail_coopmat
-                                ? (static_cast<uint64_t>(max_h0) + 3) / 4
-                                : (static_cast<uint64_t>(max_h0) + 7) / 8;
+    const uint64_t max_gy =
+        (d->tail_coopmat || (d->wino_coopmat_amd && d->channels == 64))
+            ? (static_cast<uint64_t>(max_h0) + 3) / 4
+            : (static_cast<uint64_t>(max_h0) + 7) / 8;
     if (max_gx > d->gpu->limits.maxComputeWorkGroupCount[0] ||
         max_gy > d->gpu->limits.maxComputeWorkGroupCount[1]) {
         return set_error("frame dimensions exceed device compute grid limits.");
@@ -1513,6 +1539,47 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
                 winograd_transform_3x3(
                     g, &U[(static_cast<size_t>(oc) * F + ic) * 16]);
             }
+        }
+
+        if (d->wino_coopmat_amd) {
+            // Pack [kb][wpi][cb][wp_local][ko=0..15][ci=0..15] of fp16 for
+            // direct global RowMajor 16x16 coopMatLoad of A = U.
+            const int f16_blks = F / 16;
+            const size_t base_u32 = base_uvec4 * 4;
+            for (int kb = 0; kb < f16_blks; ++kb) {
+                for (int wpi = 0; wpi < 4; ++wpi) {
+                    for (int cb = 0; cb < f16_blks; ++cb) {
+                        for (int wp_local = 0; wp_local < 4; ++wp_local) {
+                            const int p = wpi * 4 + wp_local;
+                            const size_t mat_u32 =
+                                base_u32 +
+                                static_cast<size_t>(
+                                    (((kb * 4 + wpi) * f16_blks + cb) * 4 +
+                                     wp_local) *
+                                    128);
+                            for (int ko = 0; ko < 16; ++ko) {
+                                const int oc = kb * 16 + ko;
+                                for (int ci_pair = 0; ci_pair < 8; ++ci_pair) {
+                                    const int ic0 = cb * 16 + ci_pair * 2;
+                                    const float v0 =
+                                        U[(static_cast<size_t>(oc) * F + ic0) *
+                                              16 +
+                                          p];
+                                    const float v1 =
+                                        U[(static_cast<size_t>(oc) * F +
+                                           (ic0 + 1)) *
+                                              16 +
+                                          p];
+                                    wino_u32[mat_u32 + static_cast<size_t>(
+                                                           ko * 8 + ci_pair)] =
+                                        pack_half2(v0, v1);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return static_cast<int32_t>(base_uvec4);
         }
 
         if (d->wino_coopmat) {
@@ -1841,7 +1908,9 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
              : (d->tail_coopmat ? kTailCmShaders : kTailShaders))[f_idx];
     const WinoRow & wino_row = kWinoShaders[f_idx];
     const SingleShaderRow & wino_t2_row = kWinoT2Shaders[f_idx];
-    const SingleShaderRow & wino_cm_row = kWinoCmShaders[std::min(f_idx, 2)];
+    const SingleShaderRow & wino_cm_row =
+        (d->wino_coopmat_amd ? kWinoCmAmdShaders
+                             : kWinoCmShaders)[std::min(f_idx, 2)];
     const ShaderBlob & first_spv = first_row.io[io_idx];
     const ShaderBlob & tail_spv = tail_row.io[io_idx];
     const ShaderBlob & wino_spv =
@@ -1904,14 +1973,14 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
     if (vsfeel_debug_enabled()) {
         std::fprintf(stderr,
                      "[vsfeel] Model %s %dx%d->%dx%d F=%d layers=%d fp16=%d "
-                     "tiles=%d foreign=%d coopmat=%d tail_cm=%d sec_cb=%d "
-                     "strip_h=%d scratch=%d x %.2f MiB\n",
+                     "tiles=%d foreign=%d coopmat=%d cm_amd=%d tail_cm=%d "
+                     "sec_cb=%d strip_h=%d scratch=%d x %.2f MiB\n",
                      path, d->vi->width, d->vi->height, d->vi_out.width,
                      d->vi_out.height, d->channels, d->num_layers,
                      d->fp16_acc ? 1 : 0, d->wino_t4 ? 4 : (d->wino_t2 ? 2 : 1),
                      d->foreign ? 1 : 0, d->wino_coopmat ? 1 : 0,
-                     d->tail_coopmat ? 1 : 0, d->use_wino_sec_cb ? 1 : 0,
-                     d->strip_h, d->num_scratch,
+                     d->wino_coopmat_amd ? 1 : 0, d->tail_coopmat ? 1 : 0,
+                     d->use_wino_sec_cb ? 1 : 0, d->strip_h, d->num_scratch,
                      static_cast<double>(d->tensor_bytes) / (1024.0 * 1024.0));
     }
 
