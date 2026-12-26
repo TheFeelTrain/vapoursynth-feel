@@ -19,7 +19,7 @@ core.vsfeel.Box(
 
 When upscaling, Box uses nearest-neighbor sampling (repeating the closest pixel).
 
-Works on whole frames and ignores `_FieldBased`. Separate interlaced video into fields before calling this filter. resize2 scales each field of an interlaced frame on its own.
+Works on whole frames and ignores `_FieldBased`. Separate interlaced video into fields before calling this filter. resize2 scales each field of an interlaced frame separately.
 
 ## Examples
 

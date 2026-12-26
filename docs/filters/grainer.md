@@ -110,7 +110,7 @@ grained = core.vsfeel.Grainer(clip, 2, temporal=[0.25, 2], luma_scaling=8)
 grained = core.vsfeel.Grainer(clip, [1.65, 0.65], type="perlin", size=3.0, seed=333)
 ```
 
-To change the grain with a function of your own before it is added, as `post_process` does:
+To change the grain with a custom function before it is added, as `post_process` does:
 
 ```python
 # Instead of post_process: filter the grain before adding it
