@@ -448,8 +448,9 @@ hide:
 
     | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
     |---|---|---:|---:|
-    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code>203 / 38 (5.36x)</code> | <code>124 / 28 (4.46x)</code> |
-    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code>216 / 70 (3.07x)</code> | <code>147 / 34 (4.38x)</code> |
+    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code>203 / 38  (5.36x)</code> | <code>124 / 28  (4.46x)</code> |
+    | [feel_clamp](functions/feel_clamp.md "vsfeel.feel_clamp(denoised, clip, vectors, clamp=1)") | <span title="vsdenoise.mc_clamp(denoised, clip, mv, clamp=1)">mc_clamp</span> | <code>589 / 268 (2.20x)</code> | <code>369 / 146 (2.53x)</code> |
+    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code>216 / 70  (3.07x)</code> | <code>147 / 34  (4.38x)</code> |
 
 === "RTX 3060"
 
