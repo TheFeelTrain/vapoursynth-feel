@@ -18,7 +18,7 @@ pip install vapoursynth-feel[jetpack] --extra-index-url https://jaded-encoding-t
 - **Antialiasing:** [BasedAA](filters/basedaa.md), [EEDI3AA](filters/eedi3aa.md)
 - **Debanding:** [AddNoise](filters/addnoise.md), [Deband](filters/deband.md), [DebandDetailMask](filters/debanddetailmask.md), [Grainer](filters/grainer.md)
 - **Cleanup:** [DCTFilter](filters/dctfilter.md), [Deblock](filters/deblock.md), [DeblockQED](filters/deblockqed.md), [DehaloAlpha](filters/dehaloalpha.md), [EdgeCleaner](filters/edgecleaner.md), [FineDehalo](filters/finedehalo.md), [HQDering](filters/hqdering.md)
-- **Sharpening:** [AWarp](filters/awarp.md), [AWarpSharp](filters/awarpsharp.md), [ContraSharp](filters/contrasharp.md), [FineSharp](filters/finesharp.md), [Unsharpen](filters/unsharpen.md)
+- **Sharpening:** [AWarp](filters/awarp.md), [AWarpSharp](filters/awarpsharp.md), [ContraDehalo](filters/contradehalo.md), [ContraSharp](filters/contrasharp.md), [FineSharp](filters/finesharp.md), [Unsharpen](filters/unsharpen.md)
 - **Blurring:** [Bilateral](filters/bilateral.md), [GaussBlur](filters/gaussblur.md)
 - **Masking:** [Hysteresis](filters/hysteresis.md), [Retinex](filters/retinex.md)
 - **Utility:** [Box](filters/box.md), [Median](filters/median.md), [RemoveGrain](filters/removegrain.md), [Repair](filters/repair.md)

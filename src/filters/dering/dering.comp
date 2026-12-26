@@ -86,9 +86,7 @@ const int ROWS = (HEIGHT + 31) / 32; // of words
 const int LANES = 128;
 const int TILE = LANES - 4; // columns of MASK, two on either side are its margin
 
-int reflected(int i, int n) {
-    return clamp(i < 0 ? -i : i >= n ? 2 * n - 2 - i : i, 0, n - 1);
-}
+#include "../repair/mirror.glsl"
 
 #if defined(ENTRY_JOIN)
 
@@ -248,6 +246,7 @@ vec2 rounded(vec2 v) {
 
 #include "../hysteresis/pieces.glsl"
 #include "../repair/repair_modes.glsl"
+#include "contra.glsl"
 
 const int OUTER = EXPAND + INFLATE;
 const int INNER = SHRINK + (SOFT ? 1 : 0);
@@ -599,57 +598,6 @@ PAIR[3] repair_rows(PAIR v[3], int pair) {
     return EXPRESSION ? repeated_rows(v, pair) : PAIR[3](rows_above(v), v[1], rows_below(v));
 }
 
-#define SORT(a, b) { const float low = min(v[a], v[b]); v[b] = max(v[a], v[b]); v[a] = low; }
-#define LOW(a, b) v[a] = min(v[a], v[b]);
-#define HIGH(a, b) v[b] = max(v[a], v[b]);
-
-void sort(inout PAIR a, inout PAIR b) {
-    const PAIR low = min(a, b);
-    b = max(a, b);
-    a = low;
-}
-
-// The medians of the 5x5 around two samples, one above the other. They share four
-// rows, `low` and `high` have those of each column in order. `rest` has the row that
-// only the upper sample sees, and the one that only the lower sample sees.
-PAIR medians(PAIR low[5], PAIR high[5], PAIR rest[5]) {
-    // Only the middle six of the 20 can be the median of 25. The network finds them,
-    // in order. It was pruned as long as it gave the right answer for every set of
-    // zeros and ones.
-    float v[20];
-    [[unroll]] for (int i = 0; i < 5; ++i) {
-        v[4 * i] = low[i].x;
-        v[4 * i + 1] = low[i].y;
-        v[4 * i + 2] = high[i].x;
-        v[4 * i + 3] = high[i].y;
-    }
-    SORT(0, 4) SORT(12, 16) SORT(8, 16) SORT(8, 12) SORT(4, 16) HIGH(0, 12)
-    SORT(4, 12) HIGH(4, 8) SORT(1, 17) SORT(5, 13) SORT(1, 9) SORT(9, 17)
-    HIGH(1, 5) SORT(9, 13) SORT(5, 17) SORT(5, 9) SORT(13, 17) SORT(2, 6)
-    SORT(14, 18) SORT(10, 18) SORT(10, 14) LOW(6, 18) SORT(2, 14) SORT(2, 10)
-    SORT(6, 14) SORT(6, 10) SORT(3, 15) SORT(7, 19) SORT(3, 11) SORT(7, 15)
-    SORT(3, 7) LOW(11, 19) SORT(7, 11) LOW(11, 15) SORT(3, 10) LOW(7, 14)
-    LOW(13, 11) LOW(10, 17) HIGH(5, 2) HIGH(8, 3) SORT(6, 12) SORT(7, 16)
-    SORT(2, 7) SORT(3, 13) HIGH(2, 6) SORT(3, 9) SORT(12, 7) SORT(10, 13)
-    SORT(6, 9) SORT(12, 10) SORT(7, 13) SORT(3, 12) SORT(9, 7) SORT(10, 16)
-    HIGH(3, 6) SORT(9, 12) SORT(10, 7) LOW(13, 16)
-
-    PAIR r[5] = rest;
-    sort(r[0], r[1]);
-    sort(r[3], r[4]);
-    sort(r[2], r[4]);
-    sort(r[2], r[3]);
-    sort(r[1], r[4]);
-    sort(r[0], r[3]);
-    sort(r[0], r[2]);
-    sort(r[1], r[3]);
-    sort(r[1], r[2]);
-    // The sixth of the eleven left.
-    return min(min(min(max(PAIR(v[6]), r[4]), max(PAIR(v[9]), r[3])),
-                   min(max(PAIR(v[12]), r[2]), max(PAIR(v[10]), r[1]))),
-               min(max(PAIR(v[7]), r[0]), PAIR(v[13])));
-}
-
 // LimitFilter: a small change stays, a large one goes, in between it fades.
 vec2 limited(vec2 v, vec2 s, vec2 r) {
     // NVIDIA rearranges a comparison with a difference that is not `precise`.
@@ -784,7 +732,7 @@ void stream(int from, int to, int x, bool mine) {
                 tell(SOFT_COLUMN, side, blurred_rows(PAIR[3](s[0], s[1], s[2]), now - 1));
             }
 
-            // contrasharpening_dehalo: what a median takes from the blur is put back.
+            // contrasharpening_dehalo, see contra.glsl.
             PAIR result = q[10];
             PAIR next_core[3] = core;
             if (GAIN != 0.0 && now < to + 7) {
@@ -793,11 +741,8 @@ void stream(int from, int to, int x, bool mine) {
                                   heard(HALF_BLUR, side, right));
                 // Of the pair before: its rows and the two around them in order, then
                 // the rows next to those.
-                PAIR lower = PAIR(blur[6].y, blur[5].y), upper = PAIR(blur[5].x, blur[4].x);
-                sort(lower, upper);
-                const float a = max(lower.x, lower.y), b = min(upper.x, upper.y);
-                next_core[0] = PAIR(min(lower.x, lower.y), min(a, b));
-                next_core[1] = PAIR(max(a, b), max(upper.x, upper.y));
+                in_order(PAIR(blur[6].y, blur[5].y), PAIR(blur[5].x, blur[4].x), next_core[0],
+                         next_core[1]);
                 next_core[2] = PAIR(blur[6].x, blur[4].y);
                 [[unroll]] for (int i = 0; i < 3; ++i) {
                     tell(CORE + i, side, next_core[i]);
@@ -816,13 +761,7 @@ void stream(int from, int to, int x, bool mine) {
             if (GAIN != 0.0 && now >= from + 5 && now < to + 11) {
                 tell(KEPT, side, kept_between(blur[8], MEDIAN, side, low, high));
                 const PAIR kept = kept_between(blur[10], KEPT, side, low_kept, high_kept);
-                precise const vec2 sharp = (blur[10] - kept) * GAIN;
-                precise const vec2 room = s[10] - q[10];
-                const vec2 change = mix(room, sharp, lessThan(abs(sharp), abs(room)));
-                const bvec2 agree =
-                    equal(greaterThan(sharp, vec2(0.0)), greaterThan(room, vec2(0.0)));
-                precise const vec2 sum = q[10] + mix(vec2(0.0), change, agree);
-                result = rounded(sum);
+                result = rounded(put_back(q[10], s[10], blur[10], kept, GAIN));
             }
             tell(RESULT, side, result);
 

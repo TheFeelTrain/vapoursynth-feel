@@ -5,8 +5,8 @@
 #extension GL_GOOGLE_include_directive : require
 
 /*
- * FineSharp and ContraSharp — vsrgtools.fine_sharp and contrasharpening, each in one
- * pass per plane.
+ * FineSharp, ContraSharp and ContraDehalo — vsrgtools.fine_sharp, contrasharpening and
+ * contrasharpening_dehalo, each in one pass per plane.
  *
  * FINE:
  *   soft   = binomial blur and median of the source over 3x3, or the other way round
@@ -18,8 +18,12 @@
  *   sharp  = given, or the filtered clip with spots damped, against its blur
  *   limit  = what sharpening adds, clamped by Repair to what the filter removed
  *   out    = filtered + the smaller of the two
+ * DEHALO, for the same two:
+ *   soft   = binomial blur of the filtered clip
+ *   kept   = the median of that over 5x5, brought back to it by Repair's mode 1, twice
+ *   out    = filtered + (soft - kept) * GAIN, limited to the source, see contra.glsl
  *
- * Both are by Didée, for Avisynth. Ported from vs-jetpack
+ * FineSharp and ContraSharp are by Didée, for Avisynth. Ported from vs-jetpack
  * (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack, Copyright (c) 2020 - 2025
  * Jaded-Encoding-Thaumaturgy), BoxBlur (https://github.com/dnjulek/vapoursynth-zip,
  * Copyright (c) 2024 Julek) and zsmooth (https://github.com/adworacz/zsmooth,
@@ -30,6 +34,8 @@
  * through shared memory. The blurs of whole numbers mirror with the edge sample
  * repeated, so a tile takes mirrored input and computes the samples outside like those
  * inside. The median, Repair and the 3x3 mean of floats do not repeat it, see `turns`.
+ * DEHALO has more of those steps, so it takes its input mirrored their way, and the blur
+ * looks after the edges.
  *
  * Whole numbers match the reference to the last bit. Its curve is a table, as it
  * depends on a difference only: sharp.cpp fills it with the reference's own steps.
@@ -82,10 +88,11 @@ layout(constant_id = 19) const float HIGH_DAMP = 0.01;
 // vs-jetpack has expressions for ContraSharp's Repair as soon as one plane has a mode
 // above 24. They repeat the edge sample, and their costs have no upper end.
 layout(constant_id = 20) const bool EXPRESSION = false;
+layout(constant_id = 21) const float GAIN = 3.486; // of DEHALO
 
 layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
 layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_TYPE dst[]; };
-layout(std430, binding = 2) restrict readonly buffer BeforeBuf { IO_TYPE before[]; }; // CONTRA
+layout(std430, binding = 2) restrict readonly buffer BeforeBuf { IO_TYPE before[]; }; // CONTRA, DEHALO
 layout(std430, binding = 3) restrict readonly buffer GivenBuf { IO_TYPE given[]; };
 // Whole numbers: the curve for every difference, as floats, then what EQUAL makes of
 // every difference from -PEAK on. Floats: only the strength.
@@ -105,10 +112,13 @@ layout(std430, binding = 4) restrict readonly buffer TableBuf { float table[]; }
 
 const int LANES = 128;
 #if defined(SHARP_FINE)
-const bool FINE = true;
+const bool FINE = true, DEHALO = false;
 const int HALO = 4;
+#elif defined(SHARP_DEHALO)
+const bool FINE = false, DEHALO = true;
+const int HALO = 6; // it looks 5 samples far, but rows go in pairs
 #else
-const bool FINE = false;
+const bool FINE = false, DEHALO = false;
 const int HALO = 2;
 #endif
 const int OUT = 16;
@@ -119,19 +129,28 @@ layout(local_size_x = LANES) in;
 #include "../repair/repair_modes.glsl"
 #include "../repair/tile.glsl"
 #include "../repair/window.glsl"
+#include "../dering/contra.glsl"
+
+// DEHALO at the edge of the frame: the neighbours that the blur takes across, and the
+// first and last row, which have themselves above and below.
+ivec2 near = ivec2(-1, 1);
+ivec2 ends = ivec2(-1);
 
 // The binomial blur of rows `first` to `last`: down, then across, both rounded.
 void soften(inout float v[ROWS], int first, int last) {
     float above = v[first - 1];
     [[unroll]] for (int i = first; i <= last; ++i) {
         const float own = v[i];
-        v[i] = EVEN((above + 2.0 * own + v[i + 1]) * 0.25);
+        above = i == ends.x ? own : above;
+        const float below = i == ends.y ? own : v[i + 1];
+        v[i] = EVEN((above + 2.0 * own + below) * 0.25);
         above = own;
     }
     const int from = first & ~1, to = (last + 2) & ~1;
     share(v, from, to);
     [[unroll]] for (int i = from; i < to; i += 2) {
-        const PAIR p = EVEN((across(i, -1) + 2.0 * PAIR(v[i], v[i + 1]) + across(i, 1)) * 0.25);
+        const PAIR sum = across(i, near.x) + 2.0 * PAIR(v[i], v[i + 1]) + across(i, near.y);
+        const PAIR p = EVEN(sum * 0.25);
         v[i] = p.x;
         v[i + 1] = p.y;
     }
@@ -176,6 +195,46 @@ void despot(inout float v[ROWS], int first, int last, int y, ivec2 sides, const 
     }
 }
 
+#if defined(SHARP_DEHALO)
+// The median over 5x5 of all rows but the outer four.
+float[ROWS] median_of(float v[ROWS]) {
+    float result[ROWS] = v;
+    share(v, 2, ROWS - 2);
+    PAIR above[5], here[5];
+    [[unroll]] for (int k = 0; k < 5; ++k) {
+        above[k] = across(2, k - 2);
+        here[k] = across(4, k - 2);
+    }
+    [[unroll]] for (int i = 4; i < ROWS - 4; i += 2) {
+        PAIR low[5], high[5], rest[5];
+        [[unroll]] for (int k = 0; k < 5; ++k) {
+            const PAIR below = across(i + 2, k - 2);
+            in_order(PAIR(above[k].y, here[k].y), PAIR(here[k].x, below.x), low[k], high[k]);
+            rest[k] = PAIR(above[k].x, below.y);
+            above[k] = here[k];
+            here[k] = below;
+        }
+        const PAIR median = medians(low, high, rest);
+        result[i] = median.x;
+        result[i + 1] = median.y;
+    }
+    return result;
+}
+
+// `v` after Repair's mode 1 with `other`, but for the first and last `margin` rows.
+float[ROWS] repaired_with(float other[ROWS], float v[ROWS], int margin) {
+    float result[ROWS] = v;
+    share(other, margin - 2, ROWS - margin + 2);
+    const Border none = Border(bvec2(false), bvec2(false));
+    [[unroll]] for (int i = margin; i < ROWS - margin; i += 2) {
+        const PAIR p = repaired(1, window(other, i, ivec2(-1, 1), none), PAIR(v[i], v[i + 1]));
+        result[i] = p.x;
+        result[i + 1] = p.y;
+    }
+    return result;
+}
+#endif
+
 // The source with the curve of its difference to `soft` added.
 float curved(float x, float soft) {
 #if defined(WHOLE)
@@ -218,18 +277,23 @@ PAIR merged(PAIR a, PAIR b) {
 #endif
 }
 
+int inside(int i, int n) {
+    return DEHALO ? reflected(i, n) : mirror(i, n);
+}
+
 // `inner`: the tile is inside the frame, so all about the edges drops out.
 void run(ivec2 corner, const bool inner) {
     const int x = corner.x + lane;
     const int y = corner.y;
-    const int column = inner ? x : mirror(x, WIDTH);
+    const int column = inner ? x : inside(x, WIDTH);
     const ivec2 sides = ivec2(!inner && turns(x, -1, WIDTH) ? 1 : -1,
                               !inner && turns(x, 1, WIDTH) ? -1 : 1);
 
     float own[ROWS];
     [[unroll]] for (int i = 0; i < ROWS; ++i) {
-        own[i] = NUMBER(src[(inner ? y + i : mirror(y + i, HEIGHT)) * STRIDE + column]);
+        own[i] = NUMBER(src[(inner ? y + i : inside(y + i, HEIGHT)) * STRIDE + column]);
     }
+#if !defined(SHARP_DEHALO)
     float sharp[ROWS] = own;
 
     if (FINE && CURVE) {
@@ -341,6 +405,25 @@ void run(ivec2 corner, const bool inner) {
             result[n] = LIMITED(from + mix(add, limit, lessThan(abs(limit), abs(add))));
         }
     }
+
+#else
+    PAIR result[OUT / 2];
+    if (!inner) {
+        near = ivec2(column == 0 ? 0 : -1, column == WIDTH - 1 ? 0 : 1);
+        ends = ivec2(-y, HEIGHT - 1 - y);
+    }
+    float soft[ROWS] = own;
+    soften(soft, 1, ROWS - 2);
+    const float once[ROWS] = repaired_with(median_of(soft), soft, 4);
+    const float kept[ROWS] = repaired_with(once, soft, HALO);
+    [[unroll]] for (int n = 0; n < OUT / 2; ++n) {
+        const int i = HALO + 2 * n;
+        const ivec2 at = min(ivec2(y + i, y + i + 1), HEIGHT - 1) * STRIDE + column;
+        const PAIR source = PAIR(NUMBER(before[at.x]), NUMBER(before[at.y]));
+        result[n] = EVEN(put_back(PAIR(own[i], own[i + 1]), source, PAIR(soft[i], soft[i + 1]),
+                                  PAIR(kept[i], kept[i + 1]), GAIN));
+    }
+#endif
 
     if (lane < HALO || lane >= LANES - HALO || x >= WIDTH) {
         return;

@@ -1,5 +1,5 @@
-"""Tests for FineSharp and ContraSharp, the GPU ``fine_sharp`` and ``contrasharpening``
-of vsrgtools.
+"""Tests for FineSharp, ContraSharp and ContraDehalo, the GPU ``fine_sharp``,
+``contrasharpening`` and ``contrasharpening_dehalo`` of vsrgtools.
 
 Integer clips have to be identical to the reference. That includes the last bit of
 its curve, which akarin.Expr divides with the CPU's own estimate of a reciprocal:
@@ -27,7 +27,7 @@ from harness import HALF_TIES, assert_same, make_clip, pixels
 require_optional("vsrgtools")
 
 import vsrgtools
-from vsrgtools import contrasharpening, fine_sharp
+from vsrgtools import contrasharpening, contrasharpening_dehalo, fine_sharp
 
 FLOAT_ROUNDING = 5e-6
 FLOAT_FLIPS = 2e-5  # of the samples of a frame
@@ -59,8 +59,8 @@ def small_median(monkeypatch):
         def apply(n, f):
             out = f.copy()
             for p in range(f.format.num_planes):
-                box = np.pad(np.asarray(f[p]), 1, mode="reflect")
-                box = np.lib.stride_tricks.sliding_window_view(box, (3, 3))
+                box = np.pad(np.asarray(f[p]), radius, mode="reflect")
+                box = np.lib.stride_tricks.sliding_window_view(box, (2 * radius + 1,) * 2)
                 np.asarray(out[p])[:] = np.median(box, axis=(2, 3))
             return out
 
@@ -68,6 +68,7 @@ def small_median(monkeypatch):
 
     monkeypatch.setattr(vsrgtools.sharp, "median_blur", median)
     monkeypatch.setattr(vsrgtools.blur, "median_blur", median)
+    monkeypatch.setattr(vsrgtools.contra, "median_blur", median)
 
 
 def softened(clip):
@@ -198,6 +199,36 @@ def test_contra_sharp_with_fine_sharp(fmt, tmp_path):
     assert_matches(contra(flt, clip, sharp=strong), expected, tmp_path, "strong")
 
 
+DEHALO_FORMATS = [
+    *("GRAY8", "GRAY10", "GRAY16", "GRAYS", "RGB48"),
+    *("YUV420P8", "YUV420P16", "YUV444P16", "YUV444PS"),
+]
+
+
+@pytest.mark.parametrize("fmt", DEHALO_FORMATS)
+@pytest.mark.parametrize("kwargs", [{}, {"level": 0.5, "alpha": 1}, {"level": -8}], ids=str)
+def test_contra_dehalo(fmt, kwargs, tmp_path):
+    """On footage, and on noise with both ends of the range."""
+    clip = make_clip(fmt)
+    planes = list(range(clip.format.num_planes))
+    for flt, src in ((softened(clip), clip), (extremes(clip, 1), extremes(clip, 2))):
+        expected = contrasharpening_dehalo(flt, src, **kwargs, planes=planes)
+        out = vs.core.vsfeel.ContraDehalo(flt, src, **kwargs, planes=planes)
+        assert_matches(out, expected, tmp_path, kwargs, (0, flt.num_frames - 1))
+
+
+# The smallest plane, and around the tiles of 116x16.
+@pytest.mark.usefixtures("small_median")
+@pytest.mark.parametrize("fmt", ["GRAY8", "GRAY16", "GRAYS"])
+@pytest.mark.parametrize("size", [(6, 6), (7, 70), (116, 16), (117, 17), (122, 22), (233, 33)])
+def test_contra_dehalo_sizes(fmt, size, tmp_path):
+    clip = make_clip(fmt, size=size)
+    for flt, src in ((softened(clip), clip), (extremes(clip, 1), extremes(clip, 2))):
+        expected = contrasharpening_dehalo(flt, src)
+        out = vs.core.vsfeel.ContraDehalo(flt, src)
+        assert_matches(out, expected, tmp_path, size, (0,))
+
+
 # The smallest frame, and around the tiles of 120x16 and 124x16.
 @pytest.mark.usefixtures("small_median")
 @pytest.mark.parametrize("fmt", ["GRAY8", "GRAY16", "GRAYS"])
@@ -223,6 +254,7 @@ def test_half_is_rounded_float(tmp_path):
         ("fine", lambda flt, _: flt.vsfeel.FineSharp()),
         ("own", lambda flt, src: contra(flt, src, **CHROMA)),
         ("one pass", lambda flt, src: contra(flt, src, fine=True, **CHROMA)),
+        ("dehalo", lambda flt, src: vs.core.vsfeel.ContraDehalo(flt, src, **CHROMA)),
     ):
         for n in (0, 23):
             expected = [plane.astype(np.float16) for plane in pixels(make(*full), n)]
@@ -248,6 +280,8 @@ def test_stays_on_the_gpu_and_copies_the_rest():
         (lambda: contra(flt, src), [0]),
         (lambda: contra(flt, src, fine=True, planes=1), [1]),
         (lambda: contra(flt, src, sharp=flt.vsfeel.FineSharp(), planes=[0, 2]), [0, 2]),
+        (lambda: vs.core.vsfeel.ContraDehalo(flt, src), [0]),
+        (lambda: vs.core.vsfeel.ContraDehalo(flt, src, planes=[1, 2]), [1, 2]),
     ):
         out, inserted = transfers(make)
         assert out.gpu_resident and not inserted, inserted
@@ -293,3 +327,18 @@ def test_contra_sharp_rejects(kwargs, message):
     args = {"src": clip, **{k: clips.get(str(v), v) for k, v in kwargs.items()}}
     with pytest.raises(vs.Error, match=message):
         vs.core.vsfeel.ContraSharp(clip, **args)
+
+
+@pytest.mark.parametrize(
+    "size,kwargs,message",
+    [
+        ((64, 64), {"level": float("inf")}, '"level" and "alpha" must be'),
+        ((64, 64), {"alpha": 1e39}, '"level" and "alpha" must be'),
+        ((64, 5), {}, "at least 6x6"),
+    ],
+    ids=str,
+)
+def test_contra_dehalo_rejects(size, kwargs, message):
+    clip = vs.core.std.BlankClip(None, *size, vs.GRAY16, length=1)
+    with pytest.raises(vs.Error, match=message):
+        vs.core.vsfeel.ContraDehalo(clip, clip, **kwargs)
