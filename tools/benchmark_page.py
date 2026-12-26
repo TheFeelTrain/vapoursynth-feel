@@ -311,6 +311,8 @@ def measure_vram(wanted: list[str]) -> None:
     for row, call in calls.items():
         if wanted and row not in wanted_set and row not in wanted_base:
             continue
+        if "vectors" in call:
+            continue  # they would count as the filter's own
         data[row] = []
         for scale in (1, 2):
             peaks = []
