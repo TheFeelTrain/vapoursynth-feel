@@ -30,7 +30,6 @@ Hover over a name for its settings. See the [Performance page](https://docs.thef
 | [ArtCNN, R8F64](https://docs.thefeeltra.in/filters/model/ "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R8F64&#x27;))") | <span title="vsscale.ArtCNN.R8F64(backend=vsscale.Backend.TRT_RTX(num_streams=3)).supersample(clip)">trt_rtx 1.8.2.18</span> | `   13 / ---    (0.00x)` | `   13 / 33     (0.40x)` |
 | [Bilateral](https://docs.thefeeltra.in/filters/bilateral/ "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | ` 6648 / 3960   (1.68x)` | ` 6715 / 3927   (1.71x)` |
 | [BM3D](https://docs.thefeeltra.in/filters/bm3d/ "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | ` 1862 / ---    (0.00x)` | ` 1844 / 1469   (1.25x)` |
-| [Compensate](https://docs.thefeeltra.in/filters/compensate/ "core.vsfeel.Compensate(clip, sup := core.vsfeel.Super(clip, blksize=16, overlap=8), core.vsfeel.AnalyseMany(sup, radius=1))") | <span title="core.std.Interleave([core.mvu.Compensate(clip, sup := core.mvu.Super(clip, blksize=16, overlap=8), core.mvu.Analyse(sup, delta=-1)), clip, core.mvu.Compensate(clip, sup, core.mvu.Analyse(sup, delta=1))])">mvu 11*</span> | ` 2250 / 928    (2.42x)` | ` 1891 / 495    (3.82x)` |
 | [DCTFilter](https://docs.thefeeltra.in/filters/dctfilter/ "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | <span title="core.dctf.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])">dctf 4.0</span> | `54411 / 50728  (1.07x)` | `37504 / 38455  (0.98x)` |
 | [Deband](https://docs.thefeeltra.in/filters/deband/ "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | <span title="core.vszip.DebandPlacebo(clip, iterations=4, grain=0.0)">vszip 25.0</span> | `14018 / 9406   (1.49x)` | `12482 / 4492   (2.78x)` |
 | [Deblock](https://docs.thefeeltra.in/filters/deblock/ "core.vsfeel.Deblock(clip)") | <span title="core.deblock.Deblock(clip)">deblock 10.0</span> | `45190 / 36427  (1.24x)` | `34237 / 30053  (1.14x)` |
@@ -66,8 +65,9 @@ Hover over a name for its settings. See the [Performance page](https://docs.thef
 
 | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
 |---|---|---:|---:|
-| [feel_aa](https://docs.thefeeltra.in/functions/feel_aa/ "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | `434 / 38 (11.46x)` | `303 / 28 (10.93x)` |
-| [feel_degrain](https://docs.thefeeltra.in/functions/feel_degrain/ "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | `396 / 70  (5.63x)` | `356 / 34 (10.61x)` |
+| [feel_aa](https://docs.thefeeltra.in/functions/feel_aa/ "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | ` 434 / 38  (11.46x)` | ` 303 / 28  (10.93x)` |
+| [feel_clamp](https://docs.thefeeltra.in/functions/feel_clamp/ "vsfeel.feel_clamp(denoised, clip, vectors, clamp=1)") | <span title="vsdenoise.mc_clamp(denoised, clip, mv, clamp=1)">mc_clamp</span> | `2169 / 268  (8.10x)` | `1886 / 146 (12.93x)` |
+| [feel_degrain](https://docs.thefeeltra.in/functions/feel_degrain/ "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | ` 396 / 70   (5.63x)` | ` 356 / 34  (10.61x)` |
 
 vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3. ArtCNN's references take their frames from RAM and return them there, so vsfeel does the same in these rows. TensorRT computes in half floats and is fastest with f16 clips, so its setting was chosen with them. MIGraphX takes f32 clips only.
 

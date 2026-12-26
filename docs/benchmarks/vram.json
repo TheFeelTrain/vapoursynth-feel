@@ -27,5 +27,4 @@
  "feel_degrain": [1.5, 4.5],
  "EEDI3AA": [2.2, 3.3],
  "EEDI3H": [1.8, 2.9],
- "Compensate": [1.2, 3.6],
  "AddNoise": [0.5, 0.9]}

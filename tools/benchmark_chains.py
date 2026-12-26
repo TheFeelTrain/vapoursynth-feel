@@ -87,6 +87,11 @@ EQUIVALENTS = (
 FUNCTIONS = (
     Row("vsfeel.feel_aa(clip, supersampler=Point)", "vsaa.based_aa(clip, supersampler=Point)"),
     Row(
+        "vsfeel.feel_clamp(denoised, clip, vectors, clamp=1)",
+        "vsdenoise.mc_clamp(denoised, clip, mv, clamp=1)",
+        24,
+    ),
+    Row(
         "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)",
         "vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)",
     ),
@@ -110,6 +115,30 @@ _denoised = _pin_cache(_denoised, m)
 _denoised_warm = [_denoised.get_frame(n) for n in range(m)]
 denoised = (_denoised * -(-clip.num_frames // m)).std.Trim(0, clip.num_frames - 1)
 """
+# feel_clamp's motion vectors, made before the timing starts: the search has its own row
+_SEARCH = "tr=2, blksize=64, refine=3, export_globals=True"
+_KEEP = """\
+def _keep(node):
+    node = _pin_cache(node, m)
+    _kept.append(list(node.frames(close=False)))
+    return (node * -(-clip.num_frames // m)).std.Trim(0, clip.num_frames - 1)
+_kept = []
+"""
+VECTORS = (
+    _KEEP
+    + f"""\
+vectors = _keep(vsfeel.feel_degrain(_gpu_src if on_gpu else _served, {_SEARCH})[1])
+"""
+)
+MV = (
+    _KEEP
+    + f"""\
+mv = vsdenoise.mc_degrain(_served, {_SEARCH})[1]
+for _found in mv.vectors.values():
+    for _delta in _found:
+        _found[_delta] = _keep(_found[_delta])
+"""
+)
 # vs-jetpack 3.0.0 calls vszip.Bilateral in based_aa's default postfilter, and vszip 25
 # renamed that to BilateralRecursive. This is the same postfilter with the new name; drop it
 # once a vs-jetpack release does so.
@@ -156,6 +185,7 @@ def run_call(
         + ("clip = clip_gpu\n" if on_gpu else "")
         + _setup(call)
         + (DENOISED if "denoised" in call else "")
+        + (VECTORS if "vectors" in call else MV if ", mv," in call else "")
         + extra,
         chain=call,
         frames=B.TIME_RUN_FRAMES,

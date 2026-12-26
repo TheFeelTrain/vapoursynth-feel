@@ -9,17 +9,16 @@ A GPU with 8 GB is enough for every filter here, at 2160p as well. The table sho
 | [BasedAA](filters/basedaa.md "core.vsfeel.BasedAA(clip)") | 3.1 GB | 5.3 GB | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | 3.2 GB | 6.0 GB |
 | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=1)") | 0.2 GB | 0.9 GB | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | 1.5 GB | 4.5 GB |
 | [BM3D](filters/bm3d.md "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | 0.9 GB | 2.2 GB | [FineDehalo](filters/finedehalo.md "core.vsfeel.FineDehalo(clip)") | 0.5 GB | 1.5 GB |
-| [Compensate](filters/compensate.md "core.vsfeel.Compensate(clip, sup := core.vsfeel.Super(clip, blksize=16, overlap=8), core.vsfeel.AnalyseMany(sup, radius=1))") | 1.2 GB | 3.6 GB | [FineSharp](filters/finesharp.md "core.vsfeel.FineSharp(clip)") | 0.4 GB | 1.0 GB |
-| [ContraSharp](filters/contrasharp.md "core.vsfeel.ContraSharp(denoised, clip, fine=True)") | 0.5 GB | 1.2 GB | [GaussBlur](filters/gaussblur.md "core.vsfeel.GaussBlur(clip, sigma=3.0)") | 0.4 GB | 1.0 GB |
-| [DCTFilter](filters/dctfilter.md "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | 0.2 GB | 0.9 GB | [Grainer](filters/grainer.md "core.vsfeel.Grainer(clip, 2, type=&quot;gauss&quot;)") | 0.4 GB | 1.0 GB |
-| [Deband](filters/deband.md "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | 0.2 GB | 0.9 GB | [HQDering](filters/hqdering.md "core.vsfeel.HQDering(clip)") | 0.2 GB | 1.0 GB |
-| [DebandDetailMask](filters/debanddetailmask.md "core.vsfeel.DebandDetailMask(clip)") | 0.4 GB | 1.0 GB | [Hysteresis](filters/hysteresis.md "core.vsfeel.Hysteresis(ref, clip)") | 0.5 GB | 1.5 GB |
-| [Deblock](filters/deblock.md "core.vsfeel.Deblock(clip)") | 0.2 GB | 0.8 GB | [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)") | 0.5 GB | 1.1 GB |
-| [DeblockQED](filters/deblockqed.md "core.vsfeel.DeblockQED(clip)") | 0.2 GB | 0.8 GB | [NNEDI3](filters/nnedi3.md "core.vsfeel.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)") | 0.5 GB | 1.2 GB |
-| [DehaloAlpha](filters/dehaloalpha.md "core.vsfeel.DehaloAlpha(clip)") | 0.5 GB | 1.2 GB | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | 0.4 GB | 1.2 GB |
-| [DFTTest](filters/dfttest.md "core.vsfeel.DFTTest(clip)") | 0.5 GB | 1.4 GB | [Unsharpen](filters/unsharpen.md "core.vsfeel.Unsharpen(clip)") | 0.4 GB | 1.0 GB |
-| [EdgeCleaner](filters/edgecleaner.md "core.vsfeel.EdgeCleaner(clip)") | 0.2 GB | 0.8 GB | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | 0.6 GB | 1.5 GB |
-| [EEDI3](filters/eedi3.md "core.vsfeel.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | 1.4 GB | 2.8 GB |  |  |  |
+| [ContraSharp](filters/contrasharp.md "core.vsfeel.ContraSharp(denoised, clip, fine=True)") | 0.5 GB | 1.2 GB | [FineSharp](filters/finesharp.md "core.vsfeel.FineSharp(clip)") | 0.4 GB | 1.0 GB |
+| [DCTFilter](filters/dctfilter.md "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | 0.2 GB | 0.9 GB | [GaussBlur](filters/gaussblur.md "core.vsfeel.GaussBlur(clip, sigma=3.0)") | 0.4 GB | 1.0 GB |
+| [Deband](filters/deband.md "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | 0.2 GB | 0.9 GB | [Grainer](filters/grainer.md "core.vsfeel.Grainer(clip, 2, type=&quot;gauss&quot;)") | 0.4 GB | 1.0 GB |
+| [DebandDetailMask](filters/debanddetailmask.md "core.vsfeel.DebandDetailMask(clip)") | 0.4 GB | 1.0 GB | [HQDering](filters/hqdering.md "core.vsfeel.HQDering(clip)") | 0.2 GB | 1.0 GB |
+| [Deblock](filters/deblock.md "core.vsfeel.Deblock(clip)") | 0.2 GB | 0.8 GB | [Hysteresis](filters/hysteresis.md "core.vsfeel.Hysteresis(ref, clip)") | 0.5 GB | 1.5 GB |
+| [DeblockQED](filters/deblockqed.md "core.vsfeel.DeblockQED(clip)") | 0.2 GB | 0.8 GB | [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)") | 0.5 GB | 1.1 GB |
+| [DehaloAlpha](filters/dehaloalpha.md "core.vsfeel.DehaloAlpha(clip)") | 0.5 GB | 1.2 GB | [NNEDI3](filters/nnedi3.md "core.vsfeel.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)") | 0.5 GB | 1.2 GB |
+| [DFTTest](filters/dfttest.md "core.vsfeel.DFTTest(clip)") | 0.5 GB | 1.4 GB | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | 0.4 GB | 1.2 GB |
+| [EdgeCleaner](filters/edgecleaner.md "core.vsfeel.EdgeCleaner(clip)") | 0.2 GB | 0.8 GB | [Unsharpen](filters/unsharpen.md "core.vsfeel.Unsharpen(clip)") | 0.4 GB | 1.0 GB |
+| [EEDI3](filters/eedi3.md "core.vsfeel.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | 1.4 GB | 2.8 GB | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | 0.6 GB | 1.5 GB |
 
 Note that a script that does nothing but upload and download takes 0.1 GB at 1080p and 0.5 GB at 2160p.
 
