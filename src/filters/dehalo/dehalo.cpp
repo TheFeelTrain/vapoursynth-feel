@@ -18,6 +18,7 @@
 #include <VSHelper4.h>
 
 #include "vsfeel.h"
+#include "fused.h"
 #include "resize.h"
 #include "spirv_binaries.h"
 
@@ -184,7 +185,7 @@ struct DehaloRamp {
     }
 
     float operator()(float edge) const {
-        return std::clamp(std::fma(edge, scale, offset), 0.0f, peak);
+        return std::clamp(fused(edge, scale, offset), 0.0f, peak);
     }
 };
 
