@@ -134,7 +134,7 @@ struct ForeignDevice {
     std::unique_ptr<GPUDevice> gpu_;
     std::unordered_map<uint64_t, ImportedBlock> imported_blocks_;
     std::list<uint64_t> import_lru_;
-    size_t max_imported_blocks_ { 32 };
+    size_t max_imported_blocks_ { 8 };
 };
 
 // Per-filter-instance state on a ForeignDevice: one core-exported timeline,

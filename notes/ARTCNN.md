@@ -145,7 +145,7 @@ All fps comparisons below are 1080p `GRAYS` `requests=4`, `threads=4` screens.
 
 - `VSFEEL_ARTCNN_COOPMAT=0|1`: override the cooperative-matrix path (default on for NVIDIA Linux with driver >= 615 on Turing, off on AMD RADV and Windows; falls back to plain on Turing below driver 615 and when the device lacks the extension).
 - `VSFEEL_FOREIGN_DEVICE=0|1`: override the shared second `VkDevice` used on Linux for extensions VapourSynth's core device does not enable (default on).
-- `VSFEEL_FOREIGN_IMPORT_CACHE=<blocks>`: override the max number of imported core memory blocks cached on the foreign device (default `32`, clamped `4..256`).
+- `VSFEEL_FOREIGN_IMPORT_CACHE=<blocks>`: override the max number of imported core memory blocks cached on the foreign device (default `8`, clamped `4..256`).
 - `VSFEEL_ARTCNN_SEC_CB=0|1`: override pre-recorded Winograd secondary command buffers (default on NVIDIA, off on AMD).
 - `VSFEEL_ARTCNN_STRIP_H=<rows>`: override strip height in input rows (`0` disables stripping).
 - `VSFEEL_ARTCNN_TILES=1|2|4`: override plain FP16 Winograd tiles per lane (`4` applies to `F=32` only; default from device tuning).

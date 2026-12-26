@@ -243,7 +243,7 @@ ForeignDevice::acquire(VSCore * core, const GPUDevice & core_gpu,
 
     auto dev = std::shared_ptr<ForeignDevice>(new ForeignDevice());
     dev->max_imported_blocks_ = static_cast<size_t>(
-        std::clamp(env_int("VSFEEL_FOREIGN_IMPORT_CACHE", 32), 4, 256));
+        std::clamp(env_int("VSFEEL_FOREIGN_IMPORT_CACHE", 8), 4, 256));
     bool enable_cm = has_cm && q_cm.cooperativeMatrix &&
                      (cm_props.cooperativeMatrixSupportedStages &
                       VK_SHADER_STAGE_COMPUTE_BIT) != 0;
