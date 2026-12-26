@@ -243,7 +243,8 @@ REFERENCE_CASES = [
     {},  # defaults
     {"tbsize": 1},  # spatial only
     {"tbsize": 5},
-    {"tbsize": 7, "sosize": 4},  # radius 3
+    {"tbsize": 7},
+    {"tbsize": 7, "sosize": 4},  # with every bin
     {"sosize": 12},  # >50% overlap
     {"zmean": 0},  # no zero-mean
     {"swin": 4, "sbeta": 3.0, "twin": 2, "tbeta": 4.0},  # custom windows

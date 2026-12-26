@@ -219,7 +219,7 @@ def test_serial_group_merge_matches_vszip(clip_grays, group_size):
     )
 
 
-@pytest.mark.parametrize("block_size", [9, 32])
+@pytest.mark.parametrize("block_size", [8, 9, 16, 32])
 def test_split_residual_matches_wide_path(clip_grays, monkeypatch, block_size):
     """The split mean vector is M floats, not the fixed 64 that block_size=8
     needs; writing into the next group's Gram used to corrupt the frame."""
@@ -250,6 +250,21 @@ def test_residual_large_block_matches_vszip(block_size):
     assert payload["ndiff_frac"] <= REF_NDIFF, (
         f"{payload['ndiff_frac']:.2%} of samples differ (block_size {block_size})"
     )
+
+
+@pytest.mark.parametrize("bm_range", [7, 12, 13, 20])
+def test_narrow_plane_window_matches_wide_path(clip_grays, monkeypatch, bm_range):
+    """On a narrow plane the window's row stride is clamped by the width but
+    its staged height by the height; bm_range 13+ needs more rows than
+    win[1024] and used to run past the LDS."""
+    crop = dict(left=100, top=50, right=508, bottom=110)  # 32x200
+    narrow = vs.core.std.Crop(clip_grays, **crop)
+    params = dict(sigma=3, block_size=8, group_size=8, bm_range=bm_range)
+    split = WNNM(narrow, **params)
+    monkeypatch.setenv("VSFEEL_WNNM_NOSPLIT", "1")
+    wide = WNNM(narrow, **params)
+    worst = max_diff(split, wide, frames=(0,))
+    assert worst <= 1e-5, f"split vs wide path {worst:.3e} (bm_range {bm_range})"
 
 
 @pytest.mark.parametrize("bm_range", [12, 13, 20])
@@ -589,7 +604,7 @@ def test_parallel_load_matches_serial(clip_grays):
     serial = WNNM(clip_grays, sigma=3)
     expected = [plane(serial.get_frame(n), 0) for n in range(serial.num_frames)]
     got = eval_parallel(lambda clip, **kw: vs.core.vsfeel.WNNM(clip, **kw), clip_grays, sigma=3)
-    worst = max(float(np.abs(a - b).max()) for a, b in zip(expected, got))
+    worst = np.max([np.abs(a - b).max() for a, b in zip(expected, got)])
     assert worst < SELF_TOL, f"parallel/serial disagreement ({worst:.3e})"
 
 
@@ -597,9 +612,8 @@ def _parallel_vs_serial(clip, **kwargs):
     serial = WNNM(clip, **kwargs)
     expected = [plane(serial.get_frame(n), 0) for n in range(serial.num_frames)]
     got = eval_parallel(lambda c, **kw: vs.core.vsfeel.WNNM(c, **kw), clip, **kwargs)
-    return max(
-        float(np.abs(a.astype(np.float64) - b.astype(np.float64)).max())
-        for a, b in zip(expected, got)
+    return np.max(
+        [np.abs(a.astype(np.float64) - b.astype(np.float64)).max() for a, b in zip(expected, got)]
     )
 
 
