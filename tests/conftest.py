@@ -179,21 +179,6 @@ def assert_all_frames_finite(node, frames=None, plane=0):
         assert np.isfinite(a).all(), f"non-finite output at frame {n}"
 
 
-def assert_changes_on_clip(out, src, frames=None, plane=0, what="filter"):
-    """Anti-vacuity: ``out`` must alter ``src`` somewhere.
-
-    A finiteness (or uint16 range) assertion alone passes for an identity
-    filter, so every such test also has to show the filter did something.
-    """
-    frames = range(out.num_frames) if frames is None else frames
-    worst = 0.0
-    for n in frames:
-        d = plane_to_float64(out.get_frame(n), plane) - plane_to_float64(src.get_frame(n), plane)
-        assert np.isfinite(d).all(), f"non-finite difference at frame {n}"
-        worst = max(worst, float(np.abs(d).max()))
-    assert worst > 0.0, f"{what} left the noise input unchanged (identity filter)"
-
-
 def cpu_node(node):
     """A clip whose frames the host can read.
 
@@ -249,14 +234,6 @@ def eval_parallel(filter_func, clip, plane=0, dtype=None, timeout=180.0, **kwarg
     )
     assert all(f is not None for f in frames)
     return frames
-
-
-def check_all_frames_finite(filter_func, clip, **kwargs):
-    """Run a filter and assert every frame is finite GRAYS output."""
-    out = filter_func(clip, **kwargs)
-    assert_grays(out)
-    assert_all_frames_finite(out)
-    return out
 
 
 # ---------------------------------------------------------------------------

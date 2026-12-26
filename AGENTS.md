@@ -260,9 +260,8 @@ iterate every frame they are handed, so the whole file would make a full run
 much longer without covering anything new. A test that needs a longer run asks
 for one explicitly.
 
-- Tests must verify **correctness against the reference behavior** and
-  **self-consistency** (determinism across runs, multi-stream vs single-stream
-  agreement, parallel-load consistency).
+- Tests must verify **correctness against the reference behavior** and, once per
+  filter, that **frames requested at the same time** equal the serial ones.
 - The `tests/` folder has `conftest.py` with shared fixtures/helpers
   (`WIDTH`, `HEIGHT`, `CLIP_PATH`, `frame_to_ndarray`, ...).
 - `test_gaussblur.py` and `test_repair.py` are tables over `tests/harness.py`: a
@@ -337,6 +336,10 @@ Do not add:
   existing tests. A sibling test earns its place only when it reaches a distinct
   kernel, storage width or creation-time choice, and its docstring should say
   which one.
+- **A comparison of two equal calls.** A result that changes from run to run
+  fails the comparison with the reference as well.
+- **A full sweep per format.** Sweep the options on one format, and give the other
+  formats the cases that reach a kernel or a host path of their own.
 - **Tests about the test harness.** Do not add pytest tests that shell out to
   `tools/test.sh` or `tools/test_changed.sh` to pin their flags, defaults or
   output. Run the script when changing it. A harness test pays its runtime on
