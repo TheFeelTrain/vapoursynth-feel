@@ -1783,7 +1783,7 @@ FILTERS: dict[str, FilterSpec] = {
     ),
     "removegrain": FilterSpec(
         title="RemoveGrain",
-        args=[Arg("mode", "removegrain_mode", int, 2, "mode (1-24)")],
+        args=[Arg("mode", "removegrain_mode", int, 17, "mode (1-24)")],
         build=_removegrain_build,
         gpu_plugins=frozenset({"vsfeel"}),
     ),

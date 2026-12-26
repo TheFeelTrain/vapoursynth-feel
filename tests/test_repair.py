@@ -56,6 +56,7 @@ class TestRemoveGrain(FilterTests):
     reference = "zsmooth"
     args = {"mode": [2, 12, 20]}
     skip_luma = {"mode": [0, 5, 24]}
+    half = {"tol": 1e-7, "share": 1e-3}  # RADV cuts off averages below half's full precision
 
     cases = [
         Case(fmt, {"mode": [m]}, **AVERAGES.get((fmt[-1], m), {}))

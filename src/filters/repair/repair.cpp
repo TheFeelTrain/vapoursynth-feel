@@ -23,9 +23,10 @@ using namespace std::string_literals;
 // ---------------------------------------------------------------------------
 //
 // Repair has all of zsmooth's modes, and vs-jetpack's 26 to 28. RemoveGrain is
-// Repair of a clip with itself, with other modes. One dispatch per processed plane, a group of neighbouring samples per thread. The mode and the
-// plane's size are specialization constants of one module, so three planes cost
-// at most three pipelines.
+// Repair of a clip with itself, with other modes. One dispatch per processed
+// plane, a group of neighbouring samples per thread. The mode and the plane's
+// size are specialization constants of one module, so three planes cost at most
+// three pipelines.
 
 constexpr int kBlkX = 16;
 constexpr int kBlkY = 8;
