@@ -589,21 +589,18 @@ static void create(const VSMap * in, VSMap * out, const char * name,
         code = repair_f32_spv;
         code_size = repair_f32_spv_size;
     }
-    struct Kernel {
-        const uint32_t * code;
-        size_t size;
+    // Median's own, by sample type and radius
+    const std::array<const uint32_t *, 8> median_code = {
+        repair_u8_median2_spv,  repair_u8_median3_spv,  repair_u16_median2_spv,
+        repair_u16_median3_spv, repair_f16_median2_spv, repair_f16_median3_spv,
+        repair_f32_median2_spv, repair_f32_median3_spv,
     };
-    // By sample type and radius
-    const std::array<std::array<Kernel, 2>, 4> medians { {
-        { { { repair_u8_median2_spv, repair_u8_median2_spv_size },
-            { repair_u8_median3_spv, repair_u8_median3_spv_size } } },
-        { { { repair_u16_median2_spv, repair_u16_median2_spv_size },
-            { repair_u16_median3_spv, repair_u16_median3_spv_size } } },
-        { { { repair_f16_median2_spv, repair_f16_median2_spv_size },
-            { repair_f16_median3_spv, repair_f16_median3_spv_size } } },
-        { { { repair_f32_median2_spv, repair_f32_median2_spv_size },
-            { repair_f32_median3_spv, repair_f32_median3_spv_size } } },
-    } };
+    const std::array<size_t, 8> median_size = {
+        repair_u8_median2_spv_size,  repair_u8_median3_spv_size,
+        repair_u16_median2_spv_size, repair_u16_median3_spv_size,
+        repair_f16_median2_spv_size, repair_f16_median3_spv_size,
+        repair_f32_median2_spv_size, repair_f32_median3_spv_size,
+    };
     const int type = d->elem_bytes == 1 ? 0 : d->half ? 2 : bits <= 16 ? 1 : 3;
 
     for (int p = 0; p < fmt.numPlanes; ++p) {
@@ -621,11 +618,13 @@ static void create(const VSMap * in, VSMap * out, const char * name,
         if (cfg.pipeline) {
             continue;
         }
-        const Kernel kernel = cfg.spec.mode > kMedian
-                                  ? medians[type][cfg.spec.mode - kMedian - 2]
-                                  : Kernel { code, code_size };
-        const auto result = create_pipeline(*d->gpu, d->pipeline_layout,
-                                            kernel.code, kernel.size, cfg.spec);
+        const int radius = cfg.spec.mode - kMedian;
+        const bool own = radius > 0;
+        const size_t at = own ? static_cast<size_t>(2 * type + radius - 2) : 0;
+        const uint32_t * kernel = own ? median_code[at] : code;
+        const auto result =
+            create_pipeline(*d->gpu, d->pipeline_layout, kernel,
+                            own ? median_size[at] : code_size, cfg.spec);
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }

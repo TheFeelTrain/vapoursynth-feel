@@ -15,7 +15,8 @@
  *
  * Everything is the min or max of two samples at fixed places, after K. Batcher's
  * odd-even merge sort (1968). The compiler leaves out what no result needs: 87 and 204
- * per window are left. All 0/1 inputs with sorted columns prove the network.
+ * per window are left for a radius of 2 and 3. All 0/1 inputs with sorted columns prove
+ * the network.
  *
  * Integers and half are worked on in 16 bits, both rows at a time. Half gets there as its
  * bits, turned into numbers of the same order.
@@ -66,7 +67,7 @@ layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
 
 const int N = 2 * RADIUS + 1;
 const int COLUMNS = N + 3;
-const int MOST = 60; // samples in a list, with the places it leaves free
+const int MOST = 64; // samples in a list, with the places it leaves free
 
 #if defined(IO_F16)
 // From the bits of a half to a number of the same order, and back.
@@ -75,19 +76,30 @@ int16_t ordered(int16_t v) {
 }
 #endif
 
-// Sorts from v[first] up to v[last - 1], where from every multiple of 2 * p on, p sorted
-// samples follow on p others. Fewer than p go to where they meet the others.
-void merge(inout PAIR v[MOST], int p, int first, int last) {
-    [[unroll]] for (int k = p; k > 0; k /= 2) {
-        [[unroll]] for (int i = first; i < last - k; ++i) {
-            const int at = i % (2 * p);
-            if (at + k < 2 * p && (k == p ? at < p : at / k % 2 == 1)) {
-                const PAIR low = min(v[i], v[i + k]);
-                v[i + k] = max(v[i], v[i + k]);
-                v[i] = low;
-            }
-        }
-    }
+// Batcher's merges of v[o], v[o + r], v[o + 2 * r] and so on, whose halves are sorted. Written
+// out, as compilers don't resolve loops for it. The samples before `first` and from `last` on
+// are missing, so a list shorter than its half goes to where the halves meet.
+#define SWAP(i, j) if ((i) >= first && (j) < last) order(v[i], v[j]);
+#define SWAPS(o, r) SWAP(o, o + r) SWAP(o + 2 * (r), o + 3 * (r))
+#define SWAPS_4(o, r) SWAPS(o, r) SWAPS(o + 4 * (r), r)
+#define SWAPS_8(o, r) SWAPS_4(o, r) SWAPS_4(o + 8 * (r), r)
+#define MERGE_2(o, r) SWAP(o, o + r)
+#define MERGE_4(o, r) MERGE_2(o, 2 * (r)) MERGE_2(o + r, 2 * (r)) SWAP(o + r, o + 2 * (r))
+#define MERGE_8(o, r) MERGE_4(o, 2 * (r)) MERGE_4(o + r, 2 * (r)) \
+    SWAPS(o + r, r) SWAP(o + 5 * (r), o + 6 * (r))
+#define MERGE_16(o, r) MERGE_8(o, 2 * (r)) MERGE_8(o + r, 2 * (r)) \
+    SWAPS_4(o + r, r) SWAPS(o + 9 * (r), r) SWAP(o + 13 * (r), o + 14 * (r))
+#define MERGE_32(o, r) MERGE_16(o, 2 * (r)) MERGE_16(o + r, 2 * (r)) \
+    SWAPS_8(o + r, r) SWAPS_4(o + 17 * (r), r) SWAPS(o + 25 * (r), r) \
+    SWAP(o + 29 * (r), o + 30 * (r))
+#define MERGE_64(o, r) MERGE_32(o, 2 * (r)) MERGE_32(o + r, 2 * (r)) \
+    SWAPS_8(o + r, r) SWAPS_8(o + 17 * (r), r) SWAPS_8(o + 33 * (r), r) \
+    SWAPS_4(o + 49 * (r), r) SWAPS(o + 57 * (r), r) SWAP(o + 61 * (r), o + 62 * (r))
+
+void order(inout PAIR a, inout PAIR b) {
+    const PAIR low = min(a, b);
+    b = max(a, b);
+    a = low;
 }
 
 // The four samples of a row in the middle of twelve, mirrored at the ends of the row.
@@ -129,9 +141,10 @@ void main() {
         [[unroll]] for (int i = 0; i < N; ++i) {
             v[i] = PAIR(rows[i][4 - RADIUS + c], rows[i + 1][4 - RADIUS + c]);
         }
-        merge(v, 1, 0, N);
-        merge(v, 2, 0, N);
-        merge(v, 4, 0, N);
+        const int first = 0, last = N;
+        MERGE_2(0, 1) MERGE_2(2, 1) MERGE_2(4, 1) MERGE_2(6, 1)
+        MERGE_4(0, 1) MERGE_4(4, 1)
+        MERGE_8(0, 1)
         [[unroll]] for (int i = 0; i < N; ++i) columns[c][i] = v[i];
     }
 
@@ -143,7 +156,8 @@ void main() {
             v[8 - N + i] = columns[2 * c + 1][i];
             v[8 + i] = columns[2 * c + 2][i];
         }
-        merge(v, 8, 8 - N, 8 + N);
+        const int first = 8 - N, last = 8 + N;
+        MERGE_16(0, 1)
         [[unroll]] for (int i = 0; i < 2 * N; ++i) two[c][i] = v[8 - N + i];
     }
 
@@ -155,7 +169,8 @@ void main() {
             v[16 - 2 * N + i] = two[1][i];
             v[16 + i] = two[2][i];
         }
-        merge(v, 16, 16 - 2 * N, 16 + 2 * N);
+        const int first = 16 - 2 * N, last = 16 + 2 * N;
+        MERGE_32(0, 1)
         [[unroll]] for (int i = 0; i < 4 * N; ++i) four[i] = v[16 - 2 * N + i];
     }
 #endif
@@ -174,7 +189,12 @@ void main() {
             v[middle + i] = two[side + 1][i];
 #endif
         }
-        merge(v, middle, middle - 2 * N, middle + (N - 3) * N);
+        const int first = middle - 2 * N, last = middle + (N - 3) * N;
+#if RADIUS == 3
+        MERGE_64(0, 1)
+#else
+        MERGE_32(0, 1)
+#endif
         const int from = middle - 2 * N + (N * N - 1) / 2 - N;
         [[unroll]] for (int k = 0; k < 2; ++k) {
             const int own = 2 * side + k * N;

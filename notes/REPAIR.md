@@ -122,9 +122,9 @@ kernel: zsmooth saturates at the end of the type as well, not of the depth.
 
 - **Sharing:** a thread makes 4x2 samples. Each column is sorted once for all windows it lies in, and
   pairs of columns are merged once. 87 and 204 min/max per window are left, for two rows at a time.
-- **The driver prunes.** The shader has whole Batcher merges with constant places, and dead code
-  goes away once the loops are unrolled. A list shorter than its half of a merge sits at the
-  place where the halves meet, and the comparisons with what is missing are left out.
+- **Merges are macros, not loops.** They write out whole Batcher merges, and the compiler drops what
+  no result needs. A list shorter than its half of a merge sits where the halves meet, and the
+  comparisons with what is missing are left out.
 - **Proof:** a network that is right for all 0/1 inputs is right for all. With sorted columns there
   are 6^5 and 8^7 of them per window. All were checked.
 - **Half in 16-bit integers:** its bits in the order of the numbers, so two fit in a register.
@@ -168,6 +168,12 @@ for two or three roundings per pair.
   `shaderFloat16`, which is optional, so it means a second kernel.
 - 8-bit and 10/12-bit input is refused, like every other vsfeel filter. The
   selection is depth-agnostic, so this is a variant-table question.
+
+## Do not retry
+
+- **Median's merges as loops** over constant places, with `[[unroll]]`: RADV took 14 to 23 s for a
+  kernel of 16-bit samples and made 240 000 instructions of it instead of 1300. With f32 it kept
+  the loops and moved the samples through scratch memory.
 
 ## Debug env vars
 
