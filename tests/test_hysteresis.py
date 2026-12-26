@@ -66,8 +66,15 @@ def picture(name, width, height):
 PICTURES = ["snake", "comb", "spiral", "corners", "white", "0.05", "0.3", "0.41"]
 
 
-@pytest.mark.parametrize("fmt", [vs.GRAY8, vs.GRAY10, vs.GRAY16, vs.GRAYS], ids=lambda f: f.name)
-@pytest.mark.parametrize("name", PICTURES)
+# The formats differ in how the marks are read, the pictures in how they hang together.
+@pytest.mark.parametrize(
+    "name,fmt",
+    [
+        *((name, vs.GRAY8) for name in PICTURES),
+        *((name, fmt) for name in ("spiral", "0.41") for fmt in (vs.GRAY10, vs.GRAY16, vs.GRAYS)),
+    ],
+    ids=str,
+)
 def test_pictures_match_reference(name, fmt):
     marks = picture(name, 420, 300)
     peak = 1 if fmt == vs.GRAYS else 2 ** core.get_video_format(fmt).bits_per_sample - 1

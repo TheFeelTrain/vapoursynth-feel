@@ -98,9 +98,15 @@ def test_matches_the_separate_steps(fmt, kwargs, size):
     assert share_of_flips(clip, composed_deband_mask, **kwargs) <= limit
 
 
-# Modes 0 to 24 are zsmooth's, the others vs-jetpack's expressions.
-@pytest.mark.parametrize("fmt", ["GRAY8", "GRAY16", "GRAYS"])
-@pytest.mark.parametrize("mode", [m for m in range(29) if m != 12])
+# Modes 0 to 24 are zsmooth's, the others vs-jetpack's expressions. The host makes a table for
+# each, which every format looks up in the same way.
+@pytest.mark.parametrize(
+    "fmt,mode",
+    [
+        *(("GRAY16", mode) for mode in range(29) if mode != 12),
+        *((fmt, mode) for fmt in ("GRAY8", "GRAYS") for mode in (0, 4, 13, 20, 26)),
+    ],
+)
 def test_remove_grain_modes(fmt, mode):
     """The table has the reference's result for every mode, borders included."""
     clip = make_clip(fmt, size=(161, 91))

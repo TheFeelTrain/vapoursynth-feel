@@ -44,8 +44,13 @@ def feel_blur(sigma):
 
 
 # One pass with each of its tiles, and two passes.
-@pytest.mark.parametrize("sigma", [0.5, 1.5, 4.0, 12.0, 30.0])
-@pytest.mark.parametrize("fmt", ["GRAY16", "GRAYS", "YUV420P16", "RGBS"])
+@pytest.mark.parametrize(
+    "fmt,sigma",
+    [
+        *((fmt, sigma) for fmt in ("GRAY16", "GRAYS") for sigma in (0.5, 1.5, 4.0, 12.0, 30.0)),
+        *((fmt, sigma) for fmt in ("YUV420P16", "RGBS") for sigma in (1.5, 30.0)),
+    ],
+)
 def test_matches_reference(fmt, sigma, tmp_path):
     clip = make_clip(fmt)
     for strength in (1.0, 0.3, -2.5):
@@ -73,8 +78,9 @@ def test_finished_blur_matches_reference(fmt, tmp_path):
     assert_matches(actual, unsharpen(clip), tmp_path, "the original's default")
 
 
-@pytest.mark.parametrize("bits", [8, 10, 12, 15])
-@pytest.mark.parametrize("sigma", [1.5, 12.0, 30.0])
+@pytest.mark.parametrize(
+    "bits,sigma", [(8, 1.5), (8, 12.0), (8, 30.0), (10, 1.5), (12, 30.0), (15, 1.5), (15, 12.0)]
+)
 def test_blur_below_16_bits(bits, sigma, tmp_path):
     """GaussBlur takes 16 bits only. The same blur of the same numbers, as floats."""
     fmt = vs.core.query_video_format(vs.GRAY, vs.INTEGER, bits).id

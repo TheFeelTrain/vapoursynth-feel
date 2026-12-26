@@ -94,10 +94,10 @@ def test_matches_reference(fmt, kwargs, size, tmp_path):
     assert_matches(make_clip(fmt, size=size), tmp_path, **kwargs)
 
 
-# Every kind of mode. The width leaves no padding in a row: AWarp multiplies the
-# sample after it by 0, which can be a NaN.
+# One of every kind; HQDering, which shares the code, has them all. The width leaves no
+# padding in a row: AWarp multiplies the sample after it by 0, which can be a NaN.
 @pytest.mark.parametrize("fmt", ["GRAY8", "GRAY16", "YUV444PS"])
-@pytest.mark.parametrize("mode", [0, 1, 2, 3, 4, 6, 8, 10, 12, 16, 18, 20, 21, 23, 26, 27, 28])
+@pytest.mark.parametrize("mode", [0, 3, 6, 10, 12, 18, 23, 28])
 def test_repair_modes(fmt, mode, tmp_path):
     clip = make_clip(fmt, size=(160, 91))
     planes = list(range(clip.format.num_planes))
@@ -120,9 +120,17 @@ def test_floats_on_a_limit(kwargs, tmp_path):
     assert_matches(clip, tmp_path, (0, 11), **kwargs)
 
 
-@pytest.mark.parametrize("fmt", ["GRAY8", "GRAY16", "YUV420P16", "GRAYS"])
-@pytest.mark.parametrize("detector", [Kirsch(), Prewitt(clamp=(2, 255))], ids=["Kirsch", "clamp"])
-def test_given_mask(fmt, detector, tmp_path):
+@pytest.mark.parametrize(
+    "detector,fmt",
+    [
+        pytest.param(Kirsch(), "YUV420P16", id="Kirsch"),
+        *(
+            pytest.param(Prewitt(clamp=(2, 255)), fmt, id=f"clamp-{fmt}")
+            for fmt in ("GRAY8", "GRAY16", "YUV420P16", "GRAYS")
+        ),
+    ],
+)
+def test_given_mask(detector, fmt, tmp_path):
     """Its own lower limit counts: with the clamp, samples below 4 of 255 stay."""
     clip = make_clip(fmt, size=(160, 98))  # no padding, see test_repair_modes
     planes = list(range(clip.format.num_planes))
