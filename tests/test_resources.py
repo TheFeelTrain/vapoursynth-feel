@@ -523,7 +523,7 @@ def test_mixed_filter_concurrency_matches_solo():
     # where one code is full scale, so its slack is the atomic-order floor.
     # Everything else must be bit-exact.
     slack = {"WNNM": 1, "BM3D": 1e-5}
-    bad = {n: d for n, d in payload["diffs"].items() if d is not None and d > slack.get(n, 0)}
+    bad = {n: d for n, d in payload["diffs"].items() if d is None or not d <= slack.get(n, 0)}
     assert not bad, (
         "concurrent output differs from the solo run (self-consistency must be "
         "exact apart from atomic jitter): %s" % bad
