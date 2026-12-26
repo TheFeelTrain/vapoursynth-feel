@@ -360,9 +360,15 @@ def test_half_is_rounded_float(tmp_path):
     """MVUtensils has no f16: the output is the f32 output, rounded once."""
     half = make_clip("YUV420PH", (320, 180))[:3]
     full = core.resize.Point(half, format=vs.YUV420PS)
-    vectors = vectors_from_mvu(search(full, 1, 8)[1])
-    actual, expected = (pixels(core.vsfeel.Degrain(c, vectors), 1) for c in (half, full))
-    assert_same(actual, [p.astype(np.float16) for p in expected], tmp_path, "f16")
+    for made in ({}, {"overlap": 2}):  # the second one takes the general kernel
+        vectors = vectors_from_mvu(search(full, 1, 8, **made)[1])
+        # The samples in between are stored in the clip's format, so both read the half ones.
+        sup = core.vsfeel.Super(half, **blocks(8) | made)
+        actual, expected = (
+            pixels(core.vsfeel.Degrain(c, vectors, super=sup.resize.Point(format=f)), 1)
+            for c, f in ((half, vs.GRAYH), (full, vs.GRAYS))
+        )
+        assert_same(actual, [p.astype(np.float16) for p in expected], tmp_path, "f16")
 
 
 def test_simultaneous_requests_on_the_gpu(tmp_path):

@@ -181,6 +181,21 @@ def test_per_plane_sigma_matches_vszip(sigma):
 
 
 @pytest.mark.parametrize(
+    "block_size,block_step",
+    [(4, 2), (6, 2), (8, 2), (6, 3), (9, 3), (12, 3), (12, 6), (12, 4), (16, 4)],
+)
+def test_tiled_matchers_match_vszip(block_size, block_step):
+    """Each has another number of tiles in a block or a step, and a kernel of that shape.
+
+    They add distances in another order than vszip. On 8-bit samples many blocks are equally
+    similar, and that order decides which are taken; samples made from three planes tie less.
+    """
+    params = dict(sigma=[3, 0, 0], block_size=block_size, block_step=block_step)
+    worst = _ref_compare("rgbs", (5,), params, planes=(0,), crop=SMALL)
+    assert worst <= REF_TOL, f"max abs diff {worst:.3e} (params {params})"
+
+
+@pytest.mark.parametrize(
     "kwargs,env",
     [
         ({}, {}),
@@ -200,6 +215,13 @@ def test_without_float_atomics_matches_vszip(kwargs, env):
     env = {"VSFEEL_LIMIT_FLOAT_ATOMICS": "0", **env}
     worst = _ref_compare("grays", (5,), {"sigma": 3, **kwargs}, crop=SMALL, env=env)
     assert worst <= REF_TOL, f"max abs diff {worst:.3e} (params {kwargs})"
+
+
+def test_window_of_nvidia_matches_vszip():
+    """There one subgroup searches up to 4096 samples, elsewhere 1024."""
+    params = dict(sigma=3, block_size=16, block_step=16, bm_range=20)
+    env = {"VSFEEL_LIMIT_VENDOR_ID": str(0x10DE)}
+    assert _ref_compare("grays", (5,), params, crop=SMALL, env=env) <= REF_TOL
 
 
 def test_rclip_matches_vszip(clip_grays):

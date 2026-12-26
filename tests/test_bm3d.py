@@ -178,6 +178,21 @@ def test_bm3d_cas_fallback_matches_hardware_atomics(clip_grays, monkeypatch):
         assert np.abs(a - b).max() < 1e-5, f"CAS vs hardware atomics at frame {n}"
 
 
+@pytest.mark.parametrize("split", ["0", "1"], ids=["fused", "split"])
+def test_bm3d_joint_cas_fallback_matches_hardware_atomics(monkeypatch, split):
+    """Three planes at once have kernels without float atomics as well."""
+    clip = source_clip().std.CropAbs(200, 120, 200, 100).resize.Bicubic(format=vs.YUV444PS)
+    kwargs = dict(sigma=[0.7] * 3, radius=1, chroma=1, bm_range=4, ps_range=2, block_step=4)
+    monkeypatch.setenv("VSFEEL_BM3D_SPLIT_KERNEL", split)
+    monkeypatch.setenv("VSFEEL_BM3D_CAS", "0")
+    hardware = BM3D(clip, **kwargs).get_frame(5)
+    monkeypatch.setenv("VSFEEL_BM3D_CAS", "1")
+    cas = BM3D(clip, **kwargs).get_frame(5)
+    for p in range(3):
+        a, b = plane_to_ndarray(hardware, p), plane_to_ndarray(cas, p)
+        assert np.abs(a - b).max() < 1e-5, f"CAS vs hardware atomics in plane {p}"
+
+
 def test_bm3d_cas_fallback_holds_at_small_block_step(clip_grays, monkeypatch):
     """The CAS arm must stay exact where contention is highest.
 

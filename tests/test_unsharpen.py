@@ -120,6 +120,10 @@ def test_half_is_rounded_float(tmp_path):
         assert_same(
             pixels(half.vsfeel.Unsharpen(**args), 0), expected, tmp_path, "f16", **HALF_TIES
         )
+    blur = half.resize.Bilinear(640, 360, src_left=1.5)
+    expected = pixels(full.vsfeel.Unsharpen(blur=blur.resize.Point(format=full.format.id)), 0)
+    expected = [x.astype(np.float16) for x in expected]
+    assert_same(pixels(half.vsfeel.Unsharpen(blur=blur), 0), expected, tmp_path, "f16", **HALF_TIES)
 
 
 def test_simultaneous_requests(tmp_path):

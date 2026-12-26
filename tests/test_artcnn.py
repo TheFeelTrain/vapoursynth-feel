@@ -91,9 +91,9 @@ RGB = (vs.RGBS, vs.RGBH, vs.RGB48)
         ("R", 64, 3, 2, YUV),
         ("R", 64, 3, 3, YUV),
         ("R", 64, 3, 3, RGB),
-        ("C", 16, 3, 3, RGB[2:]),
-        ("C", 32, 3, 2, YUV[2:]),
-        ("R", 96, 3, 3, RGB[2:]),
+        ("C", 16, 3, 3, RGB),
+        ("C", 32, 3, 2, YUV),
+        ("R", 96, 3, 3, RGB),
         ("R", 16, 1, 4, GRAY[:1]),
         ("C", 64, 1, 4, GRAY[:1]),
     ],
@@ -208,6 +208,17 @@ def test_frames_at_once(monkeypatch, tmp_path, planes_in, planes_out, fmt, flexi
         got = list(pool.map(fetch, range(count)))
     for n in range(count):
         np.testing.assert_array_equal(got[n], _planes(alone, n))
+
+
+@pytest.mark.parametrize("layout,width", [("C", 16), ("C", 32), ("R", 64)])
+def test_matrices_of_32_lanes(monkeypatch, layout, width):
+    """NVIDIA's kernels for matrix units. A Radeon takes them when its own are switched off, and
+    a GPU without matrix units calculates the same in another way."""
+    monkeypatch.setenv("VSFEEL_ARTCNN_COOPMAT", "1")
+    monkeypatch.setenv("VSFEEL_ARTCNN_COOPMAT_AMD", "0")
+    picture = _picture(1)
+    got = _planes(core.vsfeel.Model(_clip(picture, vs.GRAYS), network_file(layout, width)))
+    assert np.abs(got - Network(layout, width).run(picture[0])).max() <= LIMIT
 
 
 def test_without_half_float_arithmetic():

@@ -175,6 +175,7 @@ def flash(clip):
         ("GRAY14", 8, {"badsad": 1003}),
         ("YUV420PS", 64, {"satd": 1, "mvlambda": 100, "refine": 3}),
         ("YUV420PS", 16, {}),
+        ("YUV420PS", 16, {"pad": 2}),
         ("YUV444PS", 32, {"satd": 1, "mvlambda": 100}),
     ],
 )
@@ -273,12 +274,12 @@ def assert_equal(a, b):
         assert x is None or all((p == q).all() for p, q in zip(x, y, strict=True))
 
 
-@pytest.mark.parametrize("blk,refine", [(64, 3), (16, 1)])
-def test_half_equals_float(blk, refine):
+@pytest.mark.parametrize("blk,refine,pad", [(64, 3, 16), (16, 1, 16), (16, 0, 2)])
+def test_half_equals_float(blk, refine, pad):
     """MVUtensils has no f16: samples that f16 holds exactly must give what they give as f32."""
     mvu, vsfeel = reference_or_skip("mvu"), vs.core.vsfeel
-    full = mv.super_from_mvu(mvu.Super(moving_clip("YUV420PS"), blksize=blk, overlap=blk // 2))
-    half = full.resize.Point(format=vs.GRAYH)
+    sup = mvu.Super(moving_clip("YUV420PS"), blksize=blk, overlap=blk // 2, pad=pad)
+    half = mv.super_from_mvu(sup).resize.Point(format=vs.GRAYH)
     full = half.resize.Point(format=vs.GRAYS)
     args = {"radius": 1, "refine": refine, "satd": 1, "mvlambda": 100}
     a, b = (cpu_node(vsfeel.AnalyseMany(c, **args)) for c in (half, full))
