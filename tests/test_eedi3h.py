@@ -167,6 +167,14 @@ def test_eedi3h_transpose_oracle_f32(clip_grays, kw):
     _assert_oracle_exact(clip_grays, np.float32, out_w, HEIGHT, frames, **kw)
 
 
+def test_eedi3h_hp_at_an_odd_height(clip_gray16):
+    """There the height decides whether one lane of 32 has one pixel more to check than the
+    others, which hung RTX 50 cards."""
+    clip = vs.core.std.CropAbs(clip_gray16, 160, 157, left=200, top=100)
+    kw = dict(field=1, hp=1, mdis=20, nrad=2, vcheck=2)
+    _assert_oracle_exact(clip, np.uint16, 160, 157, [0, 11], **kw)
+
+
 def test_eedi3h_transpose_oracle_mclip(clip_gray16):
     """mclip flows through the composition transposed (exact)."""
     clip = clip_gray16

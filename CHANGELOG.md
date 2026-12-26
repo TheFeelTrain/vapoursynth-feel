@@ -18,6 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- EEDI3 and EEDI3H with `hp=1` no longer hang RTX 50 cards when a plane has certain odd sizes, such as the chroma of a 4:2:0 clip cropped to 1914 pixels
+- NLMeans no longer hangs RTX 50 cards with `d=0`, `a=1`, and `s=7` on a 16-bit YUV444 or RGB clip with an `rclip`
 - `feel_aa`: the built-in Prewitt edge mask matches `based_aa` up to the edge of the frame, and `show_mask` returns a full-range clip (in half floats it keeps the range of the source, as in `based_aa`)
 - `feel_aa` no longer ignores the settings of an edge detector, such as `Prewitt(multi=2)`
 - `feel_degrain`: the error for `blksize=8` with the default `refine` says what to change

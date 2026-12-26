@@ -1604,24 +1604,33 @@ DEF_VC_EVAL(vc_step_5, 0, vc_pr_prev)
 
 // False where the row has to take the tree.
 bool vc_ladder(int r, int tid, int lsz) {
-    for (int i = tid; i < SPAN; i += lsz) vc_need[i] = 0u;
+    // As many turns for every lane: where one of 32 took one more before a barrier, RTX 50
+    // cards hung (LOOP_END in notes/GRAINER.md).
+    const int end = (SPAN + lsz - 1) / lsz * lsz;
+    for (int i = tid; i < end; i += lsz) {
+        if (i < SPAN) vc_need[i] = 0u;
+    }
     if (tid == 0) vc_far = 0u;
     barrier();
-    for (int x = tid; x < WIDTH; x += lsz) vc_mark(r, x, 1u << 4);
+    for (int x = tid; x < end; x += lsz) {
+        if (x < WIDTH) vc_mark(r, x, 1u << 4);
+    }
     for (int l = 4; l > 0; --l) {
         barrier();
-        for (int i = tid; i < SPAN; i += lsz) {
-            // Atomic, as other lanes add their bits for the next step meanwhile.
-            const uint need = atomicLoad(vc_need[i], gl_ScopeWorkgroup, gl_StorageSemanticsNone, gl_SemanticsRelaxed);
-            if (((need >> l) & 1u) != 0u) vc_mark(r - (5 - l), i - PAD, 1u << (l - 1));
+        for (int i = tid; i < end; i += lsz) {
+            if (i < SPAN) {
+                // Atomic, as other lanes add their bits for the next step meanwhile.
+                const uint need = atomicLoad(vc_need[i], gl_ScopeWorkgroup, gl_StorageSemanticsNone, gl_SemanticsRelaxed);
+                if (((need >> l) & 1u) != 0u) vc_mark(r - (5 - l), i - PAD, 1u << (l - 1));
+            }
         }
     }
     barrier();
     if (vc_far != 0u) return false;
 #define VC_STEP(L, EVAL)                                                               \
     g_step = L;                                                                        \
-    for (int i = tid; i < SPAN; i += lsz) {                                            \
-        if (((vc_need[i] >> L) & 1u) != 0u) {                                          \
+    for (int i = tid; i < end; i += lsz) {                                             \
+        if (i < SPAN && ((vc_need[i] >> L) & 1u) != 0u) {                              \
             vc_prev[(L & 1) * SPAN + i] = vc_para_quant(EVAL(r - (5 - L), i - PAD));   \
         }                                                                              \
     }                                                                                  \

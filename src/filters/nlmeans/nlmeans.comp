@@ -344,9 +344,12 @@ void main() {
                 // The guide's channels come first.
                 const int p = ((t + (CLIPS - 1) * CHANNELS) %
                                (CLIPS * CHANNELS)) * LAYERS + NLM_D + u;
-                for (int i = lid; i < FAR_TILE; i += THREADS)
-                    far_tile[t * FAR_TILE + i] = packed_or_zero(
-                        p, fx - lead + (i % FAR_W) * PER_WORD, fy + i / FAR_W);
+                // As many turns for every lane: where one of 32 took one more, RTX 50
+                // cards hung (LOOP_END in notes/GRAINER.md).
+                for (int i = lid; i < (FAR_TILE + THREADS - 1) / THREADS * THREADS; i += THREADS)
+                    if (i < FAR_TILE)
+                        far_tile[t * FAR_TILE + i] = packed_or_zero(
+                            p, fx - lead + (i % FAR_W) * PER_WORD, fy + i / FAR_W);
             }
 
             const int offsets = (BLOCK * BLOCK) >> SHARE;

@@ -104,6 +104,9 @@ to f32 rounded once.
 
 ## Historical
 
+- **2026-12-26 — every lane takes as many turns when a block loads the far tile.** With `d=0`, `a=1`,
+  `s=7`, 3 channels, a guide, and 16-bit samples the tile has 1025 words for 128 lanes, which hung an
+  RTX 5070 Ti (620.73.04), see `LOOP_END` in `notes/GRAINER.md`. No other setting gets there.
 - **2026-12-23 — the fused dispatch replaced compose, weight and accumulation
   kernels** (20 modules became 3). Gone with them: the window ring and its lock,
   round sizing by cache size, the UV pair tiles, the two-pixel accumulation and

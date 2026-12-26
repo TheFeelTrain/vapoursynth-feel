@@ -663,6 +663,18 @@ def test_rclip_guide_matches_reference_u16(clip_gray16):
     assert worst <= 1.0
 
 
+def test_one_channel_word_more_than_the_lanes_share_out():
+    """The only settings where one lane of 32 loads one word more of the tile than the others,
+    which hung RTX 50 cards."""
+    worst = _ref_compare(
+        "yuv444p16",
+        (0, 11),
+        dict(d=0, a=1, s=7, channels="YUV"),
+        guide={"kind": "boxblur", "hradius": 5, "vradius": 5},
+    )
+    assert worst <= 1.0, worst
+
+
 @pytest.mark.parametrize("d", [1, 2])
 def test_rclip_temporal_matches_reference_early_frames(clip_grays, d):
     """Frames n < d use a shorter window (2*min(d,n)+1 layers), where the

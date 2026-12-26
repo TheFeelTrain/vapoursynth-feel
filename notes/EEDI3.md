@@ -261,6 +261,8 @@ survive. Superseded detail is deleted, not archived.
   per-frame scratch clear is gone too: no output depends on unwritten scratch
   (`POISON`, 57 random configurations), and it cost about 10%. The `PROBE` numbers
   in the rounds below describe the old kernel.
+- **2026-12-26 — the loops of `vc_ladder` take as many turns on every lane.** At widths of 125, 157,
+  189, ... they hung an RTX 5070 Ti (620.73.04), see `LOOP_END` in `notes/GRAINER.md`. No perf change.
 - **2026-12-23 — its first form hung an RTX 5070 Ti laptop (Xid 109, 615.78.08).** That
   driver compiles a variable index into a vector inside an array wrongly (`four[j][b]`
   in the walk): a 60-line shader with only the walk is wrong there and right on
@@ -551,9 +553,6 @@ non-obvious traps are repeated here.)
   The probes also hoisted the DP relax's `gamma*|dd|` to a bare `gamma` — valid
   only at full-pel (hp's `dd = ±2` is `2*gamma`), which failed the 12 hp tests;
   restored, no perf change.
-
-- **2026-10-05 — `EEDI3_PROBE=19` did not compile.** The 2026-10-03 hoist moved
-  `combine_cost`'s centre taps below the probe block, which seeds from them.
 
 ## Open work
 

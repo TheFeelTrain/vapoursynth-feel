@@ -185,6 +185,8 @@ bits = spec["bits"]
 clip = core.fmtc.bitdepth(core.std.ShufflePlanes(src, 0, vs.GRAY),
                           bits=bits, fulls=True, fulld=True)
 dt = np.uint16 if bits == 16 else np.float32
+if spec.get("size"):
+    clip = core.std.CropAbs(clip, *spec["size"], left=200, top=100)
 frames = spec["frames"]
 kwargs = dict(spec["kwargs"])
 field = kwargs.get("field", 1)
@@ -265,7 +267,7 @@ print("RESULT " + json.dumps({"maxdiff": maxdiff,
 )
 
 
-def _mc_compare(bits, frames, kwargs, mclip=False, sclip=None, mask="right"):
+def _mc_compare(bits, frames, kwargs, mclip=False, sclip=None, mask="right", size=None):
     """Compare vsfeel against eedi3vk2 for an mclip/sclip case (subprocess)."""
     reference_or_skip("eedi3vk2", "EEDI3")
     spec = {
@@ -277,6 +279,7 @@ def _mc_compare(bits, frames, kwargs, mclip=False, sclip=None, mask="right"):
         "mclip": bool(mclip),
         "sclip": sclip,
         "mask": mask,
+        "size": size,
     }
     return compare_or_skip(_MC_COMPARE_SCRIPT, [json.dumps(spec)], timeout=600)
 
@@ -1240,6 +1243,15 @@ print("RESULT " + json.dumps({"maxdiff": maxdiff, "width": mine.width,
                               "height": mine.height}), flush=True)
 """
 )
+
+
+@pytest.mark.parametrize("width,vcheck", [(125, 1), (157, 1), (189, 2), (161, 3)])
+def test_eedi3_hp_vcheck_at_odd_widths(width, vcheck):
+    """One lane of 32 has one pixel more to check than the others there, which hung RTX 50
+    cards, at 161 in another loop of the same function."""
+    kw = dict(field=1, hp=1, mdis=20, nrad=2, vcheck=vcheck)
+    payload = _mc_compare(16, (0, 11), kw, size=(width, 120))
+    assert payload["width"] == width and payload["maxdiff"] == 0, payload
 
 
 def test_eedi3_hp_one_sample_wide_column_matches_vk2():
