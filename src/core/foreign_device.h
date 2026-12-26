@@ -116,7 +116,7 @@ struct ForeignDevice {
         VkDeviceSize size { 0 };
         uint64_t last_submit_seq { 0 };
         uint32_t pin_count { 0 };
-        std::list<uint64_t>::iterator lru_it;
+        std::list<uint64_t>::iterator lru_it {};
     };
 
     VkDevice device_ { VK_NULL_HANDLE };
