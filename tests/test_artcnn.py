@@ -9,12 +9,14 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 import pytest
 import vapoursynth as vs
 
 from artcnn_network import Network, network_file
+from conftest import COMPARE_PRELUDE
 
 core = vs.core
 
@@ -206,6 +208,26 @@ def test_frames_at_once(monkeypatch, tmp_path, planes_in, planes_out, fmt, flexi
         got = list(pool.map(fetch, range(count)))
     for n in range(count):
         np.testing.assert_array_equal(got[n], _planes(alone, n))
+
+
+def test_without_half_float_arithmetic():
+    """NVIDIA's GPUs before Turing have none, and get kernels that calculate in 32 bits."""
+    code = (
+        COMPARE_PRELUDE
+        + """
+from artcnn_network import Network, network_file
+from test_artcnn import LIMIT, _clip, _picture, _planes, core, vs
+for layout, width in (("C", 16), ("C", 32), ("R", 64), ("R", 96)):
+    picture = _picture(1)
+    got = core.vsfeel.Model(_clip(picture, vs.GRAYS), network_file(layout, width))
+    got, expected = _keep(_planes(got)), _keep(Network(layout, width).run(picture[0]))
+    assert np.abs(got - expected).max() <= LIMIT, width
+"""
+    )
+    env = {**os.environ, "VSFEEL_LIMIT_FLOAT16": "0"}
+    subprocess.run(
+        [sys.executable, "-c", code], cwd=Path(__file__).parent, env=env, check=True, timeout=300
+    )
 
 
 def test_turing_driver_gate():

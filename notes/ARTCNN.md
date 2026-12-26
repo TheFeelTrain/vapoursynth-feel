@@ -183,6 +183,8 @@ All fps comparisons below are 1080p `GRAYS` `requests=4`, `threads=4` screens.
 
 - `VSFEEL_ARTCNN_COOPMAT=0|1`: override the cooperative-matrix path (default on for NVIDIA on Linux and Windows with driver >= 615 on Turing, and AMD RADV RDNA 3+; falls back to plain on Turing below driver 615 and when the device lacks the extension or external handles).
 - `VSFEEL_ARTCNN_COOPMAT_AMD=0|1`: override the AMD Wave64 cooperative-matrix kernel when `VSFEEL_ARTCNN_COOPMAT=1` (default on for AMD RADV; `0` falls back to the Wave32 cooperative-matrix kernel).
+- `VSFEEL_LIMIT_FLOAT16=0` — tests only: a GPU without half-float arithmetic (NVIDIA before Turing),
+  which gets the plain FP32 kernels.
 - `VSFEEL_FOREIGN_DEVICE=0|1`: override the shared second `VkDevice` used for extensions VapourSynth's core device does not enable (default on).
 - `VSFEEL_FOREIGN_IMPORT_CACHE=<blocks>`: override the max number of imported core memory blocks cached on the foreign device (default `8`, clamped `4..256`; on Windows, imported blocks count against VRAM twice).
 - `VSFEEL_ARTCNN_SEC_CB=0|1`: override pre-recorded Winograd secondary command buffers (default on NVIDIA, off on AMD).

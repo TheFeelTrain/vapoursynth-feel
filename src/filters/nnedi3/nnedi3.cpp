@@ -360,14 +360,12 @@ coopvec_convert(const GPUDevice & gpu, VSCore * core) {
     VkPhysicalDeviceCooperativeVectorFeaturesNV coopvec {};
     coopvec.sType =
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_VECTOR_FEATURES_NV;
-    VkPhysicalDeviceVulkan12Features f12 {};
-    f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-    f12.pNext = &coopvec;
     VkPhysicalDeviceFeatures2 features {};
     features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-    features.pNext = &f12;
+    features.pNext = &coopvec;
     gpu.vk->vkGetPhysicalDeviceFeatures2(handles.physicalDevice, &features);
-    return coopvec.cooperativeVector && f12.shaderFloat16 ? convert : nullptr;
+    return coopvec.cooperativeVector && gpu.feat_shader_float16 ? convert
+                                                                : nullptr;
 }
 
 // The network as products of up to 64 sums: the softmax weights of half as many
