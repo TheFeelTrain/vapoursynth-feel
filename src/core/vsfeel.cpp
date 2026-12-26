@@ -896,7 +896,7 @@ vsfeel_devices::Tuning vsfeel_tuning(const GPUDevice & gpu) {
         vsfeel_limit_u32("VSFEEL_LIMIT_DRIVER_ID", gpu.driver_id),
         vsfeel_limit_u32("VSFEEL_LIMIT_WARPS_PER_SM", gpu.warps_per_sm),
         vsfeel_limit_u32("VSFEEL_LIMIT_COMPUTE_UNITS", gpu.compute_units),
-        gpu.mesh_derivatives);
+        gpu.mesh_derivatives, gpu.discrete_gpu);
 
     // BM3D's fused kernel lives off comparing four samples at once.
     t.bm3d_split_kernel = t.bm3d_split_kernel || !gpu.fast_dot4x8;
@@ -1005,6 +1005,8 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
     // table of device facts keys off these (vsfeel_devices.h).
     dev->vendor_id = props.properties.vendorID;
     dev->device_id = props.properties.deviceID;
+    dev->discrete_gpu =
+        props.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
     dev->driver_id = driver.driverID;
     dev->driver_version = props.properties.driverVersion;
     dev->subgroup_size = subgroup.subgroupSize;

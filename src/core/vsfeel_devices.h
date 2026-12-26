@@ -85,10 +85,18 @@ struct Tuning {
     // global A=U + LDS B=V). Set VSFEEL_ARTCNN_COOPMAT_AMD=0 to fall back to the
     // Wave32 cooperative-matrix kernel when VSFEEL_ARTCNN_COOPMAT=1.
     bool artcnn_coopmat_amd = false;
-    // Strip height for ArtCNN C4F16: 128 fits RDNA MALL (32 MiB), 256 avoids
-    // barrier/halo overhead on NVIDIA's wider L2 (+19% at 720p on RTX 5070 Ti).
+    // Strip height for ArtCNN C4F16: 128 fits an integrated RDNA MALL (32 MiB),
+    // 384 fits a discrete Radeon's larger Infinity Cache (+19% to +30% on RX
+    // 7900 XTX), 256 avoids barrier/halo overhead on NVIDIA's wider L2 (+19% at
+    // 720p on RTX 5070 Ti).
     int artcnn_c4f16_strip_h = 128;
+    // Strip height for ArtCNN C4F32: 0 (full frame) on discrete GPUs; 64 keeps
+    // three 1080p tensors in an integrated Radeon's MALL (+38% on 8060S).
     int artcnn_c4f32_strip_h = 0;
+    // Target input pixels per strip for larger ArtCNN models (R8F64 and above):
+    // ~1.05M px (544 rows at 1080p) by default; ~2.09M px (full 1080p frame,
+    // four 544-row strips at 2160p) on discrete Radeon.
+    int artcnn_large_strip_px = 1920 * 544;
     // Pre-record the internal ArtCNN Winograd chain into reusable secondary
     // command buffers on NVIDIA so per-frame recording does not hit the
     // driver's slow [vkrt] probe phase on sustained runs.
@@ -96,7 +104,8 @@ struct Tuning {
 };
 
 constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver, uint32_t warps,
-                            uint32_t compute_units, bool mesh_derivatives) {
+                            uint32_t compute_units, bool mesh_derivatives,
+                            bool discrete) {
     Tuning t;
     if (vendor == 0x1002 && driver == kDriverRadv) {
         // Measured on a 7900 XTX. Another AMD driver compiles the kernels
@@ -106,8 +115,19 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver, uint32_t warps,
         // VK_KHR_cooperative_matrix and fall back cleanly to plain Winograd.
         t.artcnn_coopmat = true;
         t.artcnn_coopmat_amd = true;
-        // Three C4F32 tensors with halos fit the 8060S cache at 1080p.
-        t.artcnn_c4f32_strip_h = 64;
+        if (discrete) {
+            // Discrete Radeon (dedicated GDDR + larger Infinity Cache): C4F32
+            // wins full-frame (+29% to +34% over 64-row strips on RX 7900 XTX),
+            // C4F16 peaks at 384 rows (+19% to +30% over 128), and R8F64 takes
+            // 1080p in one submission (~40 ms on XTX; four 544-row strips at
+            // 2160p; vram_limit / 8 halves it on 8 GiB cards).
+            t.artcnn_c4f16_strip_h = 384;
+            t.artcnn_c4f32_strip_h = 0;
+            t.artcnn_large_strip_px = 1920 * 1088;
+        } else {
+            // Three C4F32 tensors with halos fit the 8060S cache at 1080p.
+            t.artcnn_c4f32_strip_h = 64;
+        }
         t.bm3d_split_kernel = false;
         // 1.4x faster than 32x8 at four rounds (Radeon 8060S).
         t.deband_x = t.deband_pair_x = 16;

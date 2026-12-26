@@ -1414,11 +1414,12 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
     const int mg_count = tm / 8;
 
     // Strip height keeps intermediate tensors in cache on small C models and
-    // keeps each submission of a larger one short: ~1.05M input pixels for
-    // R8F64, fewer where a pixel costs more than twice as much.
+    // keeps each submission of a larger one short: tuning.artcnn_large_strip_px
+    // input pixels for R8F64, fewer where a pixel costs more than twice as much.
     const bool small = d->arch == 0 && d->channels <= 32;
     const int cost = d->num_layers * d->channels * d->channels / (27 * 64 * 64);
-    const int target_strip_px = 1920 * 544 / std::max(1, cost / 2);
+    const int target_strip_px =
+        tuning.artcnn_large_strip_px / std::max(1, cost / 2);
     int default_strip =
         std::max(64, ((target_strip_px / std::max(1, d->vi->width)) + 7) & ~7);
     if (small) {
@@ -1460,7 +1461,7 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
            (d->tensor_bytes > d->gpu->limits.maxStorageBufferRange ||
             (vram_limit > 0 &&
              d->tensor_bytes * d->num_scratch > vram_limit / 8))) {
-        d->strip_h = std::max(8, (d->strip_h / 2) & ~7);
+        d->strip_h = std::max(8, ((d->strip_h / 2) + 7) & ~7);
         d->tensor_bytes = calc_tensor_bytes(d->strip_h);
     }
     if (auto e = vsfeel_frame_scratch_error(d->tensor_bytes, *d->gpu,
