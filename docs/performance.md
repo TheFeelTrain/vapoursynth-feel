@@ -58,8 +58,9 @@ hide:
 
     | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
     |---|---|---:|---:|
-    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code>861 / 38 (22.73x)</code> | <code>628 / 28 (22.67x)</code> |
-    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code>556 / 70  (7.89x)</code> | <code>512 / 34 (15.23x)</code> |
+    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code> 861 / 38  (22.73x)</code> | <code> 628 / 28  (22.67x)</code> |
+    | [feel_clamp](functions/feel_clamp.md "vsfeel.feel_clamp(denoised, clip, vectors, clamp=1)") | <span title="vsdenoise.mc_clamp(denoised, clip, mv, clamp=1)">mc_clamp</span> | <code>3568 / 267 (13.37x)</code> | <code>3190 / 145 (21.94x)</code> |
+    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code> 556 / 70   (7.89x)</code> | <code> 512 / 34  (15.23x)</code> |
 
 === "RTX 4090"
 
@@ -114,8 +115,9 @@ hide:
 
     | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
     |---|---|---:|---:|
-    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code>640 / 38 (16.88x)</code> | <code>409 / 28 (14.76x)</code> |
-    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code>508 / 70  (7.21x)</code> | <code>413 / 34 (12.30x)</code> |
+    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code> 640 / 38  (16.88x)</code> | <code> 409 / 28  (14.76x)</code> |
+    | [feel_clamp](functions/feel_clamp.md "vsfeel.feel_clamp(denoised, clip, vectors, clamp=1)") | <span title="vsdenoise.mc_clamp(denoised, clip, mv, clamp=1)">mc_clamp</span> | <code>3325 / 267 (12.46x)</code> | <code>2460 / 145 (16.92x)</code> |
+    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code> 508 / 70   (7.21x)</code> | <code> 413 / 34  (12.30x)</code> |
 
 === "Radeon RX 7900 XTX"
 
@@ -225,8 +227,9 @@ hide:
 
     | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
     |---|---|---:|---:|
-    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code>434 / 38 (11.46x)</code> | <code>303 / 28 (10.93x)</code> |
-    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code>396 / 70  (5.63x)</code> | <code>356 / 34 (10.61x)</code> |
+    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code> 434 / 38  (11.46x)</code> | <code> 303 / 28  (10.93x)</code> |
+    | [feel_clamp](functions/feel_clamp.md "vsfeel.feel_clamp(denoised, clip, vectors, clamp=1)") | <span title="vsdenoise.mc_clamp(denoised, clip, mv, clamp=1)">mc_clamp</span> | <code>2169 / 267  (8.13x)</code> | <code>1886 / 145 (12.97x)</code> |
+    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code> 396 / 70   (5.63x)</code> | <code> 356 / 34  (10.61x)</code> |
 
 === "RTX 5070"
 
@@ -281,8 +284,9 @@ hide:
 
     | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
     |---|---|---:|---:|
-    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code>324 / 38 (8.56x)</code> | <code>236 / 28 (8.52x)</code> |
-    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code>340 / 70 (4.83x)</code> | <code>309 / 34 (9.19x)</code> |
+    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code> 324 / 38  (8.56x)</code> | <code> 236 / 28   (8.52x)</code> |
+    | [feel_clamp](functions/feel_clamp.md "vsfeel.feel_clamp(denoised, clip, vectors, clamp=1)") | <span title="vsdenoise.mc_clamp(denoised, clip, mv, clamp=1)">mc_clamp</span> | <code>1866 / 267 (6.99x)</code> | <code>1619 / 145 (11.14x)</code> |
+    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code> 340 / 70  (4.83x)</code> | <code> 309 / 34   (9.19x)</code> |
 
 === "RTX 4070"
 
@@ -337,8 +341,9 @@ hide:
 
     | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
     |---|---|---:|---:|
-    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code>275 / 38 (7.26x)</code> | <code>217 / 28 (7.82x)</code> |
-    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code>315 / 70 (4.47x)</code> | <code>250 / 34 (7.45x)</code> |
+    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code> 275 / 38  (7.26x)</code> | <code> 217 / 28  (7.82x)</code> |
+    | [feel_clamp](functions/feel_clamp.md "vsfeel.feel_clamp(denoised, clip, vectors, clamp=1)") | <span title="vsdenoise.mc_clamp(denoised, clip, mv, clamp=1)">mc_clamp</span> | <code>1629 / 267 (6.10x)</code> | <code>1305 / 145 (8.98x)</code> |
+    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code> 315 / 70  (4.47x)</code> | <code> 250 / 34  (7.45x)</code> |
 
 === "RTX 2080 Ti"
 
@@ -393,8 +398,9 @@ hide:
 
     | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
     |---|---|---:|---:|
-    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code>174 / 38 (4.59x)</code> | <code>131 / 28 (4.72x)</code> |
-    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code>165 / 70 (2.35x)</code> | <code>136 / 34 (4.06x)</code> |
+    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code> 174 / 38  (4.59x)</code> | <code>131 / 28  (4.72x)</code> |
+    | [feel_clamp](functions/feel_clamp.md "vsfeel.feel_clamp(denoised, clip, vectors, clamp=1)") | <span title="vsdenoise.mc_clamp(denoised, clip, mv, clamp=1)">mc_clamp</span> | <code>1166 / 267 (4.37x)</code> | <code>859 / 145 (5.91x)</code> |
+    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code> 165 / 70  (2.35x)</code> | <code>136 / 34  (4.06x)</code> |
 
 === "Radeon 8060S"
 
@@ -410,6 +416,7 @@ hide:
     | [ArtCNN, R8F64](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R8F64&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.R8F64(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>    6 / ---   (0.00x)</code> | <code>    6 / ---     (0.00x)</code> | <code>    6 / 5      (1.15x)</code> |
     | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 2381 / 1475  (1.61x)</code> | <code> 2175 / 1396    (1.56x)</code> | <code> 2426 / 1581   (1.53x)</code> |
     | [BM3D](filters/bm3d.md "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | <code>  606 / ---   (0.00x)</code> | <code>  645 / ---     (0.00x)</code> | <code>  623 / 550    (1.13x)</code> |
+    | [Compensate](filters/compensate.md "core.vsfeel.Compensate(clip, sup := core.vsfeel.Super(clip, blksize=16, overlap=8), core.vsfeel.AnalyseMany(sup, radius=1))") | <span title="core.std.Interleave([core.mvu.Compensate(clip, sup := core.mvu.Super(clip, blksize=16, overlap=8), core.mvu.Analyse(sup, delta=-1)), clip, core.mvu.Compensate(clip, sup, core.mvu.Analyse(sup, delta=1))])">mvu 11*</span> | <code>  988 / 928   (1.06x)</code> | <code>  742 / ---     (0.00x)</code> | <code>  615 / 495    (1.24x)</code> |
     | [DCTFilter](filters/dctfilter.md "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | <span title="core.dctf.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])">dctf 4.0</span> | <code>23674 / 20207 (1.17x)</code> | <code>22742 / 17937   (1.27x)</code> | <code>12636 / 10590  (1.19x)</code> |
     | [Deband](filters/deband.md "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | <span title="core.vszip.DebandPlacebo(clip, iterations=4, grain=0.0)">vszip 25.0</span> | <code> 6165 / 4544  (1.36x)</code> | <code> 5617 / 4061    (1.38x)</code> | <code> 3800 / 1935   (1.96x)</code> |
     | [Deblock](filters/deblock.md "core.vsfeel.Deblock(clip)") | <span title="core.deblock.Deblock(clip)">deblock 10.0</span> | <code>20856 / 21538 (0.97x)</code> | <code>21535 / 14508   (1.48x)</code> | <code>11256 / 10808  (1.04x)</code> |
@@ -504,7 +511,8 @@ hide:
 
     | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
     |---|---|---:|---:|
-    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code>161 / 38 (4.25x)</code> | <code>121 / 28 (4.36x)</code> |
-    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code>107 / 70 (1.52x)</code> | <code> 88 / 34 (2.61x)</code> |
+    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code>161 / 38  (4.25x)</code> | <code>121 / 28  (4.36x)</code> |
+    | [feel_clamp](functions/feel_clamp.md "vsfeel.feel_clamp(denoised, clip, vectors, clamp=1)") | <span title="vsdenoise.mc_clamp(denoised, clip, mv, clamp=1)">mc_clamp</span> | <code>712 / 267 (2.67x)</code> | <code>755 / 145 (5.19x)</code> |
+    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code>107 / 70  (1.52x)</code> | <code> 88 / 34  (2.61x)</code> |
 
 Hover over a name for its settings. vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3 and `Grainer.PLACEBO`. ArtCNN's references take their frames from RAM and return them there, so vsfeel does the same in these rows. TensorRT computes in half floats and is fastest with f16 clips, so its setting was chosen with them. MIGraphX takes f32 clips only. The Radeon 8060S was measured only once, on a shared machine.

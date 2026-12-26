@@ -66,8 +66,9 @@ Hover over a name for its settings. See the [Performance page](https://docs.thef
 
 | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
 |---|---|---:|---:|
-| [feel_aa](https://docs.thefeeltra.in/functions/feel_aa/ "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | `434 / 38 (11.46x)` | `303 / 28 (10.93x)` |
-| [feel_degrain](https://docs.thefeeltra.in/functions/feel_degrain/ "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | `396 / 70  (5.63x)` | `356 / 34 (10.61x)` |
+| [feel_aa](https://docs.thefeeltra.in/functions/feel_aa/ "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | ` 434 / 38  (11.46x)` | ` 303 / 28  (10.93x)` |
+| [feel_clamp](https://docs.thefeeltra.in/functions/feel_clamp/ "vsfeel.feel_clamp(denoised, clip, vectors, clamp=1)") | <span title="vsdenoise.mc_clamp(denoised, clip, mv, clamp=1)">mc_clamp</span> | `2169 / 267  (8.13x)` | `1886 / 145 (12.97x)` |
+| [feel_degrain](https://docs.thefeeltra.in/functions/feel_degrain/ "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | ` 396 / 70   (5.63x)` | ` 356 / 34  (10.61x)` |
 
 vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3. ArtCNN's references take their frames from RAM and return them there, so vsfeel does the same in these rows. TensorRT computes in half floats and is fastest with f16 clips, so its setting was chosen with them. MIGraphX takes f32 clips only.
 
