@@ -415,7 +415,8 @@ ForeignDevice::acquire(VSCore * core, const GPUDevice & core_gpu,
         return fail(vk_err("vkCreateSemaphore(device_timeline)", r));
     }
 
-    init_foreign_gpu(dev->gpu_.emplace(), core_gpu, dev->device_, &dev->vk_,
+    dev->gpu_ = std::make_unique<GPUDevice>();
+    init_foreign_gpu(*dev->gpu_, core_gpu, dev->device_, &dev->vk_,
                      dev->queue_family_, props2.properties);
     if (vsfeel_debug_enabled()) {
         std::fprintf(stderr,
@@ -447,7 +448,8 @@ void ForeignDevice::mark_lost(bool confirmed) {
 
 std::string ForeignDevice::wait_timeline(VkSemaphore sem, uint64_t value,
                                          VSGPUDrainResult * drain_out) {
-    auto finish = [&](VSGPUDrainResult d, std::string msg) -> std::string {
+    auto finish = [&](VSGPUDrainResult d,
+                      const std::string & msg) -> std::string {
         if (drain_out != nullptr) {
             *drain_out = d;
         }
@@ -567,7 +569,7 @@ ForeignDevice::~ForeignDevice() {
         (void)wait_timeline(device_timeline_, next_device_seq_, &drain);
     }
     const bool safe = vsGPUDrainSafeToDestroy(drain);
-    if (gpu_.has_value()) {
+    if (gpu_) {
         if (!safe) {
             gpu_->pipeline_caches.clear();
         } else if (is_lost()) {
@@ -764,7 +766,7 @@ std::string ForeignDevice::alloc_buffer(
                                    .sharingMode = VK_SHARING_MODE_EXCLUSIVE };
     VkBuffer buf = VK_NULL_HANDLE;
     VkDeviceMemory mem = VK_NULL_HANDLE;
-    auto fail = [&](std::string msg) {
+    auto fail = [&](const std::string & msg) {
         vk_.vkDestroyBuffer(device_, buf, nullptr);
         vk_.vkFreeMemory(device_, mem, nullptr);
         return msg;
@@ -789,7 +791,7 @@ std::string ForeignDevice::alloc_buffer(
     }
     if (reserve_fn) {
         if (auto e = reserve_fn(alloc_size); !e.empty()) {
-            return fail(std::move(e));
+            return fail(e);
         }
     }
     const VkMemoryAllocateInfo mai { .sType =
@@ -957,7 +959,7 @@ std::string ForeignSession::upload_table(VSCore * core, const void * data,
     std::lock_guard<std::mutex> slock(session_lock_);
     const VSVulkanFunctions & vk = dev_->vk_;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    auto fail = [&](std::string msg) {
+    auto fail = [&](const std::string & msg) {
         if (cmd != VK_NULL_HANDLE) {
             vk.vkFreeCommandBuffers(dev_->device_, cmd_pool_, 1, &cmd);
         }
@@ -1196,7 +1198,7 @@ std::string ForeignSession::run_frame(VSCore * core,
         inflight_val_[slot] = std::max(inflight_val_[slot], val);
         inflight_idx_ = (inflight_idx_ + 1) % max_inflight_;
     };
-    auto abort = [&](std::string msg) {
+    auto abort = [&](const std::string & msg) {
         publish(last_signaled);
         return msg;
     };
@@ -1228,7 +1230,7 @@ std::string ForeignSession::run_frame(VSCore * core,
                                   c == 0 ? wait_count : 0u, foreign_timeline_,
                                   &next_timeline_val_, dev_seq);
             !e.empty()) {
-            return abort(std::move(e));
+            return abort(e);
         }
         if (c == 0) {
             for (uint32_t j = 0; j < wait_count; ++j) {

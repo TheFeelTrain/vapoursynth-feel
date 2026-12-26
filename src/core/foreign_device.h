@@ -6,7 +6,6 @@
 #include <list>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -132,7 +131,7 @@ struct ForeignDevice {
     std::atomic<bool> lost_ { false }, confirmed_lost_ { false };
     VkSemaphore device_timeline_ { VK_NULL_HANDLE };
     uint64_t next_device_seq_ { 0 };
-    std::optional<GPUDevice> gpu_;
+    std::unique_ptr<GPUDevice> gpu_;
     std::unordered_map<uint64_t, ImportedBlock> imported_blocks_;
     std::list<uint64_t> import_lru_;
     size_t max_imported_blocks_ { 32 };

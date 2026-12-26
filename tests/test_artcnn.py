@@ -226,7 +226,9 @@ vs.core.vsfeel.Model(clip, {network_file("C", 32)!r})
 
     for major in ("595", "614"):
         env = base | turing | {"VSFEEL_LIMIT_DRIVER_MAJOR": major}
-        run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env)
+        run = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, env=env
+        )
         assert run.returncode == 0 and " foreign=0 coopmat=0 " in run.stderr, run.stderr[-2000:]
 
     env_ok = base | turing | {"VSFEEL_LIMIT_DRIVER_MAJOR": "615"}
