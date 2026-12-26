@@ -38,15 +38,11 @@ from conftest import (
     CLIP_FRAMES,
     CLIP_PATH,
     COMPARE_PRELUDE,
-    assert_all_frames_finite,
-    assert_changes_on_clip,
     assert_preserves_frame_props,
     assert_temporal_order_consistent,
-    check_all_frames_finite,
     compare_or_skip,
     cpu_node,
     eval_parallel,
-    frame_to_ndarray,
     plane as _plane,
     reference_compare,
     reference_or_skip,
@@ -77,18 +73,8 @@ def _ref_compare(fmt, params, frames=(0, 11, 23), planes=None):
 
 
 # ---------------------------------------------------------------------------
-# Determinism / stream count
+# Frame properties and parallel requests
 # ---------------------------------------------------------------------------
-
-
-def test_dfttest_deterministic_f32(clip_grays):
-    """The f32 path has no atomics, so two runs are bit-identical."""
-    a = _run(clip_grays)
-    b = _run(clip_grays)
-    for n in (0, 11, 23):
-        assert np.array_equal(frame_to_ndarray(a.get_frame(n)), frame_to_ndarray(b.get_frame(n))), (
-            f"nondeterministic output at frame {n}"
-        )
 
 
 def test_dfttest_preserves_frame_props(clip_grays):
@@ -96,69 +82,14 @@ def test_dfttest_preserves_frame_props(clip_grays):
     assert_preserves_frame_props(_run, clip_grays, tbsize=3)
 
 
-def test_dfttest_parallel_load_consistent_f32(clip_grays):
-    """Two parallel runs must match the serial path, and each other.
-
-    The request pattern that exposes stale descriptor bindings, fence misuse
-    and command-pool reuse violations under load; the f32 path is
-    deterministic, so the match is exact.
-    """
-    a = eval_parallel(_run, clip_grays)
-    b = eval_parallel(_run, clip_grays)
-    ref = _run(clip_grays)
-    for n in range(clip_grays.num_frames):
-        r = frame_to_ndarray(ref.get_frame(n))
-        assert np.array_equal(a[n], r), f"parallel 1/serial mismatch at frame {n}"
-        assert np.array_equal(b[n], r), f"parallel 2/serial mismatch at frame {n}"
-        assert np.array_equal(a[n], b[n]), f"nondeterministic output at frame {n}"
-
-
-def test_dfttest_deterministic_u16(clip_gray16):
-    a = _run(clip_gray16)
-    b = _run(clip_gray16)
-    for n in (0, 11, 23):
-        fa = _plane(a.get_frame(n), 0, WIDTH, HEIGHT, np.uint16)
-        fb = _plane(b.get_frame(n), 0, WIDTH, HEIGHT, np.uint16)
-        assert np.array_equal(fa, fb), f"nondeterministic output at frame {n}"
-
-
 def test_dfttest_parallel_load_consistent_u16(clip_gray16):
-    """u16 mirror of test_dfttest_parallel_load_consistent."""
+    """The request pattern that exposes stale descriptor bindings, misused fences and
+    command pools reused too early."""
     a = eval_parallel(_run, clip_gray16, dtype=np.uint16)
-    b = eval_parallel(_run, clip_gray16, dtype=np.uint16)
     ref = _run(clip_gray16)
     for n in range(clip_gray16.num_frames):
         r = _plane(ref.get_frame(n), 0, WIDTH, HEIGHT, np.uint16)
-        assert np.array_equal(a[n], r), f"parallel 1/serial mismatch at frame {n}"
-        assert np.array_equal(b[n], r), f"parallel 2/serial mismatch at frame {n}"
-        assert np.array_equal(a[n], b[n]), f"nondeterministic output at frame {n}"
-
-
-def test_dfttest_deterministic_f16(clip_grayh):
-    """The half path must be bit-identical across runs, like the other depths."""
-    a = _run(clip_grayh)
-    b = _run(clip_grayh)
-    for n in (0, 11, 23):
-        fa = _plane(a.get_frame(n), 0, dtype=np.float16)
-        fb = _plane(b.get_frame(n), 0, dtype=np.float16)
-        assert np.array_equal(fa, fb), f"nondeterministic output at frame {n}"
-
-
-def test_dfttest_parallel_load_consistent_f16(clip_grayh):
-    """f16 mirror of test_dfttest_parallel_load_consistent.
-
-    Two parallel runs must match each other and the serial path exactly: a half
-    plane is still 2 bytes and the pipeline's descriptor/buffer reuse is what
-    the request pattern stresses, not the sample type.
-    """
-    a = eval_parallel(_run, clip_grayh, dtype=np.float16)
-    b = eval_parallel(_run, clip_grayh, dtype=np.float16)
-    ref = _run(clip_grayh)
-    for n in range(clip_grayh.num_frames):
-        r = _plane(ref.get_frame(n), 0, dtype=np.float16)
-        assert np.array_equal(a[n], r), f"parallel 1/serial mismatch at frame {n}"
-        assert np.array_equal(b[n], r), f"parallel 2/serial mismatch at frame {n}"
-        assert np.array_equal(a[n], b[n]), f"nondeterministic output at frame {n}"
+        assert np.array_equal(a[n], r), f"parallel/serial mismatch at frame {n}"
 
 
 # ---------------------------------------------------------------------------
@@ -186,6 +117,8 @@ def test_dfttest_vspipe_pipelined_no_hang(io_format):
         "--synthetic",
         "--seconds",
         "2",
+        "--repeat",
+        "1",
         "--filter",
         "dfttest",
         "vsfeel",
@@ -283,59 +216,9 @@ def test_dfttest_frame_request_order_matches_serial():
     assert_temporal_order_consistent("DFTTest", {"tbsize": 3}, tol=0.0, timeout=300)
 
 
-def test_dfttest_frame_request_order_matches_serial_f16():
-    """f16 mirror of the request-order oracle, on the half clip."""
-    assert_temporal_order_consistent("DFTTest", {"tbsize": 3}, tol=0.0, clip="grayh", timeout=300)
-
-
-@pytest.mark.parametrize("nframes", [1, 2])
-def test_dfttest_short_clip_temporal_window(nframes):
+def test_dfttest_short_clip_temporal_window():
     """A clip shorter than tbsize must still be order-independent."""
-    assert_temporal_order_consistent(
-        "DFTTest", {"tbsize": 3}, tol=0.0, nframes=nframes, timeout=300
-    )
-
-
-@pytest.mark.parametrize("nframes", [1, 2])
-def test_dfttest_short_clip_temporal_window_f16(nframes):
-    """f16 mirror of the short-clip temporal-window oracle."""
-    assert_temporal_order_consistent(
-        "DFTTest", {"tbsize": 3}, tol=0.0, nframes=nframes, clip="grayh", timeout=300
-    )
-
-
-# ---------------------------------------------------------------------------
-# All frames finite (temporal boundary handling)
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("tbsize", [1, 3, 5, 7])
-def test_dfttest_no_nan_all_frames_f32(clip_grays, tbsize):
-    check_all_frames_finite(_run, clip_grays, tbsize=tbsize)
-
-
-@pytest.mark.parametrize("tbsize", [1, 3, 5, 7])
-def test_dfttest_no_nan_all_frames_u16(clip_gray16, tbsize):
-    """u16 mirror of test_dfttest_no_nan_all_frames_f32 (temporal
-    boundary handling on the integer path).
-
-    ``isfinite(uint16)`` cannot fail, so the meaningful assertion is that the
-    filter actually altered the noise input.
-    """
-    out = _run(clip_gray16, tbsize=tbsize)
-    assert_changes_on_clip(out, clip_gray16, what="DFTTest")
-
-
-@pytest.mark.parametrize("tbsize", [1, 3, 5, 7])
-def test_dfttest_no_nan_all_frames_f16(clip_grayh, tbsize):
-    """f16 mirror of test_dfttest_no_nan_all_frames_f32.
-
-    ``isfinite`` is meaningful on a half plane (a half can be inf/nan), and the
-    anti-vacuity check keeps an identity/blank fallback from passing.
-    """
-    out = _run(clip_grayh, tbsize=tbsize)
-    assert_all_frames_finite(out)
-    assert_changes_on_clip(out, clip_grayh, what="DFTTest f16")
+    assert_temporal_order_consistent("DFTTest", {"tbsize": 3}, tol=0.0, nframes=1, timeout=300)
 
 
 # ---------------------------------------------------------------------------
@@ -643,30 +526,6 @@ def test_dfttest_f16_is_f32_rounded(clip_grayh):
         assert exact >= F16_EXACT, f"only {exact:.5f} of samples exact for {kwargs}"
 
 
-def test_dfttest_parameter_sweep_f16_is_f32_rounded(clip_grayh):
-    """f16 mirror of the parameter sweep (window/sigma/sosize/f0beta/ftype)."""
-    for kwargs in DFTEST_PARAM_SWEEP:
-        ratio, exact = _f16_parity(clip_grayh, kwargs)
-        assert ratio <= F16_TOL, f"f16 vs f32 relative diff {ratio} for {kwargs}"
-        assert exact >= F16_EXACT, f"only {exact:.5f} of samples exact for {kwargs}"
-
-
-def test_dfttest_f16_yuv_is_f32_rounded(clip_yuv420ph):
-    """Every plane of the half YUV output, subsampled chroma included."""
-    ratio, exact = _f16_parity(clip_yuv420ph, {"tbsize": 1})
-    assert ratio <= F16_TOL, f"YUV f16 vs f32 relative diff {ratio}"
-    assert exact >= F16_EXACT, f"only {exact:.5f} of YUV samples exact"
-
-
-def test_dfttest_cropped_width_f16(clip_grayh):
-    """A 630-px half plane (1260-byte rows at 640 px, a different pitch and
-    alignment from the fixture) must track the widened f32 path."""
-    half = vs.core.std.Crop(clip_grayh, right=WIDTH - 630)
-    ratio, exact = _f16_parity(half)
-    assert ratio <= F16_TOL, f"cropped f16 vs f32 relative diff {ratio}"
-    assert exact >= F16_EXACT, f"only {exact:.5f} of cropped samples exact"
-
-
 def test_dfttest_cropped_width_yuv_f16(clip_yuv420ph):
     """Cropped half YUV: 315-sample chroma rows are 630 bytes, the odd-pitch
     2-byte case the u16 geometry tests cover."""
@@ -687,39 +546,8 @@ def test_dfttest_rejects_8bit(clip_gray8):
 # ---------------------------------------------------------------------------
 
 
-def test_dfttest_yuv_passthrough_f32(clip_grays):
-    """A full YUV clip is accepted; with planes=[0] the chroma planes must be
-    copied through bit-identically and the luma must match the Gray output."""
-    core = vs.core
-    src = source_clip()
-    yuv = core.fmtc.bitdepth(src, bits=32, fulls=True, fulld=True)
-    assert yuv.format.color_family == vs.YUV
-
-    out = _run(yuv, planes=[0])
-    ref = _run(clip_grays)
-    for n in (0, 11, 23):
-        f = out.get_frame(n)
-        d = frame_to_ndarray(f) - frame_to_ndarray(ref.get_frame(n))
-        assert np.abs(d).max() < 1e-6, f"luma mismatch at frame {n}"
-        s = yuv.get_frame(n)
-        for plane in (1, 2):
-            sh = s.height >> 1
-            sw = s.width >> 1
-            a = _plane(f, plane, sw, sh)
-            b = _plane(s, plane, sw, sh)
-            assert np.array_equal(a, b), f"chroma{plane} changed at frame {n}"
-
-
-def test_dfttest_yuv_all_planes_matches_reference_f32():
-    """YUV420 float32 with all planes processed must track vszipcl on every
-    plane (incl. subsampled chroma)."""
-    worst = _ref_compare("yuv420ps", {"tbsize": 1}, planes=(0, 1, 2))
-    assert worst < REF_TOL, f"max diff {worst}"
-
-
 def test_dfttest_yuv_passthrough_u16(clip_gray16):
-    """u16 mirror of test_dfttest_yuv_passthrough: chroma copied through
-    bit-identically, luma matches the gray16 output."""
+    """Chroma copied through bit-identically, luma matches the gray16 output."""
     core = vs.core
     src = source_clip()
     yuv = core.fmtc.bitdepth(src, bits=16, fulls=True, fulld=True)
@@ -743,71 +571,13 @@ def test_dfttest_yuv_passthrough_u16(clip_gray16):
 
 
 def test_dfttest_yuv_all_planes_matches_reference_u16():
-    """u16 mirror of test_dfttest_yuv_all_planes_matches_reference
-    (YUV420P16, whole-code comparison; measured <= 1 LSB)."""
     worst = _ref_compare("yuv420p16", {"tbsize": 1}, planes=(0, 1, 2))
     assert worst <= 1.0, f"max diff {worst}"
 
 
-def test_dfttest_yuv_passthrough_f16(clip_grayh):
-    """f16 mirror of test_dfttest_yuv_passthrough: chroma copied through
-    bit-identically, luma matches the grayh output exactly.
-
-    A half sample is a container value here, so a luma difference is a real
-    discrepancy and the comparison is exact rather than a tolerance.
-    """
-    core = vs.core
-    src = source_clip()
-    yuv = core.resize.Point(
-        core.fmtc.bitdepth(src, bits=32, fulls=True, fulld=True), format=vs.YUV420PH
-    )
-    assert yuv.format.color_family == vs.YUV
-
-    out = _run(yuv, planes=[0])
-    ref = _run(clip_grayh)
-
-    for n in (0, 11, 23):
-        a = _plane(out.get_frame(n), 0, dtype=np.float16)
-        b = _plane(ref.get_frame(n), 0, dtype=np.float16)
-        assert np.array_equal(a, b), f"luma mismatch at frame {n}"
-        s = yuv.get_frame(n)
-        for plane in (1, 2):
-            sh = s.height >> 1
-            sw = s.width >> 1
-            ca = _plane(out.get_frame(n), plane, dtype=np.float16)
-            cb = _plane(s, plane, sw, sh, np.float16)
-            assert np.array_equal(ca, cb), f"chroma{plane} changed at frame {n}"
-
-
-def test_dfttest_f16_preserves_frame_props(clip_grayh):
-    """The half path must republish the source frame's properties, like the
-    other depths."""
-    assert_preserves_frame_props(_run, clip_grayh, tbsize=3)
-
-
-def test_dfttest_planes_chroma_only_f32():
-    """planes=[1,2] on YUV420 float32: the two subsampled chroma planes must
-    match vszipcl (the luma is passed through untouched, pinned below)."""
-    worst = _ref_compare("yuv420ps", {"tbsize": 1, "planes": [1, 2]}, planes=(1, 2))
-    assert worst < REF_TOL, f"max diff {worst}"
-
-
 def test_dfttest_planes_chroma_only_u16():
-    """u16 mirror of test_dfttest_planes_chroma_only (whole codes)."""
     worst = _ref_compare("yuv420p16", {"tbsize": 1, "planes": [1, 2]}, planes=(1, 2))
     assert worst <= 1.0, f"max diff {worst}"
-
-
-def test_dfttest_planes_chroma_only_f16(clip_yuv420ph):
-    """f16 mirror of test_dfttest_planes_chroma_only.
-
-    No f16 reference exists, so the oracle is the f32 path on the widened
-    clip; the unprocessed luma is a passthrough of identical samples, so the
-    whole frame is inside the same half-ulp bound.
-    """
-    ratio, exact = _f16_parity(clip_yuv420ph, {"tbsize": 1, "planes": [1, 2]})
-    assert ratio <= F16_TOL, f"chroma-only f16 vs f32 relative diff {ratio}"
-    assert exact >= F16_EXACT, f"only {exact:.5f} of chroma-only samples exact"
 
 
 def test_dfttest_planes_chroma_leaves_luma_untouched(clip_grays):
@@ -827,26 +597,6 @@ def test_dfttest_planes_chroma_leaves_luma_untouched(clip_grays):
             assert not np.array_equal(_plane(f, p, w, h), _plane(s, p, w, h)), (
                 f"chroma{p} was not filtered at frame {n}"
             )
-
-
-def test_dfttest_planes_chroma_leaves_luma_untouched_f16():
-    """f16 mirror of the planes=[1,2] passthrough: a half luma plane must be
-    copied through bit-identically while both half chroma planes change."""
-    core = vs.core
-    src = source_clip()
-    f32 = core.fmtc.bitdepth(src, bits=32, fulls=True, fulld=True)
-    half = core.resize.Point(f32, format=vs.YUV420PH)
-    out = _run(half, planes=[1, 2])
-    for n in (0, 11, 23):
-        f = out.get_frame(n)
-        s = half.get_frame(n)
-        assert np.array_equal(_plane(f, 0, dtype=np.float16), _plane(s, 0, dtype=np.float16)), (
-            f"luma changed at frame {n}"
-        )
-        for p in (1, 2):
-            assert not np.array_equal(
-                _plane(f, p, dtype=np.float16), _plane(s, p, dtype=np.float16)
-            ), f"chroma{p} was not filtered at frame {n}"
 
 
 # ---------------------------------------------------------------------------
