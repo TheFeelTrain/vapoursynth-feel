@@ -1080,12 +1080,3 @@ def clip_rgb48():
 def clip_rgbh():
     """RGBH (half) version of the clip, the same content as the RGBS one."""
     return vs.core.resize.Point(_resized(vs.RGBS, matrix_in_s="709"), format=vs.RGBH)
-
-
-def assert_grays(clip):
-    fmt = clip.format
-    assert fmt.color_family == vs.GRAY
-    assert fmt.sample_type == vs.FLOAT
-    assert fmt.bits_per_sample == 32
-    assert clip.width == WIDTH
-    assert clip.height == HEIGHT
