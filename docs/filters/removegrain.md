@@ -15,7 +15,7 @@ core.vsfeel.RemoveGrain(
 ## Parameters
 
 - ### `mode`
-    (int[], range: 0..24): What to do with each pixel (`0` skips a plane). Takes one value for all planes or one per plane.
+    (int[], range: 0..24): What to do with each pixel (`0` skips a plane). Takes one value per plane, and the last one also counts for the planes after it: `[2, 4]` is `2` for luma and `4` for both chroma planes.
 
     | `mode` | Result |
     |---|---|
@@ -23,7 +23,7 @@ core.vsfeel.RemoveGrain(
     | `5`-`9` | The pixel, limited to one pair of opposite neighbors, which keeps thin lines: `5` takes the pair that changes the pixel least, `9` the pair with the smallest difference, `6`-`8` weigh both (2:1, 1:1, and 1:2) |
     | `10` | The neighbor closest to the pixel |
     | `11`, `12` | A soft blur, where closer pixels count more |
-    | `13`, `14` | Every other row, interpolated from the rows above and below along the pair of neighbors that differs least: `13` makes the even rows, counted from 0, and `14` the odd ones |
+    | `13`, `14` | Every other row, interpolated from the rows above and below along the pair of neighbors that differs least: `13` makes the even rows, counted from 0, and `14` the odd ones. Both also make the first and the last row |
     | `15`, `16` | Like `13` and `14`, but with a wider average, limited to the pair |
     | `17` | The pixel, limited to the highest minimum and the lowest maximum of the four pairs |
     | `18` | The pixel, limited to the pair whose farther pixel is closest to it |

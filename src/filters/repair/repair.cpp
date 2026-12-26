@@ -623,11 +623,13 @@ static void create(const VSMap * in, VSMap * out, bool remove_grain,
     // declaration. ffGPUOutput: the frames live in VRAM and carry their own
     // producer pairs, so the core never downloads them for a consumer that does
     // not need host pixels.
+    // One clip for both inputs counts once: the core caches the frames of a node
+    // that has two consumers.
     VSFilterDependency deps[2] = { { data->node, rpStrictSpatial },
                                    { data->ref_node, rpStrictSpatial } };
     VSNode * result = vsapi->createVideoFilterEx2(
         data->name, &data->out_vi, RepairGetFrame, RepairFree, fmParallel,
-        ffGPUOutput, deps, 2, data, core);
+        ffGPUOutput, deps, data->ref_node == data->node ? 1 : 2, data, core);
     if (result == nullptr) {
         // The core returns nullptr without running the free callback when the
         // node constructor throws, so release the instance through it here.
