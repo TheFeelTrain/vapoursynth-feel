@@ -1415,11 +1415,14 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
 
     // Strip height keeps intermediate tensors in cache on small C models and
     // keeps each submission of a larger one short: tuning.artcnn_large_strip_px
-    // input pixels for R8F64, fewer where a pixel costs more than twice as much.
+    // input pixels up to R8F64 (<= 64 ch, cost < 2), and 1920 * 544 / (cost / 2)
+    // for heavier plain-only networks such as R16F96.
     const bool small = d->arch == 0 && d->channels <= 32;
     const int cost = d->num_layers * d->channels * d->channels / (27 * 64 * 64);
-    const int target_strip_px =
-        tuning.artcnn_large_strip_px / std::max(1, cost / 2);
+    const int base_strip_px = (cost < 2 && d->channels <= 64)
+                                  ? tuning.artcnn_large_strip_px
+                                  : (1920 * 544);
+    const int target_strip_px = base_strip_px / std::max(1, cost / 2);
     int default_strip =
         std::max(64, ((target_strip_px / std::max(1, d->vi->width)) + 7) & ~7);
     if (small) {

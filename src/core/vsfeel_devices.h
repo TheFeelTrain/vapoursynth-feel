@@ -93,9 +93,10 @@ struct Tuning {
     // Strip height for ArtCNN C4F32: 0 (full frame) on discrete GPUs; 64 keeps
     // three 1080p tensors in an integrated Radeon's MALL (+38% on 8060S).
     int artcnn_c4f32_strip_h = 0;
-    // Target input pixels per strip for larger ArtCNN models (R8F64 and above):
-    // ~1.05M px (544 rows at 1080p) by default; ~2.09M px (full 1080p frame,
-    // four 544-row strips at 2160p) on discrete Radeon.
+    // Target input pixels per strip for R8F64-class models (<= 64 channels,
+    // cost < 2): ~1.05M px (544 rows at 1080p) by default; ~2.09M px (full
+    // 1080p frame, four 544-row strips at 2160p) on discrete Radeon. Heavier
+    // plain-only models (such as R16F96) stay on the 1920 * 544 base.
     int artcnn_large_strip_px = 1920 * 544;
     // Pre-record the internal ArtCNN Winograd chain into reusable secondary
     // command buffers on NVIDIA so per-frame recording does not hit the
@@ -119,8 +120,11 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver, uint32_t warps,
             // Discrete Radeon (dedicated GDDR + larger Infinity Cache): C4F32
             // wins full-frame (+29% to +34% over 64-row strips on RX 7900 XTX),
             // C4F16 peaks at 384 rows (+19% to +30% over 128), and R8F64 takes
-            // 1080p in one submission (~40 ms on XTX; four 544-row strips at
-            // 2160p; vram_limit / 8 halves it on 8 GiB cards).
+            // 1080p in one submission (four 544-row strips at 2160p; R16F96
+            // keeps the smaller 1920 * 544 base). A full 1080p R8F64 frame
+            // needs 1013 MiB scratch and halves when the core's reported VRAM
+            // limit is below ~8 GiB (the reported limit can sit below physical
+            // VRAM).
             t.artcnn_c4f16_strip_h = 384;
             t.artcnn_c4f32_strip_h = 0;
             t.artcnn_large_strip_px = 1920 * 1088;
