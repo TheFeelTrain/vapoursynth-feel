@@ -41,6 +41,12 @@ to be drawn in turn.
   shared memory is the same 31 KB, and `fit_tile` takes the largest tile that fits: 31x31 at 0.5
   and 15x15 at 0.25, or 27x27 and 14x14 with `temporal`. It serves mixed axes too: where one goes
   up in two passes, the other goes down in two.
+- **`sharp=[b, c]` has no limits of its own.** The kernel takes any weights, negative ones too: a
+  bicubic always reads 4 samples up and 4 / `scale` down. On the way down the weights are divided by
+  their sum, which can get to 0 once B or C is about 7 away from 0 (`[-7, -7]` at a `scale` of 0.9).
+  The grain is garbage near there, as in vs-jetpack. zimg keeps whole weights in 16 bits, so from a
+  weight of 2 on (B from about -3 down, or `[-2, -2]` at a `scale` of 0.9) vs-jetpack's integers
+  wrap around, and these don't.
 - **Every lane takes as many turns in a loop over a tile** (`LOOP_END`). Before that, `temporal` with
   tiles of 17, 31, or 33 hung an RTX 5070 Ti (620.73.04) and an RTX 5090 (620.85.02) with Xid 109:
   there exactly one lane of a group of 32 took one turn more than the others in the loop before the
