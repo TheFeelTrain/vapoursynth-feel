@@ -130,9 +130,7 @@ int feature_index(int y, int x, int group) {
 layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
 
 layout(std430, binding = 0) readonly buffer SrcBuf { IO_TYPE src[]; };
-#if F == 16
-layout(std430, binding = 1) writeonly buffer DstBuf { uvec4 dst[]; };
-#elif F == 64
+#if F == 16 || F == 64
 struct FirstH8 {
     f16vec4 lo;
     f16vec4 hi;
@@ -186,10 +184,7 @@ void main() {
             FIRST_9TAP(w0, p0, p1, p2, p3, p4, p5, p6, p7, p8);
 
             const int idx = feature_index(oy, ox, mg);
-#if F == 16
-            dst[idx] = uvec4(packHalf2x16(a0.xy), packHalf2x16(a0.zw),
-                             packHalf2x16(a1.xy), packHalf2x16(a1.zw));
-#elif F == 64
+#if F == 16 || F == 64
             // Explicit conversions get RTE via spirv_rte_half.py. Packing both
             // f16vec4 halves into a 16-byte struct issues one 128-bit store.
             dst[idx] = FirstH8(f16vec4(a0), f16vec4(a1));
