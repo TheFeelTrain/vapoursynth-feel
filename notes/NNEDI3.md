@@ -69,21 +69,24 @@ Weights blob `nnedi3_weights.bin` (13,574,928 B, md5 `5c97e25c4a7277d06d3e385137
   transformed once per group (`transform`), the host transforms the weights, and
   the seven sums turn into the four pixels. The cells of integer input are exact in
   f32. The other form does without it, see "Open work".
-- **A third predictor for tensor cores, off by default** (`nnedi3_coopvec`,
-  `VSFEEL_NNEDI3_COOPVEC=1`): a lane is a pixel and evaluates the direct form with
-  `VK_NV_cooperative_vector`, whose sums are half. Where the core enables the
-  extension directly (`vkGetDeviceProcAddr` finds
-  `vkConvertCooperativeVectorMatrixNV`), it runs on the core device for all 48
-  half-safe networks. On stock VapourSynth R81-R83, it acquires the shared
-  second `VkDevice` (`ForeignDevice`, same module as `notes/ARTCNN.md`) for large
-  networks with `neurons * qual >= 256` (128 neurons at `nns=3` with `qual=2`, or
-  256 neurons at `nns=4` with either quality); smaller
-  networks stay on the core because the ~60-100 us per-frame handover outweighs
-  the kernel speedup at typical 2-5% network pixels. Windows above 128 samples
-  and 32x4 with 256 neurons keep the f32 form: half does not hold them, up to
-  4100 codes off on footage. The 48 other networks are at most 2.2 codes off on
-  average there and 148 at a single pixel (RTX 2080 Ti; 1.8 and 106 on an RTX
-  5060). Written from the Khronos specification, not from nnedi3vk, which is GPL.
+- **A third predictor for tensor cores, on by default on NVIDIA (Linux) for large
+  networks** (`nnedi3_coopvec`, `VSFEEL_NNEDI3_COOPVEC=0` turns it off): a lane
+  is a pixel and evaluates the direct form with `VK_NV_cooperative_vector`,
+  whose sums are half. Where the core enables the extension directly
+  (`vkGetDeviceProcAddr` finds `vkConvertCooperativeVectorMatrixNV`), it runs on
+  the core device for all 48 half-safe networks. On stock VapourSynth R81-R83,
+  it acquires the shared second `VkDevice` (`ForeignDevice`, same module as
+  `notes/ARTCNN.md`) for large networks with `neurons * qual >= 256` (128
+  neurons at `nns=3` with `qual=2`, or 256 neurons at `nns=4` with either
+  quality); smaller networks stay on the core because the ~60-100 us per-frame
+  handover outweighs the kernel speedup at typical 2-5% network pixels. Windows
+  above 128 samples and 32x4 with 256 neurons keep the f32 form: half does not
+  hold them, up to 4100 codes off on footage. The 48 other networks differ from
+  the exact path by about a hundredth of an 8-bit step on average where they
+  differ (at most 2.2 sixteen-bit codes on network pixels) and up to 0.7 of an
+  8-bit step at the worst pixel (148 codes on an RTX 2080 Ti; 1.8 and 106 on an
+  RTX 5060). Written from the Khronos specification, not from nnedi3vk, which is
+  GPL.
 - **The loop over the points is rolled**, so that a third of the window's values
   is live at a time. Unrolled, NVIDIA loads all of them ahead: 190 registers
   instead of 100, half the threads, and slower than what it replaced.
@@ -200,10 +203,16 @@ second of standalone loops, as a share of the same loop with literal weights:
   small windows regress at 1.7% (`defaults` 0.66-0.85x, `nsize=0/nns=2/qual=1`
   0.73x, `nsize=4/nns=3/qual=1` 0.98x); from `neurons * qual >= 256` (128
   neurons at `nns=3` with `qual=2`, or 256 neurons at `nns=4` with either
-  quality) every window wins (1.12-2.03x at 1.7%, 1.37-2.18x at 3.0-4.5%). Real-frame u16 diff against exact f32 across 5 1080p frames
+  quality) every window wins (1.12-2.03x at 1.7%, 1.37-2.18x at 3.0-4.5%).
+  Real-frame u16 diff against exact f32 across 5 1080p frames
   (`nsize=0/nns=4/qual=2/pscrn=4`, 3.7% net): 2.7% of all pixels differ, mean
   2.36 codes on network pixels (0.087 overall), p99 19, max 91 (152 with `dh`,
-  189 in `BasedAA`), zero systematic bias.
+  189 in `BasedAA`), zero systematic bias. Second-device cost on the same RTX
+  5070 Ti (warm pipeline cache, `nvidia-smi` process VRAM): `nns=4` alone adds
+  +37 ms creation (70 vs 32 ms) and uses 146 vs 271 MiB (skips the core exec
+  pool slab); `BasedAA` adds +47 ms (144 vs 97 ms) and +29 MiB (685 vs 656 MiB);
+  a graph with `BasedAA` plus two more large `NNEDI3` instances creates one
+  shared `ForeignDevice` across all four instances (+67 ms, +36 MiB).
 - Exact sums need `VK_KHR_cooperative_matrix` and gain little: five int8 products
   per weight (at most 0.84 codes off in all 70 networks) or the transform in two
   halves with f32 sums (1.6) reach 1.0-1.4x of the shader's speed, not counting the
@@ -309,7 +318,7 @@ Knobs in `nnedi3.cpp`; `VSFEEL_DEBUG`/`VSFEEL_TRACE` global.
 - `VSFEEL_NNEDI3_STAGE=1|0` (private copy of the source; default 0),
   `VSFEEL_NNEDI3_OSTAGE=1|0` (private publish copy; default 0).
 - `VSFEEL_NNEDI3_PER_NEURON=1|0` — the predictor (needs 32-wide subgroups).
-- `VSFEEL_NNEDI3_COOPVEC=1|0` (tensor cores, default 0; uses the shared second
-  device on stock VapourSynth for 128 neurons (`nns=3`) with `qual=2`, or 256
-  neurons (`nns=4`) with either quality, or the core device for all 48 half-safe
-  networks if the core enables the extension).
+- `VSFEEL_NNEDI3_COOPVEC=1|0` (tensor cores; on by default on NVIDIA Linux for
+  128 neurons (`nns=3`) with `qual=2`, or 256 neurons (`nns=4`) with either
+  quality, or all 48 half-safe networks if the core enables the extension; `0`
+  turns it off).

@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `core.vsfeel.Model` runs ArtCNN's ONNX files like a vs-mlrt plugin, and `vsfeel.Backend` does it for vs-jetpack's `ArtCNN`
 - `core.vsfeel.Model` automatically uses NVIDIA matrix units (tensor cores) on Linux for networks up to 64 channels, roughly doubling speed. RTX 20 cards need driver 615 or newer
 - `core.vsfeel.Model` automatically uses AMD matrix units on Linux (RADV, RX 7000 and newer) for networks up to 64 channels, improving speed and accuracy against 32-bit float ONNX Runtime
-- `core.vsfeel.NNEDI3`: with `VSFEEL_NNEDI3_COOPVEC=1`, networks with `nns=4`, or `nns=3` and `qual=2`, run on NVIDIA's tensor cores on Linux, up to twice as fast. Off by default, because the result differs slightly
+- `core.vsfeel.NNEDI3`: networks with `nns=4`, or `nns=3` and `qual=2`, run on NVIDIA's tensor cores on Linux by default, up to twice as fast (`VSFEEL_NNEDI3_COOPVEC=0` turns it off). The result differs from the exact path by about a hundredth of an 8-bit step on average where it differs, and up to 0.7 of a step at the worst pixel
 - `core.vsfeel.RemoveGrain`, a GPU version of zsmooth's filter with all of its modes
 - `core.vsfeel.Median`, a GPU version of zsmooth's filter with a radius of up to 3
 

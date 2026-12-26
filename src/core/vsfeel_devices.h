@@ -33,9 +33,11 @@ struct Tuning {
     bool nnedi3_per_neuron = false;
     // The predictor in half on tensor cores via VK_NV_cooperative_vector
     // (directly on the core device where enabled, or via the shared foreign
-    // device on stock VapourSynth for large networks). Off by default because
-    // half sums round the network by a few u16 codes on edges; flip this
-    // constant or set VSFEEL_NNEDI3_COOPVEC=1 to opt in.
+    // device on stock VapourSynth for large networks with neurons * qual >= 256).
+    // On by default on NVIDIA (Linux); VSFEEL_NNEDI3_COOPVEC=0 turns it off.
+    // The result differs from the exact path by about a hundredth of an 8-bit
+    // step on average where it differs, and up to 0.7 of a step at the worst
+    // pixel.
     bool nnedi3_coopvec = false;
 
     bool bm3d_split_kernel = true;
@@ -146,6 +148,7 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver, uint32_t warps,
         t.gauss_large_threshold = 40;
         t.gauss_copy_weights = true;
         t.nnedi3_per_neuron = true;
+        t.nnedi3_coopvec = true;
         // From Turing to Blackwell (notes/WNNM.md).
         t.wnnm_lane_window = 4096;
         // From Turing to Blackwell. 1024 threads are up to 1.8x slower.
