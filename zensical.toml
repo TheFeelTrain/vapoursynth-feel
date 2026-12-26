@@ -65,6 +65,7 @@ nav = [
     ] },
     { "Utility" = [
         { "Box" = "filters/box.md" },
+        { "Median" = "filters/median.md" },
         { "RemoveGrain" = "filters/removegrain.md" },
         { "Repair" = "filters/repair.md" },
     ] },

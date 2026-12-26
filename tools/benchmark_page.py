@@ -91,6 +91,7 @@ FILTERS = {
     "eedi3": "vszip",
     "gaussblur": "vszip",
     "hysteresis": "hysteresis",
+    "median": "zsmooth",
     "nlmeans": "vszip",
     "nnedi3": "vszip",
     "removegrain": "zsmooth",

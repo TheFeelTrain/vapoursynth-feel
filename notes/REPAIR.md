@@ -115,6 +115,22 @@ kernel: zsmooth saturates at the end of the type as well, not of the depth.
   after every addition, up to three steps of half away. Here half is rounded once.
 - **13-16** make the first and the last row in any case, as zsmooth does. The original copied them.
 
+### Median
+
+`core.vsfeel.Median(clip, radius)` is zsmooth's Median, bit for bit in every format. A radius of
+1 is RemoveGrain's mode 4. 2 and 3 have `median.comp`, a network of min and max:
+
+- **Sharing:** a thread makes 4x2 samples. Each column is sorted once for all windows it lies in, and
+  pairs of columns are merged once. 87 and 204 min/max per window are left, for two rows at a time.
+- **The driver prunes.** The shader has whole Batcher merges with constant places, and dead code
+  goes away once the loops are unrolled. A list shorter than its half of a merge sits at the
+  place where the halves meet, and the comparisons with what is missing are left out.
+- **Proof:** a network that is right for all 0/1 inputs is right for all. With sorted columns there
+  are 6^5 and 8^7 of them per window. All were checked.
+- **Half in 16-bit integers:** its bits in the order of the numbers, so two fit in a register.
+- `std.Median` is the same as a radius of 1 but for the border, where it doesn't mirror as zsmooth does.
+- A plane must be larger than the radius both ways, so that a mirrored sample exists.
+
 ## Performance
 
 **Memory-bound with these kernels.** 1080p u16 moves 12.4 MB per frame and f32

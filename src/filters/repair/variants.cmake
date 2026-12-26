@@ -11,3 +11,11 @@ foreach(io "u8" "u16" "f16" "f32")
     list(APPEND VK_VARIANTS
         "repair_${io}_grain|${CMAKE_CURRENT_LIST_DIR}/repair.comp|-DIO_${io_define} -DREMOVE_GRAIN")
 endforeach()
+# Median with a radius of 1 is a mode of RemoveGrain.
+foreach(io "u8" "u16" "f16" "f32")
+    string(TOUPPER "${io}" io_define)
+    foreach(radius 2 3)
+        list(APPEND VK_VARIANTS
+            "repair_${io}_median${radius}|${CMAKE_CURRENT_LIST_DIR}/median.comp|-DIO_${io_define} -DRADIUS=${radius}")
+    endforeach()
+endforeach()

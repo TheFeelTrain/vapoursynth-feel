@@ -1,0 +1,193 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_EXT_control_flow_attributes : require
+
+/*
+ * Median — zsmooth's Median with a radius of 2 or 3:
+ * https://github.com/adworacz/zsmooth
+ * Copyright (c) 2024 Austin Dworaczyk Wiltshire, MIT licence. Its text is in
+ * THIRD-PARTY-LICENSES. A radius of 1 is RemoveGrain's mode 4, see repair.comp.
+ *
+ * A thread makes four samples in each of two rows. Their windows lie over N + 3 columns.
+ * It sorts every column once, and merges columns to the N - 1 that two windows have in
+ * common. Of these only the middle N + 1 samples can be the median, and each window
+ * chooses among them and the one column that it has for itself.
+ *
+ * Everything is the min or max of two samples at fixed places, after K. Batcher's
+ * odd-even merge sort (1968). The compiler leaves out what no result needs: 87 and 204
+ * per window are left. All 0/1 inputs with sorted columns prove the network.
+ *
+ * Integers and half are worked on in 16 bits, both rows at a time. Half gets there as its
+ * bits, turned into numbers of the same order.
+ */
+
+#if defined(IO_U8)
+#define WORDS uint // four samples
+#define UNPACK(g, i) uint16_t(g >> 8 * (i) & 255u)
+#define PACK(r)      (uint(r[0]) | uint(r[1]) << 8 | uint(r[2]) << 16 | uint(r[3]) << 24)
+#elif defined(IO_U16)
+#define WORDS uvec2
+#define UNPACK(g, i) uint16_t(g[(i) / 2] >> 16 * ((i) % 2) & 65535u)
+#define PACK(r)      uvec2(pack32(PAIR(r[0], r[1])), pack32(PAIR(r[2], r[3])))
+#elif defined(IO_F16)
+#define WORDS uvec2
+#define UNPACK(g, i) ordered(int16_t(uint16_t(g[(i) / 2] >> 16 * ((i) % 2) & 65535u)))
+#define PACK(r)      uvec2(pack32(u16vec2(ordered(r[0]), ordered(r[1]))), \
+                           pack32(u16vec2(ordered(r[2]), ordered(r[3]))))
+#else
+#define WORDS uvec4
+#define UNPACK(g, i) uintBitsToFloat(g[i])
+#define PACK(r)      floatBitsToUint(vec4(r[0], r[1], r[2], r[3]))
+#endif
+#if defined(IO_F32)
+#define SAMPLE float
+#define PAIR   vec2
+#elif defined(IO_F16)
+#define SAMPLE int16_t
+#define PAIR   i16vec2
+#else
+#define SAMPLE uint16_t
+#define PAIR   u16vec2
+#endif
+
+layout(constant_id = 1) const int WIDTH = 1920;
+layout(constant_id = 2) const int HEIGHT = 1080;
+
+layout(std430, binding = 0) restrict readonly buffer ClipBuf { WORDS clip[]; };
+layout(std430, binding = 2) restrict writeonly buffer DstBuf { WORDS dst[]; };
+
+layout(push_constant) uniform PushConstants {
+    int clip_stride; // in samples
+    int ref_stride;  // of Repair's second clip
+    int dst_stride;
+} pc;
+
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
+
+const int N = 2 * RADIUS + 1;
+const int COLUMNS = N + 3;
+const int MOST = 60; // samples in a list, with the places it leaves free
+
+#if defined(IO_F16)
+// From the bits of a half to a number of the same order, and back.
+int16_t ordered(int16_t v) {
+    return v < 0s ? v ^ 0x7FFFs : v;
+}
+#endif
+
+// Sorts from v[first] up to v[last - 1], where from every multiple of 2 * p on, p sorted
+// samples follow on p others. Fewer than p go to where they meet the others.
+void merge(inout PAIR v[MOST], int p, int first, int last) {
+    [[unroll]] for (int k = p; k > 0; k /= 2) {
+        [[unroll]] for (int i = first; i < last - k; ++i) {
+            const int at = i % (2 * p);
+            if (at + k < 2 * p && (k == p ? at < p : at / k % 2 == 1)) {
+                const PAIR low = min(v[i], v[i + k]);
+                v[i + k] = max(v[i], v[i + k]);
+                v[i] = low;
+            }
+        }
+    }
+}
+
+// The four samples of a row in the middle of twelve, mirrored at the ends of the row.
+void load_row(int x, int y, out SAMPLE row[12]) {
+    y = clamp(min(abs(y), 2 * (HEIGHT - 1) - y), 0, HEIGHT - 1);
+    const int at = (y * pc.clip_stride + x) / 4;
+    const WORDS before = x > 0 ? clip[at - 1] : WORDS(0);
+    const WORDS here = clip[at];
+    const WORDS after = x + 4 < WIDTH ? clip[at + 1] : WORDS(0);
+    [[unroll]] for (int i = 0; i < 4; ++i) {
+        row[i] = UNPACK(before, i);
+        row[4 + i] = UNPACK(here, i);
+        row[8 + i] = UNPACK(after, i);
+    }
+    const int last = (WIDTH - 1) % 4; // of the row, in its four
+    [[unroll]] for (int k = 1; k <= RADIUS; ++k) {
+        if (x == 0) row[4 - k] = row[4 + k];
+    }
+    [[unroll]] for (int k = 1; k <= RADIUS; ++k) {
+        if (x + 4 >= WIDTH) {
+            row[4 + last + k] = row[4 + last - k];
+        } else if (x + 8 >= WIDTH && last + k < 4) {
+            row[8 + last + k] = row[8 + last - k];
+        }
+    }
+}
+
+void main() {
+    const int x = 4 * int(gl_GlobalInvocationID.x), y = 2 * int(gl_GlobalInvocationID.y);
+    if (x >= WIDTH || y >= HEIGHT) {
+        return;
+    }
+    SAMPLE rows[N + 1][12];
+    [[unroll]] for (int i = 0; i <= N; ++i) load_row(x, y - RADIUS + i, rows[i]);
+
+    PAIR columns[COLUMNS][N];
+    [[unroll]] for (int c = 0; c < COLUMNS; ++c) {
+        PAIR v[MOST];
+        [[unroll]] for (int i = 0; i < N; ++i) {
+            v[i] = PAIR(rows[i][4 - RADIUS + c], rows[i + 1][4 - RADIUS + c]);
+        }
+        merge(v, 1, 0, N);
+        merge(v, 2, 0, N);
+        merge(v, 4, 0, N);
+        [[unroll]] for (int i = 0; i < N; ++i) columns[c][i] = v[i];
+    }
+
+    // Columns 1 and 2, 3 and 4, and so on
+    PAIR two[RADIUS + 1][2 * N];
+    [[unroll]] for (int c = 0; c <= RADIUS; ++c) {
+        PAIR v[MOST];
+        [[unroll]] for (int i = 0; i < N; ++i) {
+            v[8 - N + i] = columns[2 * c + 1][i];
+            v[8 + i] = columns[2 * c + 2][i];
+        }
+        merge(v, 8, 8 - N, 8 + N);
+        [[unroll]] for (int i = 0; i < 2 * N; ++i) two[c][i] = v[8 - N + i];
+    }
+
+#if RADIUS == 3
+    PAIR four[4 * N]; // columns 3 to 6
+    {
+        PAIR v[MOST];
+        [[unroll]] for (int i = 0; i < 2 * N; ++i) {
+            v[16 - 2 * N + i] = two[1][i];
+            v[16 + i] = two[2][i];
+        }
+        merge(v, 16, 16 - 2 * N, 16 + 2 * N);
+        [[unroll]] for (int i = 0; i < 4 * N; ++i) four[i] = v[16 - 2 * N + i];
+    }
+#endif
+
+    SAMPLE result[2][4];
+    [[unroll]] for (int side = 0; side < 2; ++side) {
+        // What windows 0 and 1, or 2 and 3 have in common
+        PAIR v[MOST];
+        const int middle = RADIUS == 3 ? 32 : 16;
+        [[unroll]] for (int i = 0; i < 2 * N; ++i) {
+            v[middle - 2 * N + i] = two[RADIUS == 3 ? 3 * side : side][i];
+#if RADIUS == 3
+            v[middle + i] = four[i];
+            v[middle + 2 * N + i] = four[2 * N + i];
+#else
+            v[middle + i] = two[side + 1][i];
+#endif
+        }
+        merge(v, middle, middle - 2 * N, middle + (N - 3) * N);
+        const int from = middle - 2 * N + (N * N - 1) / 2 - N;
+        [[unroll]] for (int k = 0; k < 2; ++k) {
+            const int own = 2 * side + k * N;
+            PAIR median = v[from + N];
+            [[unroll]] for (int i = 0; i < N; ++i) {
+                median = min(median, max(v[from + i], columns[own][N - 1 - i]));
+            }
+            result[0][2 * side + k] = median.x;
+            result[1][2 * side + k] = median.y;
+        }
+    }
+    dst[(y * pc.dst_stride + x) / 4] = PACK(result[0]);
+    if (y + 1 < HEIGHT) {
+        dst[((y + 1) * pc.dst_stride + x) / 4] = PACK(result[1]);
+    }
+}

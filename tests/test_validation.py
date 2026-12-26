@@ -90,6 +90,10 @@ FILTERS = [
     "RemoveGrain_u8",
     "RemoveGrain_f16",
     "RemoveGrain_f32",
+    "Median",
+    "Median_u8",
+    "Median_f16",
+    "Median_f32",
     "Motion",
     "Motion_f16",
     "Motion_f32",
@@ -336,12 +340,16 @@ _SCRIPT = textwrap.dedent(f"""\
         fmt = dict(Repair=vs.YUV420P16, Repair_f16=vs.YUV420PH, Repair_f32=vs.YUV420PS)
         yuv = core.resize.Point(core.resize.Bicubic(src, format=vs.YUV420PS), format=fmt[name])
         node = core.vsfeel.Repair(yuv, core.std.FlipHorizontal(yuv), mode=[3, 8, 20])
-    elif name.startswith("RemoveGrain"):
+    elif name.startswith(("RemoveGrain", "Median")):
         # Ragged, as the last group of a row then ends in its padding.
         fmt = dict(u8=vs.YUV420P8, f16=vs.YUV420PH, f32=vs.YUV420PS)
         fmt = fmt.get(name.partition("_")[2], vs.YUV420P16)
         yuv = core.resize.Point(core.resize.Bicubic(src, format=vs.YUV420PS), format=fmt)
-        node = core.vsfeel.RemoveGrain(core.std.Crop(yuv, right=6), mode=[3, 8, 15])
+        yuv = core.std.Crop(yuv, right=6, bottom=2)
+        if name.startswith("Median"):
+            node = core.vsfeel.Median(yuv, radius=[3, 2])
+        else:
+            node = core.vsfeel.RemoveGrain(yuv, mode=[3, 8, 15])
     elif name.startswith("Motion"):
         # Super, the search with its steps, Degrain, and Compensate. Blocks of 16 have kernels of
         # their own, and refining in a filter of its own reads another clip's vectors.
@@ -521,6 +529,7 @@ def test_validation_layer_smoke(filter_name):
         ("Deband", {}),
         ("Repair", {}),
         ("RemoveGrain", {"mode": 1}),
+        ("Median", {}),
         ("Retinex", {}),
         ("DeblockQED", {}),
         ("Deblock", {}),

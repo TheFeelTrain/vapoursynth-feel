@@ -23,7 +23,8 @@ using namespace std::string_literals;
 // ---------------------------------------------------------------------------
 //
 // Repair has all of zsmooth's modes, and vs-jetpack's 26 to 28. RemoveGrain is
-// Repair of a clip with itself, with other modes. One dispatch per processed
+// Repair of a clip with itself, with other modes, and so is Median with a radius
+// of 1. The larger ones have kernels of their own. One dispatch per processed
 // plane, a group of neighbouring samples per thread. The mode and the plane's
 // size are specialization constants of one module, so three planes cost at most
 // three pipelines.
@@ -32,6 +33,10 @@ constexpr int kBlkX = 16;
 constexpr int kBlkY = 8;
 constexpr int kGroupBytes =
     16; // what one thread filters: 8 samples, 4 of f32, or 16 of u8
+
+constexpr int kMedian = 100; // plus a radius: a mode of Median's own kernels
+constexpr int kMedianColumns = 4; // and what a thread of theirs filters
+constexpr int kMedianRows = 2;
 
 struct RepairSpec {
     int32_t mode;
@@ -49,7 +54,7 @@ struct RepairPlane {
 };
 
 struct RepairData {
-    const char * name {}; // Repair or RemoveGrain
+    const char * name {}; // Repair, RemoveGrain, or Median
     VSNode * node {};
     VSNode * ref_node {};
     const VSVideoInfo * vi {};
@@ -359,11 +364,13 @@ static void VS_CC RepairFree(void * instanceData,
     delete d;
 }
 
-static void create(const VSMap * in, VSMap * out, bool remove_grain,
+static void create(const VSMap * in, VSMap * out, const char * name,
                    VSCore * core, const VSAPI * vsapi) {
 
     auto d { std::make_unique<RepairData>() };
-    d->name = remove_grain ? "RemoveGrain" : "Repair";
+    d->name = name;
+    const bool median = name == "Median"s;
+    const bool remove_grain = name == "RemoveGrain"s || median;
 
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node);
@@ -429,9 +436,13 @@ static void create(const VSMap * in, VSMap * out, bool remove_grain,
     // and cannot fail creation (Deband's arrays behave the same way).
     std::array<int, 3> modes {};
     for (int i = 0; i < fmt.numPlanes; ++i) {
-        modes[i] = vsh::int64ToIntS(vsapi->mapGetInt(in, "mode", i, &error));
+        modes[i] = vsh::int64ToIntS(
+            vsapi->mapGetInt(in, median ? "radius" : "mode", i, &error));
         if (error) {
-            modes[i] = i > 0 ? modes[i - 1] : 3;
+            modes[i] = i > 0 ? modes[i - 1] : median ? 1 : 3;
+        }
+        if (median && (modes[i] < 0 || modes[i] > 3)) {
+            return set_error("\"radius\" must be 0 to 3.");
         }
         if (modes[i] < 0 || modes[i] == 25 ||
             modes[i] > (remove_grain ? 24 : 28)) {
@@ -460,7 +471,9 @@ static void create(const VSMap * in, VSMap * out, bool remove_grain,
         d->process[p] = true;
         ++d->num_planes;
         d->planes[p].spec = {
-            .mode = modes[p],
+            .mode = !median         ? modes[p]
+                    : modes[p] == 1 ? 4 // RemoveGrain's median
+                                    : kMedian + modes[p],
             .width = p == 0 ? d->vi->width : d->vi->width >> fmt.subSamplingW,
             .height =
                 p == 0 ? d->vi->height : d->vi->height >> fmt.subSamplingH,
@@ -495,6 +508,11 @@ static void create(const VSMap * in, VSMap * out, bool remove_grain,
         const int w = cfg.spec.width;
         const int h = cfg.spec.height;
         const int stride = p == 0 ? strides[0] : strides[1];
+        const int radius = cfg.spec.mode - kMedian; // of Median's own kernels
+        if (radius >= std::min(w, h)) {
+            return set_error("plane " + std::to_string(p) +
+                             " is too small for this \"radius\".");
+        }
         if (auto e = vsfeel_plane_range_error(
                 static_cast<VkDeviceSize>(stride), h, d->elem_bytes, *d->gpu,
                 ("plane " + std::to_string(p)).c_str());
@@ -507,9 +525,11 @@ static void create(const VSMap * in, VSMap * out, bool remove_grain,
                 "plane " + std::to_string(p) +
                 " is too large for the kernel's 32-bit addressing");
         }
-        const int64_t span = kBlkX * (kGroupBytes / d->elem_bytes);
+        const int64_t span =
+            kBlkX * (radius > 0 ? kMedianColumns : kGroupBytes / d->elem_bytes);
+        const int64_t rows = kBlkY * (radius > 0 ? kMedianRows : 1);
         const int64_t gx = (w + span - 1) / span;
-        const int64_t gy = (static_cast<int64_t>(h) + kBlkY - 1) / kBlkY;
+        const int64_t gy = (h + rows - 1) / rows;
         if (gx > d->gpu->limits.maxComputeWorkGroupCount[0] ||
             gy > d->gpu->limits.maxComputeWorkGroupCount[1]) {
             return set_error(
@@ -569,6 +589,22 @@ static void create(const VSMap * in, VSMap * out, bool remove_grain,
         code = repair_f32_spv;
         code_size = repair_f32_spv_size;
     }
+    struct Kernel {
+        const uint32_t * code;
+        size_t size;
+    };
+    // By sample type and radius
+    const std::array<std::array<Kernel, 2>, 4> medians { {
+        { { { repair_u8_median2_spv, repair_u8_median2_spv_size },
+            { repair_u8_median3_spv, repair_u8_median3_spv_size } } },
+        { { { repair_u16_median2_spv, repair_u16_median2_spv_size },
+            { repair_u16_median3_spv, repair_u16_median3_spv_size } } },
+        { { { repair_f16_median2_spv, repair_f16_median2_spv_size },
+            { repair_f16_median3_spv, repair_f16_median3_spv_size } } },
+        { { { repair_f32_median2_spv, repair_f32_median2_spv_size },
+            { repair_f32_median3_spv, repair_f32_median3_spv_size } } },
+    } };
+    const int type = d->elem_bytes == 1 ? 0 : d->half ? 2 : bits <= 16 ? 1 : 3;
 
     for (int p = 0; p < fmt.numPlanes; ++p) {
         if (!d->process[p]) {
@@ -585,8 +621,11 @@ static void create(const VSMap * in, VSMap * out, bool remove_grain,
         if (cfg.pipeline) {
             continue;
         }
-        const auto result = create_pipeline(*d->gpu, d->pipeline_layout, code,
-                                            code_size, cfg.spec);
+        const Kernel kernel = cfg.spec.mode > kMedian
+                                  ? medians[type][cfg.spec.mode - kMedian - 2]
+                                  : Kernel { code, code_size };
+        const auto result = create_pipeline(*d->gpu, d->pipeline_layout,
+                                            kernel.code, kernel.size, cfg.spec);
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }
@@ -646,13 +685,19 @@ static void create(const VSMap * in, VSMap * out, bool remove_grain,
 static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
                                [[maybe_unused]] void * userData, VSCore * core,
                                const VSAPI * vsapi) {
-    create(in, out, false, core, vsapi);
+    create(in, out, "Repair", core, vsapi);
 }
 
 static void VS_CC RemoveGrainCreate(const VSMap * in, VSMap * out,
                                     [[maybe_unused]] void * userData,
                                     VSCore * core, const VSAPI * vsapi) {
-    create(in, out, true, core, vsapi);
+    create(in, out, "RemoveGrain", core, vsapi);
+}
+
+static void VS_CC MedianCreate(const VSMap * in, VSMap * out,
+                               [[maybe_unused]] void * userData, VSCore * core,
+                               const VSAPI * vsapi) {
+    create(in, out, "Median", core, vsapi);
 }
 
 // ---------------------------------------------------------------------------
@@ -673,4 +718,9 @@ void vsfeel_register_repair(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "planes:int[]:opt;",
                              "clip:vnode:gpu;", RemoveGrainCreate, nullptr,
                              plugin);
+    vspapi->registerFunction("Median",
+                             "clip:vnode:gpu;"
+                             "radius:int[]:opt;"
+                             "planes:int[]:opt;",
+                             "clip:vnode:gpu;", MedianCreate, nullptr, plugin);
 }
