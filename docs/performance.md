@@ -260,7 +260,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F32(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>241 / --- (0.00x)</code> | <code>240 / --- (0.00x)</code> | <code>244 / 157 (1.56x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F16(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>670 / --- (0.00x)</code> | <code>668 / --- (0.00x)</code> | <code>487 / 184 (2.64x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. MIGraphX takes f32 clips only.
+    The references take their frames from RAM and return them there, so vsfeel does the same. MIGraphX takes f32 clips only. vsfeel ran without the [matrix units](filters/model.md) that it uses on Linux now.
 
 === "RTX 5070"
 
@@ -520,7 +520,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F32(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code> 96 / --- (0.00x)</code> | <code> 95 / --- (0.00x)</code> | <code> 96 / 62  (1.56x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F16(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>288 / --- (0.00x)</code> | <code>275 / --- (0.00x)</code> | <code>283 / 137 (2.06x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. MIGraphX takes f32 clips only.
+    The references take their frames from RAM and return them there, so vsfeel does the same. MIGraphX takes f32 clips only. vsfeel ran without the [matrix units](filters/model.md) that it uses on Linux now.
 
 === "RTX 3060"
 

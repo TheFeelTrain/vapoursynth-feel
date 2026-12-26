@@ -468,6 +468,9 @@ struct GPUDevice {
     // that key a device fact by part.
     uint32_t vendor_id {};
     uint32_t device_id {};
+    // VkPhysicalDeviceProperties::deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU.
+    // Separates dedicated cards (GDDR + larger L2/Infinity Cache) from APUs.
+    bool discrete_gpu { false };
     // AMD's compute units or NVIDIA's SMs, for how much work fills the GPU. 8, a
     // small one, where no extension tells.
     uint32_t compute_units { 8 };

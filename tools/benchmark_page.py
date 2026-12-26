@@ -430,14 +430,14 @@ def artcnn_note(gpu: dict[str, Any]) -> str:
     note = (
         "The references take their frames from RAM and return them there, so vsfeel does the same."
     )
-    if "NVIDIA" not in gpu["gpu"]:
-        return f"{note} MIGraphX takes f32 clips only."
-    note += " TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran "
+    if "NVIDIA" in gpu["gpu"]:
+        note += " TensorRT is fastest with f16 clips, so its setting was chosen with them."
+    else:
+        note += " MIGraphX takes f32 clips only."
+    units = "the [matrix units](filters/model.md)"
     if short(gpu["gpu"]) in MATRIX_UNITS:
-        return (
-            note + "on the [matrix units](filters/model.md), which it doesn't use on Windows yet."
-        )
-    return note + "without the [matrix units](filters/model.md) that it uses on Linux now."
+        return f"{note} vsfeel ran on {units}, which it doesn't use on Windows yet."
+    return f"{note} vsfeel ran without {units} that it uses on Linux now."
 
 
 def pages() -> dict[Path, str]:
