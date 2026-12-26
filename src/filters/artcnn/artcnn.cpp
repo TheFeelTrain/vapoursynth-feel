@@ -632,11 +632,8 @@ static void record_wino_layers(const ArtCnnData * d, VkCommandBuffer cmd,
         const VkBuffer skip_b =
             op.has_skip ? scratch[op.skip_slot] : scratch[op.in_slot];
         const VkBuffer bufs[5] {
-            scratch[op.in_slot],
-            scratch[op.out_slot],
-            skip_b,
-            d->w_wino_buf,
-            d->b_buf_handle,
+            scratch[op.in_slot], scratch[op.out_slot], skip_b,
+            d->w_wino_buf,       d->b_buf_handle,
         };
         const ArtCnnPush pc {
             .width = W,
@@ -974,9 +971,9 @@ static const VSFrame * VS_CC artcnnGetFrame(int n, int activationReason,
         char err[512] {};
         const VSFrame * orig = nullptr;
         if (d->out_ch == 2 && d->flexible_prop.empty()) {
-            orig = vsfeel_get_frame(vsapi, n, d->node, frameCtx, "Model",
-                                    "failed to fetch source frame",
-                                    d->gpu.get());
+            orig =
+                vsfeel_get_frame(vsapi, n, d->node, frameCtx, "Model",
+                                 "failed to fetch source frame", d->gpu.get());
             if (!orig) {
                 return nullptr;
             }
@@ -987,8 +984,7 @@ static const VSFrame * VS_CC artcnnGetFrame(int n, int activationReason,
             if (orig) {
                 vsapi->freeFrame(orig);
             }
-            const std::string msg =
-                "getExportableFrameFilter failed: "s + err;
+            const std::string msg = "getExportableFrameFilter failed: "s + err;
             vsfeel_trace_error("Model", n, msg, d->gpu.get());
             vsapi->setFilterError(("Model: " + msg).c_str(), frameCtx);
             return nullptr;
@@ -1005,8 +1001,7 @@ static const VSFrame * VS_CC artcnnGetFrame(int n, int activationReason,
         }
 
         DstFrames dst {};
-        const auto prepare_fn = [&](ForeignPlaneRef * dst_refs,
-                                    int & dst_count,
+        const auto prepare_fn = [&](ForeignPlaneRef * dst_refs, int & dst_count,
                                     int & out_chunks) -> std::string {
             if (!artcnn_alloc_dst(d, prop_src, core, vsapi, dst)) {
                 return "failed to allocate output frame";
@@ -1015,8 +1010,8 @@ static const VSFrame * VS_CC artcnnGetFrame(int n, int activationReason,
             for (int i = 0; i < out_n; ++i) {
                 const auto [frame, p] = artcnn_dst_plane(d, dst, i);
                 dst_refs[i] = { frame, p };
-                planes.dst_stride[first_out_plane(d) + i] =
-                    static_cast<int>(vsapi->getStride(frame, p) / d->elem_bytes);
+                planes.dst_stride[first_out_plane(d) + i] = static_cast<int>(
+                    vsapi->getStride(frame, p) / d->elem_bytes);
             }
             dst_count = out_n;
             out_chunks = num_chunks;
@@ -1052,8 +1047,8 @@ static const VSFrame * VS_CC artcnnGetFrame(int n, int activationReason,
             }
         };
 
-        if (auto e = d->foreign->run_frame(core, src_refs, d->in_ch,
-                                           prepare_fn, record_fn);
+        if (auto e = d->foreign->run_frame(core, src_refs, d->in_ch, prepare_fn,
+                                           record_fn);
             !e.empty()) {
             vsapi->freeFrame(src);
             if (orig) {
@@ -1356,9 +1351,9 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
         if (fdev && fdev->has_coopmat_16x16x16_fp16() &&
             fdev->gpu().resolve_subgroup_size(
                 32, d->channels == 64 ? 256u : 128u, coopmat_sg_size)) {
-            d->foreign = ForeignSession::create(
-                std::move(fdev), core, *d->gpu, ArtCnnData::kMaxInflight,
-                foreign_reason);
+            d->foreign = ForeignSession::create(std::move(fdev), core, *d->gpu,
+                                                ArtCnnData::kMaxInflight,
+                                                foreign_reason);
             if (d->foreign) {
                 d->exec_gpu = &d->foreign->gpu();
                 d->wino_coopmat = true;
@@ -1777,8 +1772,8 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
         d->set_layout = std::get<VkDescriptorSetLayout>(res);
     }
     {
-        auto res =
-            gpu_pipeline_layout(*d->exec_gpu, d->set_layout, sizeof(ArtCnnPush));
+        auto res = gpu_pipeline_layout(*d->exec_gpu, d->set_layout,
+                                       sizeof(ArtCnnPush));
         if (std::holds_alternative<std::string>(res)) {
             return set_error(std::get<std::string>(res));
         }
@@ -1797,9 +1792,8 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
             !e.empty()) {
             return set_error("winograd weights upload: " + e);
         }
-        if (auto e = d->foreign->upload_table(core, biases.data(),
-                                              biases.size() * sizeof(float),
-                                              d->f_b_buf);
+        if (auto e = d->foreign->upload_table(
+                core, biases.data(), biases.size() * sizeof(float), d->f_b_buf);
             !e.empty()) {
             return set_error("biases upload: " + e);
         }
@@ -1815,23 +1809,21 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
         }
 
         // Upload static weight and bias tables to device-local VRAM.
-        if (auto e =
-                vsfeel_upload_table(*d->gpu, core, d->pool, ft_weights.data(),
-                                    ft_weights.size() * sizeof(float),
-                                    d->w_first_tail);
+        if (auto e = vsfeel_upload_table(
+                *d->gpu, core, d->pool, ft_weights.data(),
+                ft_weights.size() * sizeof(float), d->w_first_tail);
             !e.empty()) {
             return set_error("first/tail weights upload: " + e);
         }
-        if (auto e = vsfeel_upload_table(*d->gpu, core, d->pool,
-                                         wino_u32.data(),
-                                         wino_u32.size() * sizeof(uint32_t),
-                                         d->w_wino);
+        if (auto e = vsfeel_upload_table(
+                *d->gpu, core, d->pool, wino_u32.data(),
+                wino_u32.size() * sizeof(uint32_t), d->w_wino);
             !e.empty()) {
             return set_error("winograd weights upload: " + e);
         }
-        if (auto e = vsfeel_upload_table(*d->gpu, core, d->pool, biases.data(),
-                                         biases.size() * sizeof(float),
-                                         d->b_buf);
+        if (auto e =
+                vsfeel_upload_table(*d->gpu, core, d->pool, biases.data(),
+                                    biases.size() * sizeof(float), d->b_buf);
             !e.empty()) {
             return set_error("biases upload: " + e);
         }

@@ -53,25 +53,36 @@ struct ForeignPlaneRef {
 };
 
 struct ForeignDevice {
-    static std::shared_ptr<ForeignDevice>
-    acquire(VSCore * core, const GPUDevice & core_gpu,
-            uint32_t required_features, std::string & reason);
+    static std::shared_ptr<ForeignDevice> acquire(VSCore * core,
+                                                  const GPUDevice & core_gpu,
+                                                  uint32_t required_features,
+                                                  std::string & reason);
 
     ~ForeignDevice();
     ForeignDevice(const ForeignDevice &) = delete;
     ForeignDevice & operator=(const ForeignDevice &) = delete;
 
-    const GPUDevice & gpu() const { return *gpu_; }
+    const GPUDevice & gpu() const {
+        return *gpu_;
+    }
     template <typename Pfn> Pfn proc(const char * name) const {
         return reinterpret_cast<Pfn>(vk_.vkGetDeviceProcAddr(device_, name));
     }
     bool has_feature(ForeignFeature f) const {
         return (enabled_features_ & static_cast<uint32_t>(f)) != 0;
     }
-    bool has_coopmat_16x16x16_fp16() const { return cm_16x16x16_fp16_; }
-    bool has_coopmat_16x16x16_fp32() const { return cm_16x16x16_fp32_; }
-    bool has_coopmat_16x8x16_fp32() const { return cm_16x8x16_fp32_; }
-    bool is_lost() const { return lost_.load(std::memory_order_acquire); }
+    bool has_coopmat_16x16x16_fp16() const {
+        return cm_16x16x16_fp16_;
+    }
+    bool has_coopmat_16x16x16_fp32() const {
+        return cm_16x16x16_fp32_;
+    }
+    bool has_coopmat_16x8x16_fp32() const {
+        return cm_16x8x16_fp32_;
+    }
+    bool is_lost() const {
+        return lost_.load(std::memory_order_acquire);
+    }
 
   private:
     friend struct ForeignSession;
@@ -135,12 +146,18 @@ struct ForeignSession {
     create(std::shared_ptr<ForeignDevice> dev, VSCore * core,
            const GPUDevice & core_gpu, int max_inflight, std::string & error);
 
-    ~ForeignSession() { destroy(); }
+    ~ForeignSession() {
+        destroy();
+    }
     ForeignSession(const ForeignSession &) = delete;
     ForeignSession & operator=(const ForeignSession &) = delete;
 
-    const GPUDevice & gpu() const { return dev_->gpu(); }
-    ForeignDevice & device() const { return *dev_; }
+    const GPUDevice & gpu() const {
+        return dev_->gpu();
+    }
+    ForeignDevice & device() const {
+        return *dev_;
+    }
     std::string make_buffer(VSCore * core, VkDeviceSize bytes,
                             ForeignBuffer & out);
     std::string upload_table(VSCore * core, const void * data,
@@ -149,10 +166,9 @@ struct ForeignSession {
 
     using PrepareFn = std::function<std::string(
         ForeignPlaneRef * dst_refs, int & dst_count, int & num_chunks)>;
-    using RecordFn = std::function<void(
-        VkCommandBuffer cmd, int chunk_idx,
-        const ForeignBufferSlice * src_slices,
-        const ForeignBufferSlice * dst_slices)>;
+    using RecordFn = std::function<void(VkCommandBuffer cmd, int chunk_idx,
+                                        const ForeignBufferSlice * src_slices,
+                                        const ForeignBufferSlice * dst_slices)>;
 
     std::string run_frame(VSCore * core, const ForeignPlaneRef * src_refs,
                           int src_count, const PrepareFn & prepare_fn,

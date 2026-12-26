@@ -87,10 +87,9 @@ uint32_t find_mem_type(const VkPhysicalDeviceMemoryProperties & mp,
         if ((bits & (1u << i)) == 0 || (f & req) != req) {
             continue;
         }
-        const int score =
-            ((f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0) +
-            2 * (prefer_dev_only &&
-                 (f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) == 0);
+        const int score = ((f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0) +
+                          2 * (prefer_dev_only &&
+                               (f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) == 0);
         if (score > best_score) {
             best_score = score;
             best = i;
@@ -118,11 +117,10 @@ void emit_ext_barrier(const VSVulkanFunctions & vk, VkCommandBuffer cmd,
                  .offset = slices[i].offset,
                  .size = slices[i].range };
     }
-    const VkDependencyInfo dep {
-        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-        .bufferMemoryBarrierCount = static_cast<uint32_t>(count),
-        .pBufferMemoryBarriers = b
-    };
+    const VkDependencyInfo dep { .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+                                 .bufferMemoryBarrierCount =
+                                     static_cast<uint32_t>(count),
+                                 .pBufferMemoryBarriers = b };
     vk.vkCmdPipelineBarrier2(cmd, &dep);
 }
 
@@ -366,14 +364,13 @@ ForeignDevice::acquire(VSCore * core, const GPUDevice & core_gpu,
         .queueCount = 1,
         .pQueuePriorities = &q_prio
     };
-    const VkDeviceCreateInfo dci {
-        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        .pNext = &ef,
-        .queueCreateInfoCount = 1,
-        .pQueueCreateInfos = &qci,
-        .enabledExtensionCount = ext_count,
-        .ppEnabledExtensionNames = exts
-    };
+    const VkDeviceCreateInfo dci { .sType =
+                                       VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+                                   .pNext = &ef,
+                                   .queueCreateInfoCount = 1,
+                                   .pQueueCreateInfos = &qci,
+                                   .enabledExtensionCount = ext_count,
+                                   .ppEnabledExtensionNames = exts };
     if (VkResult r = cvk->vkCreateDevice(phys, &dci, nullptr, &dev->device_);
         r != VK_SUCCESS) {
         return fail(vk_err("vkCreateDevice", r));
@@ -384,8 +381,8 @@ ForeignDevice::acquire(VSCore * core, const GPUDevice & core_gpu,
     const PFN_vkGetDeviceProcAddr gdpa = cvk->vkGetDeviceProcAddr;
 #define LOAD_FOREIGN_VK(level, req, name)                                      \
     if constexpr ((level) == VS_VK_DEVICE) {                                   \
-        dev->vk_.vk##name = reinterpret_cast<PFN_vk##name>(                    \
-            gdpa(dev->device_, "vk" #name));                                   \
+        dev->vk_.vk##name =                                                    \
+            reinterpret_cast<PFN_vk##name>(gdpa(dev->device_, "vk" #name));    \
         if ((req) == VS_VK_REQUIRED && dev->vk_.vk##name == nullptr) {         \
             return fail("missing Vulkan proc: vk" #name);                      \
         }                                                                      \
@@ -400,10 +397,9 @@ ForeignDevice::acquire(VSCore * core, const GPUDevice & core_gpu,
     if (dev->pfn_import_sem_fd_ == nullptr) {
         return fail("missing Vulkan proc: vkImportSemaphoreFdKHR");
     }
-    const VkDeviceQueueInfo2 q_info {
-        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2,
-        .queueFamilyIndex = dev->queue_family_
-    };
+    const VkDeviceQueueInfo2 q_info { .sType =
+                                          VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2,
+                                      .queueFamilyIndex = dev->queue_family_ };
     dev->vk_.vkGetDeviceQueue2(dev->device_, &q_info, &dev->compute_queue_);
     if (dev->compute_queue_ == VK_NULL_HANDLE) {
         return fail("vkGetDeviceQueue2 returned null queue");
@@ -460,12 +456,11 @@ std::string ForeignDevice::wait_timeline(VkSemaphore sem, uint64_t value,
     if (value == 0) {
         return finish(gdDrained, {});
     }
-    const VkSemaphoreWaitInfo wi {
-        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
-        .semaphoreCount = 1,
-        .pSemaphores = &sem,
-        .pValues = &value
-    };
+    const VkSemaphoreWaitInfo wi { .sType =
+                                       VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+                                   .semaphoreCount = 1,
+                                   .pSemaphores = &sem,
+                                   .pValues = &value };
     auto stall_start = std::chrono::steady_clock::now();
     uint64_t last_dev = 0, last_sem = 0;
     bool seeded = false;
@@ -475,8 +470,8 @@ std::string ForeignDevice::wait_timeline(VkSemaphore sem, uint64_t value,
             return finish(lost_drain(), "foreign Vulkan device was lost");
         }
         uint64_t cur_dev = 0, cur_sem = 0;
-        const VkResult r_dev = vk_.vkGetSemaphoreCounterValue(
-            device_, device_timeline_, &cur_dev);
+        const VkResult r_dev =
+            vk_.vkGetSemaphoreCounterValue(device_, device_timeline_, &cur_dev);
         const VkResult r_sem =
             sem == device_timeline_
                 ? r_dev
@@ -539,15 +534,15 @@ std::string ForeignDevice::submit(VkCommandBuffer cmd,
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
         .commandBuffer = cmd
     };
-    const VkSubmitInfo2 si {
-        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
-        .waitSemaphoreInfoCount = wait_count,
-        .pWaitSemaphoreInfos = wait_count > 0 ? waits : nullptr,
-        .commandBufferInfoCount = 1,
-        .pCommandBufferInfos = &cbsi,
-        .signalSemaphoreInfoCount = extra_sem != VK_NULL_HANDLE ? 2u : 1u,
-        .pSignalSemaphoreInfos = sigs
-    };
+    const VkSubmitInfo2 si { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+                             .waitSemaphoreInfoCount = wait_count,
+                             .pWaitSemaphoreInfos =
+                                 wait_count > 0 ? waits : nullptr,
+                             .commandBufferInfoCount = 1,
+                             .pCommandBufferInfos = &cbsi,
+                             .signalSemaphoreInfoCount =
+                                 extra_sem != VK_NULL_HANDLE ? 2u : 1u,
+                             .pSignalSemaphoreInfos = sigs };
     if (VkResult r = vk_.vkQueueSubmit2(compute_queue_, 1, &si, VK_NULL_HANDLE);
         r != VK_SUCCESS) {
         if (r == VK_ERROR_DEVICE_LOST) {
@@ -666,9 +661,9 @@ std::string ForeignDevice::import_plane(const VSVulkanExportedMemory & exp,
             return vk_err("vkBindBufferMemory2(import)", r);
         }
         import_lru_.push_front(exp.memoryId);
-        imported_blocks_.emplace(
-            exp.memoryId, ImportedBlock { mem, buf, exp.memorySize, 0, 1,
-                                          import_lru_.begin() });
+        imported_blocks_.emplace(exp.memoryId,
+                                 ImportedBlock { mem, buf, exp.memorySize, 0, 1,
+                                                 import_lru_.begin() });
     }
     out = { buf, exp.offset, exp.size };
     touched.push_back(exp.memoryId);
@@ -762,12 +757,11 @@ std::string ForeignDevice::alloc_buffer(
         return "foreign Vulkan device was lost";
     }
     const VkDeviceSize size = std::max<VkDeviceSize>(bytes, 4);
-    const VkBufferCreateInfo bci {
-        .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-        .size = size,
-        .usage = usage,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE
-    };
+    const VkBufferCreateInfo bci { .sType =
+                                       VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                   .size = size,
+                                   .usage = usage,
+                                   .sharingMode = VK_SHARING_MODE_EXCLUSIVE };
     VkBuffer buf = VK_NULL_HANDLE;
     VkDeviceMemory mem = VK_NULL_HANDLE;
     auto fail = [&](std::string msg) {
@@ -783,9 +777,8 @@ std::string ForeignDevice::alloc_buffer(
         .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2,
         .buffer = buf
     };
-    VkMemoryRequirements2 req {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2
-    };
+    VkMemoryRequirements2 req { .sType =
+                                    VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2 };
     vk_.vkGetBufferMemoryRequirements2(device_, &ri, &req);
     const VkDeviceSize alloc_size = req.memoryRequirements.size;
     const uint32_t mem_type = find_mem_type(
@@ -799,11 +792,10 @@ std::string ForeignDevice::alloc_buffer(
             return fail(std::move(e));
         }
     }
-    const VkMemoryAllocateInfo mai {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = alloc_size,
-        .memoryTypeIndex = mem_type
-    };
+    const VkMemoryAllocateInfo mai { .sType =
+                                         VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                     .allocationSize = alloc_size,
+                                     .memoryTypeIndex = mem_type };
     if (VkResult r = vk_.vkAllocateMemory(device_, &mai, nullptr, &mem);
         r != VK_SUCCESS) {
         if (r == VK_ERROR_DEVICE_LOST) {
@@ -830,9 +822,9 @@ std::string ForeignDevice::alloc_buffer(
 
 void ForeignDevice::destroy_buffer(ForeignBuffer & b) {
     if (b.mapped != nullptr && b.memory != VK_NULL_HANDLE) {
-        const VkMemoryUnmapInfo ui {
-            .sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO, .memory = b.memory
-        };
+        const VkMemoryUnmapInfo ui { .sType =
+                                         VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO,
+                                     .memory = b.memory };
         (void)vk_.vkUnmapMemory2(device_, &ui);
     }
     vk_.vkDestroyBuffer(device_, b.buffer, nullptr);
@@ -866,8 +858,8 @@ ForeignSession::create(std::shared_ptr<ForeignDevice> dev, VSCore * core,
         .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
         .queueFamilyIndex = s->dev_->queue_family_
     };
-    if (VkResult r = s->dev_->vk_.vkCreateCommandPool(
-            s->dev_->device_, &cpci, nullptr, &s->cmd_pool_);
+    if (VkResult r = s->dev_->vk_.vkCreateCommandPool(s->dev_->device_, &cpci,
+                                                      nullptr, &s->cmd_pool_);
         r != VK_SUCCESS) {
         return fail(vk_err("foreign vkCreateCommandPool", r));
     }
@@ -947,11 +939,10 @@ std::string ForeignSession::upload_table(VSCore * core, const void * data,
     }
     const VkDeviceSize size = std::max<VkDeviceSize>(bytes, 4);
     ForeignBuffer staging {};
-    if (auto e = dev_->alloc_buffer(
-            size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-            staging);
+    if (auto e = dev_->alloc_buffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                                    staging);
         !e.empty()) {
         destroy_buffer(out);
         return e;
@@ -983,13 +974,12 @@ std::string ForeignSession::upload_table(VSCore * core, const void * data,
     }
     const VkBufferCopy2 region { .sType = VK_STRUCTURE_TYPE_BUFFER_COPY_2,
                                  .size = size };
-    const VkCopyBufferInfo2 copy {
-        .sType = VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2,
-        .srcBuffer = staging.buffer,
-        .dstBuffer = out.buffer,
-        .regionCount = 1,
-        .pRegions = &region
-    };
+    const VkCopyBufferInfo2 copy { .sType =
+                                       VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2,
+                                   .srcBuffer = staging.buffer,
+                                   .dstBuffer = out.buffer,
+                                   .regionCount = 1,
+                                   .pRegions = &region };
     vk.vkCmdCopyBuffer2(cmd, &copy);
     gpu_stage_barrier(gpu(), cmd);
     if (VkResult r = vk.vkEndCommandBuffer(cmd); r != VK_SUCCESS) {
@@ -1083,7 +1073,9 @@ std::string ForeignSession::run_frame(VSCore * core,
         ForeignDevice * dev;
         std::vector<uint64_t> * ids;
         uint64_t * seq;
-        ~PinGuard() { dev->release_blocks(*ids, *seq); }
+        ~PinGuard() {
+            dev->release_blocks(*ids, *seq);
+        }
     } pin_guard { dev_.get(), &touched, &final_dev_seq };
 
     auto import_planes = [&](const ForeignPlaneRef * refs, int count,
@@ -1166,8 +1158,8 @@ std::string ForeignSession::run_frame(VSCore * core,
             continue;
         }
         VkSemaphore fsem = VK_NULL_HANDLE;
-        if (auto e = import_input_semaphore(core, in_infos[i].readySemaphore,
-                                            fsem);
+        if (auto e =
+                import_input_semaphore(core, in_infos[i].readySemaphore, fsem);
             !e.empty()) {
             return e;
         }
@@ -1178,12 +1170,12 @@ std::string ForeignSession::run_frame(VSCore * core,
         if (j < wait_count) {
             waits[j].value = std::max(waits[j].value, in_infos[i].readyValue);
         } else {
-            waits[wait_count] = {
-                .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
-                .semaphore = fsem,
-                .value = in_infos[i].readyValue,
-                .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT
-            };
+            waits[wait_count] = { .sType =
+                                      VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                                  .semaphore = fsem,
+                                  .value = in_infos[i].readyValue,
+                                  .stageMask =
+                                      VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT };
             wait_core_sems[wait_count++] = in_infos[i].readySemaphore;
         }
     }

@@ -1149,10 +1149,9 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
     const bool has_atomic_float = vsfeel_device_extension_present(
         vk, handles.physicalDevice, VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
     const bool has_atomic_float2 =
-        has_atomic_float &&
-        vsfeel_device_extension_present(
-            vk, handles.physicalDevice,
-            VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME);
+        has_atomic_float && vsfeel_device_extension_present(
+                                vk, handles.physicalDevice,
+                                VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME);
     void * feature_tail = nullptr;
     if (has_atomic_float2) {
         feature_tail = &atomic_float2;
