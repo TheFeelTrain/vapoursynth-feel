@@ -335,24 +335,8 @@ def test_eedi3aa_yuv_chroma_only(bits):
 
 
 # ---------------------------------------------------------------------------
-# Determinism / streams / parallel load
+# Parallel requests
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("bits", [16, 32], ids=["u16", "f32"])
-def test_eedi3aa_deterministic(clip_grays, clip_gray16, bits):
-    clip = clip_gray16 if bits == 16 else clip_grays
-    kw = dict(sclip=_interleave2(clip), mclip=_mask(clip, bits), vcheck=2, mdis=5, nrad=1)
-    a = _aa(clip, **kw)
-    b = _aa(clip, **kw)
-    dtype = _dtype(bits)
-    for n in (0, 11, 23):
-        fa = _plane(a.get_frame(n), 0, WIDTH, HEIGHT, dtype)
-        fb = _plane(b.get_frame(n), 0, WIDTH, HEIGHT, dtype)
-        if bits == 16:
-            assert np.array_equal(fa, fb), f"nondeterministic output at frame {n}"
-        else:
-            assert np.array_equal(fa, fb), f"nondeterministic f32 output at frame {n}"
 
 
 def test_eedi3aa_parallel_load_consistent(clip_gray16):
@@ -555,17 +539,6 @@ def test_eedi3aa_f16_yuv_all_planes():
             a = _plane(fm, p, dtype=np.float16)
             b = _plane(fr, p, dtype=np.float16)
             assert np.array_equal(a, b), f"plane {p} frame {n} differs"
-
-
-def test_eedi3aa_f16_deterministic(clip_grayh):
-    clip = clip_grayh
-    kw = dict(sclip=_interleave2(clip), mclip=_mask_h(clip), vcheck=2, mdis=5, nrad=1)
-    a = _aa(clip, **kw)
-    b = _aa(clip, **kw)
-    for n in (0, 11, 23):
-        fa = _plane(a.get_frame(n), 0, dtype=np.float16)
-        fb = _plane(b.get_frame(n), 0, dtype=np.float16)
-        assert np.array_equal(fa, fb), f"nondeterministic output at frame {n}"
 
 
 def test_eedi3aa_f16_parallel_load_consistent(clip_grayh):

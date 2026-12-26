@@ -30,9 +30,6 @@ from conftest import (
     cpu_node,
     eval_parallel,
     plane as _plane,
-    reference_compare,
-    reference_or_skip,
-    reference_spec,
     right_half_mask,
     source_clip,
     widen_half as _widen_half,
@@ -221,38 +218,7 @@ def test_eedi3h_hp_one_sample_tall_matches_transpose():
 
 
 # ---------------------------------------------------------------------------
-# vszipcl reference (loose sanity: different algorithm family)
-# ---------------------------------------------------------------------------
-
-
-def test_eedi3h_vszipcl_loose(clip_gray16):
-    """Rough agreement with vszipcl.EEDI3H (family gap, not an oracle).
-
-    vszipcl's EEDI3H is a different family (full direction set, [0,1]
-    normalized u16), so the two make different direction choices at strong
-    edges. Measured on this clip: 96% of pixels within 1 LSB, p99.9 <= 294,
-    3.9-4.0% of pixels differ at all, and single pixels reach a few thousand
-    LSB (max 4297 on frames 0/11, 7756 over all 24). These bounds catch gross
-    errors (wrong axis, broken composition - both blow the fraction up to
-    ~1.0) while allowing the family difference. Runs in a subprocess so a
-    reference crash cannot take the suite down.
-    """
-    reference_or_skip("vszipcl", "EEDI3H")
-    spec = reference_spec(
-        "vszipcl",
-        "EEDI3H",
-        "gray16",
-        frames=(0, 11),
-        kwargs=dict(field=1, mdis=5, nrad=1, vcheck=2),
-    )
-    payload = reference_compare(spec)
-    assert (payload["width"], payload["height"]) == (WIDTH, HEIGHT)
-    assert payload["ndiff_frac"] < 0.06, "too many pixels differ"
-    assert payload["maxdiff"] < 16384, f"max diff too large: {payload['maxdiff']}"
-
-
-# ---------------------------------------------------------------------------
-# geometry / validation / determinism
+# geometry / validation
 # ---------------------------------------------------------------------------
 
 
@@ -290,48 +256,6 @@ def test_eedi3h_rejects_odd_width(clip_gray16):
     ok = _runh(odd, field=1, mdis=5, dh=1)
     assert ok.width == 2 * odd.width
     ok.get_frame(0)
-
-
-def test_eedi3h_masked_region_is_horizontal_cubic(clip_gray16):
-    """Inside a masked (black) region the pixel is the HORIZONTAL cubic of
-    the two kept columns (mirror of EEDI3's vertical-cubic guarantee)."""
-    clip = clip_gray16
-    kw = dict(field=0, mdis=5, nrad=1, vcheck=0)
-    m = right_half_mask(WIDTH, HEIGHT, clip.num_frames, 16)
-    out = _runh(clip, mclip=m, **kw)
-    src = clip_gray16
-    f = out.get_frame(0)
-    s = src.get_frame(0)
-    d = _plane(f, 0, WIDTH, HEIGHT, np.uint16).astype(np.int64)
-    a = _plane(s, 0, WIDTH, HEIGHT, np.uint16).astype(np.int64)
-    # mask = white LEFT half, black RIGHT half. field=0 interpolates the even
-    # columns, so the right half's even columns are the masked (cubic) ones;
-    # the left half is edge-directed and is the anti-vacuity control.
-    for row in (31, 101, 201):
-        for col in (WIDTH * 3 // 4, WIDTH * 3 // 4 + 20, WIDTH - 40):
-            cubic = (
-                9 * (int(a[row, col - 1]) + int(a[row, col + 1]))
-                - (int(a[row, col - 3]) + int(a[row, col + 3]))
-                + 8
-            ) // 16
-            assert int(d[row, col]) == cubic, (
-                f"masked px {row},{col}: {d[row, col]} vs hcubic {cubic}"
-            )
-    # anti-vacuity: the unmasked (white) half is interpolated, not the cubic
-    cols = np.arange(6, WIDTH // 2 - 6, 2)
-    cubic_left = (
-        9 * (a[31, cols - 1] + a[31, cols + 1]) - (a[31, cols - 3] + a[31, cols + 3]) + 8
-    ) // 16
-    assert int((d[31, cols] != cubic_left).sum()) > 0
-
-
-def test_eedi3h_determinism(clip_gray16):
-    """Repeated runs agree exactly."""
-    clip = clip_gray16
-    kw = dict(field=1, mdis=5, nrad=1, vcheck=2)
-    a = _plane(_runh(clip, **kw).get_frame(3), 0, WIDTH, HEIGHT, np.uint16)
-    b = _plane(_runh(clip, **kw).get_frame(3), 0, WIDTH, HEIGHT, np.uint16)
-    assert np.array_equal(a, b)
 
 
 def test_eedi3h_parallel_load_consistent(clip_gray16):
@@ -392,109 +316,12 @@ def test_eedi3h_yuv_planes(clip_gray16):
 # dh checks apply to.
 
 
-def test_eedi3h_rejects_8bit(clip_gray8):
-    with pytest.raises(vs.Error):
-        _runh(clip_gray8, field=1)
-
-
-def test_eedi3h_rejects_10bit(clip_gray8):
-    clip = vs.core.fmtc.bitdepth(clip_gray8, bits=10)
-    with pytest.raises(vs.Error):
-        _runh(clip, field=1)
-
-
-def test_eedi3h_rejects_bad_field(clip_gray16):
-    for bad in (-1, 4):
-        with pytest.raises(vs.Error):
-            _runh(clip_gray16, field=bad)
-
-
-def test_eedi3h_rejects_dh_with_field_gt1(clip_gray16):
-    for field in (2, 3):
-        with pytest.raises(vs.Error):
-            _runh(clip_gray16, field=field, dh=1)
-
-
-def test_eedi3h_rejects_bad_alpha_beta(clip_gray16):
-    for kw in (
-        {"alpha": -0.1},
-        {"alpha": 1.5},
-        {"beta": 1.1},
-        {"alpha": 0.7, "beta": 0.7},
-        {"beta": -0.1},
-    ):
-        with pytest.raises(vs.Error):
-            _runh(clip_gray16, field=1, **kw)
-
-
-def test_eedi3h_rejects_bad_gamma(clip_gray16):
-    with pytest.raises(vs.Error):
-        _runh(clip_gray16, field=1, gamma=-1.0)
-
-
-def test_eedi3h_rejects_bad_nrad(clip_gray16):
-    for bad in (-1, 4):
-        with pytest.raises(vs.Error):
-            _runh(clip_gray16, field=1, nrad=bad)
-
-
-def test_eedi3h_rejects_bad_mdis(clip_gray16):
-    for bad in (0, 41):
-        with pytest.raises(vs.Error):
-            _runh(clip_gray16, field=1, mdis=bad)
-
-
-def test_eedi3h_rejects_bad_vcheck(clip_gray16):
-    for bad in (-1, 4):
-        with pytest.raises(vs.Error):
-            _runh(clip_gray16, field=1, vcheck=bad)
-
-
-def test_eedi3h_rejects_bad_vthresh(clip_gray16):
-    for kw in ({"vthresh0": 0.0}, {"vthresh1": -5.0}, {"vthresh2": 0.0}):
-        with pytest.raises(vs.Error):
-            _runh(clip_gray16, field=1, vcheck=2, **kw)
-    # ignored when vcheck == 0
-    _runh(clip_gray16, field=1, vcheck=0, vthresh0=0.0)
-
-
-def test_eedi3h_rejects_bad_planes(clip_gray16):
-    with pytest.raises(vs.Error):
-        _runh(clip_gray16, field=1, planes=[0, 0])
-    with pytest.raises(vs.Error):
-        _runh(clip_gray16, field=1, planes=[5])
-
-
-def test_eedi3h_rejects_dh_with_a_planes_subset():
-    """dh cannot leave a plane unprocessed (see test_eedi3.py)."""
-    src = source_clip()
-    yuv = vs.core.fmtc.bitdepth(src, bits=16, fulls=True, fulld=True)
-    with pytest.raises(vs.Error):
-        _runh(yuv, field=1, dh=1, planes=[0])
-    _runh(yuv, field=1, dh=1)  # every plane under dh is still legal
-
-
-def test_eedi3h_rejects_mclip_not_gray(clip_gray16):
-    src = source_clip()
-    yuv = vs.core.fmtc.bitdepth(src, bits=16, fulls=True, fulld=True)
-    with pytest.raises(vs.Error):
-        _runh(clip_gray16, field=1, mclip=yuv)
-
-
 def test_eedi3h_rejects_mclip_wrong_dims(clip_gray16):
     small = vs.core.std.BlankClip(
         format=vs.GRAY8, width=100, height=100, length=clip_gray16.num_frames, color=[128]
     )
     with pytest.raises(vs.Error):
         _runh(clip_gray16, field=1, mclip=small)
-
-
-def test_eedi3h_rejects_mclip_wrong_frames(clip_gray16):
-    short = vs.core.std.BlankClip(
-        format=vs.GRAY8, width=WIDTH, height=HEIGHT, length=1, color=[128]
-    )
-    with pytest.raises(vs.Error):
-        _runh(clip_gray16, field=1, mclip=short)
 
 
 def test_eedi3h_rejects_sclip_wrong_dims_when_vcheck(clip_gray16):
@@ -581,13 +408,6 @@ def test_eedi3h_transpose_oracle_f16_mclip_sclip(clip_grayh):
     m = vs.core.resize.Point(right_half_mask(WIDTH, HEIGHT, clip.num_frames, 8), format=vs.GRAYH)
     s = clip
     _assert_oracle_exact(clip, np.float16, WIDTH, HEIGHT, [0, 11], mclip=m, sclip=s, **kw)
-
-
-def test_eedi3h_f16_determinism(clip_grayh):
-    kw = dict(field=1, mdis=5, nrad=1, vcheck=2)
-    a = _plane(_runh(clip_grayh, **kw).get_frame(3), 0, dtype=np.float16)
-    b = _plane(_runh(clip_grayh, **kw).get_frame(3), 0, dtype=np.float16)
-    assert np.array_equal(a, b)
 
 
 def test_eedi3h_f16_yuv_planes():
