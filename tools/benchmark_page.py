@@ -103,7 +103,7 @@ VARIANTS: dict[str, tuple[tuple[str, str], ...]] = {
     "artcnn": tuple((f"ArtCNN, {m}", f"model={m}") for m in ("R8F64", "C4F32", "C4F16")),
 }
 # Every row takes the one that is the fastest on that GPU, of those that are installed.
-ARTCNN_REFERENCES = ("trt2", "trt4", "trt_rtx", "migx")
+ARTCNN_REFERENCES = ("trt2", "trt4", "trt6", "trt_rtx", "trt_rtx5", "migx")
 ON_CPU = ("hysteresis", "noise", "zsmooth")
 NOT_TAKEN = {  # formats that the reference of a filter, or this reference, doesn't support
     "addnoise": ("f16",),
@@ -121,7 +121,9 @@ PACKAGES = {  # else vapoursynth-<name>
     "nss_vk": "vapoursynth-nssfactory",
     "trt2": "tensorrt-cu13-libs",
     "trt4": "tensorrt-cu13-libs",
+    "trt6": "tensorrt-cu13-libs",
     "trt_rtx": "tensorrt-rtx-cu13-libs",
+    "trt_rtx5": "tensorrt-rtx-cu13-libs",
     "vs-jetpack": "vsjetpack",
 }
 ARGS = {"bilateral": "fast=1"}  # the counterpart of vszip's, see _bilateral_build
