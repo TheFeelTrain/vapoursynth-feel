@@ -99,9 +99,9 @@ F16_TOL = 2e-3
 MIXED = {"d": 1, "a": 3, "s": 3, "h": 3.0, "wref": 0.4}
 GUIDE = {"guide": {"kind": "boxblur", "hradius": 5, "vradius": 5}}
 
-# Every setting runs on f32 luma. The other formats load and store in their own way, and
-# two and three channels have their own distance, but the search between is the same, so a
-# few settings that reach all of it are enough there.
+# Every setting runs on f32 luma. The other formats load and store differently, and two and
+# three channels sum another distance, but the search between is the same, so a few
+# settings that reach all of it are enough there.
 #
 # No wref=0: the reference's weighted average is 0/0 there and gives NaN (1533 samples on
 # frame 0 at h=3.0). The wref0 tests below have the source as their oracle.
@@ -141,6 +141,7 @@ REFERENCE_CASES = [
     ("rgb48", {"d": 1, "h": 1.0}, {}),
     ("rgbh", {"d": 1, "h": 1.0}, {}),
     # A guide, and a cropped frame, which keeps its parent's wider pitch
+    ("grays", {"d": 1, "h": 1.5}, GUIDE),
     ("gray16", {"d": 0, "h": 1.5}, GUIDE),
     ("grayh", {"d": 1, "h": 1.5}, {**GUIDE, "frames": (0, 1, 2, 3)}),
     ("gray16", {"d": 1}, {"crop": {"left": 27}}),

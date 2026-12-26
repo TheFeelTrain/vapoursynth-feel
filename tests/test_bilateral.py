@@ -202,10 +202,9 @@ REFERENCE_CASES = [
     ("gray16", {**SOFT, "use_shared_memory": False}, None),
     ("grayh", {**SOFT, "use_shared_memory": False}, None),
     ("grays", {**SOFT, "use_shared_memory": False}, None),
-    # Both read the guide in their own way.
-    ("gray16", SOFT, FLIPPED),
-    ("grays", SOFT, FLIPPED),
-    ("gray16", {**SOFT, "use_shared_memory": False}, FLIPPED),
+    # The shared and the plain kernel each load the guide, in every format.
+    *((fmt, SOFT, FLIPPED) for fmt in ("gray16", "grayh", "grays")),
+    *((fmt, {**SOFT, "use_shared_memory": False}, FLIPPED) for fmt in ("gray16", "grayh", "grays")),
     # A value per plane
     ("yuv420p16", {"sigma_spatial": [2.0, 1.0, 3.0], "radius": [2, 1, 3]}, None),
     ("yuv420ps", MIXED, None),
@@ -414,7 +413,7 @@ def test_bilateral_f16_is_f32_rounded(clip_yuv420ph):
     """The half path is the f32 pipeline plus one store rounding, on every plane.
 
     Widening half to f32 is exact, so both runs have the same input. This fails first if
-    the half variant ever grows arithmetic of its own, such as a half LDS tile, which the
+    the half variant ever grows other arithmetic, such as a half LDS tile, which the
     reference comparison could hide behind its tolerance.
     """
     widened = vs.core.resize.Point(clip_yuv420ph, format=vs.YUV420PS)
@@ -539,6 +538,8 @@ FAST_TOL = {"gray16": 1.0, "yuv420p16": 1.0, "grays": 4e-6, "grayh": F16_TOL}
         ("gray16", dict(radius=12), None),
         ("gray16", dict(radius=13), None),
         ("gray16", {}, "flipvertical"),
+        ("grayh", {}, "flipvertical"),
+        ("grays", {}, "flipvertical"),
         ("gray16", dict(use_shared_memory=0), "flipvertical"),
     ],
     ids=[
@@ -550,6 +551,8 @@ FAST_TOL = {"gray16": 1.0, "yuv420p16": 1.0, "grays": 4e-6, "grayh": F16_TOL}
         "fourth-ring-unrolled-u16",
         "fourth-ring-u16",
         "guide-u16",
+        "guide-f16",
+        "guide-f32",
         "plain-guide-u16",
     ],
 )
