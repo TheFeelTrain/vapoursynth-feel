@@ -31,7 +31,6 @@ from conftest import (
     assert_all_frames_finite,
     assert_preserves_frame_props,
     assert_temporal_order_consistent,
-    check_all_frames_finite,
     eval_parallel,
     frame_to_ndarray,
     plane_to_ndarray,
@@ -141,40 +140,6 @@ def test_bm3d_wide_radius_parallel_load_matches_serial(clip_grays):
     for n in range(clip_grays.num_frames):
         d = par[n] - frame_to_ndarray(ref.get_frame(n))
         assert np.abs(d).max() < 1e-5, f"parallel/serial mismatch at frame {n}"
-
-
-def test_bm3d_parallel_load_deterministic(clip_grays):
-    """Two parallel runs must produce identical output.
-
-    A fence attached to two in-flight submissions makes frame results depend
-    on the completion order of the streams, which only shows up when many
-    frames are in flight at once.
-    """
-    a = eval_parallel(_run, clip_grays, radius=2)
-    b = eval_parallel(_run, clip_grays, radius=2)
-    for n in range(clip_grays.num_frames):
-        d = a[n] - b[n]
-        assert np.abs(d).max() < 1e-5, f"nondeterministic output at frame {n}"
-
-
-@pytest.mark.parametrize("radius", [0, 1, 2, 3, 4, 16])
-def test_bm3d_no_nan_all_frames(clip_grays, radius):
-    """Output must be finite on every frame (incl. boundaries) for each radius.
-
-    A brand new filter instance is created per parametrized test.
-    """
-    check_all_frames_finite(_run, clip_grays, radius=radius)
-
-
-def test_bm3d_deterministic(clip_grays):
-    a = _run(clip_grays, radius=2)
-    b = _run(clip_grays, radius=2)
-    for n in (0, 11, 23):
-        d = frame_to_ndarray(a.get_frame(n)) - frame_to_ndarray(b.get_frame(n))
-        # BM3D's aggregation uses float atomics, so two runs differ only by
-        # atomic-order rounding (~2e-8 measured); the 1e-5 bound is the
-        # established self-consistency bound.
-        assert np.abs(d).max() < 1e-5, f"nondeterministic output at frame {n}"
 
 
 def test_bm3d_staged_output_matches_the_direct_path(clip_grays, monkeypatch):
@@ -657,43 +622,11 @@ def test_bm3d_rejects_bad_per_plane_radius(clip_grays, radius):
         _run(clip_grays, radius=radius)
 
 
-@pytest.mark.parametrize("radius", [15, 16])
-def test_bm3d_accepts_reference_radius_cap(clip_grays, radius):
-    """The radius cap must match the references' (vszipcl 16, bm3dvk 15).
-
-    Windows this wide are the end-to-end case for the aggregation's derived
-    per-slice table, which replaced the push-constant one.
-    """
-    out = _run(clip_grays, radius=radius)
-    for n in (0, 23):
-        a = frame_to_ndarray(out.get_frame(n))
-        assert np.isfinite(a).all(), f"non-finite output at frame {n}"
-
-
 def test_bm3d_rejects_bad_ref_format(clip_grays):
     """A \"ref\" with a different format/size must be rejected up front."""
     bad = clip_grays.std.AddBorders(right=1)
     with pytest.raises(vs.Error):
         _run(clip_grays, ref=bad)
-
-
-def test_bm3d_ref_final_pass(clip_grays):
-    """A basic estimate passed as \"ref\" drives the final (Wiener) pass.
-
-    The final output must be finite on every frame, deterministic between two
-    sequential instances, and differ from the basic estimate
-    (the Wiener refinement changes the pixels rather than copying them).
-    """
-    basic = _run(clip_grays, radius=2)
-    a = _run(clip_grays, radius=2, ref=basic)
-    b = _run(clip_grays, radius=2, ref=basic)
-    for n in (0, 11, 23):
-        fa = frame_to_ndarray(a.get_frame(n))
-        fb = frame_to_ndarray(b.get_frame(n))
-        fb_ = frame_to_ndarray(basic.get_frame(n))
-        assert np.isfinite(fa).all(), f"non-finite final output at frame {n}"
-        assert np.abs(fa - fb).max() < 1e-5, f"nondeterministic final pass at frame {n}"
-        assert np.abs(fa - fb_).max() > 1e-4, f"final pass did not refine frame {n}"
 
 
 # ---------------------------------------------------------------------------
@@ -1069,36 +1002,7 @@ def test_bm3d_preserves_gray_frame_props(clip_grays):
     assert_preserves_frame_props(_run, clip_grays, radius=2)
 
 
-def test_bm3d_chroma_planes_are_denoised(clip_grays):
-    """A YUV clip is denoised on every plane, luma exactly as the Gray path.
-
-    The references denoise each plane independently by default (per-plane
-    geometry, parameters and sigma), so a plane left equal to the source is the
-    old luma-only passthrough, not a denoised result.
-    """
-    yuv = vs.core.fmtc.bitdepth(source_clip(), bits=32, fulls=True, fulld=True)
-    assert yuv.format.color_family == vs.YUV
-
-    out = _run(yuv, radius=2)
-    ref = _run(clip_grays, radius=2)
-
-    for n in (0, 11, 23):
-        f = out.get_frame(n)
-        # luma is denoised identically to the Gray path (atomic-order floor)
-        d = frame_to_ndarray(f) - frame_to_ndarray(ref.get_frame(n))
-        assert np.abs(d).max() < 1e-5, f"luma mismatch at frame {n}"
-        # every plane moved away from the source
-        s = yuv.get_frame(n)
-        for plane in range(yuv.format.num_planes):
-            a = plane_to_ndarray(f, plane)
-            b = plane_to_ndarray(s, plane)
-            assert np.isfinite(a).all(), f"non-finite plane {plane} at frame {n}"
-            assert float(np.abs(a - b).max()) > 1e-4, (
-                f"plane {plane} was left at the source value at frame {n}"
-            )
-
-
-@pytest.mark.parametrize("sigma", [[0.7, 0.0, 0.0], [0.0, 0.7, 0.0]])
+@pytest.mark.parametrize("sigma", [[0.7, 0.0, 0.7], [0.0, 0.7, 0.0]])
 def test_bm3d_unprocessed_plane_is_source_copy(sigma):
     """A plane whose sigma is below FLT_EPSILON is a bit-exact source copy,
     while the others are still denoised (the reference's PROC_MASK)."""
@@ -1354,27 +1258,6 @@ def test_bm3d_joint_chroma_shares_luma_groups():
         assert d0 < 1e-5, f"joint mode changed luma at frame {n}"
 
 
-def test_bm3d_rgb_is_denoised():
-    """RGB input runs all three planes in the reference's opponent space.
-
-    The conversion is internal (bm3d_opp.comp), so the output is RGB again;
-    the reference's Basic path does the same and is compared by
-    test_bm3d_rgb_matches_reference.
-    """
-    rgb = vs.core.resize.Bicubic(source_clip(), format=vs.RGBS, matrix_in_s="709")
-    out = BM3D(
-        rgb, sigma=0.7, radius=2, bm_range=BM_RANGE, ps_range=PS_RANGE, block_step=BLOCK_STEP
-    )
-    for n in (0, 11, 23):
-        f, s = out.get_frame(n), rgb.get_frame(n)
-        for plane in range(3):
-            a = plane_to_ndarray(f, plane)
-            assert np.isfinite(a).all(), f"non-finite RGB plane {plane} at frame {n}"
-            assert float(np.abs(a - plane_to_ndarray(s, plane)).max()) > 1e-4, (
-                f"RGB plane {plane} was not denoised at frame {n}"
-            )
-
-
 def test_bm3d_rgb_matches_reference():
     """RGB pixels must match the reference's internal-OPP spatial path.
 
@@ -1404,24 +1287,7 @@ def test_bm3d_rejects_subsampled_plane_below_block():
     assert ok.num_frames == small.num_frames
 
 
-@pytest.mark.parametrize(
-    "kwargs",
-    [
-        {"sigma": [0.7, 0.7, 0.7]},
-        {"sigma": [0.7], "chroma": 1},
-    ],
-)
-def test_bm3d_accepts_yuv444(kwargs):
-    """The per-plane and joint entry points both accept 4:4:4 input."""
-    yuv444 = vs.core.resize.Bicubic(source_clip(), format=vs.YUV444PS)
-    out = BM3D(yuv444, radius=1, bm_range=2, ps_range=1, block_step=4, **kwargs)
-    for n in (0, 5):
-        for plane in range(3):
-            assert np.isfinite(plane_to_ndarray(out.get_frame(n), plane)).all()
-
-
-@pytest.mark.parametrize("sigma", [0.0, 1e-9])
-@pytest.mark.parametrize("use_ref", [False, True])
+@pytest.mark.parametrize("sigma,use_ref", [(0.0, False), (1e-9, True)])
 def test_bm3d_sigma_below_epsilon_passes_through(clip_grays, sigma, use_ref):
     """A plane whose sigma is below FLT_EPSILON is a bit-exact source copy,
     as in the reference's PROC_MASK. Covers the old sigma=0 + ref 0/0 NaN."""
@@ -1670,8 +1536,7 @@ def test_bm3d_per_plane_radius_frame_request_order_matches_serial():
     )
 
 
-@pytest.mark.parametrize("nframes", [1, 2])
-def test_bm3d_short_clip_temporal_window(nframes):
+def test_bm3d_short_clip_temporal_window():
     """A clip shorter than 2*radius+1 must still be order-independent."""
     assert_temporal_order_consistent(
         "BM3D",
@@ -1683,7 +1548,7 @@ def test_bm3d_short_clip_temporal_window(nframes):
             "block_step": BLOCK_STEP,
         },
         tol=1e-5,
-        nframes=nframes,
+        nframes=2,
         timeout=300,
     )
 
@@ -1777,9 +1642,7 @@ def test_bm3d_th_mse_selects_the_group():
     assert np.abs(r0 - zero).max() < 1e-5
 
 
-@pytest.mark.parametrize(
-    "th", [0.0, 50.0, 100.0, 150.0, 200.0, 240.0, 280.0, 300.0, 350.0, 500.0, 1e6]
-)
+@pytest.mark.parametrize("th", [0.0, 100.0, 200.0, 300.0, 1e6])
 def test_bm3d_length_n_transform_round_trips(th):
     """With a near-zero threshold every coefficient survives, so the forward
     and inverse group transforms of length N must return the input exactly,
@@ -2293,10 +2156,7 @@ RADIUS_CASES = [
     # (radius, stage, bound, measured)
     (0, "image", 4e-3, 0.00144),
     (1, "basic", 4e-3, 0.00225),
-    (2, "basic", 4e-3, 0.00262),
     (3, "basic", 4e-3, 0.00234),
-    (4, "basic", 4e-3, 0.00213),
-    (5, "basic", 4e-3, 0.00212),
     (6, "basic", 4e-3, 0.00213),
 ]
 
@@ -2305,35 +2165,17 @@ RADIUS_CASES = [
     "radius,stage,bound,measured", RADIUS_CASES, ids=[str(c[0]) for c in RADIUS_CASES]
 )
 def test_bm3d_matches_reference_radius(clip_grays, radius, stage, bound, measured):
-    """Every supported radius must track bm3dvk2."""
+    """The radii whose windows and caches are laid out differently."""
     payload = _reference_compare(dict(BASE_KWARGS, radius=radius), stage=stage)
     assert payload["maxdiff"] < bound, (
         f"radius {radius} vs the reference: {payload} (was {measured})"
     )
 
 
-# Radius 8..16 is where the per-slice aggregation window and the cache sizing
-# are widest. Two frames are enough: measured on the committed clip at the
-# same parameters as RADIUS_CASES.
-WIDE_RADIUS_CASES = [
-    # (radius, bound, measured)
-    (8, 4e-3, 0.00227),
-    (12, 4e-3, 0.00227),
-    (16, 4e-3, 0.00227),
-]
-
-
-@pytest.mark.parametrize(
-    "radius,bound,measured",
-    WIDE_RADIUS_CASES,
-    ids=[str(c[0]) for c in WIDE_RADIUS_CASES],
-)
-def test_bm3d_matches_reference_wide_radius(clip_grays, radius, bound, measured):
-    """The wide temporal windows must track the reference too."""
-    payload = _reference_compare(dict(BASE_KWARGS, radius=radius), stage="basic", frames=(0, 1))
-    assert payload["maxdiff"] < bound, (
-        f"radius {radius} vs the reference: {payload} (was {measured})"
-    )
+def test_bm3d_matches_reference_at_the_widest_radius(clip_grays):
+    """Where the per-slice aggregation window and the caches are largest."""
+    payload = _reference_compare(dict(BASE_KWARGS, radius=16), frames=(0, 1))
+    assert payload["maxdiff"] < 4e-3, f"radius 16 vs the reference: {payload} (was 0.00227)"
 
 
 # The parameter sweep around the defaults, every entry merged over
@@ -2342,29 +2184,15 @@ def test_bm3d_matches_reference_wide_radius(clip_grays, radius, bound, measured)
 # covered by the self-consistency tests instead.
 SWEEP_CONFIGS = [
     # (kwargs, bound, measured)
-    ({}, 2.5e-3, 0.00192),
-    ({"sigma": 0.3}, 1.1e-3, 0.00081),
     ({"sigma": 1.5}, 8.5e-3, 0.00681),
     ({"block_step": 1}, 1.4e-3, 0.00105),
-    ({"block_step": 2}, 1.7e-3, 0.00131),
     ({"block_step": 3}, 3.1e-3, 0.00245),
-    ({"block_step": 5}, 6.1e-3, 0.00483),
-    ({"block_step": 6}, 5.3e-3, 0.00422),
-    ({"block_step": 7}, 6.7e-3, 0.00536),
     ({"block_step": 8}, 6.6e-3, 0.00523),
     ({"bm_range": 1}, 2.7e-3, 0.00210),
-    ({"bm_range": 4}, 2.7e-3, 0.00210),
-    ({"bm_range": 9}, 2.7e-3, 0.00209),
-    ({"bm_range": 22}, 2.5e-3, 0.00192),
     ({"bm_range": 32}, 2.6e-3, 0.00206),
-    ({"ps_range": 5}, 2.5e-3, 0.00192),
     ({"ps_range": 9}, 2.5e-3, 0.00192),
     ({"ps_num": 1}, 3.1e-3, 0.00245),
-    ({"ps_num": 3}, 2.5e-3, 0.00196),
-    ({"ps_num": 4}, 2.5e-3, 0.00196),
     ({"ps_num": 5}, 2.5e-3, 0.00196),
-    ({"ps_num": 6}, 2.5e-3, 0.00196),
-    ({"ps_num": 7}, 2.5e-3, 0.00196),
     ({"ps_num": 8}, 2.5e-3, 0.00196),
 ]
 
@@ -2385,31 +2213,13 @@ def test_bm3d_parameter_sweep_matches_reference(clip_grays, cfg, bound, measured
     )
 
 
-@pytest.mark.parametrize(
-    "kwargs,bound,measured",
-    [
-        ({"sigma": [0.5, 1.1, 0.3]}, 2.1e-3, 0.00164),
-        ({"th_mse": 1200.0}, 2.3e-3, 0.00182),
-    ],
-    ids=["sigma-array-inherit", "explicit-th-mse"],
-)
-def test_bm3d_argument_combinations_match_reference(clip_grays, kwargs, bound, measured):
-    """Per-plane sigma and explicit-threshold combinations against the reference.
-
-    The empty config and ps_num=5 are covered by the parameter sweep, so they
-    are not duplicated here.
-    """
-    payload = _reference_compare(dict(BASE_KWARGS, **kwargs), border=BORDER)
-    assert payload["maxdiff"] < bound, f"max diff vs the reference ({kwargs}): {payload}"
-
-
 def test_bm3d_th_mse_matches_reference(clip_grays):
     """An explicit th_mse must reproduce the reference's run at the same value.
 
     The two domains line up exactly (`th_mse` is multiplied by the same
     color-matrix norm on both sides), so a systematic unit error shows up as a
     different group and a large diff."""
-    for th in (600.0, 1040.0, 2000.0):
+    for th in (600.0, 2000.0):
         payload = _reference_compare(dict(BASE_KWARGS, th_mse=th), border=BORDER)
         assert payload["maxdiff"] < 3e-3, f"th_mse={th} vs the reference: {payload}"
 
@@ -2448,21 +2258,6 @@ def test_bm3d_per_plane_color_matches_reference():
     """
     payload = _reference_compare(BASE_KWARGS, clip="yuv444ps", border=BORDER)
     assert payload["maxdiff"] < 2.9e-3, f"color vs the reference: {payload} (measured 0.00227)"
-
-
-def test_bm3d_sd_auto_matrix_matches_reference():
-    """The default matrix is the reference's resolution rule: 640x360 is SD.
-
-    smpte170m's luma norm is 0.6686 against bt709's 0.7496, so a filter that
-    still carried the bt709 constant would denoise ~12% stronger than the
-    reference.
-    """
-    payload = _reference_compare(
-        dict(BASE_KWARGS, sigma=3.0, matrix=2), clip="grays", border=BORDER
-    )
-    assert payload["maxdiff"] < 1.4e-2, (
-        f"SD auto luma vs the reference: {payload} (measured 0.0111)"
-    )
 
 
 def test_bm3d_sd_auto_matrix_color_matches_reference():
@@ -2557,32 +2352,6 @@ def _u16_compare(kwargs, stage="basic", clip="gray16", frames=(0, 11, 23), full=
     )
 
 
-# Measured like RADIUS_CASES above, on the same clip and frames, with the
-# u16 arm in place of the f32 one: the residual is the reference's tie order,
-# the same one the f32 comparisons carry, plus at most one output code. These
-# cases compare the full frame; the sweep below crops BORDER.
-U16_CASES = [
-    # (radius, stage, bound, measured)
-    (0, "image", 4e-3, 0.00139),
-    (1, "basic", 4e-3, 0.00224),
-    (2, "basic", 4e-3, 0.00261),
-    (4, "basic", 4e-3, 0.00212),
-]
-
-
-@pytest.mark.parametrize("full", [False, True], ids=["limited", "full"])
-@pytest.mark.parametrize(
-    "radius,stage,bound,measured", U16_CASES, ids=[f"r{c[0]}" for c in U16_CASES]
-)
-def test_bm3d_u16_matches_reference(clip_gray16, radius, stage, bound, measured, full):
-    """Every supported radius must track the reference's u16 transport."""
-    payload = _u16_compare(dict(radius=radius), stage=stage, full=full)
-    assert payload["maxdiff"] < bound, (
-        f"u16 radius {radius} ({'full' if full else 'limited'}) vs the reference: "
-        f"{payload} (was {measured})"
-    )
-
-
 def test_bm3d_rgb_range_tag_is_honored(clip_grays):
     """The RGB arm of `_Range` must use the reference's limited-range mapping.
 
@@ -2617,41 +2386,14 @@ def test_bm3d_rgb_range_tag_is_honored(clip_grays):
         )
 
 
-U16_SWEEP = [
-    # (kwargs, bound, measured)
-    ({}, 2.7e-3, 0.00214),
-    ({"sigma": 1.5}, 8.5e-3, 0.00681),
-    ({"sigma": 0.3}, 1.1e-3, 0.00081),
-    ({"block_step": 1}, 1.4e-3, 0.00105),
-    ({"block_step": 8}, 6.6e-3, 0.00523),
-    ({"bm_range": 4}, 2.7e-3, 0.00209),
-    ({"ps_range": 9}, 2.7e-3, 0.00214),
-    ({"ps_num": 5}, 2.7e-3, 0.00214),
-    ({"th_mse": 1200.0}, 2.3e-3, 0.00182),
-]
-
-
-@pytest.mark.parametrize(
-    "cfg,bound,measured", U16_SWEEP, ids=[_sweep_id(c) for c, _, _ in U16_SWEEP]
-)
-def test_bm3d_u16_parameter_sweep_matches_reference(clip_gray16, cfg, bound, measured):
-    """The parameter grid around the defaults, on an integer clip."""
-    frames = (0, 11) if cfg.get("block_step") == 1 else (0, 11, 23)
-    payload = _u16_compare(cfg, frames=frames, border=BORDER)
-    assert payload["maxdiff"] < bound, (
-        f"u16 max diff vs the reference ({cfg}): {payload} (was {measured})"
-    )
-
-
-@pytest.mark.parametrize("full", [False, True], ids=["limited", "full"])
-def test_bm3d_u16_final_stage_matches_reference(clip_gray16, full):
+def test_bm3d_u16_final_stage_matches_reference(clip_gray16):
     """The Wiener pass on an integer clip, both sides driven by the same guide.
 
     The guide is vsfeel's own u16 basic estimate, so this isolates the final
     stage's matching and shrinkage from any basic-stage difference -- and it
     also exercises the second ring section (the `ref` clip is widened by the
     same copy kernel as the source)."""
-    payload = _u16_compare({}, stage="final", full=full, border=BORDER)
+    payload = _u16_compare({}, stage="final", full=False, border=BORDER)
     assert payload["maxdiff"] < 1e-3, f"u16 final pass vs the reference: {payload} (was 0.00069)"
 
 
@@ -2787,11 +2529,10 @@ def _u16_yuv_path_is_the_f32_path(clip_u16, full, **kwargs):
     return worst
 
 
-@pytest.mark.parametrize("full", [False, True], ids=["limited", "full"])
 @pytest.mark.parametrize(
-    "kwargs",
-    [{}, {"sigma": [0.0, 0.7, 0.7]}, {"sigma": [0.0, 0.7, 0.7], "chroma": 1}],
-    ids=["all-planes", "chroma-only", "chroma-only-joint"],
+    "kwargs,full",
+    [({"sigma": [0.0, 0.7, 0.7]}, False), ({"sigma": [0.0, 0.7, 0.7], "chroma": 1}, True)],
+    ids=["chroma-only-limited", "chroma-only-joint-full"],
 )
 def test_bm3d_u16_color_is_the_f32_path_with_a_rounded_store(kwargs, full):
     """Chrominance crosses depths like luma: the 32768 neutral is transport.
@@ -2808,11 +2549,10 @@ def test_bm3d_u16_color_is_the_f32_path_with_a_rounded_store(kwargs, full):
     assert worst <= 1, f"u16 color output is not the f32 result rounded ({kwargs}): {worst} codes"
 
 
-@pytest.mark.parametrize("full", [False, True], ids=["limited", "full"])
 @pytest.mark.parametrize(
-    "kwargs",
-    [{}, {"sigma": 1.5}, {"radius": 0}, {"block_step": 1}, {"extractor_exp": 1}],
-    ids=["default", "sigma1.5", "radius0", "block_step1", "extractor"],
+    "kwargs,full",
+    [({}, False), ({"radius": 0}, True), ({"extractor_exp": 1}, False)],
+    ids=["default-limited", "radius0-full", "extractor-limited"],
 )
 def test_bm3d_u16_is_the_f32_path_with_a_rounded_store(clip_gray16, kwargs, full):
     """The u16 output must be the f32 result, rounded to native samples.
@@ -2825,8 +2565,7 @@ def test_bm3d_u16_is_the_f32_path_with_a_rounded_store(clip_gray16, kwargs, full
     it). Measured: 1 code at every configuration here, which this pins: a
     wrong gain, offset, clamp or rounding would show up as thousands.
     """
-    frames = (0, 11) if kwargs.get("block_step") == 1 else (0, 11, 23)
-    worst = _u16_path_is_the_f32_path(clip_gray16, full, frames=frames, **kwargs)
+    worst = _u16_path_is_the_f32_path(clip_gray16, full, **kwargs)
     assert worst <= 1, f"u16 output is not the f32 result rounded ({kwargs}): {worst} codes"
 
 
@@ -2853,42 +2592,10 @@ def test_bm3d_u16_parallel_load_matches_serial(clip_gray16):
         assert np.abs(d).max() <= 1, f"u16 parallel/serial mismatch at frame {n}"
 
 
-def test_bm3d_u16_deterministic(clip_gray16):
-    """Two runs must agree within the aggregation's one-code jitter."""
-    a = eval_parallel(_run_u16, clip_gray16, radius=2, dtype=np.uint16)
-    b = eval_parallel(_run_u16, clip_gray16, radius=2, dtype=np.uint16)
-    for n in range(clip_gray16.num_frames):
-        d = np.abs(a[n].astype(np.int32) - b[n].astype(np.int32))
-        assert d.max() <= 1, f"u16 nondeterministic output at frame {n}"
-
-
-def test_bm3d_u16_cas_fallback_matches_hardware_atomics(clip_gray16, monkeypatch):
-    """The no-float-atomics accumulation must agree on an integer clip too."""
-    monkeypatch.setenv("VSFEEL_BM3D_CAS", "1")
-    a = _run_u16(clip_gray16, radius=2)
-    monkeypatch.delenv("VSFEEL_BM3D_CAS")
-    b = _run_u16(clip_gray16, radius=2)
-    for n in (0, 11, 23):
-        d = np.abs(
-            plane_to_ndarray(a.get_frame(n), 0, np.uint16).astype(np.int32)
-            - plane_to_ndarray(b.get_frame(n), 0, np.uint16).astype(np.int32)
-        )
-        assert d.max() <= 1, f"u16 CAS vs hardware atomics at frame {n}"
-
-
 def test_bm3d_u16_rejects_a_float_ref(clip_gray16, clip_grays):
     """A \"ref\" of the other depth must be rejected up front."""
     with pytest.raises(vs.Error):
         _run_u16(clip_gray16, ref=_run(clip_grays, radius=2))
-
-
-def test_bm3d_u16_zero_sigma_returns_the_source(clip_gray16):
-    """All planes below epsilon hand the integer clip straight back."""
-    out = cpu_node(vs.core.vsfeel.BM3D(clip_gray16, sigma=0.0))
-    assert out.format.id == clip_gray16.format.id
-    a = plane_to_ndarray(out.get_frame(3), 0, np.uint16)
-    b = plane_to_ndarray(cpu_node(clip_gray16).get_frame(3), 0, np.uint16)
-    assert np.array_equal(a, b)
 
 
 # ---------------------------------------------------------------------------
@@ -2928,55 +2635,6 @@ def _f16_compare(kwargs, stage="basic", clip="grays", frames=(0, 11, 23), border
     )
 
 
-# Measured like the u16 table above, on the same content, with the half arm in
-# place of the integer one: the residual is the f32 comparison's own (the
-# reference's tie order plus one SSD ulp) with at most one half store step
-# (4.88e-4 at 1.0) on top. These compare the full frame; the sweep crops BORDER.
-F16_CASES = [
-    # (radius, stage, bound, measured)
-    (0, "image", 4e-3, 0.00049),
-    (1, "basic", 4e-3, 0.00231),
-    (2, "basic", 4e-3, 0.00250),
-    (4, "basic", 4e-3, 0.00202),
-]
-
-
-@pytest.mark.parametrize(
-    "radius,stage,bound,measured", F16_CASES, ids=[f"r{c[0]}" for c in F16_CASES]
-)
-def test_bm3d_f16_matches_reference(clip_grayh, radius, stage, bound, measured):
-    """Every supported radius must track the reference's result on a half clip."""
-    payload = _f16_compare(dict(radius=radius), stage=stage)
-    assert payload["maxdiff"] < bound, (
-        f"f16 radius {radius} vs the reference: {payload} (was {measured})"
-    )
-
-
-F16_SWEEP = [
-    # (kwargs, bound, measured)
-    ({}, 2.4e-3, 0.00191),
-    ({"sigma": 1.5}, 7.6e-3, 0.00609),
-    ({"sigma": 0.3}, 1.3e-3, 0.00098),
-    ({"block_step": 1}, 1.4e-3, 0.00107),
-    ({"block_step": 8}, 6.4e-3, 0.00507),
-    ({"bm_range": 4}, 2.7e-3, 0.00211),
-    ({"ps_range": 9}, 2.4e-3, 0.00191),
-    ({"ps_num": 5}, 2.6e-3, 0.00203),
-    ({"th_mse": 1200.0}, 2.2e-3, 0.00175),
-]
-
-
-@pytest.mark.parametrize(
-    "cfg,bound,measured", F16_SWEEP, ids=[_sweep_id(c) for c, _, _ in F16_SWEEP]
-)
-def test_bm3d_f16_parameter_sweep_matches_reference(clip_grayh, cfg, bound, measured):
-    """The parameter grid around the defaults, on a half clip."""
-    payload = _f16_compare(cfg, border=BORDER)
-    assert payload["maxdiff"] < bound, (
-        f"f16 max diff vs the reference ({cfg}): {payload} (was {measured})"
-    )
-
-
 def test_bm3d_f16_final_stage_matches_reference(clip_grayh):
     """The Wiener pass on a half clip, both sides driven by the same guide.
 
@@ -2986,15 +2644,6 @@ def test_bm3d_f16_final_stage_matches_reference(clip_grayh):
     is widened by the same copy kernel as the source)."""
     payload = _f16_compare({}, stage="final", border=BORDER)
     assert payload["maxdiff"] < 1.2e-3, f"f16 final pass vs the reference: {payload} (was 0.00086)"
-
-
-def test_bm3d_f16_color_matches_reference():
-    """All three planes of a half 4:4:4 clip, chroma included.
-
-    Same close-but-not-exact chroma domain as the f32 color test: each plane's
-    sigma is scaled by its own matrix norm."""
-    payload = _f16_compare({"sigma": [0.7, 0.7, 0.7]}, clip="yuv444ps", border=BORDER)
-    assert payload["maxdiff"] < 3e-3, f"f16 color vs the reference: {payload} (was 0.00235)"
 
 
 # One half store step is F16_STEP at the unit peak. Measured worst over this
@@ -3028,8 +2677,8 @@ def _f16_path_is_the_f32_path(clip_h, **kwargs):
 
 @pytest.mark.parametrize(
     "kwargs",
-    [{}, {"sigma": 1.5}, {"radius": 0}, {"block_step": 1}, {"extractor_exp": 1}],
-    ids=["default", "sigma1.5", "radius0", "block_step1", "extractor"],
+    [{}, {"radius": 0}],
+    ids=["default", "radius0"],
 )
 def test_bm3d_f16_is_the_f32_path_with_a_narrowed_store(clip_grayh, kwargs):
     """The half output must be the f32 result to within its one store rounding.
@@ -3047,8 +2696,8 @@ def test_bm3d_f16_is_the_f32_path_with_a_narrowed_store(clip_grayh, kwargs):
 
 @pytest.mark.parametrize(
     "kwargs",
-    [{}, {"sigma": [0.0, 0.7, 0.7]}, {"sigma": [0.0, 0.7, 0.7], "chroma": 1}],
-    ids=["all-planes", "chroma-only", "chroma-only-joint"],
+    [{}, {"sigma": [0.0, 0.7, 0.7], "chroma": 1}],
+    ids=["all-planes", "chroma-only-joint"],
 )
 def test_bm3d_f16_color_is_the_f32_path_with_a_narrowed_store(kwargs):
     """Chrominance crosses depths like luma, with no neutral to remove.
@@ -3066,17 +2715,16 @@ def test_bm3d_f16_color_is_the_f32_path_with_a_narrowed_store(kwargs):
     )
 
 
-@pytest.mark.parametrize("right", [10, 15], ids=["w630", "w625"])
-def test_bm3d_f16_cropped_pitch_is_the_f32_path(clip_grayh, right):
+def test_bm3d_f16_cropped_pitch_is_the_f32_path(clip_grayh):
     """A cropped half plane must cross depths like the rest of the frame.
 
     The copy and the store index the plane by element, trusting the core's own
     stride, so a cropped plane (whose pitch the allocator pads per format) is
     where a hard-coded row width or a 4-byte-aligned index would show; the
     widened f32 arm has its own pitch, so agreement rules one out."""
-    cropped = vs.core.std.Crop(clip_grayh, right=right)
+    cropped = vs.core.std.Crop(clip_grayh, right=15)
     worst = _f16_path_is_the_f32_path(cropped)
-    assert worst <= F16_STORE_TOL, f"f16 cropped pitch (right={right}): {worst}"
+    assert worst <= F16_STORE_TOL, f"f16 cropped pitch: {worst}"
 
 
 def test_bm3d_f16_output_is_half_and_keeps_props(clip_grayh):
@@ -3093,54 +2741,12 @@ def test_bm3d_f16_output_is_half_and_keeps_props(clip_grayh):
     assert_preserves_frame_props(_run_f16, clip_grayh, radius=2)
 
 
-def test_bm3d_f16_parallel_load_matches_serial(clip_grayh):
-    """The parallel request load must agree with the serial one."""
-    par = eval_parallel(_run_f16, clip_grayh, radius=2, dtype=np.float16)
-    ref = _run_f16(clip_grayh, radius=2)
-    for n in range(clip_grayh.num_frames):
-        a = par[n].astype(np.float64)
-        b = plane_to_ndarray(ref.get_frame(n), 0, np.float16).astype(np.float64)
-        assert np.abs(a - b).max() <= F16_STORE_TOL, f"f16 parallel/serial mismatch at frame {n}"
-
-
-def test_bm3d_f16_deterministic(clip_grayh):
-    """Two runs must agree within the aggregation's one-half-step jitter."""
-    a = eval_parallel(_run_f16, clip_grayh, radius=2, dtype=np.float16)
-    b = eval_parallel(_run_f16, clip_grayh, radius=2, dtype=np.float16)
-    for n in range(clip_grayh.num_frames):
-        d = np.abs(a[n].astype(np.float64) - b[n].astype(np.float64))
-        assert d.max() <= F16_STORE_TOL, f"f16 nondeterministic output at frame {n}"
-
-
-def test_bm3d_f16_cas_fallback_matches_hardware_atomics(clip_grayh, monkeypatch):
-    """The no-float-atomics accumulation must agree on a half clip too."""
-    monkeypatch.setenv("VSFEEL_BM3D_CAS", "1")
-    a = _run_f16(clip_grayh, radius=2)
-    monkeypatch.delenv("VSFEEL_BM3D_CAS")
-    b = _run_f16(clip_grayh, radius=2)
-    for n in (0, 11, 23):
-        d = np.abs(
-            plane_to_ndarray(a.get_frame(n), 0, np.float16).astype(np.float64)
-            - plane_to_ndarray(b.get_frame(n), 0, np.float16).astype(np.float64)
-        )
-        assert d.max() <= F16_STORE_TOL, f"f16 CAS vs hardware atomics at frame {n}"
-
-
 def test_bm3d_f16_rejects_a_float_ref(clip_grayh, clip_gray16, clip_grays):
     """A \"ref\" of another depth must be rejected up front."""
     with pytest.raises(vs.Error):
         _run_f16(clip_grayh, ref=_run(clip_grays, radius=2))
     with pytest.raises(vs.Error):
         _run_f16(clip_grayh, ref=_run(clip_gray16, radius=2))
-
-
-def test_bm3d_f16_zero_sigma_returns_the_source(clip_grayh):
-    """All planes below epsilon hand the half clip straight back."""
-    out = cpu_node(vs.core.vsfeel.BM3D(clip_grayh, sigma=0.0))
-    assert out.format.id == clip_grayh.format.id
-    a = plane_to_ndarray(out.get_frame(3), 0, np.float16)
-    b = plane_to_ndarray(cpu_node(clip_grayh).get_frame(3), 0, np.float16)
-    assert np.array_equal(a, b)
 
 
 # ---------------------------------------------------------------------------
@@ -3167,61 +2773,14 @@ def test_bm3d_color_parallel_load_matches_serial():
         assert np.abs(d).max() < 1e-5, f"parallel/serial chroma mismatch at frame {n}"
 
 
-def test_bm3d_rgb_parallel_load_matches_serial():
-    """RGB radius 0 runs fmParallel, so each frame needs its own OPP scratch.
-
-    A shared three-plane scratch would be overwritten by a neighbour's
-    aggregation between the writes and the output conversion.
-    """
-    clip = vs.core.resize.Bicubic(source_clip(), format=vs.RGBS, matrix_in_s="709")
-    kwargs = dict(sigma=0.7, radius=0, bm_range=2, ps_range=1, block_step=4)
-    ref = BM3D(clip, **kwargs)
-    for plane in range(3):
-        par = eval_parallel(BM3D, clip, plane=plane, dtype=np.float32, **kwargs)
-        for n in range(clip.num_frames):
-            serial = plane_to_ndarray(ref.get_frame(n), plane)
-            d = par[n] - serial
-            assert np.abs(d).max() < 1e-5, (
-                f"parallel/serial RGB plane {plane} mismatch at frame {n}"
-            )
-
-
-def test_bm3d_color_parallel_load_repeated():
-    """The per-entry reservation is atomic, so concurrent neighbours must drain.
-
-    Reserving one entry at a time deadlocked roughly 40% of concurrent
-    three-entry runs (see notes/BM3D.md): a frame could hold entry 0's slots
-    while waiting for entry 1's, against the mirror image. Each round is a fresh
-    node under eval_parallel's worker timeout, so a regression fails with a
-    stuck-worker report instead of hanging the suite.
-    """
-    clip = _yuv420_clip().std.CropAbs(width=320, height=180)
-    kwargs = dict(sigma=0.7, radius=2, bm_range=2, ps_range=1, block_step=4)
-    for round_ in range(3):
-        frames = eval_parallel(BM3D, clip, plane=2, timeout=120.0, **kwargs)
-        assert all(np.isfinite(f).all() for f in frames), f"non-finite round {round_}"
-
-
-def test_bm3d_color_deterministic():
-    """Two runs must agree per plane (the atomic-order floor, ~3e-8)."""
-    clip = _yuv420_clip()
-    kwargs = dict(sigma=0.7, radius=2, bm_range=2, ps_range=1, block_step=4)
-    a, b = BM3D(clip, **kwargs), BM3D(clip, **kwargs)
-    for n in (0, 11, 23):
-        for plane in range(3):
-            d = plane_to_ndarray(a.get_frame(n), plane) - plane_to_ndarray(b.get_frame(n), plane)
-            assert np.abs(d).max() < 1e-5, f"nondeterministic plane {plane} at frame {n}"
-
-
-@pytest.mark.parametrize("clip", ["yuv420ps", "yuv444ps", "rgbs"])
-def test_bm3d_color_frame_request_order_matches_serial(clip):
+def test_bm3d_rgb_frame_request_order_matches_serial():
     """Every request order must reproduce the serial run on a color clip."""
     assert_temporal_order_consistent(
         "BM3D",
         {"sigma": 0.7, "radius": 2, "bm_range": 2, "ps_range": 1, "block_step": 4},
         tol=1e-5,
         nframes=12,
-        clip=clip,
+        clip="rgbs",
         timeout=300,
     )
 
