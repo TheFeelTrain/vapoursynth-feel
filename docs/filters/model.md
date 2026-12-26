@@ -4,7 +4,7 @@ Runs the [ArtCNN](https://github.com/Artoriuz/ArtCNN) neural networks by Artoriu
 
 ArtCNN doubles the size of anime, or repairs chroma (color planes) and JPEG damage at the original size. Model works like a [vs-mlrt](https://github.com/AmusementClub/vs-mlrt) plugin, so [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) can use it for its `ArtCNN` scalers without a separate runtime. New ONNX files work right away if they use the same layout.
 
-On Linux with an NVIDIA card (driver 615 or newer on RTX 20), Model automatically uses the card's matrix units (tensor cores) for networks up to 64 channels through a second Vulkan device on the same GPU; Windows, AMD cards, and 96-channel networks use the normal path. At 1080p on an RTX 5070 Ti Laptop on Linux, `R8F64` runs at about 19 fps, `C4F32` at about 240 fps, and `C4F16` at about 625 to 670 fps (versus about 8, 130, and 315 fps on the normal path; `R16F96` runs at about a fifth of normal `R8F64`). On the two Radeon cards we measured, Model is faster than MIGraphX with all three. See [Performance](../performance.md) for other cards and a comparison with TensorRT and MIGraphX.
+Among the networks, `C4F16` is fastest, `C4F32` is about a third as fast, and `R8F64` is about a tenth as fast as `C4F32`, running in real time at 1080p only on faster cards. On Linux, NVIDIA cards automatically use their matrix units (tensor cores) for networks up to 64 channels (driver 615 or newer on RTX 20), roughly doubling speed, while Windows and AMD cards stay on the normal path for now. See [Performance](../performance.md) for speeds by card and comparisons with TensorRT and MIGraphX.
 
 ## With vs-jetpack
 
@@ -20,7 +20,7 @@ from vstools import depth
 doubled = ArtCNN.R8F64(backend=vsfeel.Backend).supersample(depth(clip, 32))
 
 # As the upscaler in feel_aa
-aa = vsfeel.feel_aa(depth(clip, 32), supersampler=ArtCNN.C4F32(backend=vsfeel.Backend))
+aa = vsfeel.feel_aa(depth(clip, 32), supersampler=ArtCNN.R8F64(backend=vsfeel.Backend))
 ```
 
 vs-jetpack finds the model file and converts the clip for you, but accepts float clips only. Some of vs-jetpack's steps run on the CPU, so the result can be a CPU clip even if you pass a GPU clip.
