@@ -41,6 +41,8 @@ VRAM = DOCS / "vram.md"
 README_GPU = "rtx-5070-ti"
 DEFAULT_CPU = "Intel Core Ultra 9 285K"
 NOT_IN_README = ("Grainer, perlin", "Grainer, simplex", "Grainer, placebo")
+# Whose ArtCNN rows were measured with the matrix units, by the name in the page's tab.
+MATRIX_UNITS = ("RTX 5090", "RTX 5070 Ti")
 RADEON = "The Radeon 8060S was measured only once, on a shared machine."
 VRAM_LIMIT = 5000  # MB, what VapourSynth takes of a GPU with 8 GB
 # Rows beside those of the Performance page.
@@ -95,9 +97,9 @@ FILTERS = {
     "repair": "zsmooth",
     "wnnm": "nss_vk",
 }
-# Filters that take more than one row of the Filters table: (row title, args string).
+# Filters that take more than one row: (row title, args string).
 VARIANTS: dict[str, tuple[tuple[str, str], ...]] = {
-    "artcnn": tuple((f"ArtCNN, {m}", f"model={m}") for m in ("C4F16", "C4F32", "R8F64")),
+    "artcnn": tuple((f"ArtCNN, {m}", f"model={m}") for m in ("R8F64", "C4F32", "C4F16")),
 }
 # Every row takes the one that is the fastest on that GPU, of those that are installed.
 ARTCNN_REFERENCES = ("trt2", "trt4", "trt_rtx", "migx")
@@ -340,24 +342,25 @@ def filter_calls() -> dict[str, dict[str, str]]:
 
 def names(gpu: dict[str, Any] | None = None) -> dict[str, dict[str, str]]:
     """The first two cells of every row, by table, with the references that a GPU's file has."""
-    filters = {}
+    filters, artcnn = {}, {}
     all_calls = filter_calls()
     for row, fname, reference, _ in _filter_rows():
         calls = all_calls[row]
         if fname == "artcnn" and gpu and row in gpu["fps"]:
             reference = gpu["fps"][row].get("reference", "").split(" ")[0]
         shown = {row: "vsfeel", f"{reference}{'*' * (reference in ON_CPU)}": reference}
-        filters[row] = " | ".join(
+        (artcnn if fname == "artcnn" else filters)[row] = " | ".join(
             link(name, calls[plugin], DEFAULTS.get(fname, "")) if plugin else "---"
             for name, plugin in shown.items()
         )
-    return {"Filters": filters} | {
+    chains = {
         title: {
             C._name(row.vsfeel): " | ".join(link(C._name(x), x) for x in (row.vsfeel, row.jetpack))
             for row in rows
         }
         for title, rows in C.TABLES.items()
     }
+    return {"Filters": filters, **chains, "ArtCNN": artcnn}
 
 
 def version(reference: str) -> str:
@@ -385,8 +388,8 @@ def table(
         row: version((cpu["fps"].get(row, {}) | gpu["fps"][row]).get("reference", ""))
         for row in rows
     }
-    head = "Filter | Reference" if title == "Filters" else "vsfeel | vs-jetpack"
-    if title != "Filters" and len({*used.values()}) == 1:
+    head = "vsfeel | vs-jetpack" if title in C.TABLES else "Filter | Reference"
+    if title in C.TABLES and len({*used.values()}) == 1:
         head += next(iter(used.values()))
     else:
         rows = {
@@ -421,6 +424,21 @@ def short(name: str) -> str:
     )
 
 
+def artcnn_note(gpu: dict[str, Any]) -> str:
+    """The text under a GPU's ArtCNN table."""
+    note = (
+        "The references take their frames from RAM and return them there, so vsfeel does the same."
+    )
+    if "NVIDIA" not in gpu["gpu"]:
+        return f"{note} MIGraphX takes f32 clips only."
+    note += " TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran "
+    if short(gpu["gpu"]) in MATRIX_UNITS:
+        return (
+            note + "on the [matrix units](filters/model.md), which it doesn't use on Windows yet."
+        )
+    return note + "without the [matrix units](filters/model.md) that it uses on Linux now."
+
+
 def pages() -> dict[Path, str]:
     """The text of docs/performance.md, of docs/vram.md, and of the README."""
     gpus = {p.stem: json.loads(p.read_text()) for p in (DOCS / "benchmarks").glob("*.json")}
@@ -438,11 +456,6 @@ def pages() -> dict[Path, str]:
         return f"FPS measured at 1080p on {both} (vsfeel / reference).\n"
 
     hover = "Hover over a name for its settings."
-    in_ram = (
-        "ArtCNN's references take their frames from RAM and return them there, so vsfeel does the "
-        "same in these rows. TensorRT computes in half floats and is fastest with f16 clips, "
-        "so its setting was chosen with them. MIGraphX takes f32 clips only."
-    )
     on_cpu = "vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3"
     page = ["---\nhide:\n  - toc\n---\n\n# Performance\n"]  # the tables need the width
     speed = {
@@ -453,10 +466,12 @@ def pages() -> dict[Path, str]:
         for title, cells in names(gpu).items():
             if not gpu["fps"].keys() & cells.keys():  # nothing measured
                 continue
-            formats = B.FORMAT_TYPES if title == "Filters" else C.FORMATS
+            formats = C.FORMATS if title in C.TABLES else B.FORMAT_TYPES
             text = f"**{title}**\n\n{table(title, cells, gpu, cpu_for(gpu), formats)}\n"
+            if title == "ArtCNN":
+                text += f"\n{artcnn_note(gpu)}\n"
             page.append(textwrap.indent(text, "    "))
-    page.append(f"{hover} {on_cpu} and `Grainer.PLACEBO`. {in_ram} {RADEON}\n")
+    page.append(f"{hover} {on_cpu} and `Grainer.PLACEBO`. {RADEON}\n")
 
     gpu = gpus[README_GPU]
     own = [
@@ -466,11 +481,16 @@ def pages() -> dict[Path, str]:
     for row in NOT_IN_README:
         gpu["fps"].pop(row, None)
     # GitHub's page is narrower: without f16, and a cell never wraps.
-    for title, cells in names(gpu).items():
+    tables = names(gpu)
+    del tables["ArtCNN"]
+    for title, cells in tables.items():
         text = table(title, cells, gpu, cpu_for(gpu), C.FORMATS)
         text = re.sub(CELL, lambda m: m[0].replace(" ", "\N{NO-BREAK SPACE}"), text)
         own.append(f"#### {title}\n\n{text}\n")
-    own.append(f"{on_cpu}. {in_ram}\n")
+    artcnn = (
+        "ArtCNN is compared with TensorRT and MIGraphX on the [Performance page](performance.md)."
+    )
+    own.append(f"{on_cpu}. {artcnn}\n")
     text = re.sub(r"\]\(([\w/]+)\.md", rf"]({DOCS_URL}\1/", "\n".join(own))
     cells = {row: x.split(" | ")[0] for table in names().values() for row, x in table.items()}
     cells["Grainer"] = cells["Grainer, gauss"].replace(", gauss", "", 1)

@@ -30,7 +30,7 @@ vsfeel.feel_clamp(
 - ### `tr`
     (int, default: all frames in `vectors`, range: 1..12): How many frames before and after the current one to use. More frames make the range wider. Vectors with a radius above 12 need a value here.
 - ### `thsad`
-    (int, default: 10000): Maximum block difference (on [Degrain](../filters/degrain.md)'s scale) for a neighbor block to be used. Poorer matches fall back to the source's own block.
+    (int, default: 10000): Maximum block difference (on [Degrain](../filters/degrain.md)'s scale) for a neighbor block to be used. For poorer matches, the source's block is used.
 - ### `time`
     (float, default: 100.0, range: 0..100): How far to move the blocks, as a percentage of their motion.
 - ### `thscd`

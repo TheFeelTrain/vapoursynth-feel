@@ -381,6 +381,7 @@ endif()
 # Plugin
 add_library(vsfeel SHARED
     src/core/vsfeel.cpp
+    src/core/foreign_device.cpp
     src/filters/artcnn/artcnn.cpp
     src/filters/artcnn/onnx.cpp
     src/filters/basedaa/basedaa.cpp
