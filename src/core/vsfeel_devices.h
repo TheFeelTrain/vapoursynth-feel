@@ -31,9 +31,11 @@ struct Tuning {
     // The predictor's lanes are neurons with weights of their own instead of
     // pixels: NVIDIA is slow at weights that a whole subgroup shares.
     bool nnedi3_per_neuron = false;
-    // The predictor in half on the tensor cores, where the core enabled
-    // VK_NV_cooperative_vector. Off because it rounds the network: in u16 it is
-    // several codes off on hard edges.
+    // The predictor in half on tensor cores via VK_NV_cooperative_vector
+    // (directly on the core device where enabled, or via the shared foreign
+    // device on stock VapourSynth for large networks). Off by default because
+    // half sums round the network by a few u16 codes on edges; flip this
+    // constant or set VSFEEL_NNEDI3_COOPVEC=1 to opt in.
     bool nnedi3_coopvec = false;
 
     bool bm3d_split_kernel = true;

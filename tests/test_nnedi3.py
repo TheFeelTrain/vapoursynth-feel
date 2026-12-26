@@ -27,6 +27,9 @@ Run from the repository root:  tools/test.sh tests/test_nnedi3.py -q
 """
 
 import json
+import os
+import subprocess
+import sys
 import textwrap
 
 import numpy as np
@@ -270,6 +273,104 @@ def test_nnedi3_coopvec_rounds_the_same_network(clip_gray16, monkeypatch):
         half = _plane(_run(clip_gray16, **kwargs).get_frame(11), 0).astype(int)
         diff = np.abs(half - exact)
         assert diff.max() <= worst and diff.mean() <= 1, kwargs
+
+
+def test_nnedi3_foreign_coopvec_path():
+    """On a VK_NV_cooperative_vector GPU, VSFEEL_NNEDI3_COOPVEC=1 takes the
+    second-device path for large networks (nns * qual >= 256), stays within
+    the measured half-float bounds, keeps small networks on the core, and
+    falls back cleanly when VSFEEL_FOREIGN_DEVICE=0."""
+    tests_dir = os.path.dirname(os.path.abspath(__file__))
+    plugin_path = vs.core.vsfeel.plugin_path
+    script = f"""
+import os, sys, numpy as np, vapoursynth as vs
+sys.path.insert(0, {tests_dir!r})
+from conftest import source_clip
+core = vs.core
+if not hasattr(core, "vsfeel"):
+    core.std.LoadPlugin({plugin_path!r})
+src = source_clip()
+gray = src.resize.Point(format=vs.GRAY16).std.GPUUpload()
+yuv = src.resize.Point(format=vs.YUV420P16).std.GPUUpload()
+large = core.vsfeel.NNEDI3(gray, field=1, nsize=0, nns=4, qual=2, pscrn=4).std.GPUDownload()
+small = core.vsfeel.NNEDI3(gray, field=1).std.GPUDownload()
+based = core.vsfeel.BasedAA(gray).std.GPUDownload()
+yuv_p0 = core.vsfeel.NNEDI3(yuv, field=1, nsize=0, nns=4, qual=2, pscrn=4, planes=[0]).std.GPUDownload()
+yuv_p12 = core.vsfeel.NNEDI3(yuv, field=1, nsize=0, nns=4, qual=2, pscrn=4, planes=[1, 2]).std.GPUDownload()
+f_large = np.asarray(large.get_frame(11)[0], dtype=np.int32)
+f_small = np.asarray(small.get_frame(11)[0], dtype=np.int32)
+f_based = np.asarray(based.get_frame(11)[0], dtype=np.int32)
+f_p0 = yuv_p0.get_frame(11)
+f_p12 = yuv_p12.get_frame(11)
+orig_yuv = yuv.std.GPUDownload().get_frame(11)
+np.testing.assert_array_equal(np.asarray(f_p0[1]), np.asarray(orig_yuv[1]))
+np.testing.assert_array_equal(np.asarray(f_p12[0]), np.asarray(orig_yuv[0]))
+np.savez(
+    os.environ["OUT_NPZ"],
+    large=f_large,
+    small=f_small,
+    based=f_based,
+)
+"""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        exact_path = os.path.join(tmp, "exact.npz")
+        cv_path = os.path.join(tmp, "cv.npz")
+        fb_path = os.path.join(tmp, "fb.npz")
+
+        base = os.environ | {"VSFEEL_DEBUG": "1"}
+        r_exact = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            env=base | {"VSFEEL_NNEDI3_COOPVEC": "0", "OUT_NPZ": exact_path},
+        )
+        assert r_exact.returncode == 0, r_exact.stderr[-2000:]
+
+        r_cv = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            env=base | {"VSFEEL_NNEDI3_COOPVEC": "1", "OUT_NPZ": cv_path},
+        )
+        assert r_cv.returncode == 0, r_cv.stderr[-2000:]
+
+        r_fb = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            env=base
+            | {
+                "VSFEEL_NNEDI3_COOPVEC": "1",
+                "VSFEEL_FOREIGN_DEVICE": "0",
+                "OUT_NPZ": fb_path,
+            },
+        )
+        assert r_fb.returncode == 0, r_fb.stderr[-2000:]
+        assert " foreign=1 " not in r_fb.stderr, r_fb.stderr[-2000:]
+
+        exact = np.load(exact_path)
+        cv = np.load(cv_path)
+        large_diff = np.abs(cv["large"] - exact["large"])
+        small_diff = np.abs(cv["small"] - exact["small"])
+        based_diff = np.abs(cv["based"] - exact["based"])
+
+        if " foreign=1 coopvec=1" in r_cv.stderr:
+            # Large network took the foreign tensor-core path and stays within
+            # the measured bounds (79 u16 codes max, ~0.44 mean on BBB 360p).
+            assert 0 < large_diff.max() <= 100, f"large max={large_diff.max()}"
+            assert large_diff.mean() <= 1.0, f"large mean={large_diff.mean()}"
+            assert based_diff.max() <= 200, f"based max={based_diff.max()}"
+            # Small default network stays on the core device and matches f32.
+            assert "nsize=6 nns=1 qual=1 pscrn=2 foreign=0 coopvec=0" in r_cv.stderr
+            assert small_diff.max() == 0, f"small max={small_diff.max()}"
+        elif " foreign=0 coopvec=1" in r_cv.stderr:
+            assert 0 < large_diff.max() <= 100
+            assert large_diff.mean() <= 1.0
+        else:
+            assert large_diff.max() == 0
+            assert small_diff.max() == 0
 
 
 def test_nnedi3_pscrn0_within_1lsb(clip_gray16):

@@ -26,8 +26,8 @@
 //   2. Drop foreign_device.cpp from CMakeLists.txt and make
 //      vsfeel_configure_pipeline_cache / vsfeel_device_extension_present static
 //      in src/core/vsfeel.cpp again.
-//   3. Remove the call sites in src/filters/artcnn/artcnn.cpp
-//      (artcnnCreate, artcnnGetFrame, artcnnFree) and drop d->exec_gpu.
+//   3. Remove the call sites in src/filters/artcnn/artcnn.cpp and
+//      src/filters/nnedi3/nnedi3.cpp and drop d->exec_gpu.
 
 enum ForeignFeature : uint32_t {
     kForeignCoopMat = 1u << 0, // VK_KHR_cooperative_matrix
@@ -157,10 +157,18 @@ struct ForeignSession {
     ForeignDevice & device() const {
         return *dev_;
     }
-    std::string make_buffer(VSCore * core, VkDeviceSize bytes,
-                            ForeignBuffer & out);
-    std::string upload_table(VSCore * core, const void * data,
-                             VkDeviceSize bytes, ForeignBuffer & out);
+    // In-flight ring slot currently executing inside run_frame()'s RecordFn.
+    int current_slot() const {
+        return inflight_idx_;
+    }
+    std::string
+    make_buffer(VSCore * core, VkDeviceSize bytes, ForeignBuffer & out,
+                VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                           VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    std::string
+    upload_table(VSCore * core, const void * data, VkDeviceSize bytes,
+                 ForeignBuffer & out,
+                 VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     void destroy_buffer(ForeignBuffer & b);
 
     using PrepareFn = std::function<std::string(

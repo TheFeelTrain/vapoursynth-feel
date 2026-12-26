@@ -915,12 +915,12 @@ std::string ForeignSession::reserve_vram_delta(VSCore * core,
 }
 
 std::string ForeignSession::make_buffer(VSCore * core, VkDeviceSize bytes,
-                                        ForeignBuffer & out) {
+                                        ForeignBuffer & out,
+                                        VkBufferUsageFlags usage) {
     VkDeviceSize reserved = 0;
     auto err = dev_->alloc_buffer(
-        bytes,
-        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, out, [&](VkDeviceSize n) {
+        bytes, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, out,
+        [&](VkDeviceSize n) {
             auto e = reserve_vram_delta(core, static_cast<int64_t>(n));
             if (e.empty()) {
                 reserved = n;
@@ -935,8 +935,11 @@ std::string ForeignSession::make_buffer(VSCore * core, VkDeviceSize bytes,
 
 std::string ForeignSession::upload_table(VSCore * core, const void * data,
                                          VkDeviceSize bytes,
-                                         ForeignBuffer & out) {
-    if (auto e = make_buffer(core, bytes, out); !e.empty()) {
+                                         ForeignBuffer & out,
+                                         VkBufferUsageFlags usage) {
+    if (auto e = make_buffer(core, bytes, out,
+                             usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        !e.empty()) {
         return e;
     }
     const VkDeviceSize size = std::max<VkDeviceSize>(bytes, 4);

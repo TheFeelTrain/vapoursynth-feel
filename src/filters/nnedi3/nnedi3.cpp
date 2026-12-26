@@ -28,6 +28,7 @@
 #include <VSConstants4.h>
 #include <VSHelper4.h>
 
+#include "foreign_device.h"
 #include "vsfeel.h"
 #include "spirv_binaries.h"
 
@@ -482,8 +483,11 @@ struct Nnedi3Data {
     bool half {}; // stFloat + 16 bits: a 2-byte element that is a float
     int xdim {}, ydim {}, nns {};
     bool process[3] { true, true, true };
+    bool all_process { true };
 
     std::shared_ptr<GPUDevice> gpu;
+    std::unique_ptr<ForeignSession> foreign;
+    const GPUDevice * exec_gpu {};
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
     GpuPipelines pipelines;
@@ -492,6 +496,10 @@ struct Nnedi3Data {
     // one staging upload at creation (see vsfeel_upload_table).
     GpuBuffer tables {};
     GpuBuffer weights {};
+    static constexpr int kForeignInflight = 4;
+    ForeignBuffer f_tables {};
+    ForeignBuffer f_weights {};
+    std::array<ForeignBuffer, kForeignInflight> f_scratch {};
 
     VkDeviceSize scratch_bytes { 4 };
     std::array<Nnedi3Plane, 3> planes {};
@@ -541,26 +549,44 @@ struct Nnedi3Data {
         if (!gpu) {
             return;
         }
-        // The pool drains every submission it made before it returns, so the
-        // pipelines, layouts and buffers below are safe to destroy afterwards.
-        if (pool) {
+        bool safe_to_destroy = true;
+        if (foreign) {
+            safe_to_destroy = vsGPUDrainSafeToDestroy(foreign->wait_idle());
+        } else if (pool) {
+            // The pool drains every submission it made before it returns, so
+            // the pipelines, layouts and buffers below are safe to destroy
+            // afterwards.
             gpu->api->freeGPUExecPool(pool);
             pool = nullptr;
         }
-        VkDevice dev = gpu->device;
-        pipelines.destroy(*gpu);
-        if (pipeline_layout) {
-            gpu->vk->vkDestroyPipelineLayout(dev, pipeline_layout, nullptr);
+        const GPUDevice * g = exec_gpu ? exec_gpu : gpu.get();
+        if (safe_to_destroy) {
+            VkDevice dev = g->device;
+            pipelines.destroy(*g);
+            if (pipeline_layout) {
+                g->vk->vkDestroyPipelineLayout(dev, pipeline_layout, nullptr);
+            }
+            if (set_layout) {
+                g->vk->vkDestroyDescriptorSetLayout(dev, set_layout, nullptr);
+            }
+            if (foreign) {
+                for (ForeignBuffer & b : f_scratch) {
+                    foreign->destroy_buffer(b);
+                }
+                foreign->destroy_buffer(f_tables);
+                foreign->destroy_buffer(f_weights);
+            } else {
+                gpu_destroy_buffer(*gpu, tables);
+                gpu_destroy_buffer(*gpu, weights);
+                if (probe.query) {
+                    gpu->vk->vkDestroyQueryPool(gpu->device, probe.query,
+                                                nullptr);
+                }
+                gpu_destroy_buffer(*gpu, probe.buf);
+            }
         }
-        if (set_layout) {
-            gpu->vk->vkDestroyDescriptorSetLayout(dev, set_layout, nullptr);
-        }
-        gpu_destroy_buffer(*gpu, tables);
-        gpu_destroy_buffer(*gpu, weights);
-        if (probe.query) {
-            gpu->vk->vkDestroyQueryPool(dev, probe.query, nullptr);
-        }
-        gpu_destroy_buffer(*gpu, probe.buf);
+        foreign.reset();
+        exec_gpu = nullptr;
     }
 };
 
@@ -636,6 +662,24 @@ static void barrier_prescreen_to_predict(const GPUDevice & g,
     g.vk->vkCmdPipelineBarrier2(cmd, &dep);
 }
 
+static void nnedi3_push_slices(const GPUDevice & g, VkCommandBuffer cmd,
+                               VkPipelineLayout layout,
+                               const ForeignBufferSlice * slices,
+                               uint32_t count) {
+    VkDescriptorBufferInfo infos[4] {};
+    VkWriteDescriptorSet writes[4] {};
+    for (uint32_t i = 0; i < count; ++i) {
+        infos[i] = { slices[i].buffer, slices[i].offset, slices[i].range };
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[i].pBufferInfo = &infos[i];
+    }
+    g.vk->vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0,
+                                 count, writes);
+}
+
 // ---------------------------------------------------------------------------
 // Frame processing
 // ---------------------------------------------------------------------------
@@ -656,13 +700,216 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
 
     if (activationReason == arInitial) {
         vsapi->requestFrameFilter(sn, d->node, frameCtx);
+        if (d->foreign && !d->all_process) {
+            vsapi->requestFrameFilter(sn, d->node, frameCtx);
+        }
         return nullptr;
     }
     if (activationReason != arAllFramesReady) {
         return nullptr;
     }
 
-    const int numPlanes = d->vi->format.numPlanes;
+    const int numPlanes = std::min(d->vi->format.numPlanes, 3);
+
+    auto compute_parity = [&](const VSFrame * prop_src) {
+        const int default_parity = (d->field == 0 || d->field == 2) ? 1 : 0;
+        int err = 0;
+        int p = default_parity;
+        const VSMap * props = vsapi->getFramePropertiesRO(prop_src);
+        if (d->dh) {
+            p = vsapi->mapGetIntSaturated(props, "_Field", 0, &err);
+            if (err) {
+                p = default_parity;
+            }
+        } else if (d->field > 1) {
+            const int field_based =
+                vsapi->mapGetIntSaturated(props, "_FieldBased", 0, &err);
+            if (field_based == VSC_FIELD_BOTTOM) {
+                p = 1;
+            } else if (field_based == VSC_FIELD_TOP) {
+                p = 0;
+            } else {
+                p = default_parity;
+            }
+            if (n & 1) {
+                p = !p;
+            }
+        } else {
+            p = d->field == 0 ? 1 : 0;
+        }
+        return !!p;
+    };
+
+    if (d->foreign) {
+        vsfeel_trace_frame_begin();
+        char err[512] {};
+        const VSFrame * orig = nullptr;
+        if (!d->all_process) {
+            orig = vsfeel_get_frame(vsapi, sn, d->node, frameCtx, "NNEDI3",
+                                    "the source frame could not be fetched",
+                                    d->gpu.get());
+            if (!orig) {
+                return nullptr;
+            }
+        }
+        const VSFrame * src = d->gpu->api->getExportableFrameFilter(
+            sn, d->node, frameCtx, err, sizeof(err));
+        if (!src) {
+            if (orig) {
+                vsapi->freeFrame(orig);
+            }
+            const std::string msg = "getExportableFrameFilter failed: "s + err;
+            vsfeel_trace_error("NNEDI3", n, msg, d->gpu.get());
+            vsapi->setFilterError(("NNEDI3: " + msg).c_str(), frameCtx);
+            return nullptr;
+        }
+        const VSFrame * prop_src = orig ? orig : src;
+        const int parity = compute_parity(prop_src);
+
+        ForeignPlaneRef src_refs[3] {};
+        int proc_planes[3] {};
+        int src_strides[3] {};
+        int dst_strides[3] {};
+        int proc_count = 0;
+        for (int p = 0; p < numPlanes; ++p) {
+            if (!d->process[p]) {
+                continue;
+            }
+            src_refs[proc_count] = { src, p };
+            proc_planes[proc_count] = p;
+            src_strides[proc_count] =
+                static_cast<int>(vsapi->getStride(src, p) / d->elem_bytes);
+            ++proc_count;
+        }
+
+        VSFrame * dst = nullptr;
+        const auto prepare_fn = [&](ForeignPlaneRef * dst_refs, int & dst_count,
+                                    int & num_chunks) -> std::string {
+            const int pl[] = { 0, 1, 2 };
+            const VSFrame * fr[] = { d->process[0] ? nullptr : orig,
+                                     d->process[1] ? nullptr : orig,
+                                     d->process[2] ? nullptr : orig };
+            dst = d->all_process
+                      ? d->gpu->api->newGPUVideoFrame(
+                            &d->vi_out.format, d->vi_out.width,
+                            d->vi_out.height, prop_src, core)
+                      : vsapi->newVideoFrame2(&d->vi_out.format,
+                                              d->vi_out.width, d->vi_out.height,
+                                              fr, pl, prop_src, core);
+            if (!dst) {
+                return "failed to allocate the output frame";
+            }
+            for (int i = 0; i < proc_count; ++i) {
+                const int p = proc_planes[i];
+                dst_refs[i] = { dst, p };
+                dst_strides[i] =
+                    static_cast<int>(vsapi->getStride(dst, p) / d->elem_bytes);
+            }
+            dst_count = proc_count;
+            num_chunks = 1;
+            return {};
+        };
+
+        const auto record_fn = [&](VkCommandBuffer cmd,
+                                   [[maybe_unused]] int chunk_idx,
+                                   const ForeignBufferSlice * src_slices,
+                                   const ForeignBufferSlice * dst_slices) {
+            const GPUDevice & g = *d->exec_gpu;
+            const ForeignBuffer & scratch =
+                d->f_scratch[static_cast<size_t>(d->foreign->current_slot())];
+            if (d->use_list) {
+                static constexpr std::array<uint32_t, 3 * 8> reset = [] {
+                    std::array<uint32_t, 3 * 8> r {};
+                    for (size_t i = 0; i < r.size(); i += 4) {
+                        r[i + 1] = r[i + 2] = 1;
+                    }
+                    return r;
+                }();
+                g.vk->vkCmdUpdateBuffer(cmd, scratch.buffer, 0, sizeof(reset),
+                                        reset.data());
+                barrier_transfer_to_compute(g, cmd);
+            }
+            gpu_push_uniform_blocks(g, cmd, d->pipeline_layout, 4,
+                                    d->f_tables.buffer, VK_WHOLE_SIZE, 1);
+
+            const int32_t max_gx = static_cast<int32_t>(std::min<uint32_t>(
+                g.limits.maxComputeWorkGroupCount[0], INT32_MAX));
+            const ForeignBufferSlice scratch_slice { scratch.buffer, 0,
+                                                     VK_WHOLE_SIZE };
+            const ForeignBufferSlice weights_slice { d->f_weights.buffer, 0,
+                                                     VK_WHOLE_SIZE };
+
+            auto bind_plane = [&](int i) {
+                const int p = proc_planes[i];
+                const auto & cfg = d->planes[p];
+                const ForeignBufferSlice slices[4] {
+                    src_slices[i], dst_slices[i],
+                    d->use_list ? scratch_slice : src_slices[i], weights_slice
+                };
+                nnedi3_push_slices(g, cmd, d->pipeline_layout, slices, 4);
+                const std::array<int32_t, 6> push {
+                    cfg.list_elem, src_strides[i], dst_strides[i],
+                    parity,        p * 8,          max_gx
+                };
+                gpu_push_constants(g, cmd, d->pipeline_layout, push.data(),
+                                   sizeof(push));
+            };
+
+            for (int i = 0; i < proc_count; ++i) {
+                const int p = proc_planes[i];
+                bind_plane(i);
+                g.vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                        d->planes[p].pre_pipeline);
+                g.vk->vkCmdDispatch(cmd, d->planes[p].pre_grid_x,
+                                    d->planes[p].pre_grid_y, 1);
+            }
+            if (d->use_list) {
+                barrier_prescreen_to_predict(g, cmd);
+            }
+            for (int i = 0; i < proc_count; ++i) {
+                const int p = proc_planes[i];
+                const auto & cfg = d->planes[p];
+                bind_plane(i);
+                for (size_t k = 0; k < cfg.pred_pipelines.size(); ++k) {
+                    if (!cfg.pred_pipelines[k]) {
+                        continue;
+                    }
+                    g.vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                            cfg.pred_pipelines[k]);
+                    if (d->use_list) {
+                        g.vk->vkCmdDispatchIndirect(
+                            cmd, scratch.buffer,
+                            (static_cast<VkDeviceSize>(p) * 2 + k) * 16);
+                    } else {
+                        g.vk->vkCmdDispatch(cmd, cfg.pred_grid_direct_x,
+                                            cfg.pred_grid_direct_y, 1);
+                    }
+                }
+            }
+        };
+
+        if (auto e = d->foreign->run_frame(core, src_refs, proc_count,
+                                           prepare_fn, record_fn);
+            !e.empty()) {
+            vsapi->freeFrame(src);
+            if (orig) {
+                vsapi->freeFrame(orig);
+            }
+            if (dst) {
+                vsapi->freeFrame(dst);
+            }
+            vsfeel_trace_error("NNEDI3", n, e, d->gpu.get());
+            vsapi->setFilterError(("NNEDI3: " + e).c_str(), frameCtx);
+            return nullptr;
+        }
+        vsapi->freeFrame(src);
+        if (orig) {
+            vsapi->freeFrame(orig);
+        }
+        vsfeel_mark_progressive(dst, d->field > 1, vsapi);
+        return dst;
+    }
+
     const VSFrame * src =
         vsfeel_get_frame(vsapi, sn, d->node, frameCtx, "NNEDI3",
                          "the source frame could not be fetched", d->gpu.get());
@@ -674,16 +921,12 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
     // unprocessed planes share the source's, producer pairs and all.
     // newVideoFrame2 infers residency from the shared planes. dh always
     // processes every plane (enforced at creation), so it takes the fresh path.
-    bool all_process = true;
-    for (int p = 0; p < numPlanes; ++p) {
-        all_process &= d->process[p];
-    }
     const int pl[] = { 0, 1, 2 };
     const VSFrame * fr[] = { d->process[0] ? nullptr : src,
                              d->process[1] ? nullptr : src,
                              d->process[2] ? nullptr : src };
     VSFrame * dst =
-        all_process
+        d->all_process
             ? d->gpu->api->newGPUVideoFrame(&d->vi_out.format, d->vi_out.width,
                                             d->vi_out.height, src, core)
             : vsapi->newVideoFrame2(&d->vi_out.format, d->vi_out.width,
@@ -697,37 +940,7 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
         return nullptr;
     }
 
-    // Source field parity, mirroring the references: parity == 1 keeps the
-    // bottom field. Double-rate flips parity on odd outputs; _Field /
-    // _FieldBased decide it under dh / field > 1.
-    const int default_parity = (d->field == 0 || d->field == 2) ? 1 : 0;
-    int parity;
-    {
-        int err;
-        const VSMap * props = vsapi->getFramePropertiesRO(src);
-        if (d->dh) {
-            parity = vsapi->mapGetIntSaturated(props, "_Field", 0, &err);
-            if (err) {
-                parity = default_parity;
-            }
-        } else if (d->field > 1) {
-            const int field_based =
-                vsapi->mapGetIntSaturated(props, "_FieldBased", 0, &err);
-            if (field_based == VSC_FIELD_BOTTOM) {
-                parity = 1;
-            } else if (field_based == VSC_FIELD_TOP) {
-                parity = 0;
-            } else {
-                parity = default_parity;
-            }
-            if (n & 1) {
-                parity = !parity;
-            }
-        } else {
-            parity = d->field == 0 ? 1 : 0;
-        }
-        parity = !!parity;
-    }
+    const int parity = compute_parity(src);
 
     vsfeel_trace_frame_begin();
     vsfeel_trace_mark("acquire");
@@ -1105,8 +1318,12 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     if (std::holds_alternative<std::string>(plane_mask)) {
         return set_error(std::get<std::string>(plane_mask));
     }
+    d->all_process = true;
     for (int i = 0; i < 3; ++i) {
         d->process[i] = (std::get<uint32_t>(plane_mask) >> i) & 1u;
+        if (i < fmt.numPlanes) {
+            d->all_process &= d->process[i];
+        }
     }
     if (d->dh) {
         // An unprocessed plane would have no interpolated rows.
@@ -1209,6 +1426,7 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
             return set_error(std::get<std::string>(result));
         }
         d->gpu = std::get<std::shared_ptr<GPUDevice>>(result);
+        d->exec_gpu = d->gpu.get();
     }
 
     d->stage =
@@ -1278,10 +1496,42 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     // On tensor cores a lane is a pixel. Half does not hold the larger networks: in
     // u16 single pixels would be up to 4000 codes off, where these stay below 150.
     // Vulkan guarantees vectors of 128.
-    const auto coopvec = vsfeel_tuning(*d->gpu).nnedi3_coopvec && fs <= 128 &&
-                                 fs * nns < 128 * 256
-                             ? coopvec_convert(*d->gpu, core)
-                             : nullptr;
+    const bool want_coopvec = vsfeel_tuning(*d->gpu).nnedi3_coopvec &&
+                              fs <= 128 && fs * nns < 128 * 256;
+    PFN_vkConvertCooperativeVectorMatrixNV coopvec =
+        want_coopvec ? coopvec_convert(*d->gpu, core) : nullptr;
+    // On stock VapourSynth the extension lives on a second VkDevice whose
+    // per-frame handover (~60-100 us) eats the gain on small networks. From
+    // nns * qual >= 256 (nns=3 with qual=2, or nns=4) every window wins on
+    // typical 1080p footage (1.7-4.5% network pixels).
+    static constexpr size_t kForeignCoopVecMinWork = 256;
+    if (!coopvec && want_coopvec && nns * num_q >= kForeignCoopVecMinWork) {
+        std::string foreign_reason;
+        auto fdev = ForeignDevice::acquire(core, *d->gpu, kForeignCoopVec,
+                                           foreign_reason);
+        if (fdev) {
+            auto cv = fdev->proc<PFN_vkConvertCooperativeVectorMatrixNV>(
+                "vkConvertCooperativeVectorMatrixNV");
+            if (cv != nullptr) {
+                d->foreign = ForeignSession::create(
+                    std::move(fdev), core, *d->gpu,
+                    Nnedi3Data::kForeignInflight, foreign_reason);
+                if (d->foreign) {
+                    d->exec_gpu = &d->foreign->gpu();
+                    coopvec = cv;
+                    d->stage = false;
+                    d->ostage = false;
+                }
+            }
+        }
+        if (!d->foreign && vsfeel_debug_enabled()) {
+            fprintf(stderr,
+                    "[vsfeel] NNEDI3: foreign device unavailable (%s); "
+                    "falling back to core device\n",
+                    foreign_reason.empty() ? "missing coopvec entry point"
+                                           : foreign_reason.c_str());
+        }
+    }
     // Neurons a lane takes at once, or pairs of them.
     size_t step = 2;
     // How many subgroups share a group's neurons: enough that no invocation of a
@@ -1413,8 +1663,8 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     }
 
     if (coopvec) {
-        step =
-            coopvec_weights(coopvec, d->gpu->device, model, d->qual, pdw_blob);
+        step = coopvec_weights(coopvec, d->exec_gpu->device, model, d->qual,
+                               pdw_blob);
         if (step == 0) {
             return set_error("the driver could not convert the weights.");
         }
@@ -1426,14 +1676,14 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     {
         // Source plane, output plane, scratch, weights, and the uniform table.
         const uint32_t counts[5] { 1, 1, 1, 1, 1 };
-        const auto result = gpu_push_set_layout(*d->gpu, counts, 5,
+        const auto result = gpu_push_set_layout(*d->exec_gpu, counts, 5,
                                                 /*uniform_from=*/4);
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }
         d->set_layout = std::get<VkDescriptorSetLayout>(result);
     }
-    {
+    if (!d->foreign) {
         char err[512] {};
         d->pool =
             d->gpu->api->createGPUExecPool(core, vqCompute, err, sizeof(err));
@@ -1446,32 +1696,47 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     // device-local memory: the device-local-and-host-visible type is a BAR
     // window whose shader reads measured several times slower (see
     // vsfeel_upload_table). One staging upload at creation.
-    auto make_weights = [&](GpuBuffer & buf, const void * data, size_t bytes,
-                            VkBufferUsageFlags usage,
-                            const char * what) -> std::string {
-        std::string e = vsfeel_upload_table(*d->gpu, core, d->pool, data, bytes,
-                                            buf, usage);
-        if (!e.empty()) {
-            return std::string(what) + " buffer: " + e;
+    if (d->foreign) {
+        if (std::string e = d->foreign->upload_table(
+                core, ps_blob.data(), ps_blob.size() * sizeof(float),
+                d->f_tables, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+            !e.empty()) {
+            return set_error("prescreener weights buffer: " + e);
         }
-        return {};
-    };
-    if (std::string e = make_weights(
-            d->tables, ps_blob.data(), ps_blob.size() * sizeof(float),
-            VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, "prescreener weights");
-        !e.empty()) {
-        return set_error(e);
-    }
-    if (std::string e = make_weights(
-            d->weights, pdw_blob.data(), pdw_blob.size() * sizeof(float),
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "predictor weights");
-        !e.empty()) {
-        return set_error(e);
+        if (std::string e = d->foreign->upload_table(
+                core, pdw_blob.data(), pdw_blob.size() * sizeof(float),
+                d->f_weights, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            !e.empty()) {
+            return set_error("predictor weights buffer: " + e);
+        }
+    } else {
+        auto make_weights = [&](GpuBuffer & buf, const void * data,
+                                size_t bytes, VkBufferUsageFlags usage,
+                                const char * what) -> std::string {
+            std::string e = vsfeel_upload_table(*d->gpu, core, d->pool, data,
+                                                bytes, buf, usage);
+            if (!e.empty()) {
+                return std::string(what) + " buffer: " + e;
+            }
+            return {};
+        };
+        if (std::string e = make_weights(
+                d->tables, ps_blob.data(), ps_blob.size() * sizeof(float),
+                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, "prescreener weights");
+            !e.empty()) {
+            return set_error(e);
+        }
+        if (std::string e = make_weights(
+                d->weights, pdw_blob.data(), pdw_blob.size() * sizeof(float),
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "predictor weights");
+            !e.empty()) {
+            return set_error(e);
+        }
     }
 
     {
-        const auto result =
-            gpu_pipeline_layout(*d->gpu, d->set_layout, 6 * sizeof(int32_t));
+        const auto result = gpu_pipeline_layout(*d->exec_gpu, d->set_layout,
+                                                6 * sizeof(int32_t));
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }
@@ -1633,15 +1898,15 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
                 pred_subgroup_size);
         }
     }
-    if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
+    if (auto e = d->pipelines.compile(*d->exec_gpu); !e.empty()) {
         return set_error(e);
     }
     d->scratch_bytes = d->use_list ? list_run : 4;
-    if (d->scratch_bytes > d->gpu->limits.maxStorageBufferRange) {
+    if (d->scratch_bytes > d->exec_gpu->limits.maxStorageBufferRange) {
         return set_error(
             "the per-frame scratch (" + std::to_string(d->scratch_bytes) +
             " bytes) exceeds this device's maxStorageBufferRange (" +
-            std::to_string(d->gpu->limits.maxStorageBufferRange) +
+            std::to_string(d->exec_gpu->limits.maxStorageBufferRange) +
             " bytes); lower the frame size");
     }
     // The range is one buffer; the allowance is what the pool may keep in
@@ -1654,6 +1919,26 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
             " bytes) exceeds an eighth of the device's VRAM allowance (" +
             std::to_string(vram / 8) +
             " bytes); lower the frame size or raise the allowance");
+    }
+    if (d->foreign && d->use_list) {
+        for (int i = 0; i < Nnedi3Data::kForeignInflight; ++i) {
+            if (auto e = d->foreign->make_buffer(
+                    core, d->scratch_bytes,
+                    d->f_scratch[static_cast<size_t>(i)],
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                        VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                        VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
+                !e.empty()) {
+                return set_error("foreign scratch buffer: " + e);
+            }
+        }
+    }
+    if (vsfeel_debug_enabled()) {
+        fprintf(stderr,
+                "[vsfeel] NNEDI3 %dx%d field=%d dh=%d nsize=%d nns=%d qual=%d "
+                "pscrn=%d foreign=%d coopvec=%d\n",
+                d->vi->width, d->vi->height, d->field, d->dh ? 1 : 0, nsize_v,
+                nns_v, d->qual, d->pscrn, d->foreign ? 1 : 0, coopvec ? 1 : 0);
     }
 
     // The output plane is `2 * rows` tall either way (dh doubles the input
@@ -1686,7 +1971,8 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     d->gpu_trace_frame = env_str("VSFEEL_NNEDI3_GPUTRACE")
                              ? env_int("VSFEEL_NNEDI3_GPUTRACE", 100)
                              : env_int("VSFEEL_NNEDI3_TSTAMP", 100);
-    d->gpu_trace = vsfeel_debug_probe_alias("VSFEEL_NNEDI3_GPUTRACE",
+    d->gpu_trace = !d->foreign &&
+                   vsfeel_debug_probe_alias("VSFEEL_NNEDI3_GPUTRACE",
                                             "VSFEEL_NNEDI3_TSTAMP") &&
                    vsfeel_probe_timestamps(*d->gpu, "NNEDI3");
     if (d->gpu_trace) {
