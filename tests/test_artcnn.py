@@ -300,6 +300,94 @@ for n in range(6):
         assert run.stderr.count("[vsfeel] foreign VkDevice on ") == 1, run.stderr[-2000:]
 
 
+def test_coopmat_f96(tmp_path):
+    """96-channel networks match numpy on the cooperative-matrix path across strips and depths."""
+    d_luma = tmp_path / "luma96"
+    d_rgb = tmp_path / "rgb96"
+    d_luma.mkdir()
+    d_rgb.mkdir()
+    net_luma = Network("R", 96, 1, 4, blocks=2)
+    net_rgb = Network("R", 96, 3, 3, blocks=1)
+    p_luma = net_luma.write(d_luma)
+    p_rgb = net_rgb.write(d_rgb)
+    pic_luma = _picture(1, 67, 53)
+    pic_rgb = _picture(3, 67, 53)
+    want_luma = net_luma.run(pic_luma[0])
+    want_rgb = net_rgb.run(pic_rgb[0])
+    np.save(tmp_path / "pic_luma.npy", pic_luma)
+    np.save(tmp_path / "want_luma.npy", want_luma)
+    np.save(tmp_path / "pic_rgb.npy", pic_rgb)
+    np.save(tmp_path / "want_rgb.npy", want_rgb)
+    script = f"""
+import numpy as np, vapoursynth as vs
+core = vs.core
+pic_luma = np.load({str(tmp_path / "pic_luma.npy")!r})
+want_luma = np.load({str(tmp_path / "want_luma.npy")!r})
+pic_rgb = np.load({str(tmp_path / "pic_rgb.npy")!r})
+want_rgb = np.load({str(tmp_path / "want_rgb.npy")!r})
+
+def run_clip(pic, fmt, path):
+    blank = core.std.BlankClip(width=pic.shape[3], height=pic.shape[2], format=fmt, length=1)
+    def fill(n, f):
+        out = f.copy()
+        for p, plane in enumerate(pic[0]):
+            if fmt == vs.GRAY16:
+                plane = np.round(plane * 65535).clip(0, 65535)
+            np.asarray(out[p])[:] = plane
+        if fmt == vs.GRAY16:
+            out.props["_Range"] = 1
+        return out
+    src = blank.std.ModifyFrame(blank, fill).std.GPUUpload()
+    out = core.vsfeel.Model(src, path).std.GPUDownload()
+    with out.get_frame(0) as frame:
+        got = np.stack([np.asarray(plane).copy() for plane in frame]).astype(np.float64)
+    if fmt == vs.GRAY16:
+        got /= 65535.0
+    return got
+
+for fmt in (vs.GRAYS, vs.GRAYH, vs.GRAY16):
+    got = run_clip(pic_luma, fmt, {p_luma!r})
+    assert got.shape == want_luma.shape and np.isfinite(got).all()
+    assert np.abs(got - want_luma).max() <= {LIMIT}, (fmt.name, float(np.abs(got - want_luma).max()))
+
+got_rgb = run_clip(pic_rgb, vs.RGBS, {p_rgb!r})
+assert got_rgb.shape == want_rgb.shape and np.isfinite(got_rgb).all()
+assert np.abs(got_rgb - want_rgb).max() <= {LIMIT}, float(np.abs(got_rgb - want_rgb).max())
+"""
+    env = os.environ | {
+        "VSFEEL_ARTCNN_COOPMAT": "1",
+        "VSFEEL_ARTCNN_STRIP_H": "24",
+        "VSFEEL_ARTCNN_SEC_CB": "1",
+        "VSFEEL_DEBUG": "1",
+    }
+    run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env)
+    assert run.returncode == 0, run.stderr[-2000:]
+    if " foreign=1 coopmat=1 " in run.stderr:
+        assert run.stderr.count(" F=96 ") == 4, run.stderr[-2000:]
+        assert run.stderr.count(" foreign=1 coopmat=1 cm_amd=0 ") == 4, run.stderr[-2000:]
+
+    # Default env: AMD keeps 96-channel networks on the plain path while F<=64 uses cm_amd=1.
+    p_f64 = Network("C", 64, 1, 4, blocks=1).write(tmp_path)
+    default_script = f"""
+import vapoursynth as vs
+core = vs.core
+g = core.std.BlankClip(width=32, height=32, format=vs.GRAYS, length=1).std.GPUUpload()
+core.vsfeel.Model(g, {p_f64!r})
+core.vsfeel.Model(g, {p_luma!r})
+"""
+    default_env = {k: v for k, v in os.environ.items() if not k.startswith("VSFEEL_ARTCNN_COOPMAT")}
+    default_env["VSFEEL_DEBUG"] = "1"
+    run_def = subprocess.run(
+        [sys.executable, "-c", default_script], capture_output=True, text=True, env=default_env
+    )
+    assert run_def.returncode == 0, run_def.stderr[-2000:]
+    if " F=64 " in run_def.stderr and " cm_amd=1 " in run_def.stderr:
+        f96_lines = [line for line in run_def.stderr.splitlines() if " F=96 " in line]
+        assert f96_lines and all(" coopmat=0 cm_amd=0 " in line for line in f96_lines), (
+            run_def.stderr[-2000:]
+        )
+
+
 def test_foreign_device_reload_and_two_cores(tmp_path):
     """Two concurrent cores and a reload each destroy their foreign VkDevice cleanly."""
     path = Network("C", 16, 1, 4).write(tmp_path)

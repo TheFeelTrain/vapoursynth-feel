@@ -239,7 +239,7 @@ static const FirstTailRow kTailChromaShaders[4] {
       kTailWorkgroup },
 };
 
-static const FirstTailRow kTailCmShaders[3] {
+static const FirstTailRow kTailCmShaders[4] {
     { { { artcnn_u16_tail_cm_f16_spv, artcnn_u16_tail_cm_f16_spv_size },
         { artcnn_f16_tail_cm_f16_spv, artcnn_f16_tail_cm_f16_spv_size },
         { artcnn_f32_tail_cm_f16_spv, artcnn_f32_tail_cm_f16_spv_size } },
@@ -251,6 +251,10 @@ static const FirstTailRow kTailCmShaders[3] {
     { { { artcnn_u16_tail_cm_f64_spv, artcnn_u16_tail_cm_f64_spv_size },
         { artcnn_f16_tail_cm_f64_spv, artcnn_f16_tail_cm_f64_spv_size },
         { artcnn_f32_tail_cm_f64_spv, artcnn_f32_tail_cm_f64_spv_size } },
+      kTailCmWorkgroup },
+    { { { artcnn_u16_tail_cm_f96_spv, artcnn_u16_tail_cm_f96_spv_size },
+        { artcnn_f16_tail_cm_f96_spv, artcnn_f16_tail_cm_f96_spv_size },
+        { artcnn_f32_tail_cm_f96_spv, artcnn_f32_tail_cm_f96_spv_size } },
       kTailCmWorkgroup },
 };
 
@@ -285,13 +289,15 @@ static const SingleShaderRow kWinoT4F32Shader {
     { .x = 32, .y = 4, .z = 1, .shared_bytes = 32768 },
 };
 
-static const SingleShaderRow kWinoCmShaders[3] {
+static const SingleShaderRow kWinoCmShaders[4] {
     { { artcnn_wino_cm_f16_fp16_spv, artcnn_wino_cm_f16_fp16_spv_size },
       { .x = 32, .y = 4, .z = 1, .shared_bytes = 18208 } },
     { { artcnn_wino_cm_f32_fp16_spv, artcnn_wino_cm_f32_fp16_spv_size },
       { .x = 32, .y = 4, .z = 1, .shared_bytes = 22816 } },
     { { artcnn_wino_cm_f64_fp16_spv, artcnn_wino_cm_f64_fp16_spv_size },
       { .x = 32, .y = 8, .z = 1, .shared_bytes = 22816 } },
+    { { artcnn_wino_cm_f96_fp16_spv, artcnn_wino_cm_f96_fp16_spv_size },
+      { .x = 32, .y = 8, .z = 1, .shared_bytes = 41248 } },
 };
 
 static const SingleShaderRow kWinoCmAmdShaders[3] {
@@ -1355,13 +1361,20 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
         vsfeel_limit_u32("VSFEEL_LIMIT_WARPS_PER_SM", d->gpu->warps_per_sm) ==
             32 &&
         vsfeel_nvidia_driver_major(*d->gpu) < kTuringMinCoopMatDriver;
+    // Wave64 AMD cooperative-matrix Winograd stops at 64 channels; 96-channel
+    // models stay on plain Winograd on AMD unless overridden via
+    // VSFEEL_ARTCNN_COOPMAT=1.
+    const bool default_coopmat =
+        tuning.artcnn_coopmat &&
+        (d->channels <= 64 || !tuning.artcnn_coopmat_amd);
     const bool want_coopmat =
         !turing_old_driver &&
-        env_flag_or("VSFEEL_ARTCNN_COOPMAT", tuning.artcnn_coopmat);
+        env_flag_or("VSFEEL_ARTCNN_COOPMAT", default_coopmat);
     const bool want_coopmat_amd =
+        d->channels <= 64 &&
         env_flag_or("VSFEEL_ARTCNN_COOPMAT_AMD", tuning.artcnn_coopmat_amd);
-    if (want_coopmat && d->channels <= 64 && d->fp16_acc &&
-        d->gpu->compute_full_subgroups) {
+    if (want_coopmat && d->fp16_acc && d->gpu->compute_full_subgroups) {
+        const GpuWorkgroup & cm_wg = kWinoCmShaders[f_idx].workgroup;
         std::string foreign_reason;
         auto fdev = ForeignDevice::acquire(core, *d->gpu, kForeignCoopMat,
                                            foreign_reason);
@@ -1370,8 +1383,10 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
             fdev->gpu().resolve_subgroup_size(64, 128u, coopmat_sg_size);
         const bool use_nv =
             fdev && !use_amd && fdev->has_coopmat_16x16x16_fp16() &&
-            fdev->gpu().resolve_subgroup_size(
-                32, d->channels == 64 ? 256u : 128u, coopmat_sg_size);
+            fdev->gpu().limits.maxComputeSharedMemorySize >=
+                cm_wg.shared_bytes &&
+            fdev->gpu().resolve_subgroup_size(32, cm_wg.x * cm_wg.y,
+                                              coopmat_sg_size);
         if (use_amd || use_nv) {
             d->foreign = ForeignSession::create(std::move(fdev), core, *d->gpu,
                                                 ArtCnnData::kMaxInflight,
@@ -1422,7 +1437,9 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
     const int base_strip_px = (cost < 2 && d->channels <= 64)
                                   ? tuning.artcnn_large_strip_px
                                   : (1920 * 544);
-    const int target_strip_px = base_strip_px / std::max(1, cost / 2);
+    const int target_strip_px =
+        base_strip_px /
+        ((d->wino_coopmat && d->channels == 96) ? 1 : std::max(1, cost / 2));
     int default_strip =
         std::max(64, ((target_strip_px / std::max(1, d->vi->width)) + 7) & ~7);
     if (small) {
@@ -1913,8 +1930,8 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
     const WinoRow & wino_row = kWinoShaders[f_idx];
     const SingleShaderRow & wino_t2_row = kWinoT2Shaders[f_idx];
     const SingleShaderRow & wino_cm_row =
-        (d->wino_coopmat_amd ? kWinoCmAmdShaders
-                             : kWinoCmShaders)[std::min(f_idx, 2)];
+        d->wino_coopmat_amd ? kWinoCmAmdShaders[std::min(f_idx, 2)]
+                            : kWinoCmShaders[f_idx];
     const ShaderBlob & first_spv = first_row.io[io_idx];
     const ShaderBlob & tail_spv = tail_row.io[io_idx];
     const ShaderBlob & wino_spv =
@@ -1934,7 +1951,7 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
     const uint32_t tail_req_sg = d->tail_coopmat ? tail_cm_sg_size : 0u;
     const bool tail_full_sg = d->tail_coopmat;
 
-    // PIXEL_MAJOR, and OUT_PLANES of the 1x tail.
+    // PIXEL_MAJOR (block-16 at F=96), and OUT_PLANES of the 1x tail.
     const int32_t layout_spec[2] { d->wino_coopmat ? 1 : 0, d->out_ch };
     static constexpr VkSpecializationMapEntry kLayoutEntries[2] {
         { 0, 0, sizeof(int32_t) },
