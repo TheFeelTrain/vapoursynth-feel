@@ -15,6 +15,7 @@
 #include <VSHelper4.h>
 
 #include "vsfeel.h"
+#include "fused.h"
 #include "resize.h"
 #include "spirv_binaries.h"
 
@@ -985,9 +986,9 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
         for (int i = 0; i < 256; ++i) {
             const float l = static_cast<float>(i) / 255.0f;
             const float v = luma_scaling >= 0.0 ? l : 1.0f - l;
-            float curve = std::fma(v, 18.188f, -45.47f);
+            float curve = fused(v, 18.188f, -45.47f);
             for (const float next : { 36.624f, -9.466f, 1.124f }) {
-                curve = std::fma(v, curve, next);
+                curve = fused(v, curve, next);
             }
             table.push_back(std::bit_cast<uint32_t>(
                 std::clamp(1.0f - v * curve, 0.0f, 1.0f)));

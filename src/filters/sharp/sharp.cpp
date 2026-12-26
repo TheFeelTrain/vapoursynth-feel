@@ -17,6 +17,7 @@
 #include <VSHelper4.h>
 
 #include "vsfeel.h"
+#include "fused.h"
 #include "spirv_binaries.h"
 
 using namespace std::string_literals;
@@ -307,24 +308,24 @@ static SplitPower split_power(float x, float power) {
          { -1.1514610310E-1f, 1.1676998740E-1f, -1.2420140846E-1f,
            1.4249322787E-1f, -1.6668057665E-1f, 2.0000714765E-1f,
            -2.4999993993E-1f, 3.3333331174E-1f }) {
-        y = std::fma(y, t, c);
+        y = fused(y, t, c);
     }
     const float square = t * t;
-    y = std::fma(square * t, y, t);
-    y = std::fma(exponent, -2.12194440e-4f, y);
-    y = std::fma(-0.5f, square, y);
-    y = std::fma(0.693359375f, exponent, y);
+    y = fused(square * t, y, t);
+    y = fused(exponent, -2.12194440e-4f, y);
+    y = fused(-0.5f, square, y);
+    y = fused(0.693359375f, exponent, y);
 
     y = std::clamp(y * power, -88.3762626647949f, 88.3762626647949f);
-    const float whole = std::floor(std::fma(y, 1.44269504088896341f, 0.5f));
-    y = std::fma(whole, -0.693359375f, y);
-    y = std::fma(whole, 2.12194440e-4f, y);
+    const float whole = std::floor(fused(y, 1.44269504088896341f, 0.5f));
+    y = fused(whole, -0.693359375f, y);
+    y = fused(whole, 2.12194440e-4f, y);
     float z = 1.9875691500E-4f;
     for (const float c : { 1.3981999507E-3f, 8.3334519073E-3f, 4.1665795894E-2f,
                            1.6666665459E-1f, 5.0000001201E-1f }) {
-        z = std::fma(z, y, c);
+        z = fused(z, y, c);
     }
-    return { std::fma(z, y * y, y),
+    return { fused(z, y * y, y),
              std::bit_cast<float>((static_cast<int>(whole) + 127) << 23) };
 }
 
@@ -360,7 +361,7 @@ static float curve_at(float difference, float scale, float strength,
     } else {
         const auto [fraction, part] = split_power(d * args.curve_scale, power);
         above = (high ? difference * above : above) * square * part;
-        above = low || high ? std::fma(fraction, above, above)
+        above = low || high ? fused(fraction, above, above)
                             : above * (fraction + 1.0f);
     }
     if (!low && !high) {
@@ -373,7 +374,7 @@ static float curve_at(float difference, float scale, float strength,
     // its last bit depends on the CPU. This follows it there.
     const float estimate = _mm_cvtss_f32(_mm_rcp_ss(_mm_set_ss(below)));
     const float quotient = above * estimate;
-    return std::fma(-estimate, std::fma(quotient, below, -above), quotient);
+    return fused(-estimate, fused(quotient, below, -above), quotient);
 #else
     return above / below;
 #endif
@@ -409,7 +410,7 @@ static std::vector<float> fine_table(const FineArgs & args, int bits,
         table.push_back(curve_at(static_cast<float>(i), scale, strength, args));
     }
     for (int i = -peak; i <= peak; ++i) {
-        const float v = std::fma(static_cast<float>(i), equalize, half);
+        const float v = fused(static_cast<float>(i), equalize, half);
         table.push_back(
             std::nearbyint(std::clamp(v, 0.0f, static_cast<float>(peak))));
     }
