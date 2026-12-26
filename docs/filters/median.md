@@ -40,4 +40,4 @@ cleaned = core.vsfeel.Median(clip, radius=3)
 
 ## `radius=1` and `std.Median`
 
-VapourSynth's own `core.std.Median` runs on the GPU, too, and gives the same result as `radius=1` everywhere but in the outermost row or column of pixels on each side. There this filter mirrors the picture like zsmooth. If you only need a 3x3 median, there is no need to switch.
+`core.std.Median` from VapourSynth runs on the GPU, too, and gives the same result as `radius=1` everywhere but in the outermost row or column of pixels on each side. There this filter mirrors the picture like zsmooth. If you only need a 3x3 median, there is no need to switch.
