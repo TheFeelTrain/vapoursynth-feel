@@ -82,7 +82,6 @@ FILTERS = {
     "artcnn": "trt4",  # or another of ARTCNN_REFERENCES
     "bilateral": "vszip",
     "bm3d": "vszip",
-    "compensate": "mvu",
     "dctfilter": "dctf",
     "deband": "vszip",
     "deblock": "deblock",
@@ -101,12 +100,11 @@ VARIANTS: dict[str, tuple[tuple[str, str], ...]] = {
 }
 # Every row takes the one that is the fastest on that GPU, of those that are installed.
 ARTCNN_REFERENCES = ("trt2", "trt4", "trt_rtx", "migx")
-ON_CPU = ("hysteresis", "mvu", "noise", "zsmooth")
+ON_CPU = ("hysteresis", "noise", "zsmooth")
 NOT_TAKEN = {  # formats that the reference of a filter, or this reference, doesn't support
     "addnoise": ("f16",),
     "artcnn": ("u16",),
     "bm3d": ("u16", "f16"),
-    "compensate": ("f16",),
     "dfttest": ("f16",),
     "hysteresis": ("f16",),
     "migx": ("u16", "f16"),
@@ -115,7 +113,6 @@ NOT_TAKEN = {  # formats that the reference of a filter, or this reference, does
 PACKAGES = {  # else vapoursynth-<name>
     "dctf": "vapoursynth-dctfilter",
     "migx": "vapoursynth-mlrt-migx",
-    "mvu": "vapoursynth-mvutensils",
     "noise": "vsnoise",
     "nss_vk": "vapoursynth-nssfactory",
     "trt2": "tensorrt-cu13-libs",
@@ -124,8 +121,8 @@ PACKAGES = {  # else vapoursynth-<name>
     "vs-jetpack": "vsjetpack",
 }
 ARGS = {"bilateral": "fast=1"}  # the counterpart of vszip's, see _bilateral_build
-# Frames in flight, else 16: zsmooth gets slower with more, and MVUtensils faster.
-REQUESTS = {"compensate": 24, "repair": 8}
+# Frames in flight, else 16: the number that the reference is fastest with.
+REQUESTS = {"repair": 8}
 # Arguments the calls pass that are the defaults anyway, so the hover text leaves them out.
 DEFAULTS = {
     "addnoise": "var=1.0, type=0",
