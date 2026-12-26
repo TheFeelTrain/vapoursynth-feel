@@ -387,7 +387,7 @@ except Exception as exc:
     print("VSFEEL fail: %s: %s" % (type(exc).__name__, exc), flush=True)
     raise SystemExit(3)
 
-worst = max(float(np.abs(got[n] - ref[n]).max()) for n in frames)
+worst = float(np.max([np.abs(got[n] - ref[n]).max() for n in frames]))
 print("RESULT " + json.dumps({"maxdiff": worst}), flush=True)
 """
 )

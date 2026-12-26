@@ -333,7 +333,7 @@ def main():
             continue
         worst = 0.0
         for a, b in zip(solo[name], results[name]):
-            worst = max(worst, float(np.abs(
+            worst = float(np.maximum(worst, np.abs(
                 a.astype(np.float64) - b.astype(np.float64)).max()))
         diffs[name] = worst
 

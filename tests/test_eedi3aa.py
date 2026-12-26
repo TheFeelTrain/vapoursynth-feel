@@ -89,7 +89,7 @@ def _assert_oracle(clip, dtype, frames, field=3, mclip=None, sclip=None, tol=0.0
     for n in frames:
         a = _plane(mine.get_frame(n), 0, clip.width, clip.height, dtype).astype(np.float64)
         b = _plane(ref.get_frame(n), 0, clip.width, clip.height, dtype).astype(np.float64)
-        worst = max(worst, float(np.abs(a - b).max()))
+        worst = np.maximum(worst, np.abs(a - b).max())  # keeps a NaN
     assert worst <= tol, f"oracle mismatch: {worst} > {tol}"
 
 
@@ -108,7 +108,7 @@ def _assert_oracle_planes(clip, dtype, frames, compare_planes, tol=0.0, **kwargs
         for p in compare_planes:
             a = _plane(fm, p, dtype=dtype).astype(np.float64)
             b = _plane(fr, p, dtype=dtype).astype(np.float64)
-            worst = max(worst, float(np.abs(a - b).max()))
+            worst = np.maximum(worst, np.abs(a - b).max())  # keeps a NaN
     assert worst <= tol, f"oracle mismatch: {worst} > {tol}"
 
 
@@ -291,7 +291,7 @@ def test_eedi3aa_yuv_all_planes(bits):
         for p in range(3):
             a = _plane(fm, p, dtype=dtype).astype(np.float64)
             b = _plane(fr, p, dtype=dtype).astype(np.float64)
-            worst = max(worst, float(np.abs(a - b).max()))
+            worst = np.maximum(worst, np.abs(a - b).max())  # keeps a NaN
     assert worst <= (0.0 if bits == 16 else F32_TOL), worst
 
 

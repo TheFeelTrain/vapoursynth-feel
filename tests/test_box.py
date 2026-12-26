@@ -67,11 +67,13 @@ CASES = [
     ("gray16", 1.1, 0),
     ("gray16", 3.5, 1),
     ("gray16", 6, 1),
+    ("gray16", 8, 0),
     ("gray16", 20, 1),
     ("grayh", 4, 0),
+    ("grayh", 8, F16_STEP),
     ("grayh", 1.75, 0),
     ("grayh", 3, F16_STEP),
-    # Subsampled planes have tables of their own.
+    # Subsampled planes use other tables.
     ("yuv420p16", 4, 0),
     ("yuv422ps", 2, 0),
     ("yuv420ph", 4, 0),
@@ -111,6 +113,7 @@ def _worst(a, b, frames=(0,), planes=None):
         fa, fb = cpu_node(a).get_frame(n), cpu_node(b).get_frame(n)
         for p in range(a.format.num_planes) if planes is None else planes:
             x, y = _plane(fa, p).astype(np.float64), _plane(fb, p).astype(np.float64)
+            assert np.isfinite(x).all() and np.isfinite(y).all(), f"frame {n}, plane {p}"
             peak = 1.0 if a.format.sample_type == vs.INTEGER else max(1.0, np.abs(y).max())
             worst = max(worst, np.abs(x - y).max() / peak)
     return worst
@@ -270,10 +273,11 @@ def test_tiny_subsampled_target(clip_yuv420p16):
         assert _worst(_box(small, *size), _ref(small, *size)) <= 1, size
 
 
-def test_identity(clip_gray16):
+def test_identity(clip_gray16, clip_grayh, clip_grays):
     """Omitting the size, or asking for the input size, copies the plane."""
-    for node in (_box(clip_gray16, 640, 360), vs.core.vsfeel.Box(clip_gray16)):
-        assert _worst(node, clip_gray16) == 0
+    for clip in (clip_gray16, clip_grayh, clip_grays):
+        for node in (_box(clip, 640, 360), vs.core.vsfeel.Box(clip)):
+            assert _worst(node, clip) == 0
 
 
 def test_stays_on_the_gpu_and_keeps_props(clip_gray16):
