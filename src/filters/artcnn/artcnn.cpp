@@ -363,24 +363,6 @@ struct StripPlanes {
     ArtCnnRange range {};
 };
 
-static void artcnn_push_slices(const GPUDevice & g, VkCommandBuffer cmd,
-                               VkPipelineLayout layout,
-                               const ForeignBufferSlice * slices,
-                               uint32_t count) {
-    VkDescriptorBufferInfo infos[GPU_MAX_BINDINGS] {};
-    VkWriteDescriptorSet writes[GPU_MAX_BINDINGS] {};
-    for (uint32_t i = 0; i < count; ++i) {
-        infos[i] = { slices[i].buffer, slices[i].offset, slices[i].range };
-        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[i].dstBinding = i;
-        writes[i].descriptorCount = 1;
-        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        writes[i].pBufferInfo = &infos[i];
-    }
-    g.vk->vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0,
-                                 count, writes);
-}
-
 struct WinoSpec {
     int32_t act_mode; // 0=linear, 1=ReLU, 2=SiLU
     int32_t has_skip; // 0 or 1
@@ -794,7 +776,7 @@ static void record_strip(const ArtCnnData * d, VkCommandBuffer cmd,
                 { d->w_first_tail_buf, 0, VK_WHOLE_SIZE },
                 { d->b_buf_handle, 0, VK_WHOLE_SIZE },
             };
-            artcnn_push_slices(g, cmd, d->pipeline_layout, slices, 6);
+            foreign_push_slices(g, cmd, d->pipeline_layout, slices, 6);
         } else {
             const ForeignBufferSlice slices[4] {
                 planes.src[0],
@@ -802,7 +784,7 @@ static void record_strip(const ArtCnnData * d, VkCommandBuffer cmd,
                 { d->w_first_tail_buf, 0, VK_WHOLE_SIZE },
                 { d->b_buf_handle, 0, VK_WHOLE_SIZE },
             };
-            artcnn_push_slices(g, cmd, d->pipeline_layout, slices, 4);
+            foreign_push_slices(g, cmd, d->pipeline_layout, slices, 4);
         }
         gpu_push_constants(g, cmd, d->pipeline_layout, &pc, sizeof(pc));
         g.vk->vkCmdDispatch(cmd, gx_ft, static_cast<uint32_t>((h0 + 7) / 8), 1);
@@ -857,7 +839,7 @@ static void record_strip(const ArtCnnData * d, VkCommandBuffer cmd,
                 { d->b_buf_handle, 0, VK_WHOLE_SIZE },
                 dst(0),
             };
-            artcnn_push_slices(g, cmd, d->pipeline_layout, slices, 6);
+            foreign_push_slices(g, cmd, d->pipeline_layout, slices, 6);
         } else {
             const ForeignBufferSlice slices[4] {
                 { scratch[in_slot], 0, VK_WHOLE_SIZE },
@@ -865,7 +847,7 @@ static void record_strip(const ArtCnnData * d, VkCommandBuffer cmd,
                 { d->w_first_tail_buf, 0, VK_WHOLE_SIZE },
                 { d->b_buf_handle, 0, VK_WHOLE_SIZE },
             };
-            artcnn_push_slices(g, cmd, d->pipeline_layout, slices, 4);
+            foreign_push_slices(g, cmd, d->pipeline_layout, slices, 4);
         }
         gpu_push_constants(g, cmd, d->pipeline_layout, &pc, sizeof(pc));
         const uint32_t tail_gx =

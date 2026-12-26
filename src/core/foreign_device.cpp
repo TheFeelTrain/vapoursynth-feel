@@ -986,7 +986,18 @@ std::string ForeignSession::upload_table(VSCore * core, const void * data,
                                    .regionCount = 1,
                                    .pRegions = &region };
     vk.vkCmdCopyBuffer2(cmd, &copy);
-    gpu_stage_barrier(gpu(), cmd);
+    VkMemoryBarrier2 mb {};
+    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+    mb.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    mb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    mb.dstAccessMask =
+        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_UNIFORM_READ_BIT;
+    VkDependencyInfo dep {};
+    dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dep.memoryBarrierCount = 1;
+    dep.pMemoryBarriers = &mb;
+    vk.vkCmdPipelineBarrier2(cmd, &dep);
     if (VkResult r = vk.vkEndCommandBuffer(cmd); r != VK_SUCCESS) {
         return fail(vk_err("vkEndCommandBuffer(upload)", r));
     }

@@ -662,22 +662,20 @@ static void barrier_prescreen_to_predict(const GPUDevice & g,
     g.vk->vkCmdPipelineBarrier2(cmd, &dep);
 }
 
-static void nnedi3_push_slices(const GPUDevice & g, VkCommandBuffer cmd,
-                               VkPipelineLayout layout,
-                               const ForeignBufferSlice * slices,
-                               uint32_t count) {
-    VkDescriptorBufferInfo infos[4] {};
-    VkWriteDescriptorSet writes[4] {};
-    for (uint32_t i = 0; i < count; ++i) {
-        infos[i] = { slices[i].buffer, slices[i].offset, slices[i].range };
-        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[i].dstBinding = i;
-        writes[i].descriptorCount = 1;
-        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        writes[i].pBufferInfo = &infos[i];
-    }
-    g.vk->vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0,
-                                 count, writes);
+// Every plane's two indirect structs, {groupsX, groupsY, groupsZ} with the
+// count behind the first, sit at the head of the scratch, so one update
+// resets them all.
+static void nnedi3_reset_indirect(const GPUDevice & g, VkCommandBuffer cmd,
+                                  VkBuffer scratch) {
+    static constexpr std::array<uint32_t, 3 * 8> reset = [] {
+        std::array<uint32_t, 3 * 8> r {};
+        for (size_t i = 0; i < r.size(); i += 4) {
+            r[i + 1] = r[i + 2] = 1;
+        }
+        return r;
+    }();
+    g.vk->vkCmdUpdateBuffer(cmd, scratch, 0, sizeof(reset), reset.data());
+    barrier_transfer_to_compute(g, cmd);
 }
 
 // ---------------------------------------------------------------------------
@@ -818,16 +816,7 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
             const ForeignBuffer & scratch =
                 d->f_scratch[static_cast<size_t>(d->foreign->current_slot())];
             if (d->use_list) {
-                static constexpr std::array<uint32_t, 3 * 8> reset = [] {
-                    std::array<uint32_t, 3 * 8> r {};
-                    for (size_t i = 0; i < r.size(); i += 4) {
-                        r[i + 1] = r[i + 2] = 1;
-                    }
-                    return r;
-                }();
-                g.vk->vkCmdUpdateBuffer(cmd, scratch.buffer, 0, sizeof(reset),
-                                        reset.data());
-                barrier_transfer_to_compute(g, cmd);
+                nnedi3_reset_indirect(g, cmd, scratch.buffer);
             }
             gpu_push_uniform_blocks(g, cmd, d->pipeline_layout, 4,
                                     d->f_tables.buffer, VK_WHOLE_SIZE, 1);
@@ -846,7 +835,7 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
                     src_slices[i], dst_slices[i],
                     d->use_list ? scratch_slice : src_slices[i], weights_slice
                 };
-                nnedi3_push_slices(g, cmd, d->pipeline_layout, slices, 4);
+                foreign_push_slices(g, cmd, d->pipeline_layout, slices, 4);
                 const std::array<int32_t, 6> push {
                     cfg.list_elem, src_strides[i], dst_strides[i],
                     parity,        p * 8,          max_gx
@@ -1009,20 +998,8 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
             cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, d->probe.query, 0);
     }
 
-    // Every plane's two indirect structs, {groupsX, groupsY, groupsZ} with the
-    // count behind the first, sit at the head of the scratch, so one update
-    // resets them all.
     if (d->use_list) {
-        static constexpr std::array<uint32_t, 3 * 8> reset = [] {
-            std::array<uint32_t, 3 * 8> r {};
-            for (size_t i = 0; i < r.size(); i += 4) {
-                r[i + 1] = r[i + 2] = 1;
-            }
-            return r;
-        }();
-        d->gpu->vk->vkCmdUpdateBuffer(cmd, scratch.buffer, 0, sizeof(reset),
-                                      reset.data());
-        barrier_transfer_to_compute(*d->gpu, cmd);
+        nnedi3_reset_indirect(*d->gpu, cmd, scratch.buffer);
     }
 
     rt_lap(kLapFills); // scratch + indirect reset + its barrier
@@ -1501,9 +1478,11 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
     PFN_vkConvertCooperativeVectorMatrixNV coopvec =
         want_coopvec ? coopvec_convert(*d->gpu, core) : nullptr;
     // On stock VapourSynth the extension lives on a second VkDevice whose
-    // per-frame handover (~60-100 us) eats the gain on small networks. From
-    // nns * qual >= 256 (nns=3 with qual=2, or nns=4) every window wins on
-    // typical 1080p footage (1.7-4.5% network pixels).
+    // per-frame handover (~60-100 us) eats the gain on small networks. Here
+    // `nns` is the neuron count (16..256), not the filter argument (0..4):
+    // from nns * qual >= 256 (128 neurons at arg nns=3 with qual=2, or 256
+    // neurons at arg nns=4 with either quality) every window wins on typical
+    // 1080p footage (1.7-4.5% network pixels).
     static constexpr size_t kForeignCoopVecMinWork = 256;
     if (!coopvec && want_coopvec && nns * num_q >= kForeignCoopVecMinWork) {
         std::string foreign_reason;

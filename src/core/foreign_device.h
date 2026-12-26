@@ -39,6 +39,28 @@ struct ForeignBufferSlice {
     VkDeviceSize offset { 0 }, range { VK_WHOLE_SIZE };
 };
 
+inline void foreign_push_slices(const GPUDevice & g, VkCommandBuffer cmd,
+                                VkPipelineLayout layout,
+                                const ForeignBufferSlice * slices,
+                                uint32_t count) {
+    if (count > GPU_MAX_BINDINGS) {
+        assert(false && "foreign_push_slices exceeds GPU_MAX_BINDINGS");
+        count = GPU_MAX_BINDINGS;
+    }
+    VkDescriptorBufferInfo infos[GPU_MAX_BINDINGS] {};
+    VkWriteDescriptorSet writes[GPU_MAX_BINDINGS] {};
+    for (uint32_t i = 0; i < count; ++i) {
+        infos[i] = { slices[i].buffer, slices[i].offset, slices[i].range };
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[i].pBufferInfo = &infos[i];
+    }
+    g.vk->vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0,
+                                 count, writes);
+}
+
 struct ForeignBuffer {
     VkBuffer buffer { VK_NULL_HANDLE };
     VkDeviceMemory memory { VK_NULL_HANDLE };

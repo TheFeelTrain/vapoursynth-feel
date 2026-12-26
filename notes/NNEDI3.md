@@ -76,7 +76,8 @@ Weights blob `nnedi3_weights.bin` (13,574,928 B, md5 `5c97e25c4a7277d06d3e385137
   `vkConvertCooperativeVectorMatrixNV`), it runs on the core device for all 48
   half-safe networks. On stock VapourSynth R81-R83, it acquires the shared
   second `VkDevice` (`ForeignDevice`, same module as `notes/ARTCNN.md`) for large
-  networks with `nns * qual >= 256` (`nns=3, qual=2`, or `nns=4`); smaller
+  networks with `neurons * qual >= 256` (128 neurons at `nns=3` with `qual=2`, or
+  256 neurons at `nns=4` with either quality); smaller
   networks stay on the core because the ~60-100 us per-frame handover outweighs
   the kernel speedup at typical 2-5% network pixels. Windows above 128 samples
   and 32x4 with 256 neurons keep the f32 form: half does not hold them, up to
@@ -195,10 +196,11 @@ second of standalone loops, as a share of the same loop with literal weights:
   `nsize=0, nns=4, qual=2, pscrn=4` runs 164 us (1.98x) at 2.6% network pixels,
   243 us (2.18x) at 4.5%, and 637 us (2.24x) at 14%; `BasedAA` gains 1.07x at
   4.5% and 1.35x at 14%. Cutoff sweep on 1.7% and 3.0% network-pixel 1080p
-  frames: below `nns * qual = 256`, small windows regress at 1.7% (`defaults`
-  0.66-0.85x, `nsize=0/nns=2/qual=1` 0.73x, `nsize=4/nns=3/qual=1` 0.98x); from
-  `nns * qual >= 256` every window wins (1.12-2.03x at 1.7%, 1.37-2.18x at
-  3.0-4.5%). Real-frame u16 diff against exact f32 across 5 1080p frames
+  frames: below `neurons * qual = 256` (neuron count, not the `nns` argument),
+  small windows regress at 1.7% (`defaults` 0.66-0.85x, `nsize=0/nns=2/qual=1`
+  0.73x, `nsize=4/nns=3/qual=1` 0.98x); from `neurons * qual >= 256` (128
+  neurons at `nns=3` with `qual=2`, or 256 neurons at `nns=4` with either
+  quality) every window wins (1.12-2.03x at 1.7%, 1.37-2.18x at 3.0-4.5%). Real-frame u16 diff against exact f32 across 5 1080p frames
   (`nsize=0/nns=4/qual=2/pscrn=4`, 3.7% net): 2.7% of all pixels differ, mean
   2.36 codes on network pixels (0.087 overall), p99 19, max 91 (152 with `dh`,
   189 in `BasedAA`), zero systematic bias.
@@ -308,5 +310,6 @@ Knobs in `nnedi3.cpp`; `VSFEEL_DEBUG`/`VSFEEL_TRACE` global.
   `VSFEEL_NNEDI3_OSTAGE=1|0` (private publish copy; default 0).
 - `VSFEEL_NNEDI3_PER_NEURON=1|0` — the predictor (needs 32-wide subgroups).
 - `VSFEEL_NNEDI3_COOPVEC=1|0` (tensor cores, default 0; uses the shared second
-  device on stock VapourSynth for `nns * qual >= 256`, or the core device for
-  all 48 half-safe networks if the core enables the extension).
+  device on stock VapourSynth for 128 neurons (`nns=3`) with `qual=2`, or 256
+  neurons (`nns=4`) with either quality, or the core device for all 48 half-safe
+  networks if the core enables the extension).
