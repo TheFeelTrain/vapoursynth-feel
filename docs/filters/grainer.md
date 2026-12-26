@@ -13,7 +13,7 @@ core.vsfeel.Grainer(
     float[] size=2,
     int seed=-1,
     float[] scale=1,
-    float sharp,
+    float[] sharp,
     float[] temporal=[0, 0],
     float[] protect_edges=1,
     float protect_edges_blend=0,
@@ -56,7 +56,7 @@ core.vsfeel.Grainer(
     - Above `1`, the grain is made on a smaller picture and scaled up to the clip, which makes it coarser.
     - Below `1`, the grain is made on a larger picture and scaled down, which makes it weaker: at `0.5`, `gauss` is about half as strong. The blobs of `perlin`, `simplex`, and `fbm_simplex` get smaller, too. To make up for the weaker grain, raise `strength` (with `poisson`, lower it). Lower values of `scale` take longer.
 - ### `sharp`
-    (float, optional): Scales the grain with a bicubic filter of this sharpness when `scale` isn't `1`, both up and down; by default, Lanczos is used instead. It replaces `scaler=GrainFactoryBicubic(sharp)` from vs-jetpack and uses the same numbers: `50` is Catmull-Rom, and higher values are sharper.
+    (float[], optional): Scales the grain with a bicubic filter when `scale` isn't `1`, both up and down; by default, Lanczos is used instead. A single value replaces `scaler=GrainFactoryBicubic(sharp)` from vs-jetpack and uses the same numbers: `50` is Catmull-Rom, and higher values are sharper. Two values `[b, c]` set B and C of the bicubic filter like `scaler=Bicubic(b, c)` in vs-jetpack, such as `[1/3, 1/3]` for Mitchell.
 - ### `temporal`
     (float[], default: `[0, 0]`): Blends grain across neighboring frames so it shimmers less, given as `[weight (0..1), radius (0..15)]`.
 - ### `protect_edges`, `protect_edges_blend`

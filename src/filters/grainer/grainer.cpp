@@ -804,8 +804,17 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
         get_float("protect_neutral_chroma_blend", -1.0, 0.0, huge);
     const bool has_luma = vsapi->mapNumElements(in, "luma_scaling") > 0;
     const double luma_scaling = get_float("luma_scaling", 0.0, -huge, huge);
-    const bool has_sharp = vsapi->mapNumElements(in, "sharp") > 0;
-    const double sharp = get_float("sharp", 50.0, -huge, huge);
+    const auto sharp = get_floats("sharp", 2, -huge, huge);
+    const bool has_sharp = !sharp.empty();
+    double b = 0.0;
+    double c = 0.0;
+    if (sharp.size() == 1) { // GrainFactory's
+        b = sharp[0] / -50.0 + 1.0;
+        c = (1.0 - b) / 2.0;
+    } else if (has_sharp) {
+        b = sharp[0];
+        c = sharp[1];
+    }
     const float across = static_cast<float>(get_float("hcorr", 0.0, 0.0, 1.0));
     const float along = static_cast<float>(get_float("vcorr", 0.0, 0.0, 1.0));
     const bool fixed = get_int("static", 0) != 0;
@@ -1125,8 +1134,7 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
         }
         if (d->scaled) {
             const auto filter = [&](double x) {
-                const double b = sharp / -50.0 + 1.0;
-                return has_sharp ? bicubic(x, b, (1.0 - b) / 2.0) : lanczos3(x);
+                return has_sharp ? bicubic(x, b, c) : lanczos3(x);
             };
             std::array<int, kSteps> before {};
             std::array<int, kSteps> after {};
@@ -1589,7 +1597,7 @@ void vsfeel_register_grainer(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "size:float[]:opt;"
                              "seed:int:opt;"
                              "scale:float[]:opt;"
-                             "sharp:float:opt;"
+                             "sharp:float[]:opt;"
                              "temporal:float[]:opt;"
                              "protect_edges:float[]:opt;"
                              "protect_edges_blend:float:opt;"

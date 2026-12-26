@@ -31,6 +31,7 @@ from harness import make_clip, pixels
 require_optional("vsdeband")
 
 from vsdeband import GrainFactoryBicubic, Grainer
+from vskernels import Bicubic
 
 core = vs.core
 
@@ -54,7 +55,10 @@ def original(clip, kind, **kwargs):
     if kwargs.get("protect_edges") == 0:
         kwargs["protect_edges"] = False
     if "sharp" in kwargs:
-        kwargs["scaler"] = GrainFactoryBicubic(kwargs.pop("sharp"))
+        sharp = kwargs.pop("sharp")
+        kwargs["scaler"] = (
+            Bicubic(*sharp) if isinstance(sharp, list) else GrainFactoryBicubic(sharp)
+        )
     if kwargs.pop("norm_brightness", 0):
         kwargs["post_process"] = Grainer.norm_brightness()
     kwargs = {k: tuple(v) if isinstance(v, list) else v for k, v in kwargs.items()}
@@ -161,6 +165,28 @@ def test_scale(fmt, scale):
         for a, b in zip(pixels(got, 3), pixels(want, 3), strict=True):
             limit = 1.5e-6 if fmt == "YUV422PS" else 0
             assert np.abs(a.astype(np.float64) - b).max() <= limit
+
+
+@pytest.mark.parametrize(
+    "sharp",
+    [
+        [1 / 3, 1 / 3],
+        [0, 0.75],
+        [1, 0],
+        [-1, 1.5],
+        [-0.5, 0.25],
+        [-1, 0],
+        [0, -0.5],
+        [-1, -1],
+        -50.0,
+    ],
+    ids=str,
+)
+@pytest.mark.parametrize("fmt", ["YUV420P8", "YUV420P16", "YUV422PS"])
+def test_sharp(fmt, sharp):
+    """vs-jetpack's Bicubic with B and C or a sharpness, up, down, and both."""
+    for scale in ([1.5, 1.5], [3.3, 3.3], [0.9, 0.9], [0.6, 0.6], [0.25, 0.25], [0.5, 2]):
+        assert_matches(make_clip(fmt), "gauss", (3,), scale=scale, sharp=sharp)
 
 
 @pytest.mark.parametrize("bits", [8, 10, 16])
@@ -544,6 +570,8 @@ def test_stays_on_the_gpu():
         (vs.RGB48, {"strength": [3, 2, 1]}, "same .strength. for all planes"),
         (vs.GRAY16, {"scale": 0.2}, '"scale" must be from 0.25'),
         (vs.GRAY16, {"scale": 50}, '"scale" is too large'),
+        (vs.GRAY16, {"sharp": [0, 0.5, 1]}, '"sharp" takes up to 2 values'),
+        (vs.GRAY16, {"sharp": [0, math.nan]}, '"sharp" must be from'),
         (vs.GRAY16, {"size": 0}, '"size" must be from'),
         (vs.GRAY16, {"temporal": [2, 1]}, "from 0 to 1"),
         (vs.GRAY16, {"temporal": [1, 16]}, '"temporal" must be from 0 to 15'),

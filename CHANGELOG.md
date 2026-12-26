@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - FineDehalo accepts `thmi`, `thma`, `thlimi`, and `thlima` above 255 on float clips, matching vs-jetpack
+- Grainer accepts the B and C of a bicubic filter in `sharp`, as in `sharp=[1/3, 1/3]`, matching `Bicubic(b, c)` in vs-jetpack
 - Grainer accepts `scale` from 0.25 to 1, for each axis on its own if needed, matching vs-jetpack
 - `core.vsfeel.Compensate`, a GPU version of MVUtensils' filter that takes the vectors of `AnalyseMany` as well: the moved neighbors come in one clip for a temporal denoiser, or with `interleave=0` as separate clips
 - `core.vsfeel.AddNoise`, a GPU version of vs-noise, the noise inside Grainer on its own
