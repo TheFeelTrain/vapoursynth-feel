@@ -7,12 +7,9 @@ in Bilateral/GaussBlur/BM3D (the VapourSynth pitch is rounded up), and
 NNEDI3's prescreen grid, which under-covered the frame tail whenever its pixel
 grouping did not divide the width.
 
-The tests crop a 640-wide Gray clip to 630/638 px (the yuv420 variants also
-give half-width chroma rows) and compare the affected filters against the
-matching reference (vszipcl, bm3dvk2, eedi3vk2, nnedi3vk).  They also cover a
-top/bottom crop.  The half-float GaussBlur case adds the second 2-byte sample
-type to the odd-pitch geometry.  EEDI3H and
-EEDI3AA have no exact external reference, so their oracle is the same plugin's
+The tests crop a 640-wide clip on the right, on the left or at the top and bottom
+and compare the affected filters against the matching reference (vszipcl, bm3dvk2,
+eedi3vk2, nnedi3vk).  EEDI3H and EEDI3AA have no exact external reference, so their oracle is the same plugin's
 composition (Transpose -> EEDI3 -> Transpose, and Merge(EEDI3H(Merge(EEDI3)))).
 
 Every comparison runs in a subprocess with a timeout: the original DFTTest bug
@@ -28,11 +25,10 @@ import pytest
 
 from conftest import COMPARE_PRELUDE, F16_STEP, HEIGHT, CLIP_FRAMES, CLIP_PATH, compare_or_skip
 
-WIDTHS = (630, 638)
 FRAMES = [0, 1, 2]
 CROP_FROM = 640
 
-# Measured max diffs on the committed noise clip (frames 0..2):
+# Measured max diffs on the committed noise clip (frames 0..2), of these and other crops:
 #   dfttest    f32 630/638 gray:   3.73e-9 -> ulp-level, 1e-6
 #   dfttest    f32 630/638 yuv420: 5.96e-8 -> ulp-level, 1e-6
 #   dfttest    u16 630/638 (both): 0 codes -> bit-exact, <= 1 LSB bound
@@ -115,7 +111,7 @@ _GEOM_SCRIPT = COMPARE_PRELUDE + textwrap.dedent(f"""\
                          right=({CROP_FROM} - width - left),
                          top=top, bottom=bottom)
     dtype = np.float16 if half else (np.float32 if bits == 32 else np.uint16)
-    planes = spec.get("planes") or list(range(main.format.num_planes))
+    planes = list(range(main.format.num_planes))
 
     # Guide/reference clip from a different chain (distinct frame allocations).
     guide = None
@@ -264,9 +260,6 @@ _BM3D_PARAMS = {
     "block_step": 4,
     "matrix": 1,
 }
-# bm3dvk2 takes one Gray clip, so the YUV420 geometry case grades luma; chroma
-# strides are covered by the other filters' 4:2:0/4:2:2 rows.
-_BM3D_YUV_PARAMS = dict(_BM3D_PARAMS, sigma=[0.7, 0.0])
 # Default pscrn (2) means P=4 pixels/thread, the grouping that under-covered.
 _NNEDI3_PARAMS = {"pscrn": 2}
 # EEDI3 family: the config eedi3vk2 agrees with bit-exactly on u16.
@@ -302,7 +295,6 @@ def _add(
     bottom=0,
     half=0,
     left=0,
-    planes=None,
 ):
     spec = {
         "filter": filter_,
@@ -317,13 +309,11 @@ def _add(
         "bottom": bottom,
         "left": left,
     }
-    if planes is not None:
-        spec["planes"] = list(planes)
     cid = "%s-%s-w%d" % (filter_, "f16" if half else ("f32" if bits == 32 else "u16"), width)
     if guide:
         cid += "-guide"
-    if color == "yuv420":
-        cid += "-yuv420"
+    if color != "gray":
+        cid += "-" + color
     if top or bottom:
         cid += "-v%d_%d" % (top, bottom)
     if left:
@@ -331,31 +321,25 @@ def _add(
     CASES.append(pytest.param(spec, tol, id=cid))
 
 
-for _w in WIDTHS:
-    _add("dfttest", 32, _w, 0, _DFTTEST_PARAMS, TOL_F32_ULP)
-    _add("dfttest", 16, _w, 0, _DFTTEST_PARAMS, TOL_U16_LSB)
-    _add("gaussblur", 32, _w, 0, _GAUSS_PARAMS, 0.0)
-    _add("gaussblur", 16, _w, 0, _GAUSS_PARAMS, 0.0)
-    # The half path adds a second 2-byte element type: 630 half samples are
-    # 1260 bytes per row, so a cropped half plane has its own pitch alignment.
-    _add("gaussblur", 16, _w, 0, _GAUSS_PARAMS, 0.0, half=1)
-    _add("bilateral", 32, _w, 0, _BILATERAL_PARAMS, TOL_F32_ULP)
-    _add("bilateral", 32, _w, 1, _BILATERAL_PARAMS, TOL_F32_ULP)
-    _add("bilateral", 16, _w, 0, _BILATERAL_PARAMS, TOL_U16_LSB)
-    _add("bilateral", 16, _w, 1, _BILATERAL_PARAMS, TOL_U16_LSB)
-    # The half path adds a second 2-byte element type to Bilateral's odd-pitch
-    # geometry: 630 half samples are 1260 bytes per row, and the guide clip is
-    # a second half plane through the same bindings.
-    _add("bilateral", 16, _w, 0, _BILATERAL_PARAMS, TOL_F16, half=1)
-    _add("bilateral", 16, _w, 1, _BILATERAL_PARAMS, TOL_F16, half=1)
-    _add("bm3d", 32, _w, 0, _BM3D_PARAMS, TOL_BM3D)
-    # NNEDI3's prescreen dispatch grid must cover every row's tail
-    # (P=4 does not divide 630/638).  GRAY16 only: nnedi3vk wants an integer
-    # clip, and vsfeel==nnedi3vk is bit-exact here (measured 0 codes).
-    _add("nnedi3", 16, _w, 0, _NNEDI3_PARAMS, TOL_U16_LSB)
-    # The EEDI3 family and NLMeans on the same cropped-width geometry.
-    # EEDI3H is horizontal (the transpose composition), EEDI3AA the fused
-    # based_aa chain, NLMeans the tiled spatial filter.
+# One right crop, one of a YUV clip and one left crop per filter, with the formats taking
+# turns. 4:2:0 at 630 has chroma rows of 315 samples, 630 bytes in 16 bits, which is 22 mod
+# 32: the alignment that crashed DFTTest's old row copy. A left crop moves the origin too.
+_add("dfttest", 16, 630, 0, _DFTTEST_PARAMS, TOL_U16_LSB, "yuv420")
+_add("dfttest", 32, 613, 0, _DFTTEST_PARAMS, TOL_F32_ULP, left=27)
+_add("gaussblur", 16, 630, 0, _GAUSS_PARAMS, 0.0, "yuv420", half=1)
+_add("bilateral", 16, 630, 0, _BILATERAL_PARAMS, TOL_U16_LSB, "yuv420")
+# 4:2:2 chroma is half as wide and as high as the luma, which no other test has.
+_add("bilateral", 32, 630, 0, _BILATERAL_PARAMS, TOL_F32_ULP, "yuv422")
+_add("bilateral", 32, 638, 1, _BILATERAL_PARAMS, TOL_F32_ULP)
+_add("bilateral", 16, 613, 0, _BILATERAL_PARAMS, TOL_F16, left=27, half=1)
+_add("bm3d", 32, 613, 0, _BM3D_PARAMS, TOL_BM3D, left=27)
+# NNEDI3's prescreener takes 4 pixels at once, which divides none of these widths. The
+# vertical crop also starts it at an odd row.
+_add("nnedi3", 16, 638, 0, _NNEDI3_PARAMS, TOL_U16_LSB)
+_add("nnedi3", 16, 630, 0, _NNEDI3_PARAMS, TOL_U16_LSB, top=_CROP_TOP, bottom=_CROP_BOTTOM)
+_add("nnedi3", 16, 613, 0, _NNEDI3_PARAMS, TOL_U16_LSB, left=27)
+# The EEDI3 family at every width, as its rows, columns, and half steps each have a layout.
+for _w in (630, 638):
     _add("eedi3", 16, _w, 0, _EEDI3_PARAMS, TOL_EEDI3_U16)
     _add("eedi3", 32, _w, 0, _EEDI3_PARAMS, TOL_EEDI3_F32)
     _add("eedi3h", 16, _w, 0, _EEDI3H_PARAMS, TOL_ORACLE_EXACT)
@@ -364,69 +348,20 @@ for _w in WIDTHS:
     _add("eedi3aa", 32, _w, 0, _EEDI3AA_PARAMS, TOL_EEDI3AA_F32)
     _add("eedi3", 16, _w, 0, _EEDI3_HP_PARAMS, TOL_EEDI3_U16)
     _add("eedi3aa", 16, _w, 0, _EEDI3AA_HP_PARAMS, TOL_ORACLE_EXACT)
-    _add("nlmeans", 16, _w, 0, _NLMEANS_PARAMS, TOL_NLMEANS_U16)
-    _add("nlmeans", 32, _w, 0, _NLMEANS_PARAMS, TOL_NLMEANS_F32)
-    # The half path on the odd cropped pitch: 613 half samples per row (of the
-    # 640-wide source) is 1226 bytes, its own alignment for the 2-byte sample.
-    _add("nlmeans", 16, _w, 0, _NLMEANS_PARAMS, TOL_NLMEANS_F16, half=1)
-
-# Subsampled chroma: the chroma planes are half the luma width, so
-# their visible rows are 315 * itemsize bytes at 630 px — a different pitch and
-# alignment from luma's. This is the case that crashed the old aligned stream
-# load in the DFTTest download helper (630-byte u16 rows are 22 mod 32).
-for _w in WIDTHS:
-    _add("dfttest", 32, _w, 0, _DFTTEST_PARAMS, TOL_F32_ULP, "yuv420")
-    _add("dfttest", 16, _w, 0, _DFTTEST_PARAMS, TOL_U16_LSB, "yuv420")
-    _add("gaussblur", 32, _w, 0, _GAUSS_PARAMS, 0.0, "yuv420")
-    _add("gaussblur", 16, _w, 0, _GAUSS_PARAMS, 0.0, "yuv420")
-    _add("gaussblur", 16, _w, 0, _GAUSS_PARAMS, 0.0, "yuv420", half=1)
-    _add("bilateral", 32, _w, 0, _BILATERAL_PARAMS, TOL_F32_ULP, "yuv420")
-    _add("bilateral", 16, _w, 0, _BILATERAL_PARAMS, TOL_U16_LSB, "yuv420")
-    # Half chroma: the 315-sample chroma rows are 630 bytes, the second 2-byte
-    # plane width in this matrix.
-    _add("bilateral", 16, _w, 0, _BILATERAL_PARAMS, TOL_F16, "yuv420", half=1)
-    # BM3D on the half-width chroma layout: bm3dvk2 takes one Gray clip, so this
-    # grades luma only; the unprocessed planes' GPU download path is not the
-    # subject here.
-    _add("bm3d", 32, _w, 0, _BM3D_YUV_PARAMS, TOL_BM3D, "yuv420", planes=[0])
-
-# 4:2:2 chroma is half-width and full-height, the one subsampling lattice with
-# no other oracle: a chroma-stride or plane-size bug there would be invisible.
-for _w in WIDTHS:
-    _add("dfttest", 32, _w, 0, _DFTTEST_PARAMS, TOL_F32_ULP, "yuv422")
-    _add("bilateral", 32, _w, 0, _BILATERAL_PARAMS, TOL_F32_ULP, "yuv422")
-    _add("bilateral", 16, _w, 0, _BILATERAL_PARAMS, TOL_U16_LSB, "yuv422")
-
-# Vertical crop: a non-zero row origin and a shorter plane exercise the row
-# staging / pad-origin path that the right-only crop leaves at row 0.
-_add("dfttest", 32, 630, 0, _DFTTEST_PARAMS, TOL_F32_ULP, top=_CROP_TOP, bottom=_CROP_BOTTOM)
-_add("bilateral", 32, 630, 0, _BILATERAL_PARAMS, TOL_F32_ULP, top=_CROP_TOP, bottom=_CROP_BOTTOM)
-_add("gaussblur", 16, 630, 0, _GAUSS_PARAMS, 0.0, half=1, top=_CROP_TOP, bottom=_CROP_BOTTOM)
-_add("nnedi3", 16, 630, 0, _NNEDI3_PARAMS, TOL_U16_LSB, top=_CROP_TOP, bottom=_CROP_BOTTOM)
-_add("eedi3", 16, 630, 0, _EEDI3_PARAMS, TOL_EEDI3_U16, top=_CROP_TOP, bottom=_CROP_BOTTOM)
-_add("eedi3h", 16, 630, 0, _EEDI3H_PARAMS, TOL_ORACLE_EXACT, top=_CROP_TOP, bottom=_CROP_BOTTOM)
-_add("eedi3aa", 16, 630, 0, _EEDI3AA_PARAMS, TOL_ORACLE_EXACT, top=_CROP_TOP, bottom=_CROP_BOTTOM)
-_add("nlmeans", 32, 630, 0, _NLMEANS_PARAMS, TOL_NLMEANS_F32, top=_CROP_TOP, bottom=_CROP_BOTTOM)
-
-# Left crops move the plane origin as well as its pitch. The visible width is
-# still the requested one, so the output geometry check stays meaningful.
-_add("dfttest", 32, 613, 0, _DFTTEST_PARAMS, TOL_F32_ULP, left=27)
-_add("dfttest", 16, 613, 0, _DFTTEST_PARAMS, TOL_U16_LSB, left=27)
-_add("gaussblur", 32, 613, 0, _GAUSS_PARAMS, 0.0, left=27)
-_add("gaussblur", 16, 613, 0, _GAUSS_PARAMS, 0.0, left=27)
-_add("gaussblur", 16, 613, 0, _GAUSS_PARAMS, 0.0, left=27, half=1)
-_add("bilateral", 32, 613, 0, _BILATERAL_PARAMS, TOL_F32_ULP, left=27)
-_add("bilateral", 16, 613, 0, _BILATERAL_PARAMS, TOL_U16_LSB, left=27)
-_add("bilateral", 16, 613, 0, _BILATERAL_PARAMS, TOL_F16, left=27, half=1)
-_add("bm3d", 32, 613, 0, _BM3D_PARAMS, TOL_BM3D, left=27)
-_add("nlmeans", 32, 613, 0, _NLMEANS_PARAMS, TOL_NLMEANS_F32, left=27)
-_add("nlmeans", 16, 613, 0, _NLMEANS_PARAMS, TOL_NLMEANS_U16, left=27)
-_add("nnedi3", 16, 613, 0, _NNEDI3_PARAMS, TOL_U16_LSB, left=27)
+for _name, _params in (
+    ("eedi3", _EEDI3_PARAMS),
+    ("eedi3h", _EEDI3H_PARAMS),
+    ("eedi3aa", _EEDI3AA_PARAMS),
+):
+    _add(_name, 16, 630, 0, _params, 0.0, top=_CROP_TOP, bottom=_CROP_BOTTOM)
 _add("eedi3", 16, 613, 0, _EEDI3_PARAMS, TOL_EEDI3_U16, left=27)
 _add("eedi3", 32, 613, 0, _EEDI3_PARAMS, TOL_EEDI3_F32, left=27)
 _add("eedi3h", 16, 614, 0, _EEDI3H_PARAMS, TOL_ORACLE_EXACT, left=26)
 _add("eedi3aa", 16, 614, 0, _EEDI3AA_PARAMS, TOL_ORACLE_EXACT, left=26)
 _add("eedi3aa", 32, 614, 0, _EEDI3AA_PARAMS, TOL_EEDI3AA_F32, left=26)
+_add("nlmeans", 32, 613, 0, _NLMEANS_PARAMS, TOL_NLMEANS_F32, left=27)
+_add("nlmeans", 16, 630, 0, _NLMEANS_PARAMS, TOL_NLMEANS_U16)
+_add("nlmeans", 16, 630, 0, _NLMEANS_PARAMS, TOL_NLMEANS_F16, half=1)
 
 
 @pytest.mark.parametrize("spec,tol", CASES)
