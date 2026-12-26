@@ -96,9 +96,14 @@ struct Tuning {
     int artcnn_c4f32_strip_h = 0;
     // Target input pixels per strip for R8F64-class models (<= 64 channels,
     // cost < 2): ~1.05M px (544 rows at 1080p) by default; ~2.09M px (full
-    // 1080p frame, four 544-row strips at 2160p) on discrete Radeon. Heavier
-    // plain-only models (such as R16F96) stay on the 1920 * 544 base.
+    // 1080p frame, four 544-row strips at 2160p) on discrete Radeon and on
+    // Ampere+ NVIDIA GPUs with >= 46 SMs (gated by
+    // artcnn_large_strip_coopmat_only). Heavier models (such as R16F96) stay on
+    // the 1920 * 544 base.
     int artcnn_large_strip_px = 1920 * 544;
+    // Apply artcnn_large_strip_px only when the cooperative-matrix path is
+    // active; plain Winograd stays on the 1920 * 544 base.
+    bool artcnn_large_strip_coopmat_only = false;
     // Pre-record the internal ArtCNN Winograd chain into reusable secondary
     // command buffers on NVIDIA so per-frame recording does not hit the
     // driver's slow [vkrt] probe phase on sustained runs.
@@ -176,6 +181,18 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver, uint32_t warps,
         t.artcnn_wino_t4_f32 = mesh_derivatives;
         t.artcnn_coopmat = true;
         t.artcnn_c4f16_strip_h = 256;
+        // Full 1080p frame in one submission (four 544-row strips at 2160p) on
+        // Ampere+ cards with >= 46 SMs on the cooperative-matrix path (measured
+        // ~12.4 ms on RTX 5090, ~25.4 ms on RTX 5070 Ti; Turing and smaller
+        // cards keep 544-row strips). The vram_limit / 8 guard decides whether
+        // the core's reported VRAM limit fits the 1012.5 MiB (1,062 MB)
+        // full-frame scratch, so in practice this applies to cards with 16 GB
+        // or more (a 12 GB RTX 4070 halves to 544 rows; full-frame there gave
+        // +3% for +450 MiB VRAM).
+        if (warps >= 48 && compute_units >= 46) {
+            t.artcnn_large_strip_px = 1920 * 1088;
+            t.artcnn_large_strip_coopmat_only = true;
+        }
         t.artcnn_sec_cb = true;
     }
     return t;

@@ -295,7 +295,7 @@ static const SingleShaderRow kWinoCmShaders[4] {
     { { artcnn_wino_cm_f32_fp16_spv, artcnn_wino_cm_f32_fp16_spv_size },
       { .x = 32, .y = 4, .z = 1, .shared_bytes = 22816 } },
     { { artcnn_wino_cm_f64_fp16_spv, artcnn_wino_cm_f64_fp16_spv_size },
-      { .x = 32, .y = 8, .z = 1, .shared_bytes = 22816 } },
+      { .x = 32, .y = 4, .z = 1, .shared_bytes = 32032 } },
     { { artcnn_wino_cm_f96_fp16_spv, artcnn_wino_cm_f96_fp16_spv_size },
       { .x = 32, .y = 12, .z = 1, .shared_bytes = 46688 } },
 };
@@ -1397,7 +1397,7 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
                 d->exec_gpu = &d->foreign->gpu();
                 d->wino_coopmat = true;
                 d->wino_coopmat_amd = use_amd;
-                if (d->scale == 2 &&
+                if (d->scale == 2 && !use_amd &&
                     d->foreign->device().has_coopmat_16x8x16_fp32() &&
                     d->exec_gpu->resolve_subgroup_size(32, 128u,
                                                        tail_cm_sg_size)) {
@@ -1436,9 +1436,11 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
     // for heavier plain-only networks such as R16F96.
     const bool small = d->arch == 0 && d->channels <= 32;
     const int cost = d->num_layers * d->channels * d->channels / (27 * 64 * 64);
-    const int base_strip_px = (cost < 2 && d->channels <= 64)
-                                  ? tuning.artcnn_large_strip_px
-                                  : (1920 * 544);
+    const int base_strip_px =
+        (cost < 2 && d->channels <= 64 &&
+         (d->wino_coopmat || !tuning.artcnn_large_strip_coopmat_only))
+            ? tuning.artcnn_large_strip_px
+            : (1920 * 544);
     const int target_strip_px =
         base_strip_px /
         ((d->wino_coopmat && d->channels == 96) ? 1 : std::max(1, cost / 2));
@@ -1953,8 +1955,14 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
     const uint32_t tail_req_sg = d->tail_coopmat ? tail_cm_sg_size : 0u;
     const bool tail_full_sg = d->tail_coopmat;
 
-    // PIXEL_MAJOR (block-16 at F=96), and OUT_PLANES of the 1x tail.
-    const int32_t layout_spec[2] { d->wino_coopmat ? 1 : 0, d->out_ch };
+    // PIXEL_MAJOR: 0 = plane-major (plain Winograd), 1 = pixel-major
+    // (F<=32 NVIDIA coopmat and AMD coopmat), 2 = block-16 [y][cb16][x][16 ch]
+    // (F=64 NVIDIA coopmat; F=96 always uses block-16 when PIXEL_MAJOR != 0).
+    const int32_t feature_layout =
+        !d->wino_coopmat
+            ? 0
+            : ((!d->wino_coopmat_amd && d->channels == 64) ? 2 : 1);
+    const int32_t layout_spec[2] { feature_layout, d->out_ch };
     static constexpr VkSpecializationMapEntry kLayoutEntries[2] {
         { 0, 0, sizeof(int32_t) },
         { 1, sizeof(int32_t), sizeof(int32_t) },
