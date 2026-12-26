@@ -10,10 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - FineDehalo accepts `thmi`, `thma`, `thlimi`, and `thlima` above 255 on float clips, matching vs-jetpack
 - Grainer accepts the B and C of a bicubic filter in `sharp`, as in `sharp=[1/3, 1/3]`, matching `Bicubic(b, c)` in vs-jetpack
-- Grainer accepts `scale` from 0.25 to 1, for each axis on its own if needed, matching vs-jetpack
+- Grainer accepts `scale` from 0.25 to 1, for each axis separately if needed, matching vs-jetpack
 - `core.vsfeel.Compensate`, a GPU version of MVUtensils' filter that takes the vectors of `AnalyseMany` as well: the moved neighbors come in one clip for a temporal denoiser, or with `interleave=0` as separate clips
 - `core.vsfeel.ContraDehalo`, a GPU version of `vsrgtools.contrasharpening_dehalo` to restore sharpness after dehaloing
-- `core.vsfeel.AddNoise`, a GPU version of vs-noise, the noise inside Grainer on its own
+- `core.vsfeel.AddNoise`, a GPU version of vs-noise, the standalone noise step from Grainer
 - `vsfeel.prefilter_to_full_range`, a GPU version of vs-jetpack's function. `feel_degrain` now uses it for every curve, also when a preset such as QTGMC's sets `slope`
 - `vsfeel.feel_clamp`, a GPU version of `vsdenoise.mc_clamp` that takes the motion vectors of `feel_degrain`
 - `core.vsfeel.Model` runs ArtCNN's ONNX files like a vs-mlrt plugin, and `vsfeel.Backend` does it for vs-jetpack's `ArtCNN`

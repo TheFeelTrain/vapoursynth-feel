@@ -8,7 +8,39 @@ On Linux with an NVIDIA card, `R8F64` is about as fast as TensorRT with its best
 
 RTX 20 cards need driver 615 or newer on Linux to use their matrix units. Radeon cards from the RX 7000 series on use theirs on Linux, too.
 
-## With vs-jetpack
+```python
+core.vsfeel.Model(
+    clip[] clips,
+    string network_path[,
+    int[] overlap=[0, 0],
+    int[] tilesize,
+    string flexible_output_prop]
+)
+```
+
+## Parameters
+
+- ### `clips`
+    (clip): One clip in 16-bit integer, half float, or 32-bit float.
+
+    | Network | Clip | Result |
+    |---|---|---|
+    | `C4F16`, `C4F32`, `R8F64`, `R16F96`, and their `_DN` and `_DS` versions | Gray | Gray, twice the width and height |
+    | `R8F64_Chroma`, `R8F64_Chroma_DN` | YUV 4:4:4 | The same clip with new U and V planes |
+    | `R8F64_JPEG420`, `R8F64_JPEG444` | RGB (or YUV 4:4:4, for a network that was trained on it) | The same format |
+
+    **Float clips go to the network unchanged, expecting 0 to 1 in every plane.** That includes U and V, which run from -0.5 to 0.5 in VapourSynth and the other filters here, so add 0.5 before and subtract 0.5 after (vs-jetpack does this automatically). 16-bit integer clips need no adjustment: they are converted using `_Range` (`1` = full range, `0` or absent = limited range, except in RGB where absent means full).
+
+- ### `network_path`
+    (string): Path to the ONNX file. It must use one of ArtCNN's two layouts (3x3 convolutions with ReLU, or residual blocks with SiLU) at 16, 32, 64, or 96 channels. Unsupported networks such as Waifu2x and DPIR return an error explaining what does not match.
+- ### `overlap`, `tilesize`
+    (int[], defaults: 0, full frame): Accepted as width and height for vs-mlrt compatibility, but ignored. Frames are always processed in seamless strips that match whole-frame output (unlike tiled backends, which can differ along tile edges) while keeping memory use low.
+- ### `flexible_output_prop`
+    (string, optional): Store each output plane as a gray frame in the frame properties `<name>0`, `<name>1`, and so on, for `std.PropToClip`. The function then returns a dict with `clip` and `num_planes`. Used by vs-jetpack for the chroma networks.
+
+## Examples
+
+With vs-jetpack, download the ONNX files once and pass `vsfeel.Backend` to `ArtCNN`:
 
 ```bash
 vsscale onnx download ArtCNN
@@ -27,38 +59,7 @@ aa = vsfeel.feel_aa(depth(clip, 32), supersampler=ArtCNN.R8F64(backend=vsfeel.Ba
 
 vs-jetpack finds the model file and converts the clip for you, but accepts float clips only. Some of vs-jetpack's steps run on the CPU, so the result can be a CPU clip even if you pass a GPU clip.
 
-## On its own
-
-```python
-core.vsfeel.Model(
-    clip[] clips,
-    string network_path[,
-    int[] overlap=[0, 0],
-    int[] tilesize,
-    string flexible_output_prop]
-)
-```
-
-### Parameters
-
-- ### `clips`
-    (clip): One clip in 16-bit integer, half float, or 32-bit float.
-
-    | Network | Clip | Result |
-    |---|---|---|
-    | `C4F16`, `C4F32`, `R8F64`, `R16F96`, and their `_DN` and `_DS` versions | Gray | Gray, twice the width and height |
-    | `R8F64_Chroma`, `R8F64_Chroma_DN` | YUV 4:4:4 | The same clip with new U and V planes |
-    | `R8F64_JPEG420`, `R8F64_JPEG444` | RGB (or YUV 4:4:4, for a network that was trained on it) | The same format |
-
-    **Float clips go to the network unchanged, expecting 0 to 1 in every plane.** That includes U and V, which run from -0.5 to 0.5 in VapourSynth and the other filters here, so add 0.5 before and subtract 0.5 after (vs-jetpack does this automatically). 16-bit integer clips need no adjustment: they are converted using `_Range` (`1` = full range, `0` or absent = limited range, except in RGB where absent means full).
-- ### `network_path`
-    (string): Path to the ONNX file. It must use one of ArtCNN's two layouts (3x3 convolutions with ReLU, or residual blocks with SiLU) at 16, 32, 64, or 96 channels. Unsupported networks such as Waifu2x and DPIR return an error explaining what does not match.
-- ### `overlap`, `tilesize`
-    (int[], defaults: 0, full frame): Accepted as width and height for vs-mlrt compatibility, but ignored. Frames are always processed in seamless strips that match whole-frame output (unlike tiled backends, which can differ along tile edges) while keeping memory use low.
-- ### `flexible_output_prop`
-    (string, optional): Store each output plane as a gray frame in the frame properties `<name>0`, `<name>1`, and so on, for `std.PropToClip`. The function then returns a dict with `clip` and `num_planes`. Used by vs-jetpack for the chroma networks.
-
-### Examples
+Or call `core.vsfeel.Model` directly with an ONNX file:
 
 ```python
 from vsscale import get_model_path
