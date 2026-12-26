@@ -77,9 +77,10 @@ struct Tuning {
     // +19% on a 5070 Ti Laptop).
     bool artcnn_wino_t4_f32 = false;
     // Winograd GEMM on tensor/matrix cores via VK_KHR_cooperative_matrix (16x16x16).
-    // On by default on NVIDIA Linux (old Turing drivers gated in artcnn.cpp) and
-    // AMD RADV (RDNA3+ Wave64 FP16->FP32 WMMA, via the foreign-device module on
-    // stock VapourSynth R81-R83). Set VSFEEL_ARTCNN_COOPMAT=0 to force plain.
+    // On by default on NVIDIA (Linux and Windows; old Turing drivers gated in
+    // artcnn.cpp) and AMD RADV (RDNA3+ Wave64 FP16->FP32 WMMA, via the
+    // foreign-device module on stock VapourSynth R81-R83). Set
+    // VSFEEL_ARTCNN_COOPMAT=0 to force plain.
     bool artcnn_coopmat = false;
     // AMD RADV Wave64 cooperative-matrix Winograd kernel (16x16x16 FP16->FP32,
     // global A=U + LDS B=V). Set VSFEEL_ARTCNN_COOPMAT_AMD=0 to fall back to the
