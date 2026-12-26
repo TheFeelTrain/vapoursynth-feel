@@ -45,6 +45,7 @@ EXPECTED = {
     "Grainer",
     "HQDering",
     "Hysteresis",
+    "Median",
     "NLMeans",
     "NNEDI3",
     "Recalculate",

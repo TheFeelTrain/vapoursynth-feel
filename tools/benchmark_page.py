@@ -91,6 +91,7 @@ FILTERS = {
     "eedi3": "vszip",
     "gaussblur": "vszip",
     "hysteresis": "hysteresis",
+    "median": "zsmooth",
     "nlmeans": "vszip",
     "nnedi3": "vszip",
     "removegrain": "zsmooth",
@@ -125,7 +126,7 @@ PACKAGES = {  # else vapoursynth-<name>
 }
 ARGS = {"bilateral": "fast=1"}  # the counterpart of vszip's, see _bilateral_build
 # Frames in flight, else 16: the number that the reference is fastest with.
-REQUESTS = {"removegrain": 24, "repair": 8}
+REQUESTS = {"median": 24, "removegrain": 24, "repair": 8}
 # Arguments the calls pass that are the defaults anyway, so the hover text leaves them out.
 DEFAULTS = {
     "addnoise": "var=1.0, type=0",

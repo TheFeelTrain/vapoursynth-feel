@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `core.vsfeel.Model` runs ArtCNN's ONNX files like a vs-mlrt plugin, and `vsfeel.Backend` does it for vs-jetpack's `ArtCNN`
 - `core.vsfeel.Model` automatically uses NVIDIA matrix units (tensor cores) on Linux for networks up to 64 channels, roughly doubling speed. RTX 20 cards need driver 615 or newer
 - `core.vsfeel.RemoveGrain`, a GPU version of zsmooth's filter with all of its modes
+- `core.vsfeel.Median`, a GPU version of zsmooth's filter with a radius of up to 3
 
 ### Fixed
 

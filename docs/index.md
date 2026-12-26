@@ -21,7 +21,7 @@ pip install vapoursynth-feel[jetpack] --extra-index-url https://jaded-encoding-t
 - **Sharpening:** [AWarp](filters/awarp.md), [AWarpSharp](filters/awarpsharp.md), [ContraSharp](filters/contrasharp.md), [FineSharp](filters/finesharp.md), [Unsharpen](filters/unsharpen.md)
 - **Blurring:** [Bilateral](filters/bilateral.md), [GaussBlur](filters/gaussblur.md)
 - **Masking:** [Hysteresis](filters/hysteresis.md), [Retinex](filters/retinex.md)
-- **Utility:** [Box](filters/box.md), [RemoveGrain](filters/removegrain.md), [Repair](filters/repair.md)
+- **Utility:** [Box](filters/box.md), [Median](filters/median.md), [RemoveGrain](filters/removegrain.md), [Repair](filters/repair.md)
 - **Python functions:** [feel_aa](functions/feel_aa.md), [feel_clamp](functions/feel_clamp.md), [feel_degrain](functions/feel_degrain.md), [prefilter_to_full_range](functions/prefilter_to_full_range.md)
 
 See [Backend](functions/backend.md) for how to use these filters inside of vs-jetpack functions.

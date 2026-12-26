@@ -82,6 +82,31 @@ class TestRemoveGrain(FilterTests):
     ]
 
 
+class TestMedian(FilterTests):
+    name = "Median"
+    reference = "zsmooth"
+    args = {"radius": [3, 2, 1]}
+    skip_luma = {"radius": [0, 1, 3]}
+
+    cases = [
+        Case(fmt, {"radius": [r]}, size=size)
+        for fmt in ("GRAY8", "GRAY10", "GRAY16", "GRAYH", "GRAYS")
+        for r in (1, 2, 3)
+        for size in (None, (613, 357), (614, 358), (615, 357))  # ends of the last group
+    ]
+    cases += [
+        Case(fmt, args)
+        for fmt in ("YUV420P8", "YUV420P16", "YUV444PH", "RGB24", "RGBS")
+        for args in ({}, {"radius": [2, 3]}, {"radius": 3, "planes": [0, 2]})
+    ]
+
+    rejects = [
+        ("GRAY16", {"radius": 4}, '"radius" must be 0 to 3'),
+        ("YUV420P16", {"radius": [1, -1]}, '"radius" must be 0 to 3'),
+        ("GRAY32", {}, "8 to 16-bit integer"),
+    ]
+
+
 def hard_clip(fmt, seed):
     """Few levels up to and past the ends of the range (ties, saturation) above plain noise."""
     clip = vs.core.std.BlankClip(format=getattr(vs, fmt), width=197, height=128, length=1)
@@ -123,6 +148,27 @@ def test_remove_grain_ties_and_saturation(fmt, mode, tmp_path):
     actual = vs.core.vsfeel.RemoveGrain(clip, mode=mode)
     bound = AVERAGES.get((fmt[-1], mode), {})
     assert_same(pixels(actual, 0), pixels(expected, 0), tmp_path, f"{fmt}, mode {mode}", **bound)
+
+
+@pytest.mark.parametrize("radius", [1, 2, 3])
+@pytest.mark.parametrize("fmt", ["YUV444P8", "YUV444P16", "YUV444PH", "YUV444PS"])
+def test_median_of_noise(fmt, radius, tmp_path):
+    """Also below 0, where the bits of half need turning around."""
+    clip = hard_clip(fmt, 1)
+    expected = reference_or_skip("zsmooth", "Median").Median(clip, radius)
+    actual = vs.core.vsfeel.Median(clip, radius)
+    assert_same(pixels(actual, 0), pixels(expected, 0), tmp_path, f"{fmt}, radius {radius}")
+
+
+def test_median_of_a_tiny_plane(tmp_path):
+    """Its mirrored samples are in the same few samples. zsmooth needs more than a vector."""
+    clip = make_clip("GRAY16", (5, 4))
+    out = pixels(vs.core.vsfeel.Median(clip, 3), 0)[0]
+    padded = np.pad(pixels(clip, 0)[0], 3, mode="reflect")
+    windows = np.lib.stride_tricks.sliding_window_view(padded, (7, 7))
+    assert_same([out], [np.median(windows, axis=(2, 3)).astype(np.uint16)], tmp_path, "5x4")
+    with pytest.raises(vs.Error, match="too small"):
+        vs.core.vsfeel.Median(make_clip("GRAY16", (8, 3)), 3)
 
 
 @pytest.mark.parametrize("mode", [26, 27, 28])

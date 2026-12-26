@@ -115,6 +115,22 @@ kernel: zsmooth saturates at the end of the type as well, not of the depth.
   after every addition, up to three steps of half away. Here half is rounded once.
 - **13-16** make the first and the last row in any case, as zsmooth does. The original copied them.
 
+### Median
+
+`core.vsfeel.Median(clip, radius)` is zsmooth's Median, bit for bit in every format. A radius of
+1 is RemoveGrain's mode 4. 2 and 3 have `median.comp`, a network of min and max:
+
+- **Sharing:** a thread makes 4x2 samples. Each column is sorted once for all windows it lies in, and
+  pairs of columns are merged once. 87 and 204 min/max per window are left, for two rows at a time.
+- **Merges are macros, not loops.** They write out whole Batcher merges, and the compiler drops what
+  no result needs. A list shorter than its half of a merge sits where the halves meet, and the
+  comparisons with what is missing are left out.
+- **Proof:** a network that is right for all 0/1 inputs is right for all. With sorted columns there
+  are 6^5 and 8^7 of them per window. All were checked.
+- **Half in 16-bit integers:** its bits in the order of the numbers, so two fit in a register.
+- `std.Median` is the same as a radius of 1 but for the border, where it doesn't mirror as zsmooth does.
+- A plane must be larger than the radius both ways, so that a mirrored sample exists.
+
 ## Performance
 
 **Memory-bound with these kernels.** 1080p u16 moves 12.4 MB per frame and f32
@@ -152,6 +168,12 @@ for two or three roundings per pair.
   `shaderFloat16`, which is optional, so it means a second kernel.
 - 8-bit and 10/12-bit input is refused, like every other vsfeel filter. The
   selection is depth-agnostic, so this is a variant-table question.
+
+## Do not retry
+
+- **Median's merges as loops** over constant places, with `[[unroll]]`: RADV took 14 to 23 s for a
+  kernel of 16-bit samples and made 240 000 instructions of it instead of 1300. With f32 it kept
+  the loops and moved the samples through scratch memory.
 
 ## Debug env vars
 
