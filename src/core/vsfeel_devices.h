@@ -77,10 +77,9 @@ struct Tuning {
     // +19% on a 5070 Ti Laptop).
     bool artcnn_wino_t4_f32 = false;
     // Winograd GEMM on tensor cores via VK_KHR_cooperative_matrix (16x16x16).
-    // Stays off by default on stock VapourSynth R83 because the core neither
-    // enables VK_KHR_cooperative_matrix nor exposes whether a VkDevice has it
-    // (the extension adds no device-level commands to probe). Activate manually
-    // with VSFEEL_ARTCNN_COOPMAT=1 on a core that enables the extension.
+    // On by default on NVIDIA (via the foreign-device module on stock
+    // VapourSynth R81-R83); old Turing drivers are gated in artcnn.cpp for
+    // correctness. Set VSFEEL_ARTCNN_COOPMAT=0 to force the plain path.
     bool artcnn_coopmat = false;
     // Strip height for ArtCNN C4F16: 128 fits RDNA MALL (32 MiB), 256 avoids
     // barrier/halo overhead on NVIDIA's wider L2 (+19% at 720p on RTX 5070 Ti).
@@ -142,6 +141,7 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver, uint32_t warps,
         // Only the 50 series gains from 4 tiles per thread. The others lose 2%
         // to 6%, and Turing 28%.
         t.artcnn_wino_t4_f32 = mesh_derivatives;
+        t.artcnn_coopmat = true;
         t.artcnn_c4f16_strip_h = 256;
         t.artcnn_sec_cb = true;
     }

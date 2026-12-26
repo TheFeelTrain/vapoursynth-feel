@@ -1,6 +1,6 @@
 # ArtCNN — notes
 
-**Status: iterating** (ready for review; not merged yet). `core.vsfeel.Model` runs ArtCNN's networks from their ONNX files, with vs-mlrt's arguments: the C and R layouts with any number of blocks, 16, 32, 64, or 96 channels, and 1 to 4 (2x), 1 to 1, 3 to 2, or 3 to 3 planes. That is all 12 ONNX files of release 1.6.2. Plain Winograd is the default on every GPU; an opt-in `VK_KHR_cooperative_matrix` path (`VSFEEL_ARTCNN_COOPMAT=1`, up to 64 channels) works when the VapourSynth Vulkan core enables the extension.
+**Status: iterating** (ready for review; not merged yet). `core.vsfeel.Model` runs ArtCNN's networks from their ONNX files, with vs-mlrt's arguments: the C and R layouts with any number of blocks, 16, 32, 64, or 96 channels, and 1 to 4 (2x), 1 to 1, 3 to 2, or 3 to 3 planes. That is all 12 ONNX files of release 1.6.2. On NVIDIA Linux (from driver 615 on Turing; all Ampere and newer) `VK_KHR_cooperative_matrix` runs by default through a shared second `VkDevice` (`src/core/foreign_device.{h,cpp}`) up to 64 channels; AMD RADV, Windows, and 96-channel models default to plain Winograd.
 
 Scoreboard — sustained 1080p screens (`1920x1080` `GRAYS` input, 20s runs after warmup, `requests=4`, `threads=4`, default settings, `dips=0` on every run):
 
@@ -31,7 +31,7 @@ Peak 16-request VRAM screens on RTX 5070 Ti Laptop (`GRAY16` / `YUV444P16`, defa
 - **Outputs**: a chroma network's frame reuses the source's Y plane without a copy (`newVideoFrame2`), and only planes 1 and 2 are marked written. With `flexible_output_prop` each output plane is a gray GPU frame in the frame properties, which is what vsscale's chroma scalers ask for; `std.PropToClip` passes them on without leaving the GPU.
 - **16-bit integer `_Range`**: `artcnn_u16_range` maps 16-bit samples to `[0, 1]` and back using `_Range` (`1` = full, `0` or absent = limited, matching `zimg` and the other vsfeel filters; RGB is full unless marked). Full-range chroma uses neutral `32768` (`uv_off = 0.5`).
 - **Strip tiling & lazy shared scratch**: frames split vertically into strips whose per-layer start row `y0[l]` rounds down to an even row (`(out_y0 - rem) & ~1`) so 2x2 Winograd tile parity stays bit-identical to full-frame execution. Three (`C`) or four (`R`) scratch buffers are allocated lazily on the first rendered frame under `frame_lock`, serialized by compute storage barriers, and bounded to 2 concurrent in-flight frames. `R` networks and those with 64 or more channels submit one strip per command buffer (`strips_per_submit = 1`), and a network that costs more than twice `R8F64` per pixel gets shorter strips: `R16F96` has 256 rows at 1080p, about 0.25 s each on a busy Radeon 8060S. vs-mlrt's `overlap` and `tilesize` are only checked.
-- **Secondary command buffers on NVIDIA** (`artcnn_ensure_wino_sec_cbs`): when `vsfeel_tuning().artcnn_sec_cb` is enabled (NVIDIA default `true`, AMD `false`), each strip's Winograd loop is recorded once into a `VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT` secondary buffer after scratch allocation and executed via `vkCmdExecuteCommands` between dynamic `ENTRY_FIRST` and `ENTRY_TAIL`. `freeGPUExecPool` drains all submissions before destroying the secondary pool.
+- **Secondary command buffers on NVIDIA** (`artcnn_ensure_wino_sec_cbs`): when `vsfeel_tuning().artcnn_sec_cb` is enabled (NVIDIA default `true`, AMD `false`), each strip's Winograd loop is recorded once into a `VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT` secondary buffer after scratch allocation and executed via `vkCmdExecuteCommands` between dynamic `ENTRY_FIRST` and `ENTRY_TAIL`. `freeGPUExecPool` (or `ForeignSession::wait_idle()` on the foreign device) drains all submissions before destroying the secondary pool.
 - **Tests**: `tests/test_artcnn.py` writes small random networks as ONNX files (`tests/artcnn_network.py`) and compares with the same network in numpy, which was checked once against ONNX Runtime. The released files run where vs-jetpack has downloaded them with `--global`.
 
 ## Performance
@@ -90,7 +90,7 @@ Peak 16-request VRAM screens on RTX 5070 Ti Laptop (`GRAY16` / `YUV444P16`, defa
   | RTX 2080 Ti (595.112.07) | 197 / --- / 324 (1) / --- | 74.0 / --- / 172 (1) / --- | 4.0 / --- / 14.7 (1) / --- |
   | RTX 5070 Ti Laptop, 140 W (615.78.08) | 328 / 728 / 462 (2) / 331 (1) | 135 / 250 / 214 (1) / 177 (1) | 7.8 / 19.3 / 13.3 (1) / 19.3 (1) |
 
-  TensorRT-RTX refuses Turing, and our matrix path is off there, see below.
+  TensorRT-RTX refuses Turing, and our matrix path is off there below driver 615, see below.
 - **Against MIGraphX** (vapoursynth-mlrt-migx 17.1, 1080p, 32-bit float clips, the only ones it takes, from RAM to RAM, 16 requests, 2026-12-26). fps, ours / MIGraphX as two filters that take turns:
 
   | Card | `C4F16` | `C4F32` | `R8F64` |
@@ -102,8 +102,19 @@ Peak 16-request VRAM screens on RTX 5070 Ti Laptop (`GRAY16` / `YUV444P16`, defa
 - **Where TensorRT loses time**: with one stream the card idles during the copies. On the 5070 Ti laptop an inference takes 1.99 ms for `C4F16`, 4.42 for `C4F32` and 74.4 for `R8F64`, the upload 0.29 and the download 1.16. More streams, or frames that stay on the GPU, overlap them.
 - **Rented hosts differ**: `C4F16` ran at 576 and 795 fps in TensorRT on two RTX 5070 Ti hosts, ours at 520 and 477. For the Performance page, a host counts only if neither TensorRT nor vsfeel is more than 5% below the best earlier round with that card. If the third host doesn't meet it either, the best of the three counts: that's so for the RTX 5070 Ti (ours 7% low), the RTX 4070 (TensorRT 8.5% low in `C4F32`) and the RTX 5070 (TensorRT 5.4% low in `C4F16`). For the RTX 4090, TensorRT was at least 14% low on all three in `C4F16`, so its row is from the earlier round. That one had 4 streams for `C4F16` and `C4F32` without a choice, and in `C4F32` TensorRT-RTX was 9% faster there (457 fps with half-float clips).
 - **Clip format**: TensorRT works in half floats, and vs-jetpack converts other clips on the CPU. On the 5070 Ti `C4F16` drops from 792 to 364 fps with 32-bit float clips, ours from 514 to 511. Compare with half-float clips. The page chooses TensorRT's setting with them for f32, too. On the RTX 5090, 5070, 4070 and 3060 hosts of the page it was also the best one with f32 clips, in all 12 cases. On hosts with a slow or busy CPU, which don't count, it was up to 15% behind.
-- **Cooperative matrix path** (`VSFEEL_ARTCNN_COOPMAT=1`): uses `VK_KHR_cooperative_matrix` 16x16x16 FP16 Winograd and 16x8x16 FP32 tail. Stays opt-in because stock VapourSynth Vulkan does not yet enable the device extension.
-- **Turing never takes the matrix path**, not even with the switch: `C4F32` and `R8F64` came out wrong on an RTX 2080 Ti. It's a bug in NVIDIA's compiler for that generation, confirmed by one of its engineers in ggml-org/llama.cpp#19075; llama.cpp turned its path off there, too (#19290).
+- **Cooperative matrix path** (`VSFEEL_ARTCNN_COOPMAT`, on by default on NVIDIA Linux via `src/core/foreign_device.{h,cpp}`): uses `VK_KHR_cooperative_matrix` 16x16x16 FP16 Winograd and 16x8x16 FP32 tail on a shared second `VkDevice` so stock VapourSynth R81–R83 runs tensor-core kernels without core changes. Stays off by default on AMD RADV; Windows foreign-device support will follow in a separate PR once verified on Windows.
+- **Turing takes the matrix path from NVIDIA driver 615 on** (`warps_per_sm == 32`); drivers below 615 stay on the plain path even with `VSFEEL_ARTCNN_COOPMAT=1`. Earlier drivers hit a Turing compiler synchronization bug (confirmed in ggml-org/llama.cpp#19075) that corrupts random pixels in `C4F32` and `R8F64`. Measured across 327,428 frames of `C4F32` and `R8F64` (360p and 1080p, 2026-12-26):
+
+  | Card | Chip | Driver | Frames compared | Wrong pixels |
+  |---|---|---|---:|---:|
+  | RTX 2080 Ti | TU102 | 595.99.02 | — | every run |
+  | RTX 2080 Ti | TU102 | 595.112.07 | — | every run |
+  | RTX 2060 | TU106 | 615.71.09 | 66,524 | 0 |
+  | RTX 2080 Ti | TU102 | 620.70.06 | 64,350 | 0 |
+  | RTX 2070 Super | TU104 | 620.73.04 | 82,059 | 0 |
+  | Titan RTX | TU102 | 620.73.04 | 114,495 | 0 |
+
+  This gate holds for the `ENTRY_WINO_COOPMAT` kernel (`F=16, 32, 64` of `e325bd5`) exactly as it is now: if that kernel is changed in any way, Turing cards must be re-tested before trusting it.
 
 ## Historical
 
@@ -131,7 +142,9 @@ All fps comparisons below are 1080p `GRAYS` `requests=4`, `threads=4` screens.
 
 ## Debug env vars
 
-- `VSFEEL_ARTCNN_COOPMAT`: `=1` turns the cooperative-matrix path on, `=0` off (the default; falls back to plain on Turing and if the device lacks the extension).
+- `VSFEEL_ARTCNN_COOPMAT=0|1`: override the cooperative-matrix path (default on for NVIDIA Linux with driver >= 615 on Turing, off on AMD RADV and Windows; falls back to plain on Turing below driver 615 and when the device lacks the extension).
+- `VSFEEL_FOREIGN_DEVICE=0|1`: override the shared second `VkDevice` used on Linux for extensions VapourSynth's core device does not enable (default on).
+- `VSFEEL_FOREIGN_IMPORT_CACHE=<blocks>`: override the max number of imported core memory blocks cached on the foreign device (default `32`, clamped `4..256`).
 - `VSFEEL_ARTCNN_SEC_CB=0|1`: override pre-recorded Winograd secondary command buffers (default on NVIDIA, off on AMD).
 - `VSFEEL_ARTCNN_STRIP_H=<rows>`: override strip height in input rows (`0` disables stripping).
 - `VSFEEL_ARTCNN_TILES=1|2|4`: override plain FP16 Winograd tiles per lane (`4` applies to `F=32` only; default from device tuning).

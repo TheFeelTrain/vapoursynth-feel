@@ -208,17 +208,151 @@ def test_frames_at_once(monkeypatch, tmp_path, planes_in, planes_out, fmt, flexi
         np.testing.assert_array_equal(got[n], _planes(alone, n))
 
 
-def test_turing_takes_no_matrices():
-    """NVIDIA's compiler gets them wrong there, so the switch has no effect."""
+def test_turing_driver_gate():
+    """Turing refuses matrices below driver 615 (even with the switch) and allows them from 615."""
     script = f"""
 import vapoursynth as vs
 clip = vs.core.std.BlankClip(format=vs.GRAYS, length=1)
 vs.core.vsfeel.Model(clip, {network_file("C", 32)!r})
 """
+    base = os.environ | {"VSFEEL_ARTCNN_COOPMAT": "1", "VSFEEL_DEBUG": "1"}
     turing = {"VSFEEL_LIMIT_VENDOR_ID": str(0x10DE), "VSFEEL_LIMIT_WARPS_PER_SM": "32"}
-    env = os.environ | turing | {"VSFEEL_ARTCNN_COOPMAT": "1", "VSFEEL_DEBUG": "1"}
+    probe_env = base | {"VSFEEL_LIMIT_DRIVER_MAJOR": "615"}
+    probe = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, env=probe_env
+    )
+    assert probe.returncode == 0, probe.stderr[-2000:]
+    host_has_cm = " foreign=1 coopmat=1 " in probe.stderr
+
+    for major in ("595", "614"):
+        env = base | turing | {"VSFEEL_LIMIT_DRIVER_MAJOR": major}
+        run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env)
+        assert run.returncode == 0 and " foreign=0 coopmat=0 " in run.stderr, run.stderr[-2000:]
+
+    env_ok = base | turing | {"VSFEEL_LIMIT_DRIVER_MAJOR": "615"}
+    run_ok = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, env=env_ok
+    )
+    assert run_ok.returncode == 0, run_ok.stderr[-2000:]
+    want = " foreign=1 coopmat=1 " if host_has_cm else " foreign=0 coopmat=0 "
+    assert want in run_ok.stderr, run_ok.stderr[-2000:]
+
+
+def test_foreign_device_fallback(tmp_path):
+    """Disabling the foreign device falls back cleanly to the core at creation."""
+    net = Network("C", 32, 1, 4)
+    path = net.write(tmp_path)
+    script = f"""
+import numpy as np, vapoursynth as vs
+core = vs.core
+clip = core.std.BlankClip(width=64, height=48, format=vs.GRAYS, length=1, color=0.25)
+out = core.vsfeel.Model(clip, {path!r}).std.GPUDownload()
+arr = np.asarray(out.get_frame(0)[0])
+assert arr.shape == (96, 128) and np.isfinite(arr).all()
+"""
+    env = os.environ | {
+        "VSFEEL_ARTCNN_COOPMAT": "1",
+        "VSFEEL_FOREIGN_DEVICE": "0",
+        "VSFEEL_DEBUG": "1",
+    }
     run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env)
-    assert run.returncode == 0 and " coopmat=0 " in run.stderr, run.stderr[-2000:]
+    assert run.returncode == 0 and " foreign=0 coopmat=0 " in run.stderr, run.stderr[-2000:]
+
+
+def test_foreign_device_shared_and_chroma(tmp_path):
+    """Shared foreign device across models, chroma Y pass-through, and flexible_output_prop."""
+    d_luma = tmp_path / "luma"
+    d_chroma = tmp_path / "chroma"
+    d_luma.mkdir()
+    d_chroma.mkdir()
+    p_luma = Network("C", 32, 1, 4).write(d_luma)
+    p_chroma = Network("R", 64, 3, 2).write(d_chroma)
+    script = f"""
+import numpy as np, vapoursynth as vs
+core = vs.core
+g = core.std.BlankClip(width=64, height=48, format=vs.GRAYS, length=6, color=0.3).std.GPUUpload()
+y = core.std.BlankClip(width=64, height=48, format=vs.YUV444P16, length=6, color=[30000, 32768, 32768]).std.GPUUpload()
+a = core.vsfeel.Model(g, {p_luma!r}).std.GPUDownload()
+b = core.vsfeel.Model(y, {p_chroma!r}).std.GPUDownload()
+c = core.vsfeel.Model(y, {p_chroma!r}, flexible_output_prop="P")
+c0 = c["clip"].std.PropToClip("P0").std.GPUDownload()
+c1 = c["clip"].std.PropToClip("P1").std.GPUDownload()
+for n in range(6):
+    fa = np.asarray(a.get_frame(n)[0])
+    fb = b.get_frame(n)
+    assert np.isfinite(fa).all()
+    assert (np.asarray(fb[0]) == 30000).all()
+    np.testing.assert_array_equal(np.asarray(fb[1]), np.asarray(c0.get_frame(n)[0]))
+    np.testing.assert_array_equal(np.asarray(fb[2]), np.asarray(c1.get_frame(n)[0]))
+"""
+    env = os.environ | {
+        "VSFEEL_ARTCNN_COOPMAT": "1",
+        "VSFEEL_FOREIGN_IMPORT_CACHE": "4",
+        "VSFEEL_ARTCNN_STRIP_H": "24",
+        "VSFEEL_ARTCNN_SEC_CB": "1",
+        "VSFEEL_DEBUG": "1",
+    }
+    run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env)
+    assert run.returncode == 0, run.stderr[-2000:]
+    if " foreign=1 coopmat=1 " in run.stderr:
+        assert run.stderr.count("[vsfeel] foreign VkDevice on ") == 1, run.stderr[-2000:]
+
+
+def test_foreign_device_reload_and_two_cores(tmp_path):
+    """Two concurrent cores and a reload each destroy their foreign VkDevice cleanly."""
+    path = Network("C", 16, 1, 4).write(tmp_path)
+    script = f"""
+import gc, numpy as np, vapoursynth as vs
+
+class MultiPolicy(vs.EnvironmentPolicy):
+    def on_policy_registered(self, api):
+        self.api, self.cur = api, None
+    def on_policy_cleared(self):
+        pass
+    def get_current_environment(self):
+        return self.cur
+    def set_environment(self, env):
+        old, self.cur = self.cur, env
+        return old
+    def is_alive(self, env):
+        return env is not None
+
+p = MultiPolicy()
+vs.register_policy(p)
+
+def make_env():
+    env = p.api.create_environment()
+    p.set_environment(env)
+    c = vs.core.core
+    src = c.std.BlankClip(width=64, height=48, format=vs.GRAYH, length=3, color=0.25)
+    out = c.vsfeel.Model(src, {path!r}).std.GPUDownload()
+    return env, c, src, out
+
+e1, c1, s1, m1 = make_env()
+e2, c2, s2, m2 = make_env()
+assert c1 is not c2
+assert np.isfinite(np.asarray(m1.get_frame(0)[0])).all()
+assert np.isfinite(np.asarray(m2.get_frame(0)[0])).all()
+del m1, s1, c1
+gc.collect()
+p.api.destroy_environment(e1)
+# Core 2 stays usable after Core 1 (and its foreign VkDevice) is destroyed.
+assert np.isfinite(np.asarray(m2.get_frame(1)[0])).all()
+del m2, s2, c2
+gc.collect()
+p.api.destroy_environment(e2)
+# Reload: a fresh core after teardown creates and tears down a new foreign VkDevice.
+e3, c3, s3, m3 = make_env()
+assert np.isfinite(np.asarray(m3.get_frame(0)[0])).all()
+del m3, s3, c3
+gc.collect()
+p.api.destroy_environment(e3)
+"""
+    env = os.environ | {"VSFEEL_ARTCNN_COOPMAT": "1", "VSFEEL_DEBUG": "1"}
+    run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env)
+    assert run.returncode == 0, run.stderr[-2000:]
+    if " foreign=1 coopmat=1 " in run.stderr:
+        assert run.stderr.count("[vsfeel] foreign VkDevice on ") == 3, run.stderr[-2000:]
 
 
 # ---------------------------------------------------------------------------

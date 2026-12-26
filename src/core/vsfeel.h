@@ -462,6 +462,8 @@ struct GPUDevice {
     // off this, not the PCI vendor, because one vendor ships several compilers
     // (AMD's RADV/ACO and its proprietary LLPC share a vendorID).
     uint32_t driver_id {};
+    // Raw VkPhysicalDeviceProperties::driverVersion (vendor-specific bit layout).
+    uint32_t driver_version {};
     // VkPhysicalDeviceProperties::vendorID/deviceID (PCI IDs), for the tables
     // that key a device fact by part.
     uint32_t vendor_id {};
@@ -602,6 +604,16 @@ struct GPUDevice {
 // the core's message when no usable device exists.
 std::variant<std::shared_ptr<GPUDevice>, std::string>
 get_gpu_device(VSCore * core, const VSAPI * vsapi);
+
+// Attach the shared on-disk pipeline cache layout to a GPUDevice (used by both
+// the core device and core/foreign_device.cpp).
+void vsfeel_configure_pipeline_cache(GPUDevice & dev,
+                                     const VkPhysicalDeviceProperties & props);
+
+// Check whether a physical device advertises a Vulkan device extension.
+bool vsfeel_device_extension_present(const VSVulkanFunctions * vk,
+                                     VkPhysicalDevice physical,
+                                     const char * name);
 
 // Core frame planes are bound with VK_WHOLE_SIZE, and the core does not cap
 // their allocation; reject a plane whose buffer exceeds this device's range.
@@ -1107,6 +1119,14 @@ inline float vsfeel_least_square(float threshold, bool whole) {
 // tuning, so it is not in vsfeel_devices.h.
 inline bool vsfeel_is_nvidia(const GPUDevice & gpu) {
     return vsfeel_limit_u32("VSFEEL_LIMIT_VENDOR_ID", gpu.vendor_id) == 0x10de;
+}
+
+// NVIDIA packs its major driver version in bits [31:22] of
+// VkPhysicalDeviceProperties::driverVersion (10 bits; VK_API_VERSION_MAJOR
+// masks to 7 bits and wraps at 128).
+inline uint32_t vsfeel_nvidia_driver_major(const GPUDevice & gpu) {
+    return vsfeel_limit_u32("VSFEEL_LIMIT_DRIVER_MAJOR",
+                            (gpu.driver_version >> 22) & 0x3ffu);
 }
 
 // Folds a 1D workgroup count into the device's per-dimension limits: a dispatch

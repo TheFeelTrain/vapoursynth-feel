@@ -679,7 +679,7 @@ static void save_pipeline_cache(GPUDevice & dev, GpuPipelineCache & cache) {
     }
 }
 
-static void configure_pipeline_cache(GPUDevice & dev,
+void vsfeel_configure_pipeline_cache(GPUDevice & dev,
                                      const VkPhysicalDeviceProperties & props) {
     const CacheLayout layout = cache_layout_for(props);
     dev.pipeline_cache_dir = layout.dir;
@@ -728,7 +728,7 @@ static std::array<uint32_t, 2> version_components() {
 static std::mutex g_gpu_lock;
 static std::map<VkDevice, std::weak_ptr<GPUDevice>> g_gpu_devices;
 
-static bool device_extension_present(const VSVulkanFunctions * vk,
+bool vsfeel_device_extension_present(const VSVulkanFunctions * vk,
                                      VkPhysicalDevice physical,
                                      const char * name) {
     uint32_t count = 0;
@@ -1006,6 +1006,7 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
     dev->vendor_id = props.properties.vendorID;
     dev->device_id = props.properties.deviceID;
     dev->driver_id = driver.driverID;
+    dev->driver_version = props.properties.driverVersion;
     dev->subgroup_size = subgroup.subgroupSize;
     dev->min_subgroup_size = size_control.minSubgroupSize;
     dev->max_subgroup_size = size_control.maxSubgroupSize;
@@ -1026,8 +1027,9 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
 
     VkPhysicalDeviceProperties2 unit_props {};
     unit_props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-    if (device_extension_present(vk, handles.physicalDevice,
-                                 VK_NV_SHADER_SM_BUILTINS_EXTENSION_NAME)) {
+    if (vsfeel_device_extension_present(
+            vk, handles.physicalDevice,
+            VK_NV_SHADER_SM_BUILTINS_EXTENSION_NAME)) {
         VkPhysicalDeviceShaderSMBuiltinsPropertiesNV sm {};
         sm.sType =
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SM_BUILTINS_PROPERTIES_NV;
@@ -1043,7 +1045,7 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
         // Not == VK_TRUE: NVIDIA's drivers 615 and 620 say 4096.
         dev->mesh_derivatives =
             derivatives.meshAndTaskShaderDerivatives != VK_FALSE;
-    } else if (device_extension_present(
+    } else if (vsfeel_device_extension_present(
                    vk, handles.physicalDevice,
                    VK_AMD_SHADER_CORE_PROPERTIES_EXTENSION_NAME)) {
         VkPhysicalDeviceShaderCorePropertiesAMD cu {};
@@ -1144,12 +1146,13 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
     atomic_float2.sType =
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_2_FEATURES_EXT;
     // A feature struct of an unsupported extension must not be chained.
-    const bool has_atomic_float = device_extension_present(
+    const bool has_atomic_float = vsfeel_device_extension_present(
         vk, handles.physicalDevice, VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME);
     const bool has_atomic_float2 =
         has_atomic_float &&
-        device_extension_present(vk, handles.physicalDevice,
-                                 VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME);
+        vsfeel_device_extension_present(
+            vk, handles.physicalDevice,
+            VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME);
     void * feature_tail = nullptr;
     if (has_atomic_float2) {
         feature_tail = &atomic_float2;
@@ -1184,7 +1187,7 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
     dev->feat_atomic_float32_add =
         has_atomic_float && atomic_float.shaderBufferFloat32AtomicAdd;
 
-    configure_pipeline_cache(*dev, props.properties);
+    vsfeel_configure_pipeline_cache(*dev, props.properties);
 
     if (vsfeel_device_info_enabled()) {
         const VkPhysicalDeviceProperties & p = props.properties;

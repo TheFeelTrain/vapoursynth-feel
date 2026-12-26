@@ -19,6 +19,7 @@
 #include <VSConstants4.h>
 #include <VSHelper4.h>
 
+#include "foreign_device.h"
 #include "onnx.h"
 #include "vsfeel.h"
 #include "spirv_binaries.h"
@@ -294,116 +295,6 @@ static const SingleShaderRow kWinoCmShaders[3] {
 };
 
 // ---------------------------------------------------------------------------
-// VK_KHR_cooperative_matrix runtime capability query
-// ---------------------------------------------------------------------------
-//
-// Vulkan provides no way to query which extensions an existing VkDevice was
-// created with. Check the physical device's extension, feature, compute stage,
-// and exact matrix shapes/types here; callers still gate activation behind
-// VSFEEL_ARTCNN_COOPMAT until VapourSynth exposes enabled device extensions.
-struct CoopMatCaps {
-    bool has_16x16x16_fp16 {};
-    bool has_16x8x16_fp32 {};
-};
-
-static CoopMatCaps query_coopmat_caps(const GPUDevice & gpu, VSCore * core) {
-    CoopMatCaps caps;
-    char err[256] {};
-    VSVulkanCoreHandles handles {};
-    if (gpu.api->getVulkanHandles(core, &handles, err, sizeof(err)) != 0) {
-        return caps;
-    }
-
-    uint32_t ext_count = 0;
-    if (gpu.vk->vkEnumerateDeviceExtensionProperties(handles.physicalDevice,
-                                                     nullptr, &ext_count,
-                                                     nullptr) != VK_SUCCESS ||
-        ext_count == 0) {
-        return caps;
-    }
-    std::vector<VkExtensionProperties> exts(ext_count);
-    if (gpu.vk->vkEnumerateDeviceExtensionProperties(
-            handles.physicalDevice, nullptr, &ext_count, exts.data()) !=
-        VK_SUCCESS) {
-        return caps;
-    }
-    bool has_ext = false;
-    for (const auto & e : exts) {
-        if (std::strcmp(e.extensionName,
-                        VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) == 0) {
-            has_ext = true;
-            break;
-        }
-    }
-    if (!has_ext) {
-        return caps;
-    }
-
-    VkPhysicalDeviceCooperativeMatrixFeaturesKHR cm_feat {};
-    cm_feat.sType =
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
-    VkPhysicalDeviceFeatures2 feat2 {};
-    feat2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-    feat2.pNext = &cm_feat;
-    gpu.vk->vkGetPhysicalDeviceFeatures2(handles.physicalDevice, &feat2);
-    if (!cm_feat.cooperativeMatrix) {
-        return caps;
-    }
-
-    VkPhysicalDeviceCooperativeMatrixPropertiesKHR cm_props {};
-    cm_props.sType =
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_PROPERTIES_KHR;
-    VkPhysicalDeviceProperties2 prop2 {};
-    prop2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-    prop2.pNext = &cm_props;
-    gpu.vk->vkGetPhysicalDeviceProperties2(handles.physicalDevice, &prop2);
-    if ((cm_props.cooperativeMatrixSupportedStages &
-         VK_SHADER_STAGE_COMPUTE_BIT) == 0) {
-        return caps;
-    }
-
-    const auto get_cm_props =
-        reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR>(
-            handles.getInstanceProcAddr(
-                handles.instance,
-                "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"));
-    if (get_cm_props == nullptr) {
-        return caps;
-    }
-
-    uint32_t prop_count = 0;
-    if (get_cm_props(handles.physicalDevice, &prop_count, nullptr) !=
-            VK_SUCCESS ||
-        prop_count == 0) {
-        return caps;
-    }
-    std::vector<VkCooperativeMatrixPropertiesKHR> modes(prop_count);
-    for (auto & m : modes) {
-        m.sType = VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR;
-    }
-    if (get_cm_props(handles.physicalDevice, &prop_count, modes.data()) !=
-        VK_SUCCESS) {
-        return caps;
-    }
-
-    for (const auto & m : modes) {
-        if (m.scope != VK_SCOPE_SUBGROUP_KHR || m.MSize != 16 ||
-            m.KSize != 16 || m.AType != VK_COMPONENT_TYPE_FLOAT16_KHR ||
-            m.BType != VK_COMPONENT_TYPE_FLOAT16_KHR) {
-            continue;
-        }
-        if (m.NSize == 16 && m.CType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
-            m.ResultType == VK_COMPONENT_TYPE_FLOAT16_KHR) {
-            caps.has_16x16x16_fp16 = true;
-        } else if (m.NSize == 8 && m.CType == VK_COMPONENT_TYPE_FLOAT32_KHR &&
-                   m.ResultType == VK_COMPONENT_TYPE_FLOAT32_KHR) {
-            caps.has_16x8x16_fp32 = true;
-        }
-    }
-    return caps;
-}
-
-// ---------------------------------------------------------------------------
 // Filter state
 // ---------------------------------------------------------------------------
 
@@ -456,12 +347,30 @@ static ArtCnnRange artcnn_u16_range(const VSFrame * src, const VSAPI * vsapi) {
 }
 
 struct StripPlanes {
-    VkBuffer src[3] {};
+    ForeignBufferSlice src[3] {};
     int src_stride[3] {};
-    VkBuffer dst[3] {};
+    ForeignBufferSlice dst[3] {};
     int dst_stride[3] {};
     ArtCnnRange range {};
 };
+
+static void artcnn_push_slices(const GPUDevice & g, VkCommandBuffer cmd,
+                               VkPipelineLayout layout,
+                               const ForeignBufferSlice * slices,
+                               uint32_t count) {
+    VkDescriptorBufferInfo infos[GPU_MAX_BINDINGS] {};
+    VkWriteDescriptorSet writes[GPU_MAX_BINDINGS] {};
+    for (uint32_t i = 0; i < count; ++i) {
+        infos[i] = { slices[i].buffer, slices[i].offset, slices[i].range };
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[i].pBufferInfo = &infos[i];
+    }
+    g.vk->vkCmdPushDescriptorSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0,
+                                 count, writes);
+}
 
 struct WinoSpec {
     int32_t act_mode; // 0=linear, 1=ReLU, 2=SiLU
@@ -513,6 +422,8 @@ struct ArtCnnData {
     std::vector<LayerOp> wino_ops;
 
     std::shared_ptr<GPUDevice> gpu;
+    std::unique_ptr<ForeignSession> foreign;
+    const GPUDevice * exec_gpu {};
     VkDescriptorSetLayout set_layout {};
     VkPipelineLayout pipeline_layout {};
     GpuPipelines pipelines;
@@ -526,6 +437,12 @@ struct ArtCnnData {
     GpuBuffer w_first_tail {}; // vec4[]
     GpuBuffer w_wino {};       // uvec4[]
     GpuBuffer b_buf {};        // vec4[]
+    ForeignBuffer f_w_first_tail {};
+    ForeignBuffer f_w_wino {};
+    ForeignBuffer f_b_buf {};
+    VkBuffer w_first_tail_buf { VK_NULL_HANDLE };
+    VkBuffer w_wino_buf { VK_NULL_HANDLE };
+    VkBuffer b_buf_handle { VK_NULL_HANDLE };
 
     // Shared scratch tensors allocated lazily on the first rendered frame so
     // an unrendered node costs no VRAM, and reused across submissions on the
@@ -534,6 +451,8 @@ struct ArtCnnData {
     // vspipe runs with 16+ concurrent requests (e.g. 2160p -> 4320p).
     std::mutex frame_lock;
     std::array<GpuBuffer, 4> scratch {};
+    std::array<ForeignBuffer, 4> f_scratch {};
+    std::array<VkBuffer, 4> scratch_bufs {};
     VkCommandPool wino_cmd_pool { VK_NULL_HANDLE };
     std::vector<VkCommandBuffer> wino_sec_cbs;
     static constexpr int kMaxInflight = 2;
@@ -560,58 +479,107 @@ static void artcnn_scratch_barrier(const GPUDevice & g, VkCommandBuffer cmd) {
 }
 
 static std::string artcnn_make_scratch(ArtCnnData * d, VSCore * core) {
-    // Caller holds d->frame_lock.
+    // Caller holds d->frame_lock (core) or ForeignSession's lock (foreign).
     for (int i = 0; i < d->num_scratch; ++i) {
-        if (d->scratch[i].handle != nullptr) {
+        if (d->scratch_bufs[i] != VK_NULL_HANDLE) {
             continue;
         }
-        if (auto e =
-                gpu_make_buffer(*d->gpu, core, d->tensor_bytes, d->scratch[i],
-                                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-            !e.empty()) {
-            return "scratch tensor allocation failed: " + e;
+        if (d->foreign) {
+            if (auto e = d->foreign->make_buffer(core, d->tensor_bytes,
+                                                 d->f_scratch[i]);
+                !e.empty()) {
+                return "foreign scratch tensor allocation failed: " + e;
+            }
+            d->scratch_bufs[i] = d->f_scratch[i].buffer;
+        } else {
+            if (auto e = gpu_make_buffer(*d->gpu, core, d->tensor_bytes,
+                                         d->scratch[i],
+                                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+                !e.empty()) {
+                return "scratch tensor allocation failed: " + e;
+            }
+            d->scratch_bufs[i] = d->scratch[i].buffer;
         }
     }
     return {};
 }
 
 static void artcnn_destroy_wino_sec_cbs(ArtCnnData * d) {
-    if (d->gpu && d->wino_cmd_pool != VK_NULL_HANDLE) {
-        d->gpu->vk->vkDestroyCommandPool(d->gpu->device, d->wino_cmd_pool,
-                                         nullptr);
+    if (d->exec_gpu != nullptr && d->wino_cmd_pool != VK_NULL_HANDLE) {
+        d->exec_gpu->vk->vkDestroyCommandPool(d->exec_gpu->device,
+                                              d->wino_cmd_pool, nullptr);
         d->wino_cmd_pool = VK_NULL_HANDLE;
     }
     d->wino_sec_cbs.clear();
 }
 
+static void artcnn_release_exec_resources(ArtCnnData * d) {
+    // Drain submissions before destroying secondary CBs, pipelines, or buffers.
+    bool safe_to_destroy = true;
+    if (d->foreign) {
+        safe_to_destroy = vsGPUDrainSafeToDestroy(d->foreign->wait_idle());
+    } else if (d->gpu && d->pool != nullptr) {
+        d->gpu->api->freeGPUExecPool(d->pool);
+        d->pool = nullptr;
+    }
+    if (safe_to_destroy) {
+        artcnn_destroy_wino_sec_cbs(d);
+        if (d->exec_gpu != nullptr) {
+            d->pipelines.destroy(*d->exec_gpu);
+            if (d->pipeline_layout != VK_NULL_HANDLE) {
+                d->exec_gpu->vk->vkDestroyPipelineLayout(
+                    d->exec_gpu->device, d->pipeline_layout, nullptr);
+            }
+            if (d->set_layout != VK_NULL_HANDLE) {
+                d->exec_gpu->vk->vkDestroyDescriptorSetLayout(
+                    d->exec_gpu->device, d->set_layout, nullptr);
+            }
+        }
+        if (d->foreign) {
+            for (ForeignBuffer & b : d->f_scratch) {
+                d->foreign->destroy_buffer(b);
+            }
+            d->foreign->destroy_buffer(d->f_w_first_tail);
+            d->foreign->destroy_buffer(d->f_w_wino);
+            d->foreign->destroy_buffer(d->f_b_buf);
+        } else if (d->gpu) {
+            for (GpuBuffer & b : d->scratch) {
+                gpu_destroy_buffer(*d->gpu, b);
+            }
+            gpu_destroy_buffer(*d->gpu, d->w_first_tail);
+            gpu_destroy_buffer(*d->gpu, d->w_wino);
+            gpu_destroy_buffer(*d->gpu, d->b_buf);
+        }
+    } else {
+        // Incomplete drain: leave Vulkan handles stranded rather than
+        // destroying pipelines, pools, or buffers under live GPU work.
+        d->wino_cmd_pool = VK_NULL_HANDLE;
+        d->wino_sec_cbs.clear();
+        d->f_scratch.fill({});
+        d->f_w_first_tail = {};
+        d->f_w_wino = {};
+        d->f_b_buf = {};
+    }
+    d->pipeline_layout = VK_NULL_HANDLE;
+    d->set_layout = VK_NULL_HANDLE;
+    d->foreign.reset();
+    d->scratch_bufs.fill(VK_NULL_HANDLE);
+    d->w_first_tail_buf = VK_NULL_HANDLE;
+    d->w_wino_buf = VK_NULL_HANDLE;
+    d->b_buf_handle = VK_NULL_HANDLE;
+    d->pipe_first = VK_NULL_HANDLE;
+    d->pipe_tail = VK_NULL_HANDLE;
+    d->pipe_wino_relu = VK_NULL_HANDLE;
+    d->pipe_wino_silu = VK_NULL_HANDLE;
+    d->pipe_wino_skip = VK_NULL_HANDLE;
+    d->wino_ops.clear();
+    d->exec_gpu = nullptr;
+}
+
 static void VS_CC artcnnFree(void * instanceData, VSCore *,
                              const VSAPI * vsapi) {
     auto * d = static_cast<ArtCnnData *>(instanceData);
-    if (d->gpu) {
-        // The pool drains every submission it made before returning, so
-        // pre-recorded secondary command buffers, shared scratch buffers, and
-        // weights are safe to destroy afterwards.
-        if (d->pool != nullptr) {
-            d->gpu->api->freeGPUExecPool(d->pool);
-            d->pool = nullptr;
-        }
-        artcnn_destroy_wino_sec_cbs(d);
-        for (GpuBuffer & b : d->scratch) {
-            gpu_destroy_buffer(*d->gpu, b);
-        }
-        gpu_destroy_buffer(*d->gpu, d->w_first_tail);
-        gpu_destroy_buffer(*d->gpu, d->w_wino);
-        gpu_destroy_buffer(*d->gpu, d->b_buf);
-        d->pipelines.destroy(*d->gpu);
-        if (d->pipeline_layout != VK_NULL_HANDLE) {
-            d->gpu->vk->vkDestroyPipelineLayout(d->gpu->device,
-                                                d->pipeline_layout, nullptr);
-        }
-        if (d->set_layout != VK_NULL_HANDLE) {
-            d->gpu->vk->vkDestroyDescriptorSetLayout(d->gpu->device,
-                                                     d->set_layout, nullptr);
-        }
-    }
+    artcnn_release_exec_resources(d);
     if (d->node != nullptr) {
         vsapi->freeNode(d->node);
     }
@@ -648,9 +616,10 @@ static void compute_strip_bounds(int H, int L, int out_y0, int out_y1,
 }
 
 static void record_wino_layers(const ArtCnnData * d, VkCommandBuffer cmd,
-                               const std::array<GpuBuffer, 4> & scratch,
+                               const std::array<VkBuffer, 4> & scratch,
                                const std::vector<int> & y0,
                                const std::vector<int> & y1) {
+    const GPUDevice & g = *d->exec_gpu;
     const int W = d->vi->width;
     const uint32_t gx_wino = static_cast<uint32_t>((W + 31) / 32);
 
@@ -660,14 +629,14 @@ static void record_wino_layers(const ArtCnnData * d, VkCommandBuffer cmd,
         const int l = op.layer_idx;
         const int in_h = y1[l - 1] - y0[l - 1];
         const int dst_h = y1[l] - y0[l];
-        const VkBuffer skip_b = op.has_skip ? scratch[op.skip_slot].buffer
-                                            : scratch[op.in_slot].buffer;
+        const VkBuffer skip_b =
+            op.has_skip ? scratch[op.skip_slot] : scratch[op.in_slot];
         const VkBuffer bufs[5] {
-            scratch[op.in_slot].buffer,
-            scratch[op.out_slot].buffer,
+            scratch[op.in_slot],
+            scratch[op.out_slot],
             skip_b,
-            d->w_wino.buffer,
-            d->b_buf.buffer,
+            d->w_wino_buf,
+            d->b_buf_handle,
         };
         const ArtCnnPush pc {
             .width = W,
@@ -687,27 +656,26 @@ static void record_wino_layers(const ArtCnnData * d, VkCommandBuffer cmd,
         };
         const VkPipeline pipe = pick_wino_pipeline(d, op);
         if (pipe != bound) {
-            d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                          pipe);
+            g.vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
             bound = pipe;
         }
-        gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, bufs, 5);
-        gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &pc, sizeof(pc));
+        gpu_push_buffers(g, cmd, d->pipeline_layout, bufs, 5);
+        gpu_push_constants(g, cmd, d->pipeline_layout, &pc, sizeof(pc));
         const uint32_t gy_wino = d->wino_t4
                                      ? static_cast<uint32_t>((dst_h + 15) / 16)
                                      : static_cast<uint32_t>((dst_h + 7) / 8);
-        d->gpu->vk->vkCmdDispatch(cmd, gx_wino, gy_wino, 1);
-        gpu_barrier(*d->gpu, cmd);
+        g.vk->vkCmdDispatch(cmd, gx_wino, gy_wino, 1);
+        gpu_barrier(g, cmd);
     }
 }
 
 static std::string artcnn_ensure_wino_sec_cbs(ArtCnnData * d) {
-    // Caller holds d->frame_lock, and d->scratch and d->strip_h are immutable
-    // once lazily allocated.
+    // Caller holds d->frame_lock (core) or ForeignSession's lock (foreign).
     if (!d->use_wino_sec_cb || d->wino_ops.empty() ||
         d->wino_cmd_pool != VK_NULL_HANDLE) {
         return {};
     }
+    const GPUDevice & g = *d->exec_gpu;
     const int H = d->vi->height;
     const int L = d->num_layers;
     const size_t num_strips =
@@ -717,10 +685,9 @@ static std::string artcnn_ensure_wino_sec_cbs(ArtCnnData * d) {
 
     VkCommandPoolCreateInfo cpci {};
     cpci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    cpci.queueFamilyIndex = d->gpu->queue_family;
+    cpci.queueFamilyIndex = g.queue_family;
     VkCommandPool pool = VK_NULL_HANDLE;
-    if (VkResult r = d->gpu->vk->vkCreateCommandPool(d->gpu->device, &cpci,
-                                                     nullptr, &pool);
+    if (VkResult r = g.vk->vkCreateCommandPool(g.device, &cpci, nullptr, &pool);
         r != VK_SUCCESS) {
         return "vkCreateCommandPool failed: "s + vk_result_string(r);
     }
@@ -730,10 +697,10 @@ static std::string artcnn_ensure_wino_sec_cbs(ArtCnnData * d) {
     cbai.commandPool = pool;
     cbai.level = VK_COMMAND_BUFFER_LEVEL_SECONDARY;
     cbai.commandBufferCount = static_cast<uint32_t>(num_strips);
-    if (VkResult r = d->gpu->vk->vkAllocateCommandBuffers(d->gpu->device, &cbai,
-                                                          cbs.data());
+    if (VkResult r =
+            g.vk->vkAllocateCommandBuffers(g.device, &cbai, cbs.data());
         r != VK_SUCCESS) {
-        d->gpu->vk->vkDestroyCommandPool(d->gpu->device, pool, nullptr);
+        g.vk->vkDestroyCommandPool(g.device, pool, nullptr);
         return "vkAllocateCommandBuffers failed: "s + vk_result_string(r);
     }
 
@@ -751,16 +718,15 @@ static std::string artcnn_ensure_wino_sec_cbs(ArtCnnData * d) {
         std::vector<int> y1(L);
         compute_strip_bounds(H, L, out_y0, out_y1, y0, y1);
 
-        if (VkResult r = d->gpu->vk->vkBeginCommandBuffer(cbs[s], &bi);
+        if (VkResult r = g.vk->vkBeginCommandBuffer(cbs[s], &bi);
             r != VK_SUCCESS) {
-            d->gpu->vk->vkDestroyCommandPool(d->gpu->device, pool, nullptr);
+            g.vk->vkDestroyCommandPool(g.device, pool, nullptr);
             return "vkBeginCommandBuffer(secondary) failed: "s +
                    vk_result_string(r);
         }
-        record_wino_layers(d, cbs[s], d->scratch, y0, y1);
-        if (VkResult r = d->gpu->vk->vkEndCommandBuffer(cbs[s]);
-            r != VK_SUCCESS) {
-            d->gpu->vk->vkDestroyCommandPool(d->gpu->device, pool, nullptr);
+        record_wino_layers(d, cbs[s], d->scratch_bufs, y0, y1);
+        if (VkResult r = g.vk->vkEndCommandBuffer(cbs[s]); r != VK_SUCCESS) {
+            g.vk->vkDestroyCommandPool(g.device, pool, nullptr);
             return "vkEndCommandBuffer(secondary) failed: "s +
                    vk_result_string(r);
         }
@@ -773,8 +739,9 @@ static std::string artcnn_ensure_wino_sec_cbs(ArtCnnData * d) {
 
 static void record_strip(const ArtCnnData * d, VkCommandBuffer cmd,
                          const StripPlanes & planes,
-                         const std::array<GpuBuffer, 4> & scratch, int out_y0,
+                         const std::array<VkBuffer, 4> & scratch, int out_y0,
                          int out_y1, VkCommandBuffer wino_sec_cb) {
+    const GPUDevice & g = *d->exec_gpu;
     const int W = d->vi->width;
     const int H = d->vi->height;
     const int L = d->num_layers;
@@ -804,29 +771,37 @@ static void record_strip(const ArtCnnData * d, VkCommandBuffer cmd,
             .uv_scale = planes.range.uv_fwd_scale,
             .uv_off = planes.range.uv_off,
         };
-        d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                      d->pipe_first);
+        g.vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                d->pipe_first);
         if (d->in_ch == 3) {
-            const VkBuffer bufs[6] { planes.src[0],          planes.src[1],
-                                     planes.src[2],          scratch[0].buffer,
-                                     d->w_first_tail.buffer, d->b_buf.buffer };
-            gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, bufs, 6);
+            const ForeignBufferSlice slices[6] {
+                planes.src[0],
+                planes.src[1],
+                planes.src[2],
+                { scratch[0], 0, VK_WHOLE_SIZE },
+                { d->w_first_tail_buf, 0, VK_WHOLE_SIZE },
+                { d->b_buf_handle, 0, VK_WHOLE_SIZE },
+            };
+            artcnn_push_slices(g, cmd, d->pipeline_layout, slices, 6);
         } else {
-            const VkBuffer bufs[4] { planes.src[0], scratch[0].buffer,
-                                     d->w_first_tail.buffer, d->b_buf.buffer };
-            gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, bufs, 4);
+            const ForeignBufferSlice slices[4] {
+                planes.src[0],
+                { scratch[0], 0, VK_WHOLE_SIZE },
+                { d->w_first_tail_buf, 0, VK_WHOLE_SIZE },
+                { d->b_buf_handle, 0, VK_WHOLE_SIZE },
+            };
+            artcnn_push_slices(g, cmd, d->pipeline_layout, slices, 4);
         }
-        gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &pc, sizeof(pc));
-        d->gpu->vk->vkCmdDispatch(cmd, gx_ft,
-                                  static_cast<uint32_t>((h0 + 7) / 8), 1);
-        gpu_barrier(*d->gpu, cmd);
+        gpu_push_constants(g, cmd, d->pipeline_layout, &pc, sizeof(pc));
+        g.vk->vkCmdDispatch(cmd, gx_ft, static_cast<uint32_t>((h0 + 7) / 8), 1);
+        gpu_barrier(g, cmd);
     }
 
     // Internal layers 1..L-2: ENTRY_WINO (F -> F). Executing the Winograd loop
     // from a secondary command buffer avoids an NVIDIA driver slow phase during
     // sustained runs; primary state is rebound for ENTRY_TAIL below.
     if (wino_sec_cb != VK_NULL_HANDLE) {
-        d->gpu->vk->vkCmdExecuteCommands(cmd, 1, &wino_sec_cb);
+        g.vk->vkCmdExecuteCommands(cmd, 1, &wino_sec_cb);
     } else {
         record_wino_layers(d, cmd, scratch, y0, y1);
     }
@@ -853,31 +828,40 @@ static void record_strip(const ArtCnnData * d, VkCommandBuffer cmd,
             .uv_scale = planes.range.uv_inv_scale,
             .uv_off = planes.range.uv_off,
         };
-        d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                      d->pipe_tail);
+        g.vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                d->pipe_tail);
         if (d->scale == 1) {
             // Planes that it doesn't write still need some buffer.
-            const VkBuffer any = planes.dst[first_out_plane(d)];
+            const ForeignBufferSlice any = planes.dst[first_out_plane(d)];
             const auto dst = [&](int p) {
-                return planes.dst[p] != VK_NULL_HANDLE ? planes.dst[p] : any;
+                return planes.dst[p].buffer != VK_NULL_HANDLE ? planes.dst[p]
+                                                              : any;
             };
-            const VkBuffer bufs[6] {
-                scratch[in_slot].buffer, dst(1),          dst(2),
-                d->w_first_tail.buffer,  d->b_buf.buffer, dst(0)
+            const ForeignBufferSlice slices[6] {
+                { scratch[in_slot], 0, VK_WHOLE_SIZE },
+                dst(1),
+                dst(2),
+                { d->w_first_tail_buf, 0, VK_WHOLE_SIZE },
+                { d->b_buf_handle, 0, VK_WHOLE_SIZE },
+                dst(0),
             };
-            gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, bufs, 6);
+            artcnn_push_slices(g, cmd, d->pipeline_layout, slices, 6);
         } else {
-            const VkBuffer bufs[4] { scratch[in_slot].buffer, planes.dst[0],
-                                     d->w_first_tail.buffer, d->b_buf.buffer };
-            gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, bufs, 4);
+            const ForeignBufferSlice slices[4] {
+                { scratch[in_slot], 0, VK_WHOLE_SIZE },
+                planes.dst[0],
+                { d->w_first_tail_buf, 0, VK_WHOLE_SIZE },
+                { d->b_buf_handle, 0, VK_WHOLE_SIZE },
+            };
+            artcnn_push_slices(g, cmd, d->pipeline_layout, slices, 4);
         }
-        gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &pc, sizeof(pc));
+        gpu_push_constants(g, cmd, d->pipeline_layout, &pc, sizeof(pc));
         const uint32_t tail_gx =
             d->tail_coopmat ? static_cast<uint32_t>((W + 63) / 64) : gx_ft;
         const uint32_t tail_gy = d->tail_coopmat
                                      ? static_cast<uint32_t>((dst_h + 3) / 4)
                                      : static_cast<uint32_t>((dst_h + 7) / 8);
-        d->gpu->vk->vkCmdDispatch(cmd, tail_gx, tail_gy, 1);
+        g.vk->vkCmdDispatch(cmd, tail_gx, tail_gy, 1);
     }
 }
 
@@ -928,7 +912,7 @@ static std::string artcnn_fetch_dst_planes(const ArtCnnData * d,
             !e.empty()) {
             return e;
         }
-        planes.dst[first_out_plane(d) + i] = info.buffer;
+        planes.dst[first_out_plane(d) + i] = { info.buffer, 0, VK_WHOLE_SIZE };
         planes.dst_stride[first_out_plane(d) + i] =
             static_cast<int>(vsapi->getStride(frame, p) / d->elem_bytes);
     }
@@ -943,6 +927,20 @@ static void artcnn_mark_writes(const ArtCnnData * d, VSGPUExecContext * ctx,
     }
 }
 
+static const VSFrame * artcnn_wrap_output(const ArtCnnData * d, DstFrames & dst,
+                                          VSCore * core, const VSAPI * vsapi) {
+    if (d->flexible_prop.empty()) {
+        return dst[0];
+    }
+    VSFrame * all = vsapi->copyFrame(dst[0], core);
+    VSMap * props = vsapi->getFramePropertiesRW(all);
+    for (int i = 0; i < num_out_planes(d); ++i) {
+        const std::string key = d->flexible_prop + std::to_string(i);
+        vsapi->mapConsumeFrame(props, key.c_str(), dst[i], maReplace);
+    }
+    return all;
+}
+
 static const VSFrame * VS_CC artcnnGetFrame(int n, int activationReason,
                                             void * instanceData, void **,
                                             VSFrameContext * frameCtx,
@@ -952,6 +950,12 @@ static const VSFrame * VS_CC artcnnGetFrame(int n, int activationReason,
 
     if (activationReason == arInitial) {
         vsapi->requestFrameFilter(n, d->node, frameCtx);
+        // Chroma models pass plane 0 (luma) through unchanged; on the foreign
+        // device an exported input frame cannot be returned or shared back to
+        // the core (VSVulkan4), so request a second reference for the copy.
+        if (d->foreign && d->out_ch == 2 && d->flexible_prop.empty()) {
+            vsapi->requestFrameFilter(n, d->node, frameCtx);
+        }
         return nullptr;
     }
     if (activationReason != arAllFramesReady) {
@@ -959,6 +963,115 @@ static const VSFrame * VS_CC artcnnGetFrame(int n, int activationReason,
     }
 
     vsfeel_trace_frame_begin();
+
+    const int H = d->vi->height;
+    const int num_strips = (H + d->strip_h - 1) / d->strip_h;
+    const int chunk_strips =
+        d->strips_per_submit > 0 ? d->strips_per_submit : num_strips;
+    const int num_chunks = (num_strips + chunk_strips - 1) / chunk_strips;
+
+    if (d->foreign) {
+        char err[512] {};
+        const VSFrame * orig = nullptr;
+        if (d->out_ch == 2 && d->flexible_prop.empty()) {
+            orig = vsfeel_get_frame(vsapi, n, d->node, frameCtx, "Model",
+                                    "failed to fetch source frame",
+                                    d->gpu.get());
+            if (!orig) {
+                return nullptr;
+            }
+        }
+        const VSFrame * src = d->gpu->api->getExportableFrameFilter(
+            n, d->node, frameCtx, err, sizeof(err));
+        if (!src) {
+            if (orig) {
+                vsapi->freeFrame(orig);
+            }
+            const std::string msg =
+                "getExportableFrameFilter failed: "s + err;
+            vsfeel_trace_error("Model", n, msg, d->gpu.get());
+            vsapi->setFilterError(("Model: " + msg).c_str(), frameCtx);
+            return nullptr;
+        }
+        const VSFrame * prop_src = orig ? orig : src;
+
+        ForeignPlaneRef src_refs[3] {};
+        StripPlanes planes {};
+        planes.range = artcnn_u16_range(prop_src, vsapi);
+        for (int p = 0; p < d->in_ch; ++p) {
+            src_refs[p] = { src, p };
+            planes.src_stride[p] =
+                static_cast<int>(vsapi->getStride(src, p) / d->elem_bytes);
+        }
+
+        DstFrames dst {};
+        const auto prepare_fn = [&](ForeignPlaneRef * dst_refs,
+                                    int & dst_count,
+                                    int & out_chunks) -> std::string {
+            if (!artcnn_alloc_dst(d, prop_src, core, vsapi, dst)) {
+                return "failed to allocate output frame";
+            }
+            const int out_n = num_out_planes(d);
+            for (int i = 0; i < out_n; ++i) {
+                const auto [frame, p] = artcnn_dst_plane(d, dst, i);
+                dst_refs[i] = { frame, p };
+                planes.dst_stride[first_out_plane(d) + i] =
+                    static_cast<int>(vsapi->getStride(frame, p) / d->elem_bytes);
+            }
+            dst_count = out_n;
+            out_chunks = num_chunks;
+            if (auto e = artcnn_make_scratch(d, core); !e.empty()) {
+                return e;
+            }
+            return artcnn_ensure_wino_sec_cbs(d);
+        };
+        const auto record_fn = [&](VkCommandBuffer cmd, int chunk_idx,
+                                   const ForeignBufferSlice * src_slices,
+                                   const ForeignBufferSlice * dst_slices) {
+            for (int p = 0; p < d->in_ch; ++p) {
+                planes.src[p] = src_slices[p];
+            }
+            for (int i = 0; i < num_out_planes(d); ++i) {
+                planes.dst[first_out_plane(d) + i] = dst_slices[i];
+            }
+            const int s0 = chunk_idx * chunk_strips;
+            const int s1 = std::min(s0 + chunk_strips, num_strips);
+            artcnn_scratch_barrier(*d->exec_gpu, cmd);
+            for (int s = s0; s < s1; ++s) {
+                if (s > s0) {
+                    artcnn_scratch_barrier(*d->exec_gpu, cmd);
+                }
+                const int out_y0 = s * d->strip_h;
+                const int out_y1 = std::min(out_y0 + d->strip_h, H);
+                const VkCommandBuffer sec_cb =
+                    (static_cast<size_t>(s) < d->wino_sec_cbs.size())
+                        ? d->wino_sec_cbs[static_cast<size_t>(s)]
+                        : VK_NULL_HANDLE;
+                record_strip(d, cmd, planes, d->scratch_bufs, out_y0, out_y1,
+                             sec_cb);
+            }
+        };
+
+        if (auto e = d->foreign->run_frame(core, src_refs, d->in_ch,
+                                           prepare_fn, record_fn);
+            !e.empty()) {
+            vsapi->freeFrame(src);
+            if (orig) {
+                vsapi->freeFrame(orig);
+            }
+            for (VSFrame * frame : dst) {
+                vsapi->freeFrame(frame);
+            }
+            vsfeel_trace_error("Model", n, e, d->gpu.get());
+            vsapi->setFilterError(("Model: " + e).c_str(), frameCtx);
+            return nullptr;
+        }
+        vsapi->freeFrame(src);
+        if (orig) {
+            vsapi->freeFrame(orig);
+        }
+        return artcnn_wrap_output(d, dst, core, vsapi);
+    }
 
     const VSFrame * src =
         vsfeel_get_frame(vsapi, n, d->node, frameCtx, "Model",
@@ -987,15 +1100,10 @@ static const VSFrame * VS_CC artcnnGetFrame(int n, int activationReason,
             vsapi->setFilterError(("Model: " + e).c_str(), frameCtx);
             return nullptr;
         }
-        planes.src[p] = in_info.buffer;
+        planes.src[p] = { in_info.buffer, 0, VK_WHOLE_SIZE };
         planes.src_stride[p] =
             static_cast<int>(vsapi->getStride(src, p) / d->elem_bytes);
     }
-
-    const int H = d->vi->height;
-    const int num_strips = (H + d->strip_h - 1) / d->strip_h;
-    const int chunk_strips =
-        d->strips_per_submit > 0 ? d->strips_per_submit : num_strips;
 
     // Serialize submissions on the single compute pool so frames share one set
     // of scratch tensors instead of allocating per-frame/per-chunk scratch.
@@ -1067,7 +1175,8 @@ static const VSFrame * VS_CC artcnnGetFrame(int n, int activationReason,
                 (static_cast<size_t>(s) < d->wino_sec_cbs.size())
                     ? d->wino_sec_cbs[static_cast<size_t>(s)]
                     : VK_NULL_HANDLE;
-            record_strip(d, cmd, planes, d->scratch, out_y0, out_y1, sec_cb);
+            record_strip(d, cmd, planes, d->scratch_bufs, out_y0, out_y1,
+                         sec_cb);
         }
 
         uint64_t signaled = 0;
@@ -1083,16 +1192,7 @@ static const VSFrame * VS_CC artcnnGetFrame(int n, int activationReason,
     }
 
     vsapi->freeFrame(src);
-    if (d->flexible_prop.empty()) {
-        return dst[0];
-    }
-    VSFrame * all = vsapi->copyFrame(dst[0], core);
-    VSMap * props = vsapi->getFramePropertiesRW(all);
-    for (int i = 0; i < num_out_planes(d); ++i) {
-        const std::string key = d->flexible_prop + std::to_string(i);
-        vsapi->mapConsumeFrame(props, key.c_str(), dst[i], maReplace);
-    }
-    return all;
+    return artcnn_wrap_output(d, dst, core, vsapi);
 }
 
 static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
@@ -1234,25 +1334,49 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
     d->fp16_acc =
         d->gpu->feat_shader_float16 && d->gpu->feat_shader_rte_float16;
 
+    d->exec_gpu = d->gpu.get();
+
     uint32_t coopmat_sg_size = 0;
     uint32_t tail_cm_sg_size = 0;
-    // NVIDIA's compiler gets matrices wrong on Turing (ggml-org/llama.cpp#19075).
-    const bool turing = vsfeel_is_nvidia(*d->gpu) &&
-                        vsfeel_limit_u32("VSFEEL_LIMIT_WARPS_PER_SM",
-                                         d->gpu->warps_per_sm) == 32;
+    // NVIDIA drivers below 615 miscompile Turing cooperative-matrix Winograd (ggml-org/llama.cpp#19075).
+    constexpr uint32_t kTuringMinCoopMatDriver = 615;
+    const bool turing_old_driver =
+        vsfeel_is_nvidia(*d->gpu) &&
+        vsfeel_limit_u32("VSFEEL_LIMIT_WARPS_PER_SM", d->gpu->warps_per_sm) ==
+            32 &&
+        vsfeel_nvidia_driver_major(*d->gpu) < kTuringMinCoopMatDriver;
     const bool want_coopmat =
-        !turing && env_flag_or("VSFEEL_ARTCNN_COOPMAT", tuning.artcnn_coopmat);
+        !turing_old_driver &&
+        env_flag_or("VSFEEL_ARTCNN_COOPMAT", tuning.artcnn_coopmat);
     if (want_coopmat && d->channels <= 64 && d->fp16_acc &&
         d->gpu->compute_full_subgroups) {
-        const CoopMatCaps cm = query_coopmat_caps(*d->gpu, core);
-        if (cm.has_16x16x16_fp16 &&
-            d->gpu->resolve_subgroup_size(32, d->channels == 64 ? 256u : 128u,
-                                          coopmat_sg_size)) {
-            d->wino_coopmat = true;
+        std::string foreign_reason;
+        auto fdev = ForeignDevice::acquire(core, *d->gpu, kForeignCoopMat,
+                                           foreign_reason);
+        if (fdev && fdev->has_coopmat_16x16x16_fp16() &&
+            fdev->gpu().resolve_subgroup_size(
+                32, d->channels == 64 ? 256u : 128u, coopmat_sg_size)) {
+            d->foreign = ForeignSession::create(
+                std::move(fdev), core, *d->gpu, ArtCnnData::kMaxInflight,
+                foreign_reason);
+            if (d->foreign) {
+                d->exec_gpu = &d->foreign->gpu();
+                d->wino_coopmat = true;
+                if (d->scale == 2 &&
+                    d->foreign->device().has_coopmat_16x8x16_fp32() &&
+                    d->exec_gpu->resolve_subgroup_size(32, 128u,
+                                                       tail_cm_sg_size)) {
+                    d->tail_coopmat = true;
+                }
+            }
         }
-        if (d->scale == 2 && d->wino_coopmat && cm.has_16x8x16_fp32 &&
-            d->gpu->resolve_subgroup_size(32, 128u, tail_cm_sg_size)) {
-            d->tail_coopmat = true;
+        if (!d->foreign && vsfeel_debug_enabled()) {
+            std::fprintf(
+                stderr,
+                "[vsfeel] Model: foreign device unavailable (%s); falling back "
+                "to core device\n",
+                foreign_reason.empty() ? "unsupported matrix shape/subgroup"
+                                       : foreign_reason.c_str());
         }
     }
 
@@ -1644,9 +1768,9 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
     }
 
     // Descriptor set layout (6 storage bindings for ENTRY_FIRST_CHROMA),
-    // pipeline layout, exec pool.
+    // pipeline layout, exec pool (core) or foreign session, and static tables.
     {
-        auto res = gpu_push_set_layout(*d->gpu, 6);
+        auto res = gpu_push_set_layout(*d->exec_gpu, 6);
         if (std::holds_alternative<std::string>(res)) {
             return set_error(std::get<std::string>(res));
         }
@@ -1654,38 +1778,66 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
     }
     {
         auto res =
-            gpu_pipeline_layout(*d->gpu, d->set_layout, sizeof(ArtCnnPush));
+            gpu_pipeline_layout(*d->exec_gpu, d->set_layout, sizeof(ArtCnnPush));
         if (std::holds_alternative<std::string>(res)) {
             return set_error(std::get<std::string>(res));
         }
         d->pipeline_layout = std::get<VkPipelineLayout>(res);
     }
-    {
+    if (d->foreign) {
+        if (auto e = d->foreign->upload_table(core, ft_weights.data(),
+                                              ft_weights.size() * sizeof(float),
+                                              d->f_w_first_tail);
+            !e.empty()) {
+            return set_error("first/tail weights upload: " + e);
+        }
+        if (auto e = d->foreign->upload_table(
+                core, wino_u32.data(), wino_u32.size() * sizeof(uint32_t),
+                d->f_w_wino);
+            !e.empty()) {
+            return set_error("winograd weights upload: " + e);
+        }
+        if (auto e = d->foreign->upload_table(core, biases.data(),
+                                              biases.size() * sizeof(float),
+                                              d->f_b_buf);
+            !e.empty()) {
+            return set_error("biases upload: " + e);
+        }
+        d->w_first_tail_buf = d->f_w_first_tail.buffer;
+        d->w_wino_buf = d->f_w_wino.buffer;
+        d->b_buf_handle = d->f_b_buf.buffer;
+    } else {
         char err[512] {};
         d->pool =
             d->gpu->api->createGPUExecPool(core, vqCompute, err, sizeof(err));
         if (d->pool == nullptr) {
             return set_error("createGPUExecPool failed: "s + err);
         }
-    }
 
-    // Upload static weight and bias tables to device-local VRAM.
-    if (auto e = vsfeel_upload_table(*d->gpu, core, d->pool, ft_weights.data(),
-                                     ft_weights.size() * sizeof(float),
-                                     d->w_first_tail);
-        !e.empty()) {
-        return set_error("first/tail weights upload: " + e);
-    }
-    if (auto e =
-            vsfeel_upload_table(*d->gpu, core, d->pool, wino_u32.data(),
-                                wino_u32.size() * sizeof(uint32_t), d->w_wino);
-        !e.empty()) {
-        return set_error("winograd weights upload: " + e);
-    }
-    if (auto e = vsfeel_upload_table(*d->gpu, core, d->pool, biases.data(),
-                                     biases.size() * sizeof(float), d->b_buf);
-        !e.empty()) {
-        return set_error("biases upload: " + e);
+        // Upload static weight and bias tables to device-local VRAM.
+        if (auto e =
+                vsfeel_upload_table(*d->gpu, core, d->pool, ft_weights.data(),
+                                    ft_weights.size() * sizeof(float),
+                                    d->w_first_tail);
+            !e.empty()) {
+            return set_error("first/tail weights upload: " + e);
+        }
+        if (auto e = vsfeel_upload_table(*d->gpu, core, d->pool,
+                                         wino_u32.data(),
+                                         wino_u32.size() * sizeof(uint32_t),
+                                         d->w_wino);
+            !e.empty()) {
+            return set_error("winograd weights upload: " + e);
+        }
+        if (auto e = vsfeel_upload_table(*d->gpu, core, d->pool, biases.data(),
+                                         biases.size() * sizeof(float),
+                                         d->b_buf);
+            !e.empty()) {
+            return set_error("biases upload: " + e);
+        }
+        d->w_first_tail_buf = d->w_first_tail.buffer;
+        d->w_wino_buf = d->w_wino.buffer;
+        d->b_buf_handle = d->b_buf.buffer;
     }
 
     // Compile pipelines.
@@ -1753,20 +1905,21 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
         add_wino(d->pipe_wino_skip, 0, 1, "skip");
     }
 
-    if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
+    if (auto e = d->pipelines.compile(*d->exec_gpu); !e.empty()) {
         return set_error(e);
     }
 
     if (vsfeel_debug_enabled()) {
         std::fprintf(stderr,
                      "[vsfeel] Model %s %dx%d->%dx%d F=%d layers=%d fp16=%d "
-                     "tiles=%d coopmat=%d tail_cm=%d sec_cb=%d strip_h=%d "
-                     "scratch=%d x %.2f MiB\n",
+                     "tiles=%d foreign=%d coopmat=%d tail_cm=%d sec_cb=%d "
+                     "strip_h=%d scratch=%d x %.2f MiB\n",
                      path, d->vi->width, d->vi->height, d->vi_out.width,
                      d->vi_out.height, d->channels, d->num_layers,
                      d->fp16_acc ? 1 : 0, d->wino_t4 ? 4 : (d->wino_t2 ? 2 : 1),
-                     d->wino_coopmat ? 1 : 0, d->tail_coopmat ? 1 : 0,
-                     d->use_wino_sec_cb ? 1 : 0, d->strip_h, d->num_scratch,
+                     d->foreign ? 1 : 0, d->wino_coopmat ? 1 : 0,
+                     d->tail_coopmat ? 1 : 0, d->use_wino_sec_cb ? 1 : 0,
+                     d->strip_h, d->num_scratch,
                      static_cast<double>(d->tensor_bytes) / (1024.0 * 1024.0));
     }
 
