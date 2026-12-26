@@ -33,7 +33,8 @@ In: DFTTest, NLMeans, NNEDI3
 
 zsmooth: https://github.com/adworacz/zsmooth
 Copyright (c) 2024 Austin Dworaczyk Wiltshire
-In: ContraSharp, DebandDetailMask, EdgeCleaner, FineSharp, HQDering, Repair
+In: ContraSharp, DebandDetailMask, EdgeCleaner, FineSharp, HQDering, RemoveGrain,
+Repair
 
 VapourSynth-AWarp: https://github.com/HolyWu/VapourSynth-AWarp
 Copyright (c) 2025 HolyWu

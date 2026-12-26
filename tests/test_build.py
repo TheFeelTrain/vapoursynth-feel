@@ -599,7 +599,7 @@ def test_benchmark_page_measures(monkeypatch, tmp_path, page, name):
         page.measure(name, [])
         rows = page.names()
         chains = {*rows["Equivalents to vs-jetpack"], *rows["Functions"]}
-        on_cpu = {"addnoise", "hysteresis", "repair"}
+        on_cpu = {"addnoise", "hysteresis", "removegrain", "repair"}
         assert set(asked) == on_cpu | chains - {"Grainer, placebo"}
         assert (asked["repair"], asked["Unsharpen"]) == (["zsmooth"], ["vs-jetpack"])
     else:

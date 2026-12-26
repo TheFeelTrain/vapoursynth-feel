@@ -10,7 +10,8 @@
  * Copyright (c) 2024 Austin Dworaczyk Wiltshire, MIT licence. Its text is in
  * THIRD-PARTY-LICENSES.
  *
- * Modes 26-28 are the ones vs-jetpack's `repair` adds, in repair_modes.glsl.
+ * Modes 26-28 are the ones vs-jetpack's `repair` adds, in repair_modes.glsl. With
+ * REMOVE_GRAIN this is zsmooth's RemoveGrain: see remove_grain.glsl.
  *
  * Each mode clamps a sample between two bounds taken from the 3x3 neighbourhood
  * of `repair`:
@@ -42,11 +43,23 @@
  * Buffers: clip/dst are the core's own GPU frame planes, `repair` the
  * reference plane, read in groups of 16 bytes. The row pitch is a multiple of 32
  * bytes, so the last group of a row reaches into its padding at most. MODE is a
- * specialization constant; IO variants: -DIO_U16 / -DIO_F16 / -DIO_F32.
+ * specialization constant; IO variants: -DIO_U16 / -DIO_F16 / -DIO_F32, and -DIO_U8
+ * for RemoveGrain.
  */
 
 // PAIR holds two neighbouring samples, a group is PAIRS of them in 16 bytes.
-#if defined(IO_U16)
+#if defined(IO_U8)
+#define IO_TYPE uint // four samples
+#define PAIR    u16vec2
+#define PAIRS   8
+#define UNPACK(g, i) PAIR(uvec2(g[(i) / 2]) >> uvec2(0, 8) + 16u * uint((i) % 2) & 255u)
+#define PACK(p, i)   pack32(PAIR(p[2 * (i)].x, p[2 * (i) + 1].x) | \
+                            PAIR(p[2 * (i)].y, p[2 * (i) + 1].y) << 8us)
+#define DIST(a, b)   (max(a, b) - min(a, b))
+#define MOST         PAIR(65535us)
+#define INTEGERS
+#define TOP          PAIR(255us)
+#elif defined(IO_U16)
 #define IO_TYPE uint16_t
 #define PAIR    u16vec2
 #define PAIRS   4
@@ -121,7 +134,16 @@ PAIR ROUND(PAIR v) {
 #define ROUND(v) (v)
 #endif
 
+#if defined(IO_U8)
+#define REF_SAMPLE(i) (ref_sample[(i) / 4] >> (i) % 4 * 8 & 255u)
+#else
+#define REF_SAMPLE(i) ref_sample[i]
+#endif
+
 #include "repair_modes.glsl"
+#if defined(REMOVE_GRAIN)
+#include "remove_grain.glsl"
+#endif
 
 // A row's group, with the sample before it and the one after it as the last
 // pair. A picture that ends inside the group gets its mirrored sample there.
@@ -129,10 +151,10 @@ void load_row(int y, int x, out PAIR row[PAIRS + 1]) {
     const int base = y * pc.ref_stride;
     const uvec4 g = refp[(base + x) / GROUP];
     [[unroll]] for (int i = 0; i < PAIRS; ++i) row[i] = UNPACK(g, i);
-    row[PAIRS] = PAIR(ref_sample[base + step_lo(x, WIDTH)],
-                      ref_sample[base + step_hi(x + GROUP - 1, WIDTH)]);
+    row[PAIRS] = PAIR(REF_SAMPLE(base + step_lo(x, WIDTH)),
+                      REF_SAMPLE(base + step_hi(x + GROUP - 1, WIDTH)));
     if (WIDTH % GROUP != 0 && x + GROUP > WIDTH) {
-        const PAIR edge = PAIR(ref_sample[base + step_hi(WIDTH - 1, WIDTH)]);
+        const PAIR edge = PAIR(REF_SAMPLE(base + step_hi(WIDTH - 1, WIDTH)));
         [[unroll]] for (int i = 0; i < PAIRS; ++i)
             row[i] = PAIR(x + 2 * i == WIDTH ? edge.x : row[i].x,
                           x + 2 * i + 1 == WIDTH ? edge.y : row[i].y);
@@ -173,6 +195,25 @@ void main() {
         const PAIR med_l = BEFORE(med, i), med_r = AFTER(med, i);
         const PAIR top_l = BEFORE(top, i), top_r = AFTER(top, i);
         PAIR v = UNPACK(value, i), least = mid[i], most = mid[i];
+#if defined(REMOVE_GRAIN)
+        if (MODE <= 4) {
+            // Like Repair's 11 to 14, but what the centre is clamped to doesn't have it.
+            v = mid[i];
+            least = rank_low(RANK, PAIR[3](low_l, lo[i], low_r), PAIR[3](med_l, hi[i], med_r),
+                             min(top_l, top_r));
+            most = rank_high(RANK, PAIR[3](top_l, hi[i], top_r), PAIR[3](med_l, lo[i], med_r),
+                             max(low_l, low_r));
+        } else {
+            const PAIR a[4] = PAIR[4](BEFORE(up, i), AFTER(up, i), up[i], BEFORE(mid, i));
+            const PAIR b[4] = PAIR[4](AFTER(down, i), BEFORE(down, i), down[i], AFTER(mid, i));
+            // 13 and 15 make the even rows, 14 and 16 the odd ones, and all of them the
+            // first and the last row.
+            const bool kept = MODE >= 13 && MODE <= 16 && y > 0 && y < HEIGHT - 1 &&
+                              (y & 1) == (MODE & 1);
+            result[i] = kept ? mid[i] : remove_grain(a, b, mid[i]);
+            continue;
+        }
+#else
         if (MODE <= 4) {
             const PAIR m[3] = PAIR[3](med_l, med[i], med_r);
             least = rank_low(RANK, PAIR[3](low_l, low[i], low_r), m,
@@ -204,6 +245,7 @@ void main() {
             pair_bounds(MODE, a, b, mid[i], q, least, most);
             if (MODE >= 22) v = mid[i];
         }
+#endif
         result[i] = min(max(v, least), most);
     }
 #if defined(IO_F32)

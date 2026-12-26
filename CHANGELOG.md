@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `vsfeel.feel_clamp`, a GPU version of `vsdenoise.mc_clamp` that takes the motion vectors of `feel_degrain`
 - `core.vsfeel.Model` runs ArtCNN's ONNX files like a vs-mlrt plugin, and `vsfeel.Backend` does it for vs-jetpack's `ArtCNN`
 - `core.vsfeel.Model` automatically uses NVIDIA matrix units (tensor cores) on Linux for networks up to 64 channels, roughly doubling speed. RTX 20 cards need driver 615 or newer
+- `core.vsfeel.RemoveGrain`, a GPU version of zsmooth's filter with all of its modes
 
 ### Fixed
 

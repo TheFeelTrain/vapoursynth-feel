@@ -5,3 +5,9 @@ foreach(io IN LISTS VK_REPAIR_IO_TYPES)
     list(APPEND VK_VARIANTS
         "repair_${io}|${CMAKE_CURRENT_LIST_DIR}/repair.comp|-DIO_${io_define}")
 endforeach()
+# RemoveGrain is the same kernel with other modes.
+foreach(io "u8" "u16" "f16" "f32")
+    string(TOUPPER "${io}" io_define)
+    list(APPEND VK_VARIANTS
+        "repair_${io}_grain|${CMAKE_CURRENT_LIST_DIR}/repair.comp|-DIO_${io_define} -DREMOVE_GRAIN")
+endforeach()

@@ -100,6 +100,21 @@ a full plane copy that lost 7% on coalesced stores. No input staging either
 3, cache-resident: 43.2k → 27.4k) and half the speed on an RTX 5090 (57.7k →
 31.8k).
 
+### RemoveGrain
+
+`core.vsfeel.RemoveGrain(clip, mode)` is zsmooth's RemoveGrain with modes 0 to 24: Repair of a
+clip with itself, in the same kernel with `REMOVE_GRAIN`, so that Repair's own SPIR-V stays the
+same. `remove_grain.glsl` has the modes. Also for 8 to 15 bits, where 9 to 15 are the 16-bit
+kernel: zsmooth saturates at the end of the type as well, not of the depth.
+
+- **1-4** are Repair's networks for the ranks of the eight neighbours, without the centre.
+- **5-9 and 18** are `try_pair` with a sample of the pair in place of the centre, which takes the
+  centre out of the pair and keeps the order in which ties win.
+- **Averages of floats (11, 12, 15, 16, 19, 20)** are the only ones that are not bit for bit. zsmooth's
+  fast-math sums in an order of the compiler's choice: 2.4e-7 apart at f32. At f16 it also rounds
+  after every addition, up to three steps of half away. Here half is rounded once.
+- **13-16** make the first and the last row in any case, as zsmooth does. The original copied them.
+
 ## Performance
 
 **Memory-bound with these kernels.** 1080p u16 moves 12.4 MB per frame and f32
