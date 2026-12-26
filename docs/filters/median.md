@@ -15,7 +15,7 @@ core.vsfeel.Median(
 ## Parameters
 
 - ### `radius`
-    (int[], default: 1, range: 0..3): Size of the box: `1` is 3x3, `2` is 5x5, and `3` is 7x7. Higher values remove larger spots and more detail, and `0` skips a plane. Takes one value for all planes or one per plane.
+    (int[], default: 1, range: 0..3): Size of the box: `1` is 3x3, `2` is 5x5, and `3` is 7x7. Higher values remove larger spots and more detail, and `0` skips a plane. Takes one value per plane, and the last one also counts for the planes after it.
 - ### `planes`
     (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV).
 
