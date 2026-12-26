@@ -1452,10 +1452,9 @@ seek_node = build()
 order = [*range(4), *range(40, 48), *range(10, 25)]
 for i in range(0, 8, 2):
     order += [60 + i, 61 + i, 26 + i, 27 + i]
-worst = max(
-    float(np.abs(frame_to_ndarray(seek_node.get_frame(n)) - ref[n]).max())
-    for n in order
-)
+worst = float(np.max(
+    [np.abs(frame_to_ndarray(seek_node.get_frame(n)) - ref[n]).max() for n in order]
+))
 print("RESULT " + json.dumps(worst))
 """
 )
@@ -2656,8 +2655,7 @@ F16_STORE_TOL = F16_STEP
 
 def _widened_f32(clip_h):
     """The half clip in f32: a Point resize is a container change, exact."""
-    fmt = vs.GRAYS if clip_h.format.color_family == vs.GRAY else vs.YUV444PS
-    return vs.core.resize.Point(clip_h, format=fmt)
+    return vs.core.resize.Point(clip_h, format=clip_h.format.replace(bits_per_sample=32).id)
 
 
 def _f16_path_is_the_f32_path(clip_h, **kwargs):
@@ -2671,7 +2669,7 @@ def _f16_path_is_the_f32_path(clip_h, **kwargs):
         for p in range(fa.format.num_planes):
             a = plane_to_ndarray(fa, p, np.float16).astype(np.float64)
             b = plane_to_ndarray(fb, p, np.float32).astype(np.float64)
-            worst = max(worst, float(np.abs(a - b).max()))
+            worst = np.maximum(worst, np.abs(a - b).max())  # keeps a NaN
     return worst
 
 
@@ -2713,6 +2711,11 @@ def test_bm3d_f16_color_is_the_f32_path_with_a_narrowed_store(kwargs):
     assert worst <= F16_STORE_TOL, (
         f"f16 color output is not the f32 result rounded ({kwargs}): {worst}"
     )
+
+
+def test_bm3d_f16_rgb_is_the_f32_path(clip_rgbh):
+    """RGB has kernels that convert to the opponent space and back, for each format."""
+    assert _f16_path_is_the_f32_path(clip_rgbh, bm_range=2, ps_range=1) <= F16_STORE_TOL
 
 
 def test_bm3d_f16_cropped_pitch_is_the_f32_path(clip_grayh):
@@ -2773,14 +2776,50 @@ def test_bm3d_color_parallel_load_matches_serial():
         assert np.abs(d).max() < 1e-5, f"parallel/serial chroma mismatch at frame {n}"
 
 
-def test_bm3d_rgb_frame_request_order_matches_serial():
+def test_bm3d_rgb_parallel_load_matches_serial():
+    """RGB radius 0 runs fmParallel, so each frame needs its own OPP scratch.
+
+    A shared three-plane scratch would be overwritten by a neighbour's
+    aggregation between the writes and the output conversion.
+    """
+    clip = vs.core.resize.Bicubic(source_clip(), format=vs.RGBS, matrix_in_s="709")
+    kwargs = dict(sigma=0.7, radius=0, bm_range=2, ps_range=1, block_step=4)
+    ref = BM3D(clip, **kwargs)
+    for plane in range(3):
+        par = eval_parallel(BM3D, clip, plane=plane, dtype=np.float32, **kwargs)
+        for n in range(clip.num_frames):
+            serial = plane_to_ndarray(ref.get_frame(n), plane)
+            d = par[n] - serial
+            assert np.abs(d).max() < 1e-5, (
+                f"parallel/serial RGB plane {plane} mismatch at frame {n}"
+            )
+
+
+def test_bm3d_color_parallel_load_repeated():
+    """The per-entry reservation is atomic, so concurrent neighbours must drain.
+
+    Reserving one entry at a time deadlocked roughly 40% of concurrent
+    three-entry runs (see notes/BM3D.md): a frame could hold entry 0's slots
+    while waiting for entry 1's, against the mirror image. Each round is a fresh
+    node under eval_parallel's worker timeout, so a regression fails with a
+    stuck-worker report instead of hanging the suite.
+    """
+    clip = _yuv420_clip().std.CropAbs(width=320, height=180)
+    kwargs = dict(sigma=0.7, radius=2, bm_range=2, ps_range=1, block_step=4)
+    for round_ in range(3):
+        frames = eval_parallel(BM3D, clip, plane=2, timeout=120.0, **kwargs)
+        assert all(np.isfinite(f).all() for f in frames), f"non-finite round {round_}"
+
+
+@pytest.mark.parametrize("clip", ["yuv420ps", "rgbs"])
+def test_bm3d_color_frame_request_order_matches_serial(clip):
     """Every request order must reproduce the serial run on a color clip."""
     assert_temporal_order_consistent(
         "BM3D",
         {"sigma": 0.7, "radius": 2, "bm_range": 2, "ps_range": 1, "block_step": 4},
         tol=1e-5,
         nframes=12,
-        clip="rgbs",
+        clip=clip,
         timeout=300,
     )
 
