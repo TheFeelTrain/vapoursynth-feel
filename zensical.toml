@@ -51,6 +51,7 @@ nav = [
     { "Sharpening" = [
         { "AWarp" = "filters/awarp.md" },
         { "AWarpSharp" = "filters/awarpsharp.md" },
+        { "ContraDehalo" = "filters/contradehalo.md" },
         { "ContraSharp" = "filters/contrasharp.md" },
         { "FineSharp" = "filters/finesharp.md" },
         { "Unsharpen" = "filters/unsharpen.md" },

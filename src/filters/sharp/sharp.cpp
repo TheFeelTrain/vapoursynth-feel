@@ -26,8 +26,8 @@ using namespace std::string_literals;
 // Filter state
 // ---------------------------------------------------------------------------
 //
-// vsrgtools.fine_sharp and contrasharpening, each in one dispatch per plane.
-// sharp.comp has the steps, the host scales their constants. For whole numbers it
+// vsrgtools.fine_sharp, contrasharpening and contrasharpening_dehalo, each in one
+// dispatch per plane. sharp.comp has the steps, the host scales their constants. For whole numbers it
 // also tabulates the two steps that depend on a difference only, with the rounding
 // of the reference.
 
@@ -47,6 +47,7 @@ struct SharpSpec {
     float curve_scale { 1.0f }, curve_power { 1.0f };
     float low_damp {}, high_damp {};
     VkBool32 expression {};
+    float gain {}; // of ContraDehalo
 };
 
 // What fine_sharp's arguments come to.
@@ -64,7 +65,9 @@ struct SharpPass {
 
 struct SharpData {
     const char * name {};
-    // The clip to sharpen, for ContraSharp its source and a sharpened clip.
+    bool dehalo {}; // ContraDehalo
+    // The clip to sharpen, its source unless it is FineSharp's, and for ContraSharp a
+    // sharpened clip.
     std::array<VSNode *, 3> nodes {};
     const VSVideoInfo * vi {};
     std::shared_ptr<GPUDevice> gpu;
@@ -439,12 +442,13 @@ static std::string sharp_build(SharpData & d, SharpSpec common,
     const auto & fmt = d.vi->format;
     const int bits = fmt.bitsPerSample;
     const bool is_float = fmt.sampleType == stFloat;
-    const int halo = fine ? 4 : 2; // as in sharp.comp
+    const int halo = d.dehalo ? 6 : fine ? 4 : 2; // as in sharp.comp
     for (int p = 0; p < fmt.numPlanes; ++p) {
         const int w = d.vi->width >> (p > 0 ? fmt.subSamplingW : 0);
         const int h = d.vi->height >> (p > 0 ? fmt.subSamplingH : 0);
-        if (d.process[p] && std::min(w, h) < 4) {
-            return "a plane has to be at least 4x4.";
+        if (d.process[p] && std::min(w, h) < (d.dehalo ? 6 : 4)) {
+            return d.dehalo ? "a plane has to be at least 6x6."
+                            : "a plane has to be at least 4x4.";
         }
     }
 
@@ -556,6 +560,22 @@ static std::string sharp_build(SharpData & d, SharpSpec common,
             const GpuWorkgroup fine_group { .x = kLanes,
                                             .shared_bytes = 12304 };
             add(fine_code, fine_size, fine_group);
+        } else if (d.dehalo) {
+            const uint32_t * dehalo_code = sharp_dehalo_u8_spv;
+            size_t dehalo_size = sharp_dehalo_u8_spv_size;
+            if (io == 1) {
+                dehalo_code = sharp_dehalo_u16_spv;
+                dehalo_size = sharp_dehalo_u16_spv_size;
+            } else if (io == 2) {
+                dehalo_code = sharp_dehalo_f16_spv;
+                dehalo_size = sharp_dehalo_f16_spv_size;
+            } else if (io == 3) {
+                dehalo_code = sharp_dehalo_f32_spv;
+                dehalo_size = sharp_dehalo_f32_spv_size;
+            }
+            const GpuWorkgroup dehalo_group { .x = kLanes,
+                                              .shared_bytes = 14352 };
+            add(dehalo_code, dehalo_size, dehalo_group);
         } else {
             const uint32_t * contra_code = sharp_contra_u8_spv;
             size_t contra_size = sharp_contra_u8_spv_size;
@@ -599,7 +619,7 @@ static std::string sharp_build(SharpData & d, SharpSpec common,
     return {};
 }
 
-// Checks what both filters need of their clips and reads `planes`, which is
+// Checks what the filters need of their clips and reads `planes`, which is
 // `otherwise` if it is left out. Returns an error.
 static std::string sharp_clips(SharpData & d, const VSMap * in,
                                uint32_t otherwise, const VSAPI * vsapi) {
@@ -665,9 +685,10 @@ static std::string fine_args(FineArgs & args, const VSMap * in,
 static void VS_CC SharpCreate(const VSMap * in, VSMap * out, void * userData,
                               VSCore * core, const VSAPI * vsapi) {
 
-    const bool contra = userData != nullptr;
     auto d { std::make_unique<SharpData>() };
-    d->name = contra ? "ContraSharp" : "FineSharp";
+    d->name = static_cast<const char *>(userData);
+    const bool contra = d->name != "FineSharp"s;
+    d->dehalo = d->name == "ContraDehalo"s;
     int error = 0;
     constexpr std::array names { "flt", "src", "sharp" };
     if (contra) {
@@ -705,6 +726,16 @@ static void VS_CC SharpCreate(const VSMap * in, VSMap * out, void * userData,
                                  "frame count.");
             }
         }
+    }
+    if (d->dehalo) {
+        const double level = vsapi->mapGetFloat(in, "level", 0, &error);
+        spec.gain = error ? 1.4f : static_cast<float>(level);
+        const double alpha = vsapi->mapGetFloat(in, "alpha", 0, &error);
+        spec.gain *= error ? 2.49f : static_cast<float>(alpha);
+        if (!std::isfinite(spec.gain)) {
+            return set_error("\"level\" and \"alpha\" must be finite numbers.");
+        }
+    } else if (contra) {
         for (int p = 0; p < d->vi->format.numPlanes; ++p) {
             const int mode = vsapi->mapGetIntSaturated(in, "mode", p, &error);
             modes[p] = !error ? mode : p > 0 ? modes[p - 1] : 3;
@@ -771,8 +802,9 @@ static void VS_CC SharpCreate(const VSMap * in, VSMap * out, void * userData,
 // ---------------------------------------------------------------------------
 
 void vsfeel_register_sharp(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
-    static bool contra = true; // its address says which filter to create
-    vspapi->registerFunction("FineSharp",
+    static char fine[] = "FineSharp", contra[] = "ContraSharp",
+                dehalo[] = "ContraDehalo";
+    vspapi->registerFunction(fine,
                              "clip:vnode:gpu;"
                              "mode:int:opt;"
                              "sstr:float:opt;"
@@ -783,8 +815,8 @@ void vsfeel_register_sharp(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "ldmp:float:opt;"
                              "hdmp:float:opt;"
                              "planes:int[]:opt;",
-                             "clip:vnode:gpu;", SharpCreate, nullptr, plugin);
-    vspapi->registerFunction("ContraSharp",
+                             "clip:vnode:gpu;", SharpCreate, fine, plugin);
+    vspapi->registerFunction(contra,
                              "flt:vnode:gpu;"
                              "src:vnode:gpu;"
                              "radius:int:opt;"
@@ -792,5 +824,12 @@ void vsfeel_register_sharp(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "mode:int[]:opt;"
                              "planes:int[]:opt;"
                              "fine:int:opt;", // sharp = FineSharp(flt)
-                             "clip:vnode:gpu;", SharpCreate, &contra, plugin);
+                             "clip:vnode:gpu;", SharpCreate, contra, plugin);
+    vspapi->registerFunction(dehalo,
+                             "flt:vnode:gpu;"
+                             "src:vnode:gpu;"
+                             "level:float:opt;"
+                             "alpha:float:opt;"
+                             "planes:int[]:opt;",
+                             "clip:vnode:gpu;", SharpCreate, dehalo, plugin);
 }

@@ -1,9 +1,10 @@
-# FineSharp and ContraSharp — notes
+# FineSharp, ContraSharp and ContraDehalo — notes
 
 **Shipped.** `core.vsfeel.FineSharp` is `vsrgtools.fine_sharp`, `core.vsfeel.ContraSharp`
 is `contrasharpening`, each in one dispatch per plane, 8 to 16-bit integer, f16 or f32.
 Integer clips are identical to the reference. `ContraSharp(fine=1)` is
-`contrasharpening(sharp=fine_sharp)` in one dispatch.
+`contrasharpening(sharp=fine_sharp)` in one dispatch. `ContraDehalo` is
+`contrasharpening_dehalo`, under the same rules.
 
 | 1080p u16, 16 requests, frames stay on the GPU, fps | FineSharp | `fine_sharp` | ContraSharp | the original | with `fine=1` | the original |
 |---|---:|---:|---:|---:|---:|---:|
@@ -25,7 +26,7 @@ RTX 5070 Ti, 367 / 307 / 512 on an RTX 3060, 233 / 223 / 332 on an RTX 2080 Ti a
 
 `src/filters/sharp/sharp.comp` has the steps in its header, `sharp.cpp` scales their
 constants. The tile is `src/filters/repair/tile.glsl`, shared with EdgeCleaner: a lane is
-a column, two rows to a shared value. FINE reads 4 samples around each, CONTRA 2.
+a column, two rows to a shared value. FINE reads 4 samples around each, CONTRA 2, DEHALO 5.
 
 - **The curve is a table.** It depends on `source - blurred` only, a whole number, so the
   host fills in every difference. A second table has `diff * cstr + neutral`, rounded. In
@@ -48,6 +49,12 @@ a column, two rows to a shared value. FINE reads 4 samples around each, CONTRA 2
 - **One pass for both filters is worth it**: 1.09x to 1.32x at 2160p on NVIDIA and 1.66x on
   the Radeon against FineSharp and then ContraSharp. With clips from RAM it is 1.26x to
   1.47x, mostly because `flt` is uploaded once instead of twice.
+- **ContraDehalo shares the 5x5 median and the last step with HQDering**, in
+  `src/filters/dering/contra.glsl`. HQDering streams through the rows to skip those without
+  a line. Here every sample counts, so it is the tile of the other two.
+- **Its input is mirrored without the edge sample**, as the median and both Repairs do it.
+  All of those are symmetric, so they need no code for the edge. The blur repeats the edge
+  sample, so there the first and last row and column stand in for their neighbours.
 - **`cstr` left out** is scipy's cubic spline through ten points, whose coefficients are in
   `default_equalize`. The two pieces that touch at 0.5 and at 8 are one polynomial.
 
@@ -62,6 +69,9 @@ What the reference does and the filters do not:
 `mode` counts per plane, and the last one given for the planes after it. One selected plane
 with a mode above 24 makes vs-jetpack use expressions for all of them. Those repeat the edge
 sample, and their costs do not stop at the end of the range (EXPRESSION).
+
+- zsmooth 0.20's Median over 5x5 is wrong in 8-bit planes 64 to 66 samples wide, by up to 63
+  samples at 64x21. ContraDehalo matches a model of the steps in NumPy there.
 
 Floats are within 5e-6. A mode of Repair that looks for the cheapest pair can have a tie,
 and then a sample is off by more: 1 to 3 per frame, in mode 7.
@@ -92,7 +102,9 @@ and then a sample is off by more: 1 to 3 per frame, in mode 7.
 
 ## Do not retry
 
-None yet.
+- **`const float last[ROWS] = next;` and then writing to `next` while reading `last`.** RADV
+  (Mesa 26.2.4) drops the copy, so the loop reads what it has just written: Repair took the
+  finished sample above instead of the old one. lavapipe is right with the same module.
 
 ## Debug env vars
 

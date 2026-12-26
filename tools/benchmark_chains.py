@@ -71,6 +71,10 @@ EQUIVALENTS = (
     Row("core.vsfeel.AWarpSharp(clip)", "vsrgtools.awarpsharp(clip)"),
     Row("core.vsfeel.BasedAA(clip)", "vsaa.based_aa(clip, supersampler=NNEDI3(gpu=True))"),
     Row(
+        "core.vsfeel.ContraDehalo(denoised, clip)",
+        "vsrgtools.contrasharpening_dehalo(denoised, clip)",
+    ),
+    Row(
         "core.vsfeel.ContraSharp(denoised, clip, fine=True)",
         "vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)",
     ),

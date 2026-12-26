@@ -137,6 +137,10 @@ FILTERS = [
     "ContraSharp_f16",
     "ContraSharp_f32",
     "ContraSharp_fine",
+    "ContraDehalo",
+    "ContraDehalo_u8",
+    "ContraDehalo_f16",
+    "ContraDehalo_f32",
     "Unsharpen",
     "Unsharpen_u8",
     "Unsharpen_f16",
@@ -417,14 +421,17 @@ _SCRIPT = textwrap.dedent(f"""\
         blur = core.std.Convolution(g16, [1] * 9)
         args = dict(wide=dict(sigma=30.0), given=dict(blur=blur)).get(kind, dict())
         node = core.vsfeel.Unsharpen(clip, **args)
-    elif name.startswith(("FineSharp", "ContraSharp")):
+    elif name.startswith(("FineSharp", "Contra")):
         fmt = dict(u8=vs.GRAY8, f16=vs.GRAYH, f32=vs.GRAYS).get(name.split("_")[-1], vs.GRAY16)
         gray = core.resize.Point(gs, format=fmt)
         if name.startswith("Fine"):
             node = core.vsfeel.FineSharp(gray)
         else:
             flt = core.std.Convolution(gray, [1] * 9)
-            node = core.vsfeel.ContraSharp(flt, gray, fine=name.endswith("fine"))
+            if name.startswith("ContraDehalo"):
+                node = core.vsfeel.ContraDehalo(flt, gray)
+            else:
+                node = core.vsfeel.ContraSharp(flt, gray, fine=name.endswith("fine"))
     elif name.startswith("FineDehalo"):
         clips = dict(FineDehalo=g16, FineDehalo_f16=gh, FineDehalo_f32=gs)
         node = core.vsfeel.FineDehalo(clips[name])

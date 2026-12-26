@@ -90,7 +90,6 @@ dehaloed = fine_dehalo(clip, blur=(1.2, 1.8), contra=0.5)
 
 ```python title="vsfeel"
 from vsmasktools import Kirsch
-from vsrgtools import contrasharpening_dehalo
 
 dehaloed = core.vsfeel.FineDehalo(clip, pre_ss=2)
 
@@ -102,10 +101,10 @@ rounds = core.vsfeel.DehaloAlpha(clip, blur=2.0, brightstr=0.85)
 rounds = core.vsfeel.DehaloAlpha(rounds, blur=1.4, brightstr=0.25)
 dehaloed = core.vsfeel.FineDehalo(clip, dehaloed=rounds)
 
-# Two passes and contra-sharpening, which runs on the CPU
+# Two passes and contra-sharpening
 rounds = core.vsfeel.DehaloAlpha(clip, blur=1.2)
 rounds = core.vsfeel.DehaloAlpha(rounds, blur=1.8)
-rounds = contrasharpening_dehalo(core.std.GPUDownload(rounds), clip, 0.5)
+rounds = core.vsfeel.ContraDehalo(rounds, clip, 0.5)
 dehaloed = core.vsfeel.FineDehalo(clip, dehaloed=rounds)
 ```
 
