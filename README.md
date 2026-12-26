@@ -25,9 +25,6 @@ Hover over a name for its settings. See the [Performance page](https://docs.thef
 | Filter | Reference | u16 | f32 |
 |---|---|---:|---:|
 | [AddNoise](https://docs.thefeeltra.in/filters/addnoise/ "core.vsfeel.AddNoise(clip)") | <span title="core.noise.Add(clip)">noise 1.3*</span> | `47582 / 5681   (8.38x)` | `36354 / 3644   (9.98x)` |
-| [ArtCNN, C4F16](https://docs.thefeeltra.in/filters/model/ "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | `  476 / ---    (0.00x)` | `  473 / 367    (1.29x)` |
-| [ArtCNN, C4F32](https://docs.thefeeltra.in/filters/model/ "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=2)).supersample(clip)">trt2 11.5.0.63</span> | `  212 / ---    (0.00x)` | `  211 / 381    (0.55x)` |
-| [ArtCNN, R8F64](https://docs.thefeeltra.in/filters/model/ "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R8F64&#x27;))") | <span title="vsscale.ArtCNN.R8F64(backend=vsscale.Backend.TRT_RTX(num_streams=3)).supersample(clip)">trt_rtx 1.8.2.18</span> | `   13 / ---    (0.00x)` | `   13 / 33     (0.40x)` |
 | [Bilateral](https://docs.thefeeltra.in/filters/bilateral/ "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | ` 6648 / 3960   (1.68x)` | ` 6715 / 3927   (1.71x)` |
 | [BM3D](https://docs.thefeeltra.in/filters/bm3d/ "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | ` 1862 / ---    (0.00x)` | ` 1844 / 1469   (1.25x)` |
 | [DCTFilter](https://docs.thefeeltra.in/filters/dctfilter/ "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | <span title="core.dctf.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])">dctf 4.0</span> | `54411 / 50728  (1.07x)` | `37504 / 38455  (0.98x)` |
@@ -69,7 +66,7 @@ Hover over a name for its settings. See the [Performance page](https://docs.thef
 | [feel_clamp](https://docs.thefeeltra.in/functions/feel_clamp/ "vsfeel.feel_clamp(denoised, clip, vectors, clamp=1)") | <span title="vsdenoise.mc_clamp(denoised, clip, mv, clamp=1)">mc_clamp</span> | `2169 / 268  (8.10x)` | `1886 / 146 (12.93x)` |
 | [feel_degrain](https://docs.thefeeltra.in/functions/feel_degrain/ "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | ` 396 / 70   (5.63x)` | ` 356 / 34  (10.61x)` |
 
-vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3. ArtCNN's references take their frames from RAM and return them there, so vsfeel does the same in these rows. TensorRT computes in half floats and is fastest with f16 clips, so its setting was chosen with them. MIGraphX takes f32 clips only.
+vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3. ArtCNN is compared with TensorRT and MIGraphX on the [Performance page](https://docs.thefeeltra.in/performance/).
 
 ## License
 

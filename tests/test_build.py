@@ -709,7 +709,7 @@ def test_benchmark_page_artcnn_rows(monkeypatch, tmp_path, page):
         monkeypatch.setattr(page, "versions", lambda x=installed: {name: f"{name} 2" for name in x})
         page.measure("card", rows)
         card = json.loads((tmp_path / "benchmarks" / "card.json").read_text())
-        cells = page.names(card)["Filters"]
+        cells = page.names(card)["ArtCNN"]
         for row in rows:
             model = row[-5:]
             path = f"vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_{model}&#x27;)"
@@ -757,6 +757,19 @@ def test_benchmark_page_artcnn_rows(monkeypatch, tmp_path, page):
     vram_md = page.pages()[vram_dir / "vram.md"]
     assert "[ArtCNN, C4F16](filters/model.md " in vram_md
     assert "[ArtCNN, C4F32]" not in vram_md
+
+
+def test_benchmark_page_artcnn_has_its_own_table(page):
+    """On the Performance page, the last one of a GPU, with a note. The README only links to it."""
+    texts = page.pages()
+    _, *tabs = texts[page.DOCS / "performance.md"].split('\n=== "')
+    for tab in tabs:
+        before, _, after = tab.partition("**ArtCNN**")
+        assert "[ArtCNN" not in before
+        assert re.findall(r"\[ArtCNN, (\w+)\]", after) == ["R8F64", "C4F32", "C4F16"]
+        assert "from RAM" in after and ("MIGraphX" in after) == tab.startswith("Radeon")
+    assert "[ArtCNN" not in texts[page.README]
+    assert "ArtCNN is compared with" in texts[page.README]
 
 
 def test_benchmark_page_names_the_cpu(monkeypatch, tmp_path, page):
