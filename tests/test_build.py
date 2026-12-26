@@ -489,6 +489,7 @@ def test_benchmark_page_cells(page):
     table = page.table("Filters", rows, gpu, cpu, page.B.FORMAT_TYPES).splitlines()
     assert len(table) == 3
     assert table[2].endswith("| `1000 / 250 (4.00x)` | `900 / --- (0.00x)` | `80 / 100 (0.80x)` |")
+    assert [page.number(x) for x in (0.94, 9.94, 9.96, 12.6)] == ["0.9", "9.9", "10", "13"]
     gpu["fps"] = {"Hysteresis": {"u16": [1000.4]}}  # a failed run leaves no fps
     assert page.table("Filters", rows, gpu, cpu, page.B.FORMAT_TYPES).endswith(
         "| `1000 / 250 (4.00x)` | `---  ` | `---  ` |"

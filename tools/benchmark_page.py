@@ -235,7 +235,7 @@ def measure(name: str, wanted: list[str]) -> None:
         if not arms or wanted and row not in wanted:
             return
         got = run(arms)
-        fps = [round(got.get(arm, 0.0), 1) for arm in arms]
+        fps = [round(got.get(arm, 0.0), 2) for arm in arms]
         # Only a reference may have no fps, in a format it doesn't take.
         if any(not now and (taken or arm == "vsfeel") for arm, now in zip(arms, fps)):
             failed.append(f"{row} ({fmt})")
@@ -379,6 +379,11 @@ def version(reference: str) -> str:
     return f"\N{NO-BREAK SPACE}{number}"
 
 
+def number(fps: float) -> str:
+    """Whole, or with one decimal below 10."""
+    return f"{fps:.{int(fps < 9.95)}f}"
+
+
 def table(
     title: str,
     rows: dict[str, str],
@@ -415,7 +420,7 @@ def table(
             # no reference: it doesn't take this format
             ratio = feel / reference if reference else 0
             cells.append(
-                (f"{feel:.0f}", f"/ {reference:.0f}" if reference else "/ ---", f"({ratio:.2f}x)")
+                (number(feel), f"/ {number(reference) if reference else '---'}", f"({ratio:.2f}x)")
             )
         a, b, c = (max(map(len, part)) for part in zip(*cells))
         columns.append([f"`{x:>{a}} {y:<{b}} {z:>{c}}`" for x, y, z in cells])

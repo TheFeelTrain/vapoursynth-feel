@@ -56,7 +56,7 @@ Hover over a name for its settings. See the [Performance page](https://docs.thef
 | [FineSharp](https://docs.thefeeltra.in/filters/finesharp/ "core.vsfeel.FineSharp(clip)") | <span title="vsrgtools.fine_sharp(clip)">fine_sharp</span> | `21136 / 328    (64.42x)` | `23706 / 162 (146.52x)` |
 | [Grainer, gauss](https://docs.thefeeltra.in/filters/grainer/ "core.vsfeel.Grainer(clip, 2, type=&quot;gauss&quot;)") | <span title="vsdeband.Grainer.GAUSS(clip, 2)">Grainer.GAUSS</span> | `31882 / 1030   (30.94x)` | `26080 / 489  (53.38x)` |
 | [Grainer, fbm_simplex](https://docs.thefeeltra.in/filters/grainer/ "core.vsfeel.Grainer(clip, 8, type=&quot;fbm_simplex&quot;)") | <span title="vsdeband.Grainer.FBM_SIMPLEX(clip, 8)">Grainer.FBM_SIMPLEX</span> | ` 8028 / 42    (193.45x)` | ` 8273 / 42  (195.57x)` |
-| [Grainer, poisson](https://docs.thefeeltra.in/filters/grainer/ "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | `29622 / 9    (3366.08x)` | `26370 / ---   (0.00x)` |
+| [Grainer, poisson](https://docs.thefeeltra.in/filters/grainer/ "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | `29622 / 8.8  (3366.08x)` | `26370 / ---   (0.00x)` |
 | [HQDering](https://docs.thefeeltra.in/filters/hqdering/ "core.vsfeel.HQDering(clip)") | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | `13914 / 260    (53.62x)` | `13076 / 118 (110.81x)` |
 | [Unsharpen](https://docs.thefeeltra.in/filters/unsharpen/ "core.vsfeel.Unsharpen(clip)") | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | `42199 / 1663   (25.38x)` | `26512 / 817  (32.45x)` |
 

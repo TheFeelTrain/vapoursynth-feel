@@ -47,7 +47,7 @@ hide:
     | [Grainer, perlin](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;perlin&quot;)") | <span title="vsdeband.Grainer.PERLIN(clip, 5)">Grainer.PERLIN</span> | <code>36452 / 278   (131.03x)</code> | <code>35365 / 266 (133.15x)</code> |
     | [Grainer, simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;simplex&quot;)") | <span title="vsdeband.Grainer.SIMPLEX(clip, 5)">Grainer.SIMPLEX</span> | <code>39432 / 204   (193.01x)</code> | <code>36036 / 203 (177.87x)</code> |
     | [Grainer, fbm_simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 8, type=&quot;fbm_simplex&quot;)") | <span title="vsdeband.Grainer.FBM_SIMPLEX(clip, 8)">Grainer.FBM_SIMPLEX</span> | <code>16490 / 42    (397.35x)</code> | <code>16733 / 42  (395.58x)</code> |
-    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>37392 / 9    (4249.09x)</code> | <code>34493 / ---   (0.00x)</code> |
+    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>37392 / 8.8  (4249.09x)</code> | <code>34493 / ---   (0.00x)</code> |
     | [Grainer, placebo](filters/grainer.md "core.vsfeel.Grainer(clip, 20, type=&quot;placebo&quot;)") | <span title="vsdeband.Grainer.PLACEBO(clip, 20)">Grainer.PLACEBO</span> | <code>46187 / 409   (113.04x)</code> | <code>44157 / ---   (0.00x)</code> |
     | [HQDering](filters/hqdering.md "core.vsfeel.HQDering(clip)") | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | <code>16360 / 260    (63.04x)</code> | <code>16819 / 118 (142.54x)</code> |
     | [Unsharpen](filters/unsharpen.md "core.vsfeel.Unsharpen(clip)") | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | <code>51431 / 1663   (30.93x)</code> | <code>43965 / 817  (53.81x)</code> |
@@ -69,7 +69,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code> 699 / --- (0.00x)</code> | <code> 702 / 661 (1.06x)</code> | <code>547 / 367 (1.49x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>1019 / --- (0.00x)</code> | <code>1026 / 789 (1.30x)</code> | <code>548 / 365 (1.50x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). It doesn't use them on Windows yet.
+    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md).
 
 === "RTX 4090"
 
@@ -113,7 +113,7 @@ hide:
     | [Grainer, perlin](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;perlin&quot;)") | <span title="vsdeband.Grainer.PERLIN(clip, 5)">Grainer.PERLIN</span> | <code>35118 / 278   (126.23x)</code> | <code>26956 / 266 (101.49x)</code> |
     | [Grainer, simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;simplex&quot;)") | <span title="vsdeband.Grainer.SIMPLEX(clip, 5)">Grainer.SIMPLEX</span> | <code>34996 / 204   (171.30x)</code> | <code>26939 / 203 (132.96x)</code> |
     | [Grainer, fbm_simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 8, type=&quot;fbm_simplex&quot;)") | <span title="vsdeband.Grainer.FBM_SIMPLEX(clip, 8)">Grainer.FBM_SIMPLEX</span> | <code>12946 / 42    (311.94x)</code> | <code>13227 / 42  (312.70x)</code> |
-    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>36188 / 9    (4112.32x)</code> | <code>29243 / ---   (0.00x)</code> |
+    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>36188 / 8.8  (4112.32x)</code> | <code>29243 / ---   (0.00x)</code> |
     | [Grainer, placebo](filters/grainer.md "core.vsfeel.Grainer(clip, 20, type=&quot;placebo&quot;)") | <span title="vsdeband.Grainer.PLACEBO(clip, 20)">Grainer.PLACEBO</span> | <code>39467 / 538    (73.32x)</code> | <code>31653 / ---   (0.00x)</code> |
     | [HQDering](filters/hqdering.md "core.vsfeel.HQDering(clip)") | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | <code>14391 / 260    (55.46x)</code> | <code>13704 / 118 (116.13x)</code> |
     | [Unsharpen](filters/unsharpen.md "core.vsfeel.Unsharpen(clip)") | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | <code>39251 / 1663   (23.60x)</code> | <code>28342 / 817  (34.69x)</code> |
@@ -135,7 +135,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>297 / --- (0.00x)</code> | <code>296 / 419 (0.71x)</code> | <code>264 / 420 (0.63x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>612 / --- (0.00x)</code> | <code>612 / 905 (0.68x)</code> | <code>462 / 402 (1.15x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran without the [matrix units](filters/model.md) that it uses on Linux now.
+    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran without the [matrix units](filters/model.md) that it uses now.
 
 === "RTX 5070 Ti"
 
@@ -179,7 +179,7 @@ hide:
     | [Grainer, perlin](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;perlin&quot;)") | <span title="vsdeband.Grainer.PERLIN(clip, 5)">Grainer.PERLIN</span> | <code>22955 / 278    (82.51x)</code> | <code>22494 / 266  (84.69x)</code> |
     | [Grainer, simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;simplex&quot;)") | <span title="vsdeband.Grainer.SIMPLEX(clip, 5)">Grainer.SIMPLEX</span> | <code>24113 / 204   (118.03x)</code> | <code>22769 / 203 (112.38x)</code> |
     | [Grainer, fbm_simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 8, type=&quot;fbm_simplex&quot;)") | <span title="vsdeband.Grainer.FBM_SIMPLEX(clip, 8)">Grainer.FBM_SIMPLEX</span> | <code> 8028 / 42    (193.45x)</code> | <code> 8273 / 42  (195.57x)</code> |
-    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>29622 / 9    (3366.08x)</code> | <code>26370 / ---   (0.00x)</code> |
+    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>29622 / 8.8  (3366.08x)</code> | <code>26370 / ---   (0.00x)</code> |
     | [Grainer, placebo](filters/grainer.md "core.vsfeel.Grainer(clip, 20, type=&quot;placebo&quot;)") | <span title="vsdeband.Grainer.PLACEBO(clip, 20)">Grainer.PLACEBO</span> | <code>32055 / 273   (117.50x)</code> | <code>27398 / ---   (0.00x)</code> |
     | [HQDering](filters/hqdering.md "core.vsfeel.HQDering(clip)") | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | <code>13914 / 260    (53.62x)</code> | <code>13076 / 118 (110.81x)</code> |
     | [Unsharpen](filters/unsharpen.md "core.vsfeel.Unsharpen(clip)") | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | <code>42199 / 1663   (25.38x)</code> | <code>26512 / 817  (32.45x)</code> |
@@ -201,7 +201,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=2)).supersample(clip)">trt2 11.5.0.63</span> | <code>391 / --- (0.00x)</code> | <code>393 / 406 (0.97x)</code> | <code>385 / 381 (1.01x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>761 / --- (0.00x)</code> | <code>764 / 795 (0.96x)</code> | <code>505 / 367 (1.38x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). It doesn't use them on Windows yet.
+    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md).
 
 === "7900 XTX"
 
@@ -243,7 +243,7 @@ hide:
     | [Grainer, perlin](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;perlin&quot;)") | <span title="vsdeband.Grainer.PERLIN(clip, 5)">Grainer.PERLIN</span> | <code>20957 / 256    (81.74x)</code> | <code>20350 / 250  (81.27x)</code> |
     | [Grainer, simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;simplex&quot;)") | <span title="vsdeband.Grainer.SIMPLEX(clip, 5)">Grainer.SIMPLEX</span> | <code>21492 / 196   (109.48x)</code> | <code>21064 / 191 (110.23x)</code> |
     | [Grainer, fbm_simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 8, type=&quot;fbm_simplex&quot;)") | <span title="vsdeband.Grainer.FBM_SIMPLEX(clip, 8)">Grainer.FBM_SIMPLEX</span> | <code> 6728 / 42    (162.11x)</code> | <code> 7069 / 42  (166.73x)</code> |
-    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>33139 / 8    (4194.84x)</code> | <code>26197 / ---   (0.00x)</code> |
+    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>33139 / 7.9  (4194.84x)</code> | <code>26197 / ---   (0.00x)</code> |
     | [Grainer, placebo](filters/grainer.md "core.vsfeel.Grainer(clip, 20, type=&quot;placebo&quot;)") | <span title="vsdeband.Grainer.PLACEBO(clip, 20)">Grainer.PLACEBO</span> | <code>33860 / 608    (55.72x)</code> | <code>26831 / ---   (0.00x)</code> |
     | [HQDering](filters/hqdering.md "core.vsfeel.HQDering(clip)") | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | <code>12400 / 212    (58.44x)</code> | <code>13924 / 104 (133.88x)</code> |
     | [Unsharpen](filters/unsharpen.md "core.vsfeel.Unsharpen(clip)") | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | <code>37503 / 1424   (26.33x)</code> | <code>27157 / 705  (38.51x)</code> |
@@ -264,7 +264,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F32(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>241 / --- (0.00x)</code> | <code>240 / --- (0.00x)</code> | <code>244 / 157 (1.56x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F16(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>670 / --- (0.00x)</code> | <code>668 / --- (0.00x)</code> | <code>487 / 184 (2.64x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. MIGraphX takes f32 clips only. vsfeel ran without the [matrix units](filters/model.md) that it uses on Linux now for all but `R16F96`.
+    The references take their frames from RAM and return them there, so vsfeel does the same. MIGraphX takes f32 clips only. vsfeel ran without the [matrix units](filters/model.md) that it uses now, except for `R16F96`. On Radeon cards, it uses them on Linux only.
 
 === "RTX 5070"
 
@@ -308,7 +308,7 @@ hide:
     | [Grainer, perlin](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;perlin&quot;)") | <span title="vsdeband.Grainer.PERLIN(clip, 5)">Grainer.PERLIN</span> | <code>16388 / 278    (58.91x)</code> | <code>15876 / 266  (59.77x)</code> |
     | [Grainer, simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;simplex&quot;)") | <span title="vsdeband.Grainer.SIMPLEX(clip, 5)">Grainer.SIMPLEX</span> | <code>16331 / 204    (79.94x)</code> | <code>15757 / 203  (77.77x)</code> |
     | [Grainer, fbm_simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 8, type=&quot;fbm_simplex&quot;)") | <span title="vsdeband.Grainer.FBM_SIMPLEX(clip, 8)">Grainer.FBM_SIMPLEX</span> | <code> 5419 / 42    (130.58x)</code> | <code> 5546 / 42  (131.11x)</code> |
-    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>19765 / 9    (2246.02x)</code> | <code>17239 / ---   (0.00x)</code> |
+    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>19765 / 8.8  (2246.02x)</code> | <code>17239 / ---   (0.00x)</code> |
     | [Grainer, placebo](filters/grainer.md "core.vsfeel.Grainer(clip, 20, type=&quot;placebo&quot;)") | <span title="vsdeband.Grainer.PLACEBO(clip, 20)">Grainer.PLACEBO</span> | <code>22062 / 401    (55.07x)</code> | <code>19016 / ---   (0.00x)</code> |
     | [HQDering](filters/hqdering.md "core.vsfeel.HQDering(clip)") | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | <code>10681 / 260    (41.16x)</code> | <code>10145 / 118  (85.98x)</code> |
     | [Unsharpen](filters/unsharpen.md "core.vsfeel.Unsharpen(clip)") | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | <code>29424 / 1663   (17.69x)</code> | <code>19603 / 817  (23.99x)</code> |
@@ -325,12 +325,12 @@ hide:
 
     | Filter | Reference | u16 | f16 | f32 |
     |---|---|---:|---:|---:|
-    | [ArtCNN, R8F64](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R8F64&#x27;))") | <span title="vsscale.ArtCNN.R8F64(backend=vsscale.Backend.TRT_RTX(num_streams=3)).supersample(clip)">trt_rtx 1.8.2.18</span> | <code> 10 / --- (0.00x)</code> | <code> 10 / 25  (0.39x)</code> | <code> 10 / 24  (0.40x)</code> |
+    | [ArtCNN, R8F64](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R8F64&#x27;))") | <span title="vsscale.ArtCNN.R8F64(backend=vsscale.Backend.TRT_RTX(num_streams=3)).supersample(clip)">trt_rtx 1.8.2.18</span> | <code>9.8 / --- (0.00x)</code> | <code>9.7 / 25  (0.39x)</code> | <code>9.7 / 24  (0.40x)</code> |
     | [ArtCNN, R16F96](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R16F96&#x27;))") | --- | <code>---              </code> | <code>---              </code> | <code>---              </code> |
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>165 / --- (0.00x)</code> | <code>163 / 298 (0.55x)</code> | <code>162 / 290 (0.56x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>403 / --- (0.00x)</code> | <code>399 / 566 (0.70x)</code> | <code>396 / 494 (0.80x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran without the [matrix units](filters/model.md) that it uses on Linux now.
+    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran without the [matrix units](filters/model.md) that it uses now.
 
 === "RTX 4070"
 
@@ -374,7 +374,7 @@ hide:
     | [Grainer, perlin](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;perlin&quot;)") | <span title="vsdeband.Grainer.PERLIN(clip, 5)">Grainer.PERLIN</span> | <code>15660 / 278    (56.29x)</code> | <code>13782 / 266  (51.89x)</code> |
     | [Grainer, simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;simplex&quot;)") | <span title="vsdeband.Grainer.SIMPLEX(clip, 5)">Grainer.SIMPLEX</span> | <code>15349 / 204    (75.13x)</code> | <code>13694 / 203  (67.59x)</code> |
     | [Grainer, fbm_simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 8, type=&quot;fbm_simplex&quot;)") | <span title="vsdeband.Grainer.FBM_SIMPLEX(clip, 8)">Grainer.FBM_SIMPLEX</span> | <code> 4926 / 42    (118.69x)</code> | <code> 5075 / 42  (119.97x)</code> |
-    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>19091 / 9    (2169.40x)</code> | <code>14946 / ---   (0.00x)</code> |
+    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>19091 / 8.8  (2169.40x)</code> | <code>14946 / ---   (0.00x)</code> |
     | [Grainer, placebo](filters/grainer.md "core.vsfeel.Grainer(clip, 20, type=&quot;placebo&quot;)") | <span title="vsdeband.Grainer.PLACEBO(clip, 20)">Grainer.PLACEBO</span> | <code>20948 / 246    (85.29x)</code> | <code>15398 / ---   (0.00x)</code> |
     | [HQDering](filters/hqdering.md "core.vsfeel.HQDering(clip)") | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | <code>10142 / 260    (39.08x)</code> | <code> 9086 / 118  (77.00x)</code> |
     | [Unsharpen](filters/unsharpen.md "core.vsfeel.Unsharpen(clip)") | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | <code>23239 / 1663   (13.97x)</code> | <code>15318 / 817  (18.75x)</code> |
@@ -391,12 +391,12 @@ hide:
 
     | Filter | Reference | u16 | f16 | f32 |
     |---|---|---:|---:|---:|
-    | [ArtCNN, R8F64](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R8F64&#x27;))") | <span title="vsscale.ArtCNN.R8F64(backend=vsscale.Backend.TRT_RTX(num_streams=3)).supersample(clip)">trt_rtx 1.8.2.18</span> | <code>  8 / --- (0.00x)</code> | <code>  8 / 21  (0.36x)</code> | <code>  8 / 21  (0.35x)</code> |
+    | [ArtCNN, R8F64](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R8F64&#x27;))") | <span title="vsscale.ArtCNN.R8F64(backend=vsscale.Backend.TRT_RTX(num_streams=3)).supersample(clip)">trt_rtx 1.8.2.18</span> | <code>7.6 / --- (0.00x)</code> | <code>7.5 / 21  (0.36x)</code> | <code>7.5 / 21  (0.35x)</code> |
     | [ArtCNN, R16F96](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R16F96&#x27;))") | --- | <code>---              </code> | <code>---              </code> | <code>---              </code> |
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=2)).supersample(clip)">trt2 11.5.0.63</span> | <code>122 / --- (0.00x)</code> | <code>121 / 189 (0.64x)</code> | <code>115 / 195 (0.59x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>304 / --- (0.00x)</code> | <code>301 / 437 (0.69x)</code> | <code>262 / 290 (0.90x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran without the [matrix units](filters/model.md) that it uses on Linux now.
+    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran without the [matrix units](filters/model.md) that it uses now.
 
 === "RTX 2080 Ti"
 
@@ -440,7 +440,7 @@ hide:
     | [Grainer, perlin](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;perlin&quot;)") | <span title="vsdeband.Grainer.PERLIN(clip, 5)">Grainer.PERLIN</span> | <code>13384 / 278    (48.11x)</code> | <code>12382 / 266  (46.62x)</code> |
     | [Grainer, simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;simplex&quot;)") | <span title="vsdeband.Grainer.SIMPLEX(clip, 5)">Grainer.SIMPLEX</span> | <code>13478 / 204    (65.97x)</code> | <code>12571 / 203  (62.05x)</code> |
     | [Grainer, fbm_simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 8, type=&quot;fbm_simplex&quot;)") | <span title="vsdeband.Grainer.FBM_SIMPLEX(clip, 8)">Grainer.FBM_SIMPLEX</span> | <code> 4631 / 42    (111.59x)</code> | <code> 4693 / 42  (110.95x)</code> |
-    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>14656 / 9    (1665.49x)</code> | <code>14175 / ---   (0.00x)</code> |
+    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>14656 / 8.8  (1665.49x)</code> | <code>14175 / ---   (0.00x)</code> |
     | [Grainer, placebo](filters/grainer.md "core.vsfeel.Grainer(clip, 20, type=&quot;placebo&quot;)") | <span title="vsdeband.Grainer.PLACEBO(clip, 20)">Grainer.PLACEBO</span> | <code>21056 / 258    (81.45x)</code> | <code>16051 / ---   (0.00x)</code> |
     | [HQDering](filters/hqdering.md "core.vsfeel.HQDering(clip)") | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | <code> 7633 / 260    (29.41x)</code> | <code> 6872 / 118  (58.24x)</code> |
     | [Unsharpen](filters/unsharpen.md "core.vsfeel.Unsharpen(clip)") | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | <code>26587 / 1663   (15.99x)</code> | <code>14036 / 817  (17.18x)</code> |
@@ -457,12 +457,12 @@ hide:
 
     | Filter | Reference | u16 | f16 | f32 |
     |---|---|---:|---:|---:|
-    | [ArtCNN, R8F64](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R8F64&#x27;))") | <span title="vsscale.ArtCNN.R8F64(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>  4 / --- (0.00x)</code> | <code>  4 / 15  (0.27x)</code> | <code>  4 / 15  (0.27x)</code> |
+    | [ArtCNN, R8F64](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R8F64&#x27;))") | <span title="vsscale.ArtCNN.R8F64(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>4.1 / --- (0.00x)</code> | <code>4.1 / 15  (0.27x)</code> | <code>4.0 / 15  (0.27x)</code> |
     | [ArtCNN, R16F96](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R16F96&#x27;))") | --- | <code>---              </code> | <code>---              </code> | <code>---              </code> |
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=2)).supersample(clip)">trt2 11.5.0.63</span> | <code> 71 / --- (0.00x)</code> | <code> 70 / 177 (0.40x)</code> | <code> 67 / 176 (0.38x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>175 / --- (0.00x)</code> | <code>172 / 356 (0.48x)</code> | <code>151 / 353 (0.43x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran without the [matrix units](filters/model.md) that it uses on Linux now.
+    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran without the [matrix units](filters/model.md) that it uses now.
 
 === "Radeon 8060S"
 
@@ -506,7 +506,7 @@ hide:
     | [Grainer, perlin](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;perlin&quot;)") | <span title="vsdeband.Grainer.PERLIN(clip, 5)">Grainer.PERLIN</span> | <code> 8580 / 278    (30.84x)</code> | <code> 7222 / 266 (27.19x)</code> |
     | [Grainer, simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;simplex&quot;)") | <span title="vsdeband.Grainer.SIMPLEX(clip, 5)">Grainer.SIMPLEX</span> | <code> 7659 / 204    (37.49x)</code> | <code> 6912 / 203 (34.12x)</code> |
     | [Grainer, fbm_simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 8, type=&quot;fbm_simplex&quot;)") | <span title="vsdeband.Grainer.FBM_SIMPLEX(clip, 8)">Grainer.FBM_SIMPLEX</span> | <code> 2336 / 42     (56.28x)</code> | <code> 2569 / 42  (60.74x)</code> |
-    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>12190 / 9    (1385.17x)</code> | <code> 7673 / ---  (0.00x)</code> |
+    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>12190 / 8.8  (1385.17x)</code> | <code> 7673 / ---  (0.00x)</code> |
     | [Grainer, placebo](filters/grainer.md "core.vsfeel.Grainer(clip, 20, type=&quot;placebo&quot;)") | <span title="vsdeband.Grainer.PLACEBO(clip, 20)">Grainer.PLACEBO</span> | <code>12623 / 644    (19.60x)</code> | <code> 7812 / ---  (0.00x)</code> |
     | [HQDering](filters/hqdering.md "core.vsfeel.HQDering(clip)") | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | <code> 8407 / 260    (32.40x)</code> | <code> 6820 / 118 (57.80x)</code> |
     | [Unsharpen](filters/unsharpen.md "core.vsfeel.Unsharpen(clip)") | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | <code>15841 / 1663    (9.53x)</code> | <code> 7917 / 817  (9.69x)</code> |
@@ -523,12 +523,12 @@ hide:
 
     | Filter | Reference | u16 | f16 | f32 |
     |---|---|---:|---:|---:|
-    | [ArtCNN, R8F64](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R8F64&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.R8F64(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>  8 / --- (0.00x)</code> | <code>  7 / --- (0.00x)</code> | <code>  7 / 5   (1.29x)</code> |
-    | [ArtCNN, R16F96](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R16F96&#x27;))") | --- | <code>---              </code> | <code>---              </code> | <code>---              </code> |
+    | [ArtCNN, R8F64](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R8F64&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.R8F64(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>7.8 / --- (0.00x)</code> | <code>7.2 / --- (0.00x)</code> | <code>6.7 / 5.2 (1.29x)</code> |
+    | [ArtCNN, R16F96](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R16F96&#x27;))") | --- | <code>1.2 / --- (0.00x)</code> | <code>1.0 / --- (0.00x)</code> | <code>1.2 / --- (0.00x)</code> |
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F32(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>107 / --- (0.00x)</code> | <code>106 / --- (0.00x)</code> | <code>103 / 62  (1.67x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F16(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>315 / --- (0.00x)</code> | <code>309 / --- (0.00x)</code> | <code>307 / 137 (2.23x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. MIGraphX takes f32 clips only. vsfeel ran on the [matrix units](filters/model.md), except for `R16F96`. It doesn't use them on Windows yet.
+    The references take their frames from RAM and return them there, so vsfeel does the same. MIGraphX takes f32 clips only. vsfeel ran on the [matrix units](filters/model.md), except for `R16F96`. On Radeon cards, it uses them on Linux only.
 
 === "RTX 3060"
 
@@ -572,7 +572,7 @@ hide:
     | [Grainer, perlin](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;perlin&quot;)") | <span title="vsdeband.Grainer.PERLIN(clip, 5)">Grainer.PERLIN</span> | <code>4518 / 278   (16.24x)</code> | <code>5062 / 266 (19.06x)</code> |
     | [Grainer, simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;simplex&quot;)") | <span title="vsdeband.Grainer.SIMPLEX(clip, 5)">Grainer.SIMPLEX</span> | <code>4392 / 204   (21.50x)</code> | <code>4904 / 203 (24.21x)</code> |
     | [Grainer, fbm_simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 8, type=&quot;fbm_simplex&quot;)") | <span title="vsdeband.Grainer.FBM_SIMPLEX(clip, 8)">Grainer.FBM_SIMPLEX</span> | <code>1770 / 42    (42.65x)</code> | <code>1806 / 42  (42.69x)</code> |
-    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>8504 / 9    (966.31x)</code> | <code>6871 / ---  (0.00x)</code> |
+    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>8504 / 8.8  (966.31x)</code> | <code>6871 / ---  (0.00x)</code> |
     | [Grainer, placebo](filters/grainer.md "core.vsfeel.Grainer(clip, 20, type=&quot;placebo&quot;)") | <span title="vsdeband.Grainer.PLACEBO(clip, 20)">Grainer.PLACEBO</span> | <code>7386 / 227   (32.48x)</code> | <code>5955 / ---  (0.00x)</code> |
     | [HQDering](filters/hqdering.md "core.vsfeel.HQDering(clip)") | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | <code>3560 / 260   (13.72x)</code> | <code>3782 / 118 (32.05x)</code> |
     | [Unsharpen](filters/unsharpen.md "core.vsfeel.Unsharpen(clip)") | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | <code>9463 / 1663   (5.69x)</code> | <code>4949 / 817  (6.06x)</code> |
@@ -589,11 +589,11 @@ hide:
 
     | Filter | Reference | u16 | f16 | f32 |
     |---|---|---:|---:|---:|
-    | [ArtCNN, R8F64](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R8F64&#x27;))") | <span title="vsscale.ArtCNN.R8F64(backend=vsscale.Backend.TRT_RTX(num_streams=3)).supersample(clip)">trt_rtx 1.8.2.18</span> | <code>  3 / --- (0.00x)</code> | <code>  3 / 10  (0.35x)</code> | <code>  3 / 10  (0.35x)</code> |
+    | [ArtCNN, R8F64](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R8F64&#x27;))") | <span title="vsscale.ArtCNN.R8F64(backend=vsscale.Backend.TRT_RTX(num_streams=3)).supersample(clip)">trt_rtx 1.8.2.18</span> | <code>3.4 / --- (0.00x)</code> | <code>3.4 / 9.6 (0.35x)</code> | <code>3.4 / 9.7 (0.35x)</code> |
     | [ArtCNN, R16F96](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R16F96&#x27;))") | --- | <code>---              </code> | <code>---              </code> | <code>---              </code> |
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT_RTX(num_streams=3)).supersample(clip)">trt_rtx 1.8.2.18</span> | <code> 56 / --- (0.00x)</code> | <code> 56 / 100 (0.56x)</code> | <code> 53 / 100 (0.53x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>140 / --- (0.00x)</code> | <code>139 / 235 (0.59x)</code> | <code>122 / 214 (0.57x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran without the [matrix units](filters/model.md) that it uses on Linux now.
+    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran without the [matrix units](filters/model.md) that it uses now.
 
 Hover over a name for its settings. vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3 and `Grainer.PLACEBO`. The Radeon 8060S was measured only once, on a shared machine.
