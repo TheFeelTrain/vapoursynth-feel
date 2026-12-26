@@ -99,7 +99,7 @@ def test_nnedi3_staged_output_matches_the_in_place_path(clip_gray16, monkeypatch
 _REF_KWARGS = {"coopvec": 0}
 
 
-def _ref_compare(fmt, frames, params, planes=None, env=None):
+def _ref_compare(fmt, frames, params, planes=None, props=None, env=None):
     """Compare against nnedi3vk in a subprocess; skip if it is not installed.
 
     Returns the RESULT payload (``maxdiff`` plus the vsfeel output geometry).
@@ -118,6 +118,7 @@ def _ref_compare(fmt, frames, params, planes=None, env=None):
         planes=planes,
         kwargs=params,
         ref_kwargs=_REF_KWARGS,
+        props=props,
     )
     return reference_compare(spec, env=env)
 
@@ -290,6 +291,24 @@ def test_nnedi3_dh_matches_reference(clip_gray16):
     payload = _ref_compare("gray16", (0, 11, 23), {"dh": True})
     assert payload["height"] == 2 * HEIGHT
     assert payload["maxdiff"] <= 1
+
+
+@pytest.mark.parametrize(
+    "kwargs,props",
+    [
+        ({"field": 0}, {"_FieldBased": 2}),  # counts for 2 and 3 only
+        ({"field": 2}, {"_FieldBased": 1}),
+        ({"field": 2}, {"_FieldBased": 2}),
+        ({"field": 3}, {"_FieldBased": 1}),
+        ({"field": 3}, {"_FieldBased": 2}),
+        ({"field": 0, "dh": True}, {"_Field": 0}),
+        ({"field": 1, "dh": True}, {"_Field": 1}),
+    ],
+    ids=str,
+)
+def test_nnedi3_field_order_matches_reference(kwargs, props):
+    """The frame property decides which lines stay, whatever ``field`` says."""
+    assert _ref_compare("gray16", (0, 1), kwargs, props=props)["maxdiff"] <= 1
 
 
 def _yuv420p16():
