@@ -48,6 +48,7 @@ EXPECTED = {
     "NLMeans",
     "NNEDI3",
     "Recalculate",
+    "RemoveGrain",
     "Repair",
     "Retinex",
     "Super",

@@ -780,7 +780,7 @@ PLUGINS = {
     "noise": Plugin("noise"),
     # Compensate's oracle, on the CPU.
     "mvu": Plugin("mvu"),
-    # Repair's oracle: zsmooth's CPU Repair.
+    # Repair's and RemoveGrain's oracle, on the CPU.
     "zsmooth": Plugin("zsmooth"),
     # ArtCNN's oracles, through vs-jetpack: TensorRT with 2 and 4 streams, TensorRT-RTX and
     # MIGraphX.
@@ -1337,6 +1337,13 @@ def _repair_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
     }
 
 
+def _removegrain_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
+    return {
+        name: f"core.{name}.RemoveGrain({clip}, mode={ns.removegrain_mode})"
+        for name in ("vsfeel", "zsmooth")
+    }
+
+
 def _deblock_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
     return {
         name: f"core.{name}.Deblock({clip}, quant={ns.deblock_quant})"
@@ -1772,6 +1779,12 @@ FILTERS: dict[str, FilterSpec] = {
         build=_hysteresis_build,
         prepare=_hysteresis_masks,
         # The reference is a CPU filter and takes the downloaded frames.
+        gpu_plugins=frozenset({"vsfeel"}),
+    ),
+    "removegrain": FilterSpec(
+        title="RemoveGrain",
+        args=[Arg("mode", "removegrain_mode", int, 2, "mode (1-24)")],
+        build=_removegrain_build,
         gpu_plugins=frozenset({"vsfeel"}),
     ),
     "repair": FilterSpec(

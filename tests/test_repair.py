@@ -1,5 +1,6 @@
-"""``core.vsfeel.Repair`` against zsmooth, and against vs-jetpack for the modes it adds.
-Every mode is exact in every format.
+"""``core.vsfeel.Repair`` against zsmooth, and against vs-jetpack for the modes it adds, and
+``core.vsfeel.RemoveGrain`` against zsmooth. Every mode is exact in every format, but for the
+averages of floats.
 
 Run from the repository root:  tools/test.sh tests/test_repair.py -q
 """
@@ -8,10 +9,17 @@ import numpy as np
 import pytest
 import vapoursynth as vs
 
-from conftest import reference_or_skip
+from conftest import F16_STEP, reference_or_skip
 from harness import Case, FilterTests, assert_same, make_clip, pixels
 
 MODES = range(1, 25)
+# zsmooth sums floats in an order of its compiler's choice, and rounds half after each step.
+# Here a half average is rounded once, which test_half_is_rounded_float checks.
+AVERAGES = {
+    (kind, mode): {"tol": tol, "share": 1.0}
+    for kind, tol in (("S", 1e-6), ("H", 3 * F16_STEP))
+    for mode in (11, 12, 15, 16, 19, 20)
+}
 
 
 class TestRepair(FilterTests):
@@ -43,17 +51,48 @@ class TestRepair(FilterTests):
     ]
 
 
+class TestRemoveGrain(FilterTests):
+    name = "RemoveGrain"
+    reference = "zsmooth"
+    args = {"mode": [2, 12, 20]}
+    skip_luma = {"mode": [0, 5, 24]}
+
+    cases = [
+        Case(fmt, {"mode": [m]}, **AVERAGES.get((fmt[-1], m), {}))
+        for fmt in ("GRAY8", "GRAY10", "GRAY16", "GRAYH", "GRAYS")
+        for m in MODES
+    ]
+    cases += [
+        Case(fmt, {"mode": modes})
+        for fmt in ("YUV420P8", "YUV420P16", "YUV444PH", "RGB24", "RGBS")
+        for modes in ([4, 17, 0], [8, 6], [5, 18, 24])
+    ]
+    # Ragged sizes: the pitch is wider than the picture.
+    cases += [
+        Case(fmt, {"mode": [m]}, size=size, **AVERAGES.get((fmt[-1], m), {}))
+        for fmt, size in (("GRAY8", (613, 357)), ("GRAY16", (629, 358)), ("GRAYS", (613, 357)))
+        for m in (3, 9, 16)
+    ]
+
+    rejects = [
+        ("GRAY16", {"mode": [25]}, '"mode" must be 0 to 24'),
+        ("YUV420P16", {"mode": [3, -1]}, '"mode" must be 0 to 24'),
+        ("GRAY32", {"mode": [1]}, "8 to 16-bit integer"),
+    ]
+
+
 def hard_clip(fmt, seed):
     """Few levels up to and past the ends of the range (ties, saturation) above plain noise."""
     clip = vs.core.std.BlankClip(format=getattr(vs, fmt), width=197, height=128, length=1)
+    peak = (1 << clip.format.bits_per_sample) - 1
 
     def write(n, f):
         rng, out = np.random.default_rng(seed), f.copy()
         for p in range(3):
             plane = np.asarray(out[p])
             if f.format.sample_type == vs.INTEGER:
-                levels = [0, 1, 2, 32767, 32768, 65534, 65535]
-                noise = rng.integers(0, 65536, plane.shape)
+                levels = [0, 1, 2, peak // 2, peak // 2 + 1, peak - 1, peak]
+                noise = rng.integers(0, peak + 1, plane.shape)
             else:
                 levels, noise = np.linspace(-0.25, 1.25, 13), rng.random(plane.shape)
             plane[:] = noise
@@ -73,6 +112,16 @@ def test_ties_and_saturation(fmt, mode, tmp_path):
     expected = reference_or_skip("zsmooth", "Repair").Repair(*clips, [mode])
     actual = vs.core.vsfeel.Repair(*clips, mode=mode)
     assert_same(pixels(actual, 0), pixels(expected, 0), tmp_path, f"{fmt}, mode {mode}")
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("fmt", ["YUV444P8", "YUV444P16", "YUV444PH", "YUV444PS"])
+def test_remove_grain_ties_and_saturation(fmt, mode, tmp_path):
+    clip = hard_clip(fmt, 1)
+    expected = reference_or_skip("zsmooth", "RemoveGrain").RemoveGrain(clip, [mode])
+    actual = vs.core.vsfeel.RemoveGrain(clip, mode=mode)
+    bound = AVERAGES.get((fmt[-1], mode), {})
+    assert_same(pixels(actual, 0), pixels(expected, 0), tmp_path, f"{fmt}, mode {mode}", **bound)
 
 
 @pytest.mark.parametrize("mode", [26, 27, 28])

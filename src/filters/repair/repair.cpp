@@ -22,15 +22,15 @@ using namespace std::string_literals;
 // Filter state
 // ---------------------------------------------------------------------------
 //
-// Repair has all of zsmooth's modes, and vs-jetpack's 26 to 28. One dispatch per
-// processed plane, a group of neighbouring samples per thread. The mode and the
+// Repair has all of zsmooth's modes, and vs-jetpack's 26 to 28. RemoveGrain is
+// Repair of a clip with itself, with other modes. One dispatch per processed plane, a group of neighbouring samples per thread. The mode and the
 // plane's size are specialization constants of one module, so three planes cost
 // at most three pipelines.
 
 constexpr int kBlkX = 16;
 constexpr int kBlkY = 8;
 constexpr int kGroupBytes =
-    16; // what one thread filters: 8 samples, or 4 of f32
+    16; // what one thread filters: 8 samples, 4 of f32, or 16 of u8
 
 struct RepairSpec {
     int32_t mode;
@@ -48,6 +48,7 @@ struct RepairPlane {
 };
 
 struct RepairData {
+    const char * name {}; // Repair or RemoveGrain
     VSNode * node {};
     VSNode * ref_node {};
     const VSVideoInfo * vi {};
@@ -129,13 +130,13 @@ static const VSFrame * repair_gpu_frame(RepairData * d, int n,
 
     const int numPlanes = d->vi->format.numPlanes;
     const VSFrame * src =
-        vsfeel_get_frame(vsapi, n, d->node, frameCtx, "Repair",
+        vsfeel_get_frame(vsapi, n, d->node, frameCtx, d->name,
                          "the source frame could not be fetched", d->gpu.get());
     if (!src) {
         return nullptr;
     }
     const VSFrame * ref =
-        vsfeel_get_frame(vsapi, n, d->ref_node, frameCtx, "Repair",
+        vsfeel_get_frame(vsapi, n, d->ref_node, frameCtx, d->name,
                          "the repair frame could not be fetched", d->gpu.get());
     if (!ref) {
         vsapi->freeFrame(src);
@@ -167,10 +168,11 @@ static const VSFrame * repair_gpu_frame(RepairData * d, int n,
             : vsapi->newVideoFrame2(&d->vi->format, d->vi->width, d->vi->height,
                                     fr, pl, src, core);
     if (!dst) {
-        vsfeel_trace_error("Repair", n, "failed to allocate the output frame",
+        vsfeel_trace_error(d->name, n, "failed to allocate the output frame",
                            d->gpu.get());
-        vsapi->setFilterError("Repair: failed to allocate the output frame",
-                              frameCtx);
+        vsapi->setFilterError(
+            (d->name + ": failed to allocate the output frame"s).c_str(),
+            frameCtx);
         vsapi->freeFrame(ref);
         vsapi->freeFrame(src);
         return nullptr;
@@ -187,8 +189,8 @@ static const VSFrame * repair_gpu_frame(RepairData * d, int n,
             d->gpu->api->gpuExecAbandon(ctx);
             ctx = nullptr;
         }
-        vsfeel_trace_error("Repair", n, message, d->gpu.get());
-        vsapi->setFilterError(("Repair: " + message).c_str(), frameCtx);
+        vsfeel_trace_error(d->name, n, message, d->gpu.get());
+        vsapi->setFilterError((d->name + ": "s + message).c_str(), frameCtx);
         vsapi->freeFrame(dst);
         vsapi->freeFrame(ref);
         vsapi->freeFrame(src);
@@ -356,11 +358,11 @@ static void VS_CC RepairFree(void * instanceData,
     delete d;
 }
 
-static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
-                               [[maybe_unused]] void * userData, VSCore * core,
-                               const VSAPI * vsapi) {
+static void create(const VSMap * in, VSMap * out, bool remove_grain,
+                   VSCore * core, const VSAPI * vsapi) {
 
     auto d { std::make_unique<RepairData>() };
+    d->name = remove_grain ? "RemoveGrain" : "Repair";
 
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node);
@@ -368,8 +370,8 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
     int error;
 
     auto set_error = [&](const std::string & error_message) {
-        vsfeel_trace_error("Repair", -1, error_message, d->gpu.get());
-        vsapi->mapSetError(out, ("Repair: " + error_message).c_str());
+        vsfeel_trace_error(d->name, -1, error_message, d->gpu.get());
+        vsapi->mapSetError(out, (d->name + ": "s + error_message).c_str());
         if (d->ref_node) {
             vsapi->freeNode(d->ref_node);
         }
@@ -378,7 +380,8 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
 
     // zsmooth calls this argument `repairclip` and rgvs calls it `repair`;
     // accept both spellings so a script ported either way keeps working.
-    d->ref_node = vsapi->mapGetNode(in, "repair", 0, &error);
+    d->ref_node = remove_grain ? vsapi->addNodeRef(d->node)
+                               : vsapi->mapGetNode(in, "repair", 0, &error);
     if (!d->ref_node) {
         d->ref_node = vsapi->mapGetNode(in, "repairclip", 0, &error);
     }
@@ -396,11 +399,14 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
     const int bits = fmt.bitsPerSample;
     const bool depth_ok =
         (fmt.sampleType == stFloat && (bits == 16 || bits == 32)) ||
-        (fmt.sampleType == stInteger && bits == 16);
+        (fmt.sampleType == stInteger &&
+         (bits == 16 || (remove_grain && bits <= 16)));
     if (!depth_ok || (fmt.colorFamily != cfGray && fmt.colorFamily != cfYUV &&
                       fmt.colorFamily != cfRGB)) {
         return set_error(
-            "input bitdepth must be u16 (16-bit integer), f16 or f32 (16/32-bit float), Gray/YUV/RGB.");
+            "input bitdepth must be "s +
+            (remove_grain ? "8 to 16-bit integer" : "u16 (16-bit integer)") +
+            ", f16 or f32 (16/32-bit float), Gray/YUV/RGB.");
     }
 
     const auto * ref_vi = vsapi->getVideoInfo(d->ref_node);
@@ -412,7 +418,7 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
     }
 
     d->bits = bits;
-    d->elem_bytes = bits / 8;
+    d->elem_bytes = fmt.bytesPerSample;
     d->half = fmt.sampleType == stFloat && bits == 16;
     d->out_vi = *d->vi;
 
@@ -426,8 +432,11 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
         if (error) {
             modes[i] = i > 0 ? modes[i - 1] : 3;
         }
-        if (modes[i] < 0 || modes[i] == 25 || modes[i] > 28) {
-            return set_error("\"mode\" must be 0 to 24 or 26 to 28.");
+        if (modes[i] < 0 || modes[i] == 25 ||
+            modes[i] > (remove_grain ? 24 : 28)) {
+            return set_error(remove_grain
+                                 ? "\"mode\" must be 0 to 24."
+                                 : "\"mode\" must be 0 to 24 or 26 to 28.");
         }
     }
 
@@ -537,7 +546,19 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
     // helper is passed.
     const uint32_t * code = nullptr;
     size_t code_size = 0;
-    if (d->half) {
+    if (remove_grain && d->elem_bytes == 1) {
+        code = repair_u8_grain_spv;
+        code_size = repair_u8_grain_spv_size;
+    } else if (remove_grain && d->half) {
+        code = repair_f16_grain_spv;
+        code_size = repair_f16_grain_spv_size;
+    } else if (remove_grain && d->elem_bytes == 2) {
+        code = repair_u16_grain_spv;
+        code_size = repair_u16_grain_spv_size;
+    } else if (remove_grain) {
+        code = repair_f32_grain_spv;
+        code_size = repair_f32_grain_spv_size;
+    } else if (d->half) {
         code = repair_f16_spv;
         code_size = repair_f16_spv_size;
     } else if (d->bits == 16) {
@@ -573,15 +594,15 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
     }
 
     if (vsfeel_device_info_enabled()) {
-        fprintf(stderr, "[repair] depth=%s planes=%d kernels=%zu\n",
-                d->half ? "f16" : (d->bits == 16 ? "u16" : "f32"),
-                d->num_planes, d->pipelines.size());
+        fprintf(stderr, "[%s] depth=%s%d planes=%d kernels=%zu\n", d->name,
+                fmt.sampleType == stFloat ? "f" : "u", d->bits, d->num_planes,
+                d->pipelines.size());
         for (int p = 0; p < fmt.numPlanes; ++p) {
             if (!d->process[p]) {
                 continue;
             }
             const RepairSpec & spec = d->planes[p].spec;
-            fprintf(stderr, "[repair]   plane %d %dx%d mode=%d\n", p,
+            fprintf(stderr, "[%s]   plane %d %dx%d mode=%d\n", d->name, p,
                     spec.width, spec.height, spec.mode);
         }
     }
@@ -604,18 +625,31 @@ static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
     VSFilterDependency deps[2] = { { data->node, rpStrictSpatial },
                                    { data->ref_node, rpStrictSpatial } };
     VSNode * result = vsapi->createVideoFilterEx2(
-        "Repair", &data->out_vi, RepairGetFrame, RepairFree, fmParallel,
+        data->name, &data->out_vi, RepairGetFrame, RepairFree, fmParallel,
         ffGPUOutput, deps, 2, data, core);
     if (result == nullptr) {
         // The core returns nullptr without running the free callback when the
         // node constructor throws, so release the instance through it here.
-        vsfeel_trace_error("Repair", -1, "filter creation failed",
+        vsfeel_trace_error(data->name, -1, "filter creation failed",
                            data->gpu.get());
+        vsapi->mapSetError(out,
+                           (data->name + ": filter creation failed"s).c_str());
         RepairFree(data, core, vsapi);
-        vsapi->mapSetError(out, "Repair: filter creation failed");
         return;
     }
     vsapi->mapConsumeNode(out, "clip", result, maAppend);
+}
+
+static void VS_CC RepairCreate(const VSMap * in, VSMap * out,
+                               [[maybe_unused]] void * userData, VSCore * core,
+                               const VSAPI * vsapi) {
+    create(in, out, false, core, vsapi);
+}
+
+static void VS_CC RemoveGrainCreate(const VSMap * in, VSMap * out,
+                                    [[maybe_unused]] void * userData,
+                                    VSCore * core, const VSAPI * vsapi) {
+    create(in, out, true, core, vsapi);
 }
 
 // ---------------------------------------------------------------------------
@@ -630,4 +664,10 @@ void vsfeel_register_repair(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "planes:int[]:opt;"
                              "repairclip:vnode:gpu:opt;",
                              "clip:vnode:gpu;", RepairCreate, nullptr, plugin);
+    vspapi->registerFunction("RemoveGrain",
+                             "clip:vnode:gpu;"
+                             "mode:int[];"
+                             "planes:int[]:opt;",
+                             "clip:vnode:gpu;", RemoveGrainCreate, nullptr,
+                             plugin);
 }
