@@ -1,6 +1,6 @@
 # ArtCNN — notes
 
-**Status: iterating** (ready for review; not merged yet). `core.vsfeel.Model` runs ArtCNN's networks from their ONNX files, with vs-mlrt's arguments: the C and R layouts with any number of blocks, 16, 32, 64, or 96 channels, and 1 to 4 (2x), 1 to 1, 3 to 2, or 3 to 3 planes. That is all 12 ONNX files of release 1.6.2. On NVIDIA Linux (from driver 615 on Turing; all Ampere and newer) `VK_KHR_cooperative_matrix` runs by default through a shared second `VkDevice` (`src/core/foreign_device.{h,cpp}`) up to 64 channels; AMD RADV, Windows, and 96-channel models default to plain Winograd.
+**Status: shipped.** `core.vsfeel.Model` runs ArtCNN's networks from their ONNX files, with vs-mlrt's arguments: the C and R layouts with any number of blocks, 16, 32, 64, or 96 channels, and 1 to 4 (2x), 1 to 1, 3 to 2, or 3 to 3 planes. That is all 12 ONNX files of release 1.6.2. On NVIDIA Linux (from driver 615 on Turing; all Ampere and newer) `VK_KHR_cooperative_matrix` runs by default through a shared second `VkDevice` (`src/core/foreign_device.{h,cpp}`) up to 64 channels; AMD RADV, Windows, and 96-channel models default to plain Winograd.
 
 Scoreboard — sustained 1080p screens (`1920x1080` `GRAYS` input, 20s runs after warmup, `requests=4`, `threads=4`, default settings, `dips=0` on every run):
 
@@ -125,7 +125,7 @@ Peak 16-request VRAM screens on RTX 5070 Ti Laptop (`GRAY16` / `YUV444P16`, defa
 ## Open work
 
 - **Our copies cost more than TensorRT's on some hosts.** On an RTX 4070 with 8 PCIe 4.0 lanes and a Ryzen 9 3950X (driver 595.112.07, 2026-12-26), `C4F16` drops from 332 fps with frames on the GPU to 249 from RAM to RAM, and the matrix path from 758 to 409, while TensorRT keeps its speed (418 and 441). On an RTX 5070 Ti with a Ryzen 9 9950X our normal path loses nothing (512 to 515), the matrix path 1218 to 997. On the 4070 the times nearly add up (3.0 ms on the GPU and 1.2 for the download, against 4.0), as if the download waited for the shader. Not traced.
-- Enable `VK_KHR_cooperative_matrix` by default once VapourSynth's Vulkan core requests the extension, enables `cooperativeMatrixFeatures`, and exposes enabled device extensions to plugins.
+- Drop `src/core/foreign_device.{h,cpp}` and run on core's device once VapourSynth's Vulkan core requests `VK_KHR_cooperative_matrix`, enables `cooperativeMatrixFeatures`, and exposes enabled device extensions to plugins.
 - `feel_aa` could use `vsfeel.Backend` by default. Its frames would still go through RAM, because vsscale clamps the clip with `vszip.Limiter` before any backend sees it; calling `Model` directly there would avoid that and allow 16-bit input.
 - Cooperative matrices for 96 channels: `ENTRY_WINO_COOPMAT` splits the channels over 1 or 2 subgroups, which 6 blocks of 16 don't fit.
 

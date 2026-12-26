@@ -4,7 +4,7 @@ Runs the [ArtCNN](https://github.com/Artoriuz/ArtCNN) neural networks by Artoriu
 
 ArtCNN doubles the size of anime, or repairs chroma (color planes) and JPEG damage at the original size. Model works like a [vs-mlrt](https://github.com/AmusementClub/vs-mlrt) plugin, so [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) can use it for its `ArtCNN` scalers without a separate runtime. New ONNX files work right away if they use the same layout.
 
-At 1080p on an RTX 5070 Ti Laptop, `R8F64` runs at about 8 fps and `R16F96` at about a fifth of that, while `C4F32` (about 135 fps) and `C4F16` (about 325 fps) are much faster. On NVIDIA cards with f16 clips, TensorRT is faster for `C4F32` and `R8F64`, and for `C4F16` on most cards. On the two Radeon cards we measured, Model is faster than MIGraphX with all three. See [Performance](../performance.md) for other cards and a comparison with TensorRT and MIGraphX.
+On Linux with an NVIDIA card (driver 615 or newer on RTX 20), Model automatically uses the card's matrix units (tensor cores) for networks up to 64 channels through a second Vulkan device on the same GPU; Windows, AMD cards, and 96-channel networks use the normal path. At 1080p on an RTX 5070 Ti Laptop on Linux, `R8F64` runs at about 19 fps, `C4F32` at about 240 fps, and `C4F16` at about 625 to 670 fps (versus about 8, 130, and 315 fps on the normal path; `R16F96` runs at about a fifth of normal `R8F64`). On the two Radeon cards we measured, Model is faster than MIGraphX with all three. See [Performance](../performance.md) for other cards and a comparison with TensorRT and MIGraphX.
 
 ## With vs-jetpack
 
