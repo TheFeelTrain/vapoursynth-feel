@@ -86,6 +86,10 @@ and then a sample is off by more: 1 to 3 per frame, in mode 7.
   are 1.2x to 1.3x slower than 16 on an RTX 5090, 5070 Ti and 5070, 32 rows 1.2x to 1.4x.
   They take more registers, so fewer groups run at once. 12 rows are level with 16. On a
   Radeon 8060S all four are level.
+- **ContraDehalo's tile on the Radeon 8060S:** 24 rows are level with 16 in u16 and f16 and 5%
+  slower in f32, 32 rows 11% to 13% slower. At 2160p it takes 280 µs per frame in u16 and 473 µs
+  in f32. Nearly all of that is min and max, in 32 bits also for u16. Pairs of 16 bits, as in
+  Repair, would halve them there, but need the tile's functions in a second type.
 - The last two loops are not marked `[[unroll]]`. The drivers unroll them, with the same
   speed, and the plugin is 2.5 MB smaller.
 

@@ -2,7 +2,7 @@
 
 Vulkan version of `contrasharpening_dehalo` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy.
 
-Brings back sharpness lost during dehaloing. It moves each pixel no further than back to its original value, which helps avoid new halos.
+Brings back sharpness lost during dehaloing. It moves each pixel at most back to its original value, which helps avoid new halos.
 
 For a denoised clip, use [ContraSharp](contrasharp.md). [HQDering](hqdering.md) already includes this step.
 
@@ -25,7 +25,7 @@ core.vsfeel.ContraDehalo(
 - ### `level`
     (float, default: 1.4): How strong the sharpening is. `0` turns it off.
 - ### `alpha`
-    (float, default: 2.49): Multiplied with `level`, so changing one of them is enough.
+    (float, default: 2.49): Multiplied with `level`, so changing one is enough.
 - ### `planes`
     (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only). In vs-jetpack, `planes=None` processes all planes; here, it is the same as leaving `planes` out, so pass `planes=[0, 1, 2]`.
 
