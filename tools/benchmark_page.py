@@ -75,6 +75,7 @@ ARTCNN_SHA256 = {
     "C4F16": "7a6436299b8c757dbb7084ac39a25c310db1941133e73d1ee3e74c8b3bddc1ca",
     "C4F32": "b1a1130469a0538d4484fc3d6ca39854ef3906a3a01df8799997b6ed0408f6ea",
     "R8F64": "e446f67ce1c36e281d4fccf3082956656d605c101450406fbec0ad372f44722c",
+    "R16F96": "498f1295c43f5799ef5bdea14a8f5b7a68d1f99ae67fee8a8f77ec9b25ca3e8d",
 }
 
 # The filters and what they are compared with: the fastest plugin that does the same work, on
@@ -100,7 +101,7 @@ FILTERS = {
 }
 # Filters that take more than one row: (row title, args string).
 VARIANTS: dict[str, tuple[tuple[str, str], ...]] = {
-    "artcnn": tuple((f"ArtCNN, {m}", f"model={m}") for m in ("R8F64", "C4F32", "C4F16")),
+    "artcnn": tuple((f"ArtCNN, {m}", f"model={m}") for m in ("R8F64", "R16F96", "C4F32", "C4F16")),
 }
 # Every row takes the one that is the fastest on that GPU, of those that are installed.
 ARTCNN_REFERENCES = ("trt2", "trt4", "trt6", "trt_rtx", "trt_rtx5", "migx")
@@ -349,8 +350,8 @@ def names(gpu: dict[str, Any] | None = None) -> dict[str, dict[str, str]]:
     all_calls = filter_calls()
     for row, fname, reference, _ in _filter_rows():
         calls = all_calls[row]
-        if fname == "artcnn" and gpu and row in gpu["fps"]:
-            reference = gpu["fps"][row].get("reference", "").split(" ")[0]
+        if fname == "artcnn" and gpu:
+            reference = gpu["fps"].get(row, {}).get("reference", "").split(" ")[0]
         shown = {row: "vsfeel", f"{reference}{'*' * (reference in ON_CPU)}": reference}
         (artcnn if fname == "artcnn" else filters)[row] = " | ".join(
             link(name, calls[plugin], DEFAULTS.get(fname, "")) if plugin else "---"
@@ -386,6 +387,8 @@ def table(
     formats: Iterable[str],
 ) -> str:
     """One table of a GPU: vsfeel's fps, the reference's and the ratio, per row and format."""
+    if title == "ArtCNN":  # also the networks that weren't measured on this GPU
+        gpu = {"fps": dict.fromkeys(rows, {}) | gpu["fps"]}
     rows = {row: cells for row, cells in rows.items() if row in gpu["fps"]}
     used = {
         row: version((cpu["fps"].get(row, {}) | gpu["fps"][row]).get("reference", ""))
@@ -440,10 +443,13 @@ def artcnn_note(gpu: dict[str, Any]) -> str:
         return f"{note} ArtCNN got faster since the last run. New numbers follow soon."
     units = "the [matrix units](filters/model.md)"
     if short(gpu["gpu"]) in MATRIX_UNITS:
-        return f"{note} vsfeel ran on {units}."
+        note += f" vsfeel ran on {units}"
+    else:
+        note += f" vsfeel ran without {units} that it uses now"
     if "NVIDIA" in gpu["gpu"]:
-        return f"{note} vsfeel ran without {units} that it uses now."
-    return f"{note} vsfeel ran without {units} that it uses on Linux now."
+        return note + "."
+    # Their matrix units don't take R16F96's 96 channels.
+    return note + ", except for `R16F96`. On Radeon cards, it uses them on Linux only."
 
 
 def pages() -> dict[Path, str]:

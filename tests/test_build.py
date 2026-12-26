@@ -687,7 +687,7 @@ def test_benchmark_page_fetches_artcnn(monkeypatch, tmp_path, page):
 
 
 def test_benchmark_page_artcnn_rows(monkeypatch, tmp_path, page):
-    """ArtCNN has three rows, each against the reference that is the fastest there, or none, and
+    """ArtCNN has a row per network, each against the reference that is the fastest there, or none, and
     its VRAM is measured on luma."""
     real_docs = page.DOCS
     rows = ["ArtCNN, C4F16", "ArtCNN, R8F64"]
@@ -766,10 +766,24 @@ def test_benchmark_page_artcnn_has_its_own_table(page):
     for tab in tabs:
         before, _, after = tab.partition("**ArtCNN**")
         assert "[ArtCNN" not in before
-        assert re.findall(r"\[ArtCNN, (\w+)\]", after) == ["R8F64", "C4F32", "C4F16"]
-        assert "from RAM" in after and ("MIGraphX" in after) == ("on a Radeon" in tab)
+        assert re.findall(r"\[ArtCNN, (\w+)\]", after) == [
+            "R8F64",
+            "R16F96",
+            "C4F32",
+            "C4F16",
+        ]
+        assert "from RAM" in after
+        for text in ("MIGraphX", "except for `R16F96`", "on Linux only"):
+            assert (text in after) == ("on a Radeon" in tab)
     assert "[ArtCNN" not in texts[page.README]
     assert "ArtCNN is compared with" in texts[page.README]
+
+    # A network that wasn't measured on this GPU still has its row, without a reference.
+    gpu = {"fps": {"ArtCNN, R8F64": {"reference": "migx v17.1", "f32": [2.0, 1.0]}}}
+    table = page.table("ArtCNN", page.names(gpu)["ArtCNN"], gpu, {"fps": {}}, ["f32"])
+    _, _, r8f64, r16f96, *_ = table.splitlines()
+    assert "v17.1</span>" in r8f64 and "[ArtCNN, R16F96]" in r16f96
+    assert re.fullmatch(r".* \| --- \| `--- +` \|", r16f96)
 
 
 def test_benchmark_page_names_the_cpu(monkeypatch, tmp_path, page):
