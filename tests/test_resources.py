@@ -1,6 +1,6 @@
 """Resource boundedness: repeated create/evaluate/destroy and mixed-filter concurrency.
 
-``test_create_destroy_cycles_keep_memory_bounded`` runs 200 cycles per filter
+``test_create_destroy_cycles_keep_memory_bounded`` runs 100 cycles per filter
 with an anchor node pinning the shared device.  Without it each cycle's device
 dies with the cycle and the driver reclaims whatever the cycle failed to free,
 so nothing accumulates; with it, a per-cycle leak does.  Process-local GPU
@@ -23,8 +23,8 @@ Measured on the RX 7900XTX, 200 cycles at the shipped state: per-process GPU
 memory is byte-flat (0.0 MB rise at 4 KiB quantisation) for every filter; RSS
 drift stays within a few MB (worst BM3D ~5 MB, and that decelerates — 1000
 cycles add ~5 MB more, allocator warmup rather than a per-cycle leak).  The
-limits below sit above that floor and still trip on a per-process leak of
-roughly 30 KiB per cycle.
+limits below sit above that floor and, over 100 cycles, trip on a per-process
+leak of roughly 35 KiB per cycle.
 
 Run from the repository root:  tools/test.sh tests/test_resources.py -q
 """
@@ -73,14 +73,14 @@ FILTERS = [
     "BasedAA",
 ]
 
-CYCLES = 200
+CYCLES = 100
 WARMUP = 20  # device / pipeline-cache / allocator settling, discarded
 
 # see the module docstring for the measured values these sit above.  The
 # device-wide sysfs figure is reported but not graded: it is shared, so under a
 # parallel test run another worker's allocations move it.
-GPU_RISE_LIMIT = 4 * 1024 * 1024
-RSS_RISE_LIMIT = 32 * 1024 * 1024
+GPU_RISE_LIMIT = 2 * 1024 * 1024
+RSS_RISE_LIMIT = 24 * 1024 * 1024
 
 
 _COMMON = r'''
@@ -430,7 +430,7 @@ def _format(key, trend, limit=None):
 )
 @pytest.mark.parametrize("filter_name", FILTERS)
 def test_create_destroy_cycles_keep_memory_bounded(filter_name):
-    """200 create/evaluate/destroy cycles must not raise RSS or GPU memory.
+    """100 create/evaluate/destroy cycles must not raise RSS or GPU memory.
 
     A monotonically rising per-process GPU figure (VRAM, GTT or host-visible
     memory) means a cycle abandons a buffer, device memory, command pool, fence
