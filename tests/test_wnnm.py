@@ -136,6 +136,9 @@ SPATIAL_CASES = [
     # bs8/step3 exercises overlapping blocks; the same group contributes to
     # several pixels of one collaboration
     dict(sigma=3, block_step=3),
+    # Blocks of 2x2 or 4x4 tiles, which share their distances. That sums in another order
+    # than the lane matcher, so near ties can resolve differently.
+    dict(sigma=3, block_step=4),
     dict(sigma=3, block_size=16, block_step=8),
     dict(sigma=3, bm_range=2),
     # one candidate per window: every group is starved (n < group_size)
