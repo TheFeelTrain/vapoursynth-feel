@@ -129,9 +129,7 @@ integer ratios unaffected).
   column-sequential walk cannot fuse). Direction sub-passes independent except
   shared scratch — overlap is ns=1 latency only (GPU saturated from ns=8).
   Row kernel ~25% by faithful ablation (`PROBE=12`; deleted-row arm leaves
-  `dmap` stale → cheap vcheck). LDS vcheck gate `!para && want && have_lds &&
-  width <= MAXW_LDS` (`MAXW_LDS` is a column count); para default 6 keeps LDS
-  off; compose merges in VRAM (vcheck 0 falls back).
+  `dmap` stale → cheap vcheck). Compose merges in VRAM (vcheck 0 falls back).
 - **Dead ends:** GPU K-compaction `ENTRY_ASSEMBLEK` (chroma planes untouched, undiagnosed —
   re-probe dispatch on a second plane first); CPU merge (-4.8%) and DSTHOST
   (-59%) (re-reads/import VM cost); k-outermost mask gather (~2x, prefetcher);
@@ -147,7 +145,7 @@ integer ratios unaffected).
 - **Rounds 2-8:** fused worth only 1.0-1.07x over chain (two Merges + materialisation
   ~9%); benchmark arms must go through vsaa itself (capability matrix fixed
   Round 3: vszipcl/cu have EEDI3H no mclip, vk2 reverse — mclip worth +47%);
-  rounds 4/5 cost model + `MAXW_LDS` correction; Round 7 invalidate fix
+  rounds 4/5 cost model; Round 7 invalidate fix
   (pre-R80 host path gone); scratch cleared per submission (`NOCLEAR` restores);
   Round 8 hardening deleted with port; design brief realised (`QUEUES` never
   existed — core owns the queue).
@@ -174,9 +172,7 @@ All `VSFEEL_EEDI3_*` (no AA namespacing); shared knobs in `notes/EEDI3.md`.
 
 - `..._BATCH=<n>` (default `vram/12` plan; `=1` A/B control). `..._GPUTRACE=1`
   per-phase stamps (diagnostic; `_GPUTIME` alias). `..._SKIP=<kernels>` ablation.
-  `..._VPARA=<n>` (0 serial, 1..6 Jacobi, default 6). `..._VCLDS=1` LDS vcheck
-  (needs `VPARA=0`). `..._STAGE`/`..._OSTAGE` staging (off). `..._SYNC`,
+  `..._VPARA=0` serial vcheck. `..._STAGE`/`..._OSTAGE` staging (off). `..._SYNC`,
   `..._TIMING`, `..._TRACE` banner.
 - `..._POISON=<hex>[:<region>]` — overlay
   pattern to expose unwritten-region dependence (changes output).
-- `EEDI3_MAXW` — CMake LDS max width (see EEDI3 note).

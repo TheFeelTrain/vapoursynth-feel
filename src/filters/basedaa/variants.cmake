@@ -9,6 +9,6 @@ foreach(io u16 f16 f32)
     endforeach()
     list(APPEND VK_VARIANTS
         "basedaa_${io}_row|${CMAKE_CURRENT_LIST_DIR}/../eedi3/eedi3.comp|-DIO_${io_define} -DENTRY_ROW -DFOUND_ONLY"
-        "basedaa_${io}_vcheck|${CMAKE_CURRENT_LIST_DIR}/../eedi3/eedi3.comp|-DIO_${io_define} -DENTRY_VCHECK -DVCHECK_PARA=6 -DFOUND_ONLY"
+        "basedaa_${io}_vcheck|${CMAKE_CURRENT_LIST_DIR}/../eedi3/eedi3.comp|-DIO_${io_define} -DENTRY_VCHECK -DVCHECK_PARA -DFOUND_ONLY"
         "basedaa_${io}_last|${CMAKE_CURRENT_LIST_DIR}/../bilateral/bilateral_fast.comp|-DIO_${io_define} -DBASED_AA")
 endforeach()

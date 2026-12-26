@@ -247,7 +247,7 @@ ASSIGN_LHS = re.compile(
     r"(?:\s*\[[^\]]*\])?\s*$"
 )
 # Braces are allowed: the variant tables are braced initializer lists
-# (`d->vcheck_para_code = { eedi3_u16_vcheck_para_spv, ... };`).
+# (`d->maskpack_code = { eedi3_maskpack_8_spv, ... };`).
 ASSIGN_RHS = re.compile(r"\s*([^;]{0,900});")
 # An identifier holds a module only when it is assigned one (or a list/ternary
 # of them). `result = create_agg_pipeline(..., bm3d_agg_spv, ...)` must not make
@@ -433,7 +433,7 @@ def module_rhs(rhs):
 
     Allows the selector ternaries and braced variant tables the filters use
     (`cas ? (one_plane ? bm3d_cas_1plane_spv : bm3d_cas_spv) : ...`,
-    `{ eedi3_u16_vcheck_para_spv, ... }`), but not calls or comparisons: a
+    `{ eedi3_maskpack_8_spv, ... }`), but not calls or comparisons: a
     local that merely appears in `mapGet(...)` or `x >= 0 ? x : 0` must not
     inherit the modules of whatever identifier happens to share its name.
     """

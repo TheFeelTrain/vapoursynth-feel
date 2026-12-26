@@ -60,15 +60,6 @@ constexpr int SGSIZE = 32;
 // Pairs of opposite directions per lane, K in the row kernel.
 constexpr int ROW_PAIRS = 3;
 
-// Compile-time max plane width for the shared-memory (LDS) vcheck variant. The
-// single source is EEDI3_MAXW in variants.cmake, which passes -DMAXW to the
-// vcheck_lds shader rule and -DEEDI3_MAXW_LDS here; wider planes fall back to
-// the global-read vcheck.
-#ifndef EEDI3_MAXW_LDS
-#define EEDI3_MAXW_LDS 4096
-#endif
-static constexpr int MAXW_LDS = EEDI3_MAXW_LDS;
-
 // Push constant layout; must match the PC block in eedi3.comp exactly.
 struct Eedi3PushConstants {
     int32_t rt_base;
@@ -150,7 +141,6 @@ struct Eedi3Pipelines {
     VkPipeline maskdilate_tr {};
     VkPipeline assemble {};
     VkPipeline hpfill {};
-    bool vcheck_lds {};
     bool vcheck_para {};
 };
 
@@ -259,8 +249,8 @@ struct Eedi3Data {
     size_t row_size {};
     const uint32_t * vcheck_code {};
     size_t vcheck_size {};
-    const uint32_t * vcheck_lds_code {};
-    size_t vcheck_lds_size {};
+    const uint32_t * vcheck_para_code {};
+    size_t vcheck_para_size {};
     const uint32_t * vcopy_code {};
     size_t vcopy_size {};
     const uint32_t * blit_code {};
@@ -312,14 +302,6 @@ struct Eedi3Data {
     std::array<size_t, 4> maskdilate_tr_size {};
 
     std::mutex qt_lock;
-    // vcheck d2p source. Levels trade accuracy for work: 1 = the un-vchecked
-    // dst row, 2..6 = +an increasing number of Jacobi steps. The shipped
-    // default reproduces the serial walk exactly on the whole tested surface;
-    // VSFEEL_EEDI3_VPARA=0 restores the serial walk; VSFEEL_EEDI3_VCLDS=1
-    // selects the shared-memory ping-pong walk instead.
-    static constexpr int VCHECK_PARA_LEVELS = 6;
-    std::array<const uint32_t *, VCHECK_PARA_LEVELS> vcheck_para_code {};
-    std::array<size_t, VCHECK_PARA_LEVELS> vcheck_para_size {};
     static constexpr int QT_STAMPS = 17;
     std::atomic<uint64_t> qt_ns[QT_STAMPS] {};
 
@@ -331,7 +313,9 @@ struct Eedi3Data {
     // half-pel rows: u16 keeps its native 2 bytes, f16/f32 use 4.
     int scratch_elem {}, hp_elem {};
     int field {}, nrad { 2 }, mdis { 20 }, vcheck { 2 };
-    int vcheck_para { VCHECK_PARA_LEVELS };
+    // Every row of the vcheck by itself. VSFEEL_EEDI3_VPARA=0 is the serial walk,
+    // which the tests compare with.
+    bool vcheck_para { true };
     int row_lanes {}, row_rows {}; // lanes per row, rows per row workgroup
     // Native mask handling: Gray16 integer and Gray32 float masks are read
     // straight from the GPU plane (no conversion node); other depths keep the
@@ -356,7 +340,6 @@ struct Eedi3Data {
     bool horiz { false }; // run the whole pipeline on the transposed plane
     bool aa { false };    // fused based_aa vertical-then-horizontal chain
     bool mclip_half { false };
-    bool have_lds {};
     // Vertical EEDI3 with the parallel vcheck: it writes the output plane, kept
     // rows included, so there is no vout region and no blit.
     bool fuse_out {};
@@ -859,10 +842,9 @@ static void record_pass(const Eedi3Data & d, VkCommandBuffer cmd,
                 const auto & cfg = planes[plane];
                 const Eedi3PushConstants pc = emit_pc(cfg, plane);
                 // Fully-masked rows are copied in parallel so the serial walk
-                // only visits non-empty rows (the LDS and parallel forms carry
-                // every row and need no copy pass).
-                if (d.mclip_node && !cfg.pipes.vcheck_lds &&
-                    !cfg.pipes.vcheck_para) {
+                // only visits non-empty rows (the parallel form carries every
+                // row and needs no copy pass).
+                if (d.mclip_node && !cfg.pipes.vcheck_para) {
                     bind_pipe(d, cmd, cfg.pipes.vcopy);
                     bind_bufs(d, cmd,
                               { src_buf(plane), in.scratch, in.scratch,
@@ -2364,15 +2346,9 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         }
     }
 
-    if (const char * vp = env_str("VSFEEL_EEDI3_VPARA")) {
-        // The range check below is the validation; a malformed value falls to 0.
-        // NOLINTNEXTLINE(bugprone-unchecked-string-to-number-conversion)
-        const int v = atoi(vp);
-        d->vcheck_para = (v >= 0 && v <= Eedi3Data::VCHECK_PARA_LEVELS) ? v : 0;
-    }
+    d->vcheck_para = env_flag_or("VSFEEL_EEDI3_VPARA", true);
     d->gpu_time = vsfeel_debug_probe_alias("VSFEEL_EEDI3_GPUTRACE",
                                            "VSFEEL_EEDI3_GPUTIME");
-    const bool want_lds = env_flag("VSFEEL_EEDI3_VCLDS");
     d->trace = vsfeel_debug_flag("VSFEEL_EEDI3_TRACE");
     d->host_timing = vsfeel_debug_probe("VSFEEL_EEDI3_TIMING");
     d->sync_wait = vsfeel_debug_probe("VSFEEL_EEDI3_SYNC");
@@ -2510,19 +2486,8 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         d->row_size = eedi3_u16_row_spv_size;
         d->vcheck_code = eedi3_u16_vcheck_spv;
         d->vcheck_size = eedi3_u16_vcheck_spv_size;
-        d->vcheck_lds_code = eedi3_u16_vcheck_lds_spv;
-        d->vcheck_lds_size = eedi3_u16_vcheck_lds_spv_size;
-        d->vcheck_para_code = {
-            eedi3_u16_vcheck_para_spv,    eedi3_u16_vcheck_para_j1_spv,
-            eedi3_u16_vcheck_para_j2_spv, eedi3_u16_vcheck_para_j3_spv,
-            eedi3_u16_vcheck_para_j4_spv, eedi3_u16_vcheck_para_j5_spv
-        };
-        d->vcheck_para_size = { eedi3_u16_vcheck_para_spv_size,
-                                eedi3_u16_vcheck_para_j1_spv_size,
-                                eedi3_u16_vcheck_para_j2_spv_size,
-                                eedi3_u16_vcheck_para_j3_spv_size,
-                                eedi3_u16_vcheck_para_j4_spv_size,
-                                eedi3_u16_vcheck_para_j5_spv_size };
+        d->vcheck_para_code = eedi3_u16_vcheck_para_spv;
+        d->vcheck_para_size = eedi3_u16_vcheck_para_spv_size;
         d->vcopy_code = eedi3_u16_vcopy_spv;
         d->vcopy_size = eedi3_u16_vcopy_spv_size;
         d->blit_code = eedi3_u16_blit_spv;
@@ -2541,19 +2506,8 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         d->row_size = eedi3_f32_row_spv_size;
         d->vcheck_code = eedi3_f32_vcheck_spv;
         d->vcheck_size = eedi3_f32_vcheck_spv_size;
-        d->vcheck_lds_code = eedi3_f32_vcheck_lds_spv;
-        d->vcheck_lds_size = eedi3_f32_vcheck_lds_spv_size;
-        d->vcheck_para_code = {
-            eedi3_f32_vcheck_para_spv,    eedi3_f32_vcheck_para_j1_spv,
-            eedi3_f32_vcheck_para_j2_spv, eedi3_f32_vcheck_para_j3_spv,
-            eedi3_f32_vcheck_para_j4_spv, eedi3_f32_vcheck_para_j5_spv
-        };
-        d->vcheck_para_size = { eedi3_f32_vcheck_para_spv_size,
-                                eedi3_f32_vcheck_para_j1_spv_size,
-                                eedi3_f32_vcheck_para_j2_spv_size,
-                                eedi3_f32_vcheck_para_j3_spv_size,
-                                eedi3_f32_vcheck_para_j4_spv_size,
-                                eedi3_f32_vcheck_para_j5_spv_size };
+        d->vcheck_para_code = eedi3_f32_vcheck_para_spv;
+        d->vcheck_para_size = eedi3_f32_vcheck_para_spv_size;
         d->vcopy_code = eedi3_f32_vcopy_spv;
         d->vcopy_size = eedi3_f32_vcopy_spv_size;
         d->blit_code = eedi3_f32_blit_spv;
@@ -2572,19 +2526,8 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         d->row_size = eedi3_f16_row_spv_size;
         d->vcheck_code = eedi3_f16_vcheck_spv;
         d->vcheck_size = eedi3_f16_vcheck_spv_size;
-        d->vcheck_lds_code = eedi3_f16_vcheck_lds_spv;
-        d->vcheck_lds_size = eedi3_f16_vcheck_lds_spv_size;
-        d->vcheck_para_code = {
-            eedi3_f16_vcheck_para_spv,    eedi3_f16_vcheck_para_j1_spv,
-            eedi3_f16_vcheck_para_j2_spv, eedi3_f16_vcheck_para_j3_spv,
-            eedi3_f16_vcheck_para_j4_spv, eedi3_f16_vcheck_para_j5_spv
-        };
-        d->vcheck_para_size = { eedi3_f16_vcheck_para_spv_size,
-                                eedi3_f16_vcheck_para_j1_spv_size,
-                                eedi3_f16_vcheck_para_j2_spv_size,
-                                eedi3_f16_vcheck_para_j3_spv_size,
-                                eedi3_f16_vcheck_para_j4_spv_size,
-                                eedi3_f16_vcheck_para_j5_spv_size };
+        d->vcheck_para_code = eedi3_f16_vcheck_para_spv;
+        d->vcheck_para_size = eedi3_f16_vcheck_para_spv_size;
         d->vcopy_code = eedi3_f16_vcopy_spv;
         d->vcopy_size = eedi3_f16_vcopy_spv_size;
         d->blit_code = eedi3_f16_blit_spv;
@@ -2622,13 +2565,8 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
                               eedi3_maskdilate_16_tr_spv_size,
                               eedi3_maskdilate_32_tr_spv_size,
                               eedi3_maskdilate_f16_tr_spv_size };
-    d->have_lds = d->vcheck > 0 && d->vcheck_lds_code &&
-                  d->gpu->limits.maxComputeSharedMemorySize >=
-                      2 * MAXW_LDS * sizeof(float);
 
-    const bool para_ok = d->vcheck > 0 && d->vcheck_para >= 1 &&
-                         d->vcheck_para <= Eedi3Data::VCHECK_PARA_LEVELS &&
-                         d->vcheck_para_code[d->vcheck_para - 1] != nullptr;
+    const bool para_ok = d->vcheck > 0 && d->vcheck_para;
     d->fuse_out = para_ok && !d->horiz && !d->aa && !d->skip_vcheck;
 
     const int numPlanes = d->vi->format.numPlanes;
@@ -2942,7 +2880,6 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
             4 * (3 * (static_cast<uint32_t>(key.width) + 4) + 1);
         const bool ladder =
             d->hp && para_ok &&
-            d->vcheck_para == Eedi3Data::VCHECK_PARA_LEVELS &&
             ladder_shared <= d->gpu->limits.maxComputeSharedMemorySize;
         Eedi3RowSpec spec {
             key.width,        d->nrad,   d->mdis,   mclip_on ? 1 : 0,
@@ -2981,25 +2918,15 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         add(d->row_code, d->row_size, "eedi3-row", row_subgroup_size, &p.row,
             GpuWorkgroup { .x = SGSIZE, .shared_bytes = row_shared });
         p.vcheck_para = para_ok;
-        p.vcheck_lds =
-            !p.vcheck_para && want_lds && d->have_lds && key.width <= MAXW_LDS;
         if (d->vcheck > 0) {
             const uint32_t * vc_code =
-                p.vcheck_para
-                    ? d->vcheck_para_code[d->vcheck_para - 1]
-                    : (p.vcheck_lds ? d->vcheck_lds_code : d->vcheck_code);
+                p.vcheck_para ? d->vcheck_para_code : d->vcheck_code;
             const size_t vc_size =
-                p.vcheck_para
-                    ? d->vcheck_para_size[d->vcheck_para - 1]
-                    : (p.vcheck_lds ? d->vcheck_lds_size : d->vcheck_size);
-            // tlineSh[2][MAXW] is the LDS variant's whole footprint.
+                p.vcheck_para ? d->vcheck_para_size : d->vcheck_size;
             add(vc_code, vc_size, "eedi3-vcheck", 0, &p.vcheck,
                 GpuWorkgroup { .x = static_cast<uint32_t>(lsz_vcheck),
-                               .shared_bytes =
-                                   p.vcheck_lds
-                                       ? 2 * MAXW_LDS * 4u
-                                       : (ladder ? ladder_shared : 0u) });
-            if (mclip_on && !p.vcheck_lds && !p.vcheck_para) {
+                               .shared_bytes = ladder ? ladder_shared : 0u });
+            if (mclip_on && !p.vcheck_para) {
                 add(d->vcopy_code, d->vcopy_size, "eedi3-vcopy", 0, &p.vcopy,
                     GpuWorkgroup { .x = 256 });
             }

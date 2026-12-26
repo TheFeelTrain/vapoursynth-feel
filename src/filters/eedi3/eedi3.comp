@@ -181,28 +181,6 @@ layout(constant_id = 10) const int SUB_H = 0;
 
 const int CENTER = MDIS * HPF;   // the largest direction
 
-// vcheck d2p source (see the ENTRY_VCHECK section): 1 = carry the modified
-// previous interp row in shared memory, 0 = read it back from vout.
-#ifndef VCHECK_LDS
-#define VCHECK_LDS 0
-#endif
-// Parallel vcheck: the d2p term never reads a vcheck write, so rows have no
-// ordering dependence and one workgroup owns each row. VCHECK_PARA picks how
-// the d2p term is formed (each extra step costs more work and drifts less):
-//   1 = the un-vchecked previous row (dst);
-//   2..6 = + that many Jacobi steps (the predecessor's own parallel value).
-#ifndef VCHECK_PARA
-#define VCHECK_PARA 0
-#endif
-#if VCHECK_LDS && VCHECK_PARA
-#error "VCHECK_LDS and VCHECK_PARA are mutually exclusive"
-#endif
-// Compile-time max plane width the LDS ping-pong can hold (per row buffer).
-// CMake passes -DMAXW (EEDI3_MAXW); the host's fit check reads the same value.
-#ifndef MAXW
-#define MAXW 4096
-#endif
-
 // Linear work index for the 1D element-wise kernels. The grid may be folded
 // into Y when the element count exceeds the device's per-dimension workgroup
 // limit, so the workgroup index is ID.y * NumWorkGroups.x + ID.x; ID.x alone
@@ -341,7 +319,7 @@ layout(std430, binding = 5) readonly buffer SclipBuf { IO_TYPE sclip[]; };
 // the serial walk reads the previous row.
 #if defined(FOUND_ONLY)
 layout(std430, binding = 6) buffer FoundBuf { uint found[]; };
-#elif defined(ENTRY_VCHECK) && !VCHECK_PARA && !VCHECK_LDS
+#elif defined(ENTRY_VCHECK) && !defined(VCHECK_PARA)
 layout(std430, binding = 6) coherent buffer VoutBuf { SCRATCH_T vout[]; };
 #else
 layout(std430, binding = 6) buffer VoutBuf { SCRATCH_T vout[]; };
@@ -1280,22 +1258,8 @@ void main() {
 // No shared-memory staging (matches vszipcl's vcheck; the LDS ping-pong was
 // measurably slower). Non-vcheckable rows (kept rows / edges) pass the plain
 // dst value through to vout unchanged.
-//
-// VCHECK_LDS selects where the d2p term reads the MODIFIED previous interp row
-// from: 1 = a shared-memory ping-pong holding the last two rows (the
-// reference eedi3vk2's structure, quantized through the pixel format exactly
-// like the frame read-back did), 0 = back from vout in global memory. The LDS
-// form removes one global (staging, when vout is not device-local) read per
-// dirc != 0 pixel; it needs a compile-time max width and the host only picks
-// it when width <= MAXW and the device's shared-memory limit fits 2*MAXW
-// floats, otherwise the global form runs unchanged.
 layout(local_size_x_id = 7) in;
 
-#if VCHECK_LDS
-shared float tlineSh[2][MAXW];
-int g_cur, g_prev;
-void vc_store(int x, float q) { tlineSh[g_cur][x] = q; }
-#else
 int g_row;
 #if !defined(FOUND_ONLY)
 void vc_store(int x, float q) { vout_store(g_row, x, q); }
@@ -1309,6 +1273,14 @@ float vc_read_vout(int r, int x) {
 #endif
 }
 #endif
+
+// Parallel vcheck: the d2p term never reads a vcheck write, so rows have no
+// ordering dependence and one workgroup owns each row. The term starts with the
+// un-vchecked rows and takes six Jacobi steps (the predecessor's own parallel value).
+#ifdef VCHECK_PARA
+const int VC_STEPS = 6;
+#else
+const int VC_STEPS = 1;
 #endif
 
 // The kept rows around the interp rows in work: entry i is the first source
@@ -1319,9 +1291,9 @@ float vc_read_vout(int r, int x) {
 #if defined(FOUND_ONLY)
 // The values that were not stored take the kept rows around the row below and around
 // the row above the highest step as well.
-const int KEPT = VCHECK_PARA + 5, KEPT_FROM = 5, DN3 = 1;
+const int KEPT = VC_STEPS + 5, KEPT_FROM = 5, DN3 = 1;
 #else
-const int KEPT = max(VCHECK_PARA, 1) + 3, KEPT_FROM = 3, DN3 = 0;
+const int KEPT = VC_STEPS + 3, KEPT_FROM = 3, DN3 = 0;
 #endif
 const int DN1 = DN3 + 1, UP1 = DN3 + 2, UP3 = DN3 + 3;
 int g_kept[KEPT];
@@ -1505,7 +1477,7 @@ float NAME(int r, int x) {                                                \
     return vc_blend(STEP, r, x, dirc, cint_s, pr, pr2);                   \
 }
 
-#if VCHECK_PARA
+#ifdef VCHECK_PARA
 // The stored form of a parallel evaluation: exactly what a serial walk would
 // have read back from vout one pass earlier.
 float vc_para_quant(float v) {
@@ -1522,51 +1494,24 @@ float vc_para_quant(float v) {
 #define DEF_VC_PR(NAME, PREV) \
     float NAME(int r, int i) { return vc_para_quant(PREV(r - 1, i)); }
 float vc_pr_0(int r, int i) { return load_dst_val(r - 1, i); }
-DEF_VC_EVAL(vc_eval_0, VCHECK_PARA - 1 - 0, vc_pr_0)
-#if VCHECK_PARA >= 2
+DEF_VC_EVAL(vc_eval_0, 5, vc_pr_0)
 DEF_VC_PR(vc_pr_1, vc_eval_0)
-DEF_VC_EVAL(vc_eval_1, VCHECK_PARA - 1 - 1, vc_pr_1)
-#endif
-#if VCHECK_PARA >= 3
+DEF_VC_EVAL(vc_eval_1, 4, vc_pr_1)
 DEF_VC_PR(vc_pr_2, vc_eval_1)
-DEF_VC_EVAL(vc_eval_2, VCHECK_PARA - 1 - 2, vc_pr_2)
-#endif
-#if VCHECK_PARA >= 4
+DEF_VC_EVAL(vc_eval_2, 3, vc_pr_2)
 DEF_VC_PR(vc_pr_3, vc_eval_2)
-DEF_VC_EVAL(vc_eval_3, VCHECK_PARA - 1 - 3, vc_pr_3)
-#endif
-#if VCHECK_PARA >= 5
+DEF_VC_EVAL(vc_eval_3, 2, vc_pr_3)
 DEF_VC_PR(vc_pr_4, vc_eval_3)
-DEF_VC_EVAL(vc_eval_4, VCHECK_PARA - 1 - 4, vc_pr_4)
-#endif
-#if VCHECK_PARA >= 6
+DEF_VC_EVAL(vc_eval_4, 1, vc_pr_4)
 DEF_VC_PR(vc_pr_5, vc_eval_4)
-DEF_VC_EVAL(vc_eval_5, VCHECK_PARA - 1 - 5, vc_pr_5)
-#endif
-#if VCHECK_PARA >= 6
-#define VC_PARA_EVAL vc_eval_5
-#elif VCHECK_PARA >= 5
-#define VC_PARA_EVAL vc_eval_4
-#elif VCHECK_PARA >= 4
-#define VC_PARA_EVAL vc_eval_3
-#elif VCHECK_PARA >= 3
-#define VC_PARA_EVAL vc_eval_2
-#elif VCHECK_PARA >= 2
-#define VC_PARA_EVAL vc_eval_1
-#else
-#define VC_PARA_EVAL vc_eval_0
-#endif
-float vc_eval(int r, int x) { return VC_PARA_EVAL(r, x); }
-#else
-#if VCHECK_LDS
-float vc_pr(int r, int i) { return tlineSh[g_prev][clamp(i, 0, WIDTH - 1)]; }
+DEF_VC_EVAL(vc_eval_5, 0, vc_pr_5)
+float vc_eval(int r, int x) { return vc_eval_5(r, x); }
 #else
 float vc_pr(int r, int i) { return vc_read_vout(r - 1, i); }
-#endif
 DEF_VC_EVAL(vc_eval, 0, vc_pr)
 #endif
 
-#if VCHECK_PARA >= 6 && !defined(FOUND_ONLY)
+#if defined(VCHECK_PARA) && !defined(FOUND_ONLY)
 // hp's six steps. An odd direction needs two pixels of the row above, so evaluating
 // each pixel's own chain is a tree of up to 63 evaluations. Here the workgroup first
 // notes, from its row upwards, which pixels each step needs, and then evaluates every
@@ -1662,11 +1607,11 @@ void vc_row(int r) {
         if (((bits >> tid) & 1u) != 0u) emit(r, 32 * i + tid, vc_eval(r, 32 * i + tid));
     }
 #else
-#if VCHECK_PARA >= 6
+#ifdef VCHECK_PARA
     if (LADDER != 0 && r > 0 && r < pc.rows - 1 && vc_ladder(r, tid, lsz)) return;
 #endif
     for (int x = tid; x < WIDTH; x += lsz) {
-#if VCHECK_PARA
+#ifdef VCHECK_PARA
         // The rows checked, and the pixels the row kernel left.
         if (r > 0 && r < pc.rows - 1 && int(dmap[pc.dmap_base + r * WIDTH + x]) != 0) emit(r, x, vc_eval(r, x));
 #else
@@ -1676,7 +1621,7 @@ void vc_row(int r) {
 #endif
 }
 
-#if VCHECK_PARA
+#ifdef VCHECK_PARA
 // One workgroup per interp row; the rows are independent (the d2p term never
 // reads a vcheck write).
 void main() {
@@ -1691,14 +1636,6 @@ void main() {
     const int lsz = int(gl_WorkGroupSize.x);
 
     for (int r = 0; r < pc.rows; ++r) {
-#if VCHECK_LDS
-        // Every row must advance the LDS chain, so there is no empty-row skip
-        // on this path (and the host does not dispatch ENTRY_VCOPY): an empty
-        // row's pixels all have dirc == 0 and take the cint_s branch below,
-        // which is exactly what vcopy wrote for them.
-        g_cur = r & 1;
-        g_prev = 1 - g_cur;
-#else
         // Empty (fully-masked, dmap-0) rows were already copied by ENTRY_VCOPY
         // and need no ordering: skip them AND their barrier (this is the whole
         // win — ~2/3 of the 1080 serial barriers disappear). Uniform branch:
@@ -1706,31 +1643,12 @@ void main() {
         if (dmap[pc.rempty_base + r] != int8_t(0))
             continue;
         g_row = r;
-#endif
         vc_row(r);
-#if VCHECK_LDS
-        // The previous row is final now: flush it to vout. The barrier below
-        // orders this flush (and the row it came from) before the next
-        // iteration reuses that ping-pong buffer.
-        if (r >= 1) {
-            for (int x = tid; x < WIDTH; x += lsz) {
-                vout_store(r - 1, x, tlineSh[g_prev][x]);
-            }
-        }
-#endif
         // barrier() alone orders shared memory only.
         controlBarrier(gl_ScopeWorkgroup, gl_ScopeWorkgroup,
                        gl_StorageSemanticsBuffer | gl_StorageSemanticsShared,
                        gl_SemanticsAcquireRelease);
     }
-#if VCHECK_LDS
-    if (pc.rows >= 1) {
-        const int r = pc.rows - 1;
-        for (int x = tid; x < WIDTH; x += lsz) {
-            vout_store(r, x, tlineSh[r & 1][x]);
-        }
-    }
-#endif
 }
 #endif  // VCHECK_PARA
 
