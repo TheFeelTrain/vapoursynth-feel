@@ -364,9 +364,10 @@ assert np.abs(got_rgb - want_rgb).max() <= {LIMIT}, float(np.abs(got_rgb - want_
     assert run.returncode == 0, run.stderr[-2000:]
     if " foreign=1 coopmat=1 " in run.stderr:
         assert run.stderr.count(" F=96 ") == 4, run.stderr[-2000:]
-        assert run.stderr.count(" foreign=1 coopmat=1 cm_amd=0 ") == 4, run.stderr[-2000:]
+        expected = " cm_amd=1 " if " cm_amd=1 " in run.stderr else " cm_amd=0 "
+        assert run.stderr.count(f" foreign=1 coopmat=1{expected}") == 4, run.stderr[-2000:]
 
-    # Default env: AMD keeps 96-channel networks on the plain path while F<=64 uses cm_amd=1.
+    # Default env: AMD uses cm_amd=1 for 96-channel networks just like F<=64.
     p_f64 = Network("C", 64, 1, 4, blocks=1).write(tmp_path)
     default_script = f"""
 import vapoursynth as vs
@@ -383,7 +384,7 @@ core.vsfeel.Model(g, {p_luma!r})
     assert run_def.returncode == 0, run_def.stderr[-2000:]
     if " F=64 " in run_def.stderr and " cm_amd=1 " in run_def.stderr:
         f96_lines = [line for line in run_def.stderr.splitlines() if " F=96 " in line]
-        assert f96_lines and all(" coopmat=0 cm_amd=0 " in line for line in f96_lines), (
+        assert f96_lines and all(" foreign=1 coopmat=1 cm_amd=1 " in line for line in f96_lines), (
             run_def.stderr[-2000:]
         )
 
