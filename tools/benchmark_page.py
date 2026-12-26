@@ -42,7 +42,7 @@ README_GPU = "rtx-5070-ti"
 DEFAULT_CPU = "Intel Core Ultra 9 285K"
 NOT_IN_README = ("Grainer, perlin", "Grainer, simplex", "Grainer, placebo")
 # Whose ArtCNN rows were measured with the matrix units, by the name in the page's tab.
-MATRIX_UNITS = ("RTX 5090", "RTX 5070 Ti")
+MATRIX_UNITS = ("RTX 5090", "RTX 5070 Ti", "Radeon 8060S")
 RADEON = "The Radeon 8060S was measured only once, on a shared machine."
 VRAM_LIMIT = 5000  # MB, what VapourSynth takes of a GPU with 8 GB
 # Rows beside those of the Performance page.

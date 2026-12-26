@@ -160,13 +160,22 @@
    "f32": [10114.4]
   },
   "ArtCNN, C4F16": {
-   "reference": "migx v17.1"
+   "u16": [315.3],
+   "f16": [309.0],
+   "reference": "migx v17.1",
+   "f32": [306.6, 137.3]
   },
   "ArtCNN, C4F32": {
-   "reference": "migx v17.1"
+   "u16": [107.4],
+   "f16": [105.5],
+   "reference": "migx v17.1",
+   "f32": [103.0, 61.6]
   },
   "ArtCNN, R8F64": {
-   "reference": "migx v17.1"
+   "u16": [7.7],
+   "f16": [7.2],
+   "reference": "migx v17.1",
+   "f32": [6.7, 5.2]
   },
   "feel_clamp": {
    "u16": [589.3],

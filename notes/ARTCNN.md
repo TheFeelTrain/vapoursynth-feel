@@ -95,10 +95,11 @@ Peak 16-request VRAM screens on RTX 5070 Ti Laptop (`GRAY16` / `YUV444P16`, defa
 
   | Card | `C4F16` | `C4F32` | `R8F64` |
   |---|---|---|---|
-  | RX 7900 XTX | 487 / 184 | 244 / 157 | 19.3 / 17.4 |
-  | Radeon 8060S | 283 / 137 | 96 / 62 | 6.0 / 5.2 |
+  | RX 7900 XTX, plain path | 487 / 184 | 244 / 157 | 19.3 / 17.4 |
+  | Radeon 8060S, plain path | 283 / 137 | 96 / 62 | 6.0 / 5.2 |
+  | Radeon 8060S, matrix path | 307 / 137 | 103 / 62 | 6.7 / 5.2 |
 
-  One filter with two streams gives some wrong frames. The 8060S shares its memory with the CPU, so other programs disturb it: `C4F32` scattered by 7% on our side and 21% on MIGraphX's. On a quieter machine, runs of 20 s gave 286 / 139, 95 / 63 and 6.6 / 5.1.
+  One filter with two streams gives some wrong frames. The 8060S shares its memory with the CPU, so other programs disturb it: `C4F32` scattered by 7% on our side and 21% on MIGraphX's. On a quieter machine, runs of 20 s gave 286 / 139, 95 / 63 and 6.6 / 5.1 with the plain path. The matrix path's row, which the Performance page shows, is the median of three rounds with Mesa 26.2.4; MIGraphX's values are from the plain path's round, in a container with Mesa 25.2.8 (our plain path ran at the same speed with both).
 - **Where TensorRT loses time**: with one stream the card idles during the copies. On the 5070 Ti laptop an inference takes 1.99 ms for `C4F16`, 4.42 for `C4F32` and 74.4 for `R8F64`, the upload 0.29 and the download 1.16. More streams, or frames that stay on the GPU, overlap them.
 - **Rented hosts differ**: `C4F16` ran at 576 and 795 fps in TensorRT on two RTX 5070 Ti hosts, ours at 520 and 477. For the Performance page, a host counts only if neither TensorRT nor vsfeel is more than 5% below the best earlier round with that card. If the third host doesn't meet it either, the best of the three counts: that's so for the RTX 4070 (TensorRT 8.5% low in `C4F32`) and the RTX 5070 (TensorRT 5.4% low in `C4F16`). For the RTX 4090, TensorRT was at least 14% low on all three in `C4F16`, so its row is from the earlier round. That one had 4 streams for `C4F16` and `C4F32` without a choice, and in `C4F32` TensorRT-RTX was 9% faster there (457 fps with half-float clips).
 - **The page's rows with the matrix path** are the RTX 5090's (driver 615.71.09) and the RTX 5070 Ti's (620.73.04), each from one host with both sides. The exception is TensorRT in `C4F16` and `C4F32` on the 5070 Ti: it was up to 27% below its best on that host (583 against 795 fps in `C4F16`), so its values there are from an earlier host. The other RTX cards' rows are from the normal path.
