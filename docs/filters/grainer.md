@@ -51,13 +51,16 @@ core.vsfeel.Grainer(
 - ### `seed`
     (int, default: -1): Starting number for the random pattern; change it to get a different pattern. Ignored by `placebo`.
 - ### `scale`
-    (float[], default: 1, range: >= 1): Makes grain coarser by generating it smaller and upscaling it, as one value or `[width, height]`.
+    (float[], default: 1, range: >= 0.25): Changes the size of the grain, as one value or `[width, height]`:
+
+    - Above `1`, the grain is made on a smaller picture and scaled up to the clip, which makes it coarser.
+    - Below `1`, the grain is made on a larger picture and scaled down, which makes it weaker: at `0.5`, `gauss` is about half as strong. The blobs of `perlin`, `simplex`, and `fbm_simplex` get smaller, too. To make up for the weaker grain, raise `strength` (with `poisson`, lower it). Lower values of `scale` take longer.
 - ### `sharp`
-    (float, optional): Bicubic sharpness for upscaling the grain when `scale` is above `1`; by default, Lanczos is used instead.
+    (float, optional): Scales the grain with a bicubic filter of this sharpness when `scale` isn't `1`, both up and down; by default, Lanczos is used instead. It replaces `scaler=GrainFactoryBicubic(sharp)` from vs-jetpack and uses the same numbers: `50` is Catmull-Rom, and higher values are sharper.
 - ### `temporal`
     (float[], default: `[0, 0]`): Blends grain across neighboring frames so it shimmers less, given as `[weight (0..1), radius (0..15)]`.
 - ### `protect_edges`, `protect_edges_blend`
-    (float[] / float, defaults: 1, 0): Keeps grain from pushing near-black or near-white pixels out of range (`0` turns it off, or pass custom `[low, high]` limits per plane). `protect_edges_blend` fades grain out smoothly near those limits, in the clip's native scale (in 16-bit integer, `256` equals one 8-bit step).
+    (float[] / float, defaults: 1, 0): Keeps grain from pushing near-black or near-white pixels out of range (`0` turns it off, or pass custom `[low, high]` limits per plane). Two flags work as in vs-jetpack, so `[1, 0]` is `(True, False)`, with `1` for the usual limit of that side and `0` for the darkest or brightest value the format has; next to a real low limit, the high one can be such a flag too, but next to a real high limit, a low `0` or `1` is an ordinary limit. `protect_edges_blend` fades grain out smoothly near those limits, in the clip's native scale (in 16-bit integer, `256` equals one 8-bit step).
 - ### `protect_neutral_chroma`, `protect_neutral_chroma_blend`
     (int / float, defaults: on for YUV, 2 on an 8-bit scale): Keeps color grain off neutral gray areas. `protect_neutral_chroma_blend` is the fade range around gray, in the clip's native scale.
 - ### `luma_scaling`
@@ -84,6 +87,9 @@ To add only the noise of vs-noise, without these options, use [AddNoise](addnois
 grained = core.vsfeel.Grainer(clip, [3, 1], scale=1.5, temporal=[0.3, 2])
 
 grained = core.vsfeel.Grainer(clip, 1.5, type="simplex", size=2.5)
+
+# Coarser across, finer down
+grained = core.vsfeel.Grainer(clip, 4, type="perlin", scale=[1.5, 0.75])
 ```
 
 ## Instead of vs-jetpack's Grainer
@@ -103,6 +109,18 @@ grained = core.vsfeel.Grainer(clip, 2, temporal=[0.25, 2], luma_scaling=8)
 # Another grain type
 grained = core.vsfeel.Grainer(clip, [1.65, 0.65], type="perlin", size=3.0, seed=333)
 ```
+
+To change the grain with a function of your own before it is added, as `post_process` does:
+
+```python
+# Instead of post_process: filter the grain before adding it
+clip = core.std.GPUUpload(clip)  # MergeDiff needs both clips in the same place
+grain = core.vsfeel.Grainer(clip, [3, 1], neutral_out=1, protect_neutral_chroma=0)
+grain = core.std.BoxBlur(grain, hradius=1, vradius=1)
+grained = core.std.MergeDiff(clip, grain)
+```
+
+This matches vs-jetpack when `protect_neutral_chroma` (on by default for YUV in both) and `luma_scaling` are off, because vs-jetpack applies them after `post_process` while here they are already in `grain`. With `planes`, pass the same `planes` to `MergeDiff`, and wrap `grain` with `core.std.GPUUpload(grain)` if your function returns a CPU clip.
 
 - `gauss`, `perlin`, `simplex`, and `fbm_simplex` match the original output apart from rounding. `poisson` looks the same, though individual grains fall in different positions.
 - vs-noise reads out-of-bounds memory in two cases, so output differs there: 1 in 256 rows of `perlin`, and the green and blue planes of RGB clips with `perlin`, `simplex`, and `fbm_simplex` unless `static=True`.

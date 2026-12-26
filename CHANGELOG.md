@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - FineDehalo accepts `thmi`, `thma`, `thlimi`, and `thlima` above 255 on float clips, matching vs-jetpack
+- Grainer accepts `scale` from 0.25 to 1, for each axis on its own if needed, matching vs-jetpack
 - `core.vsfeel.Compensate`, a GPU version of MVUtensils' filter that takes the vectors of `AnalyseMany` as well: the moved neighbors come in one clip for a temporal denoiser, or with `interleave=0` as separate clips
 - `core.vsfeel.AddNoise`, a GPU version of vs-noise, the noise inside Grainer on its own
 - `vsfeel.prefilter_to_full_range`, a GPU version of vs-jetpack's function. `feel_degrain` now uses it for every curve, also when a preset such as QTGMC's sets `slope`
@@ -21,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `feel_aa` no longer ignores the settings of an edge detector, such as `Prewitt(multi=2)`
 - `feel_degrain`: the error for `blksize=8` with the default `refine` says what to change
 - FineDehalo: the error for a `blur` above 7 names an argument that exists
+- Grainer takes a flag for each side in `protect_edges`, such as `[1, 0]` or `[4096, 0]`, like vs-jetpack, instead of removing all grain
 - EEDI3, EEDI3H, and EEDI3AA no longer slow down on 2160p clips on an RTX 4090, which makes EEDI3 and EEDI3AA up to 3.3x faster there, and `feel_aa` 2.9x at 1080p
 
 ## [v2.0.0] - 2026-12-25

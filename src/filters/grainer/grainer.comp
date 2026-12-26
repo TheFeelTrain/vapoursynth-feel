@@ -10,7 +10,9 @@
  * frames, taken back where it would do harm, and added to the clip. One pass per plane.
  *
  * noise.glsl makes the grain. With SCALED a group makes the part of the layer that its
- * tile needs, and scales it in shared memory, one axis after the other, as zimg does.
+ * tile needs, and scales it in shared memory, one axis after the other, as zimg does. With
+ * SHRUNK the layer is larger than the plane along an axis at least, which takes more
+ * samples for a smaller tile.
  * Everything else happens to one sample at a time.
  *
  * Two steps need the average of a plane first, which a pass before the last one sums up:
@@ -24,8 +26,8 @@
  * (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack, Copyright (c) 2020 -
  * 2025 Jaded-Encoding-Thaumaturgy, MIT licence), with the noise of vs-noise
  * (https://github.com/wwww-wwww/vs-noise by w, GPL-3.0-or-later; a fork of HolyWu's
- * AddNoise, after AddGrain, Copyright (c) 2002 Tom Barry, by Foxyshadis, Firesledge and
- * LaTo INV.) and the mask of vszip's AdaptiveGrainMask
+ * VapourSynth version of AddGrain, Copyright (c) 2002 Tom Barry, by Foxyshadis,
+ * Firesledge and LaTo INV.) and the mask of vszip's AdaptiveGrainMask
  * (https://github.com/dnjulek/vapoursynth-zip, Copyright (c) 2024 Julek, MIT licence),
  * which is kageru's adaptivegrain
  * (https://github.com/Irrational-Encoding-Wizardry/adaptivegrain, Copyright (c) 2021
@@ -98,6 +100,18 @@ layout(constant_id = 37) const int PLANE = 0;
 layout(constant_id = 38) const bool BRIGHT = true; // less grain there, else in the dark
 layout(constant_id = 39) const float PART = 1.0; // of a frame in the average
 layout(constant_id = 40) const int MASK_AT = 0; // table of `share_at` for whole samples
+#if defined(SHRUNK)
+// How the layer fits into shared memory, from `fit_tile` in grainer.cpp.
+layout(constant_id = 41) const int TILE = 16; // samples of the plane, each way
+layout(constant_id = 42) const int TAPS_0 = 12; // of each step
+layout(constant_id = 43) const int TAPS_1 = 12;
+layout(constant_id = 44) const int TAPS_2 = 12;
+layout(constant_id = 45) const int TAPS_3 = 12;
+layout(constant_id = 46) const int SIDE_0 = 44; // length of a row in the first part, and the second
+layout(constant_id = 47) const int SIDE_1 = 44;
+layout(constant_id = 48) const int SECOND_AT = 1936;
+layout(constant_id = 49) const int TOTAL_AT = 3872;
+#endif
 
 layout(push_constant) uniform PushConstants {
     int src_stride, dst_stride, luma_stride, chroma_stride;
@@ -111,6 +125,9 @@ layout(push_constant) uniform PushConstants {
     int luma_width, luma_height;
     float site_x, site_y; // of a chroma sample, in luma samples
     uint sites[6]; // for each frame of grain 5 bits: which table across, and which down
+#if defined(SHRUNK)
+    int first_row; // of tiles, as a large frame goes out in parts
+#endif
 } pc;
 
 layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
@@ -412,17 +429,40 @@ void finish(NUM d, ivec2 at) {
 #if defined(SCALED)
 
 const int LANES = 256;
+layout(local_size_x = LANES) in;
+
+// `layer` has two parts, for the samples before a step and after it.
+#if defined(SHRUNK)
+const int MOST_TAPS = 24;
+shared NUM layer[7844]; // `total` and `own` too
+// Where a loop over a tile ends: every lane takes as many turns. If one lane of a group of
+// 32 took one more before a barrier, NVIDIA's driver 620 could hang (see the notes).
+const int TURNS = (TILE * TILE + LANES - 1) / LANES;
+#define LOOP_END (TURNS * LANES)
+#define IF_IN_TILE(i) if ((i) < TILE * TILE)
+#define TOTAL(i) layer[TOTAL_AT + (i)]
+#define OWN(i) layer[TOTAL_AT + TILE * TILE + (i)]
+#define SIDE_OF(part) ((part) == 0 ? SIDE_0 : SIDE_1)
+#define TAPS_OF(step) ((step) == 0 ? TAPS_0 : (step) == 1 ? TAPS_1 : (step) == 2 ? TAPS_2 : TAPS_3)
+#else
 const int TILE = 39; // samples of the plane, each way
 // Of the layer that go into them, at most: for n samples in a row, a step that does not
 // shrink reads up to n + 5, and there are two steps along an axis.
 const int SIDE = TILE + 10;
+const int SECOND_AT = SIDE * SIDE;
 const int KEPT = RADIUS > 0 ? TILE * TILE : 1;
-layout(local_size_x = LANES) in;
+const int MOST_TAPS = 6;
 shared NUM layer[2 * SIDE * SIDE];
 shared NUM own[KEPT];
 shared NUM total[KEPT];
+#define LOOP_END (TILE * TILE) // 39 * 39 doesn't leave one lane alone
+#define IF_IN_TILE(i)
+#define TOTAL(i) total[i]
+#define OWN(i) own[i]
+#define SIDE_OF(part) SIDE
+#define TAPS_OF(step) MOST_TAPS
+#endif
 
-const int TAPS = 6;
 int lane = int(gl_LocalInvocationIndex);
 
 int axis_of(int step) {
@@ -449,14 +489,17 @@ bool share_out(int size, out int x, out int y, out int lines) {
 // One step of scaling: from the samples `from` on to `to` up to `end`.
 void scale(int step, int entries, ivec2 from, ivec2 to, ivec2 end, int source, int target) {
     const int axis = axis_of(step);
-    const int along = axis == 0 ? 1 : SIDE, beside = axis == 0 ? SIDE : 1;
+    const int taps = TAPS_OF(step);
+    const int side = SIDE_OF(source), new_side = SIDE_OF(target);
+    const int along = axis == 0 ? 1 : side, beside = axis == 0 ? side : 1;
+    const int new_along = axis == 0 ? 1 : new_side, new_beside = axis == 0 ? new_side : 1;
     const bool last = (step & 1) != 0 || axis_of(step | 1) == 2; // of a call of resize
     int at, line, lines;
     if (share_out(end[axis] - to[axis], at, line, lines)) {
-        const int e = entries + (to[axis] + at) * (TAPS + 1);
+        const int e = entries + (to[axis] + at) * (taps + 1);
         const int start = source + (int(table[e]) - from[axis]) * along;
-        NUM weights[TAPS];
-        [[unroll]] for (int k = 0; k < TAPS; ++k) {
+        NUM weights[MOST_TAPS];
+        [[unroll]] for (int k = 0; k < taps; ++k) {
 #if defined(WHOLE)
             weights[k] = int(table[e + 1 + k]);
 #else
@@ -466,7 +509,7 @@ void scale(int step, int entries, ivec2 from, ivec2 to, ivec2 end, int source, i
         const int count = end[1 - axis] - to[1 - axis];
         for (; line < count; line += lines) {
             NUM sum = NUM(0);
-            [[unroll]] for (int k = 0; k < TAPS; ++k) {
+            [[unroll]] for (int k = 0; k < taps; ++k) {
                 sum += weights[k] * layer[start + k * along + line * beside];
             }
 #if defined(WHOLE)
@@ -479,14 +522,18 @@ void scale(int step, int entries, ivec2 from, ivec2 to, ivec2 end, int source, i
                 sum = held((sum + 8192) >> 14);
             }
 #endif
-            layer[target + at * along + line * beside] = sum;
+            layer[target + at * new_along + line * new_beside] = sum;
         }
     }
     barrier();
 }
 
 void main() {
+#if defined(SHRUNK)
+    const ivec2 start = (ivec2(gl_WorkGroupID.xy) + ivec2(0, pc.first_row)) * TILE;
+#else
     const ivec2 start = ivec2(gl_WorkGroupID.xy) * TILE;
+#endif
     ivec2 from[5], end[5]; // of the samples before each step
     from[4] = start;
     end[4] = min(start + TILE, ivec2(WIDTH, HEIGHT));
@@ -498,21 +545,21 @@ void main() {
             from[step] = from[step + 1];
             end[step] = end[step + 1];
             entries[step] = table_at(step, k);
-            const ivec2 first = entries[step] + from[step + 1] * (TAPS + 1);
-            const ivec2 last = entries[step] + (end[step + 1] - 1) * (TAPS + 1);
+            const ivec2 first = entries[step] + from[step + 1] * (TAPS_OF(step) + 1);
+            const ivec2 last = entries[step] + (end[step + 1] - 1) * (TAPS_OF(step) + 1);
             if (axis_of(step) == 0) {
                 from[step].x = int(table[first.x]);
-                end[step].x = int(table[last.x]) + TAPS;
+                end[step].x = int(table[last.x]) + TAPS_OF(step);
             } else if (axis_of(step) == 1) {
                 from[step].y = int(table[first.y]);
-                end[step].y = int(table[last.y]) + TAPS;
+                end[step].y = int(table[last.y]) + TAPS_OF(step);
             }
         }
         const ivec2 needed = end[0] - from[0];
         int x, line, lines;
         if (share_out(needed.x, x, line, lines)) {
             for (; line < needed.y; line += lines) {
-                layer[line * SIDE + x] = grain(from[0] + ivec2(x, line), pc.frame + k);
+                layer[line * SIDE_OF(0) + x] = grain(from[0] + ivec2(x, line), pc.frame + k);
             }
         }
         barrier();
@@ -520,30 +567,32 @@ void main() {
         [[unroll]] for (int step = 0; step < 4; ++step) {
             if (axis_of(step) != 2) {
                 scale(step, entries[step], from[step], from[step + 1], end[step + 1], source,
-                      SIDE * SIDE - source);
-                source = SIDE * SIDE - source;
+                      SECOND_AT - source);
+                source = SECOND_AT - source;
             }
         }
         if (RADIUS > 0) {
-            for (int i = lane; i < TILE * TILE; i += LANES) {
-                const NUM v = layer[source + i / TILE * SIDE + i % TILE];
-                total[i] = k == 0 ? v : total[i] + v;
-                if (k == RADIUS) {
-                    own[i] = v;
+            for (int i = lane; i < LOOP_END; i += LANES) {
+                IF_IN_TILE(i) {
+                    const NUM v = layer[source + i / TILE * SIDE_OF(source) + i % TILE];
+                    TOTAL(i) = k == 0 ? v : TOTAL(i) + v;
+                    if (k == RADIUS) {
+                        OWN(i) = v;
+                    }
                 }
             }
             barrier();
         }
     }
     int part = 0;
-    for (int i = lane; i < TILE * TILE; i += LANES) {
+    for (int i = lane; i < LOOP_END; i += LANES) {
         const ivec2 at = ivec2(i % TILE, i / TILE);
         if (at.x < size.x && at.y < size.y) {
             NUM d;
             if (RADIUS > 0) {
-                d = blended(own[i], total[i]);
+                d = blended(OWN(i), TOTAL(i));
             } else {
-                d = layer[source + at.y * SIDE + at.x];
+                d = layer[source + at.y * SIDE_OF(source) + at.x];
             }
             d = protect(d, start + at);
             if (SUMS) {

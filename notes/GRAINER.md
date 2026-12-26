@@ -36,6 +36,27 @@ to be drawn in turn.
 - **Scaling happens within a group**: it makes the part of the layer that its tile of 39x39 needs,
   up to 49x49 samples, and scales it in shared memory with zimg's tables, in zimg's order of the
   axes, rounding after each step. A lane keeps one column of a step, and with it its weights.
+- **A `scale` below 1 has a kernel of its own**, `SHRUNK`, so that the one for larger scales keeps
+  its instructions. Lanczos reads up to 6 / `scale` samples of the layer for one of the clip. The
+  shared memory is the same 31 KB, and `fit_tile` takes the largest tile that fits: 31x31 at 0.5
+  and 15x15 at 0.25, or 27x27 and 14x14 with `temporal`. It serves mixed axes too: where one goes
+  up in two passes, the other goes down in two.
+- **Every lane takes as many turns in a loop over a tile** (`LOOP_END`). Before that, `temporal` with
+  tiles of 17, 31, or 33 hung an RTX 5070 Ti (620.73.04) and an RTX 5090 (620.85.02) with Xid 109:
+  there exactly one lane of a group of 32 took one turn more than the others in the loop before the
+  barrier at the end of a frame. Measured by changing nothing but the tile: 14, 15, 16, 18, 19, 29,
+  30, and 32 were right. With 15 the other lanes take no turn at all, and the last loop of the
+  kernel, which no loop surrounds, was right with 31. No access was out of bounds,
+  and an RTX 3060 (620.70.06) and Radeons never hung. The loops over lines have that shape too in
+  cases that were right, but their length isn't a constant. The kernel for larger scales always has
+  tiles of 39, where 17 lanes go on.
+- **0.25 is where `scale` ends.** vs-jetpack has no limit there: it scales down in one pass, whatever
+  the ratio. Here a sample at 0.25 takes 29 samples of grain, 16 for its share of the layer and
+  the rest for the overlap of the tiles. What is left of gauss has 22% of its deviation. Its noise
+  takes up to 330 MB with 2160p 4:2:0 at 16 bits, and 1.3 GB as f32.
+- **A pass that shrinks goes out in parts** if it makes more than 2^24 samples of grain per compute
+  unit, some rows of tiles at a time. Drivers reset a GPU after 2 s in one submission, and
+  fbm_simplex over 31 frames at 0.25 would take longer than that at 2160p.
 - **Every frame of `temporal` is made again** instead of being kept. Even simplex costs less than
   a plane in memory would.
 - **Whole samples round after each step** as the core's filters and akarin do.
@@ -53,6 +74,8 @@ What the reference does and the filter copies:
   neutral grey is a bit above a half. The average is a float there, so `levelled` rounds it to one.
 - `neutral_out` leaves the clip in planes that are left out, unless `protect_edges` is off or
   `luma_scaling` is on, which makes them grey.
+- A single `False` in a pair of `protect_edges` is a limit at the end of the full range, not none.
+  Only two of them turn it off.
 - With `protect_edges_blend` the limits of float chroma are half a range further away, as the
   expression takes the lowest value off twice. So they hardly protect anything.
 - akarin's Expr multiplies by the reciprocal and fuses `a * b + c`. `fused` does that with the
@@ -69,6 +92,12 @@ What differs on purpose:
 - placebo rounds 8-bit samples, vs-placebo dithers the first plane: a quarter of its samples are a
   code off. It also numbers its grain by the order in which frames are asked for, this filter
   by the frame.
+- `protect_edges` gets vs-jetpack's flags as the numbers 0 and 1, as arguments don't tell a bool from
+  a number. `limit_kinds` takes them as flags in a pair of two. A high one next to another low limit
+  is a flag as well, unless it is 0 for float chroma and the low one is negative: there grey is a
+  limit. A low 0 or 1 next to another high limit stays a limit, as `[1, 254]` is a natural way to
+  spare black and white. So `(True, 254)` can't be given, nor `(False, 0.4)` for float chroma, which
+  need the limit as a number.
 - `_Range` counts for each frame. vs-jetpack looks at the first one.
 - `scale` refuses interlaced frames, as resize would scale their fields one by one. The mask of
   `luma_scaling` does follow the fields.
@@ -129,11 +158,25 @@ within 2.4 standard errors of 0, and the spectrum is flat.
   sample, runs at 1.5x of vs-noise beside an RTX 5090 (16 threads of a Core Ultra 9 285K) and at
   1.8x beside an RTX 5070 Ti (18 of a Core Ultra 7 265KF), placebo there at 5x. An RTX 3060 with a
   slow link to the host gets 0.4x with gauss, although vs-noise had only 10 of 64 threads there.
-- The longest submission is fbm_simplex over 31 frames at 8K: under 180 ms on an RTX 3060.
+- The longest submission without shrinking is fbm_simplex over 31 frames at 8K: under 180 ms on an
+  RTX 3060.
+- **A `scale` below 1 costs what its layer has more in samples, and the overlap of the tiles.** ms per
+  frame, 1080p GRAY16 in VRAM on the Radeon 8060S, best of three runs with the frames requested at
+  once:
+
+  | `scale` | 1 | 0.75 | 0.5 | 0.35 | 0.25 |
+  |---|---:|---:|---:|---:|---:|
+  | gauss | 0.14 | 0.21 | 0.34 | 0.68 | 1.36 |
+  | fbm_simplex | 0.24 | | 1.98 | | 10.5 |
+  | fbm_simplex, `temporal` over 31 frames | 5.5 | | 64 | 157 | 310 |
 
 ## Historical
 
 - **2026-12-24 — first version.**
+- **2026-12-26 — flags in a pair of `protect_edges`.** They were read as limits of 0 and 1, which
+  left no grain. No perf change.
+- **2026-12-26 — `scale` below 1 hung RTX 50 cards in its first form**, see `LOOP_END`.
+- **2026-12-26 — `scale` below 1.** The other kernels keep their instructions, no perf change.
 
 ## Open work
 
@@ -141,6 +184,9 @@ within 2.4 standard errors of 0, and the spectrum is flat.
 
 ## Do not retry
 
+- **`[[unroll]]` on the loop over the frames instead of `LOOP_END`**: it cured the hang too, but it is
+  a hint, and the loop is still there in the SPIR-V. The steps written out, a barrier after each one,
+  no private arrays, and clamps on every index didn't help.
 - **Permutations of a frame in shared memory**: up to 13% slower for perlin and simplex on the
   RTX 3060, 2% faster for fbm_simplex.
 

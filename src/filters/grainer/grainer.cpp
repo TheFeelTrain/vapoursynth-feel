@@ -33,7 +33,7 @@ constexpr int kLaneRows = 8;
 constexpr int kAverageColumns = 64;
 constexpr int kAverageRows = 32;
 constexpr int kTile = 39;  // of the scaling pass, each way
-constexpr int kTaps = 6;   // of a scaling table's entry
+constexpr int kTaps = 6;   // of a scaling table's entry, without shrinking
 constexpr int kSteps = 4;  // of scaling
 constexpr int kNoAxis = 2; // for a step
 constexpr int kMaxRadius = 15;
@@ -42,6 +42,13 @@ constexpr int kSitesPerWord = 6;
 constexpr int kMaxSeeds = 256;
 constexpr double kMaxStrength = 65535.0;
 constexpr double kMinSize = 0.01;
+// 24 weights per sample, which is what grainer.comp has room for
+constexpr double kMinScale = 0.25;
+// Samples in the shared memory of a pass that shrinks
+constexpr int kTileSamples = 7844;
+// Samples of grain in one submission, for each compute unit. fbm_simplex takes a Radeon
+// 8060S about 0.1 s for them, and drivers reset a GPU after 2 s.
+constexpr int64_t kMostSamples = 1 << 24;
 
 enum GrainType {
     kSource = -2, // the plane of the clip, for neutral_out
@@ -57,6 +64,25 @@ enum GrainType {
 constexpr std::array<const char *, kTypes> kTypeNames {
     "gauss", "perlin", "simplex", "fbm_simplex", "poisson", "placebo"
 };
+
+// Where grain has to end on one side: at the end of the clip's range, at that of the full
+// one, or at a value of the user's.
+enum GrainLimit { kLimitRange, kLimitFull, kLimitOwn };
+
+// Tells vs-jetpack's flags from limits, which arrive as the same numbers: 0 and 1 are flags
+// as a pair, and as the high one alone where it makes no sense as a limit.
+static std::array<GrainLimit, 2> limit_kinds(double low, double high,
+                                             bool float_chroma) {
+    const auto flag = [](double v) { return v == 0.0 || v == 1.0; };
+    const auto kind = [](double v) {
+        return v == 0.0 ? kLimitFull : kLimitRange;
+    };
+    if (flag(low) && flag(high)) {
+        return { kind(low), kind(high) };
+    }
+    const bool grey = float_chroma && high == 0.0 && low < 0.0;
+    return { kLimitOwn, flag(high) && !grey ? kind(high) : kLimitOwn };
+}
 
 struct GrainerSpec {
     int32_t width {}, height {}, bits {}, type {};
@@ -83,6 +109,11 @@ struct GrainerSpec {
     VkBool32 bright { VK_TRUE };
     float part {}; // of a frame in the average over time
     int32_t mask_at {};
+    // For the pass that shrinks, see `fit_tile`.
+    int32_t tile { kTile };
+    std::array<int32_t, kSteps> taps {};
+    std::array<int32_t, 2> sides {};
+    int32_t second_at {}, total_at {};
 };
 
 struct GrainerPush {
@@ -93,17 +124,20 @@ struct GrainerPush {
     int32_t luma_width, luma_height;
     float site_x, site_y;
     std::array<uint32_t, 6> sites;
+    int32_t first_row;
 };
 
 struct GrainerPlane {
     bool process {};
     GrainerSpec spec {};
-    std::array<float, 2> limits {}; // from the user
+    std::array<GrainLimit, 2> limit_kinds {}; // low and high
+    std::array<float, 2> limits {};           // for kLimitOwn
     // Places and lengths of the scaling tables. Behind each other are those for the places
     // where samples can sit: across, on the left or centred; down, centred, at the top or
     // at the bottom, for whole frames, bottom fields and top fields.
     std::array<int32_t, kSteps> axis_at {}, axis_length {};
     uint32_t grid_x {}, grid_y {};
+    int64_t row_samples {}; // of grain for a row of tiles, if the pass shrinks
     VkPipeline sums {}, last {};
 };
 
@@ -115,7 +149,6 @@ struct GrainerData {
     // Of the frames of grain that belong to frame 0, the first one, and how many follow
     int first_frame {}, more_frames {};
     bool scaled {};
-    bool own_limits {}; // protect_edges has them
     float color_slope { -1.0f };
 
     std::shared_ptr<GPUDevice> gpu;
@@ -153,8 +186,8 @@ struct GrainerData {
 // ---------------------------------------------------------------------------
 //
 // From vs-noise (https://github.com/wwww-wwww/vs-noise) by w, GPL-3.0-or-later, a
-// fork of HolyWu's AddNoise. The order of the draws and of the float operations
-// is what makes the grain the same.
+// fork of HolyWu's VapourSynth version of AddGrain. The order of the draws and of the
+// float operations is what makes the grain the same.
 
 static uint64_t next_random(uint64_t & state) {
     state = 1664525ULL * state + 1013904223ULL;
@@ -308,6 +341,45 @@ static void add_photon_tables(std::vector<uint32_t> & table, double variance,
     }
 }
 
+// The largest tile whose part of the layer fits into shared memory, before and after
+// each step. Step i makes `to[i]` samples of `from[i]`. Returns the samples of the
+// layer for a tile. One of a single sample always fits.
+static int fit_tile(GrainerSpec & spec, const std::array<int, kSteps> & from,
+                    const std::array<int, kSteps> & to) {
+    for (spec.tile = kTile;; --spec.tile) {
+        std::array<int, 2> size { spec.tile, spec.tile };
+        std::array<int, 2> rows {};
+        spec.sides = {};
+        // The steps alternate between two parts and begin in the first one.
+        auto part = static_cast<size_t>(
+            std::ranges::count_if(spec.axes,
+                                  [](int a) { return a != kNoAxis; }) %
+            2);
+        for (int step = kSteps; step >= 0; --step) {
+            if (step < kSteps) {
+                const int axis = spec.axes[step];
+                if (axis == kNoAxis) {
+                    continue;
+                }
+                // One more, as the place of the first sample is rounded.
+                size[axis] =
+                    static_cast<int>(static_cast<int64_t>(size[axis] - 1) *
+                                     from[step] / to[step]) +
+                    1 + spec.taps[step];
+                part ^= 1;
+            }
+            spec.sides[part] = std::max(spec.sides[part], size[0]);
+            rows[part] = std::max(rows[part], size[1]);
+        }
+        spec.second_at = spec.sides[0] * rows[0];
+        spec.total_at = spec.second_at + spec.sides[1] * rows[1];
+        const int sums = spec.radius > 0 ? 2 * spec.tile * spec.tile : 0;
+        if (spec.total_at + sums <= kTileSamples) {
+            return size[0] * size[1];
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Frame processing
 // ---------------------------------------------------------------------------
@@ -340,6 +412,10 @@ struct FrameSite {
     }
 };
 
+static void VS_CC GrainerReleaseSums(void * object) {
+    delete static_cast<std::shared_ptr<VSGPUBuffer> *>(object);
+}
+
 static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
                                              void * instanceData,
                                              [[maybe_unused]] void ** frameData,
@@ -371,6 +447,7 @@ static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
 
     VSFrame * dst = nullptr;
     VSGPUExecContext * ctx = nullptr;
+    std::shared_ptr<VSGPUBuffer> sums; // every submission of the frame holds it
     const VSFrame * src =
         vsfeel_get_frame(vsapi, n, d->node, frameCtx, d->name,
                          "the source frame could not be fetched", d->gpu.get());
@@ -449,18 +526,21 @@ static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
         strides[p] =
             static_cast<int32_t>(vsapi->getStride(src, p) / fmt.bytesPerSample);
     }
-    GpuBuffer sums {};
     const bool needs_sums =
         d->average || std::ranges::any_of(d->planes, [](const auto & plane) {
             return plane.sums != VK_NULL_HANDLE;
         });
+    GpuBuffer sums_buffer {};
     if (needs_sums) {
-        if (auto e = gpu_frame_buffer(*d->gpu, core, ctx, 48, sums,
-                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        if (auto e = gpu_make_buffer(*d->gpu, core, 48, sums_buffer,
+                                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0,
+                                     VK_BUFFER_USAGE_TRANSFER_DST_BIT);
             !e.empty()) {
             return fail("scratch buffer: " + e);
         }
-        d->gpu->vk->vkCmdFillBuffer(cmd, sums.buffer, 0, VK_WHOLE_SIZE, 0);
+        sums = { sums_buffer.handle, d->gpu->api->destroyGPUBuffer };
+        d->gpu->vk->vkCmdFillBuffer(cmd, sums_buffer.buffer, 0, VK_WHOLE_SIZE,
+                                    0);
         VkMemoryBarrier2 cleared {};
         cleared.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
         cleared.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
@@ -490,17 +570,24 @@ static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
                        in[0].buffer,
                        in[colors ? 1 : 0].buffer,
                        in[colors ? 2 : 0].buffer,
-                       needs_sums ? sums.buffer : in[p].buffer };
+                       needs_sums ? sums_buffer.buffer : in[p].buffer };
         // vstools' range of a plane
         const bool chroma = plane.spec.chroma != 0;
         const float peak = static_cast<float>((1 << plane.spec.bits) - 1);
         const float step = static_cast<float>(1 << (plane.spec.bits - 8));
-        std::array<float, 2> limits =
-            !whole ? std::array { chroma ? -0.5f : 0.0f, chroma ? 0.5f : 1.0f }
-            : full ? std::array { 0.0f, peak }
-                   : std::array { 16 * step, (chroma ? 240 : 235) * step };
-        if (d->own_limits) {
-            limits = plane.limits;
+        const std::array<float, 2> ends =
+            whole ? std::array { 0.0f, peak }
+                  : std::array { chroma ? -0.5f : 0.0f, chroma ? 0.5f : 1.0f };
+        std::array<float, 2> limits = ends;
+        if (whole && !full) {
+            limits = { 16 * step, (chroma ? 240 : 235) * step };
+        }
+        for (size_t side = 0; side < 2; ++side) {
+            if (plane.limit_kinds[side] == kLimitFull) {
+                limits[side] = ends[side];
+            } else if (plane.limit_kinds[side] == kLimitOwn) {
+                limits[side] = plane.limits[side];
+            }
         }
         float slope = d->color_slope;
         if (slope < 0.0f) { // 2 of 8 bits
@@ -539,6 +626,7 @@ static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
             .site_y = rows / 2 + height / (site.interlaced ? 2.0f : 1.0f) +
                       field * (rows - 1.0f),
             .sites = sites[chroma ? 1 : 0],
+            .first_row = 0,
         };
     }
 
@@ -552,6 +640,56 @@ static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
                                       pipeline);
         d->gpu->vk->vkCmdDispatch(cmd, x, y, 1);
     };
+    // Ends the recording. Returns what went wrong, or nothing.
+    const auto submit = [&]() -> std::string {
+        d->gpu->api->gpuExecReadsFrame(ctx, src);
+        for (int p = 0; p < fmt.numPlanes; ++p) {
+            if (d->planes[p].process) {
+                d->gpu->api->gpuExecWritesPlane(ctx, dst, p);
+            }
+        }
+        if (sums) {
+            d->gpu->api->gpuExecRetain(ctx, GrainerReleaseSums,
+                                       new std::shared_ptr<VSGPUBuffer>(sums),
+                                       0);
+        }
+        vsfeel_trace_mark("submit");
+        uint64_t signaled = 0;
+        const int error =
+            d->gpu->api->gpuExecSubmit(ctx, &signaled, errbuf, sizeof(errbuf));
+        ctx = nullptr; // consumed either way
+        return error ? "submit failed: "s + errbuf : "";
+    };
+    // A pass that shrinks can take seconds, so it goes out some rows of tiles at a time.
+    const int64_t most = kMostSamples * d->gpu->compute_units;
+    int64_t recorded = 0;
+    const auto run = [&](VkPipeline pipeline, int p) -> std::string {
+        const GrainerPlane & plane = d->planes[p];
+        for (uint32_t y = 0, rows = 0; y < plane.grid_y; y += rows) {
+            rows = plane.grid_y - y;
+            if (plane.row_samples > 0) {
+                if (recorded > 0 && recorded + plane.row_samples > most) {
+                    if (auto e = submit(); !e.empty()) {
+                        return e;
+                    }
+                    ctx = d->gpu->api->gpuExecAcquire(d->pool, errbuf,
+                                                      sizeof(errbuf));
+                    if (!ctx) {
+                        return "could not acquire a recording context: "s +
+                               errbuf;
+                    }
+                    cmd = d->gpu->api->gpuExecCommandBuffer(ctx);
+                    recorded = 0;
+                }
+                rows = static_cast<uint32_t>(std::clamp<int64_t>(
+                    (most - recorded) / plane.row_samples, 1, rows));
+                recorded += rows * plane.row_samples;
+            }
+            push[p].first_row = static_cast<int32_t>(y);
+            dispatch(pipeline, p, plane.grid_x, rows);
+        }
+        return {};
+    };
     if (d->average) {
         dispatch(d->average, 0,
                  static_cast<uint32_t>((d->vi->width + kAverageColumns - 1) /
@@ -562,7 +700,9 @@ static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
     for (int p = 0; p < fmt.numPlanes; ++p) {
         const GrainerPlane & plane = d->planes[p];
         if (plane.process && plane.sums) {
-            dispatch(plane.sums, p, plane.grid_x, plane.grid_y);
+            if (auto e = run(plane.sums, p); !e.empty()) {
+                return fail(e);
+            }
         }
     }
     if (needs_sums) {
@@ -571,24 +711,13 @@ static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
     for (int p = 0; p < fmt.numPlanes; ++p) {
         const GrainerPlane & plane = d->planes[p];
         if (plane.process) {
-            dispatch(plane.last, p, plane.grid_x, plane.grid_y);
+            if (auto e = run(plane.last, p); !e.empty()) {
+                return fail(e);
+            }
         }
     }
-
-    d->gpu->api->gpuExecReadsFrame(ctx, src);
-    for (int p = 0; p < fmt.numPlanes; ++p) {
-        if (d->planes[p].process) {
-            d->gpu->api->gpuExecWritesPlane(ctx, dst, p);
-        }
-    }
-
-    vsfeel_trace_mark("submit");
-    uint64_t signaled = 0;
-    const int submit_error =
-        d->gpu->api->gpuExecSubmit(ctx, &signaled, errbuf, sizeof(errbuf));
-    ctx = nullptr; // consumed either way
-    if (submit_error) {
-        return fail("submit failed: "s + errbuf);
+    if (auto e = submit(); !e.empty()) {
+        return fail(e);
     }
     vsapi->freeFrame(src);
     return dst;
@@ -666,7 +795,7 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
     constexpr double huge = 1e6;
     auto strength = get_floats("strength", 3, 0.0, kMaxStrength);
     auto size = get_floats("size", 2, kMinSize, huge);
-    auto scale = get_floats("scale", 2, 1.0, huge);
+    auto scale = get_floats("scale", 2, kMinScale, huge);
     const auto temporal = get_floats("temporal", 2, 0.0, kMaxRadius);
     const auto edges = get_floats("protect_edges", 6, -huge, huge);
     const double edge_slope = get_float("protect_edges_blend", 0.0, 0.0, huge);
@@ -756,8 +885,10 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
         return set_error("\"protect_edges\" takes 0, 1, or a lowest and a "
                          "highest value for each plane.");
     }
-    const bool protects = edges.empty() || edges.size() > 1 || edges[0] != 0.0;
-    d->own_limits = edges.size() > 1;
+    // As in vs-jetpack, two flags of 0 turn it off, and one of them does not.
+    const bool protects =
+        edges.empty() ||
+        std::ranges::any_of(edges, [](double v) { return v != 0.0; });
     d->color_slope = static_cast<float>(color_slope);
     const bool protects_colors =
         get_int("protect_neutral_chroma", yuv ? 1 : 0) != 0;
@@ -793,6 +924,8 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
           rounded(d->vi->height / scale[1], even_y) }
     };
     d->scaled = sizes[0] != std::array { d->vi->width, d->vi->height };
+    const bool shrinks =
+        sizes[0][0] > d->vi->width || sizes[0][1] > d->vi->height;
     if (d->scaled) {
         // LanczosTwoPasses
         if (!has_sharp && (d->vi->width > 1.5 * sizes[0][0] ||
@@ -802,8 +935,10 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
                   rounded((d->vi->height + sizes[0][1]) / 2.0, even_y) });
         }
         sizes.push_back({ d->vi->width, d->vi->height });
-        if ((sizes[0][0] >> fmt.subSamplingW) < kTaps ||
-            (sizes[0][1] >> fmt.subSamplingH) < kTaps) {
+        if ((sizes[0][0] < d->vi->width &&
+             (sizes[0][0] >> fmt.subSamplingW) < kTaps) ||
+            (sizes[0][1] < d->vi->height &&
+             (sizes[0][1] >> fmt.subSamplingH) < kTaps)) {
             return set_error("\"scale\" is too large for this clip.");
         }
     }
@@ -914,10 +1049,17 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
         spec.edges = !protects ? 0 : edge_slope > 0.0 ? 2 : 1;
         spec.edge_scale =
             edge_slope > 0.0 ? 1.0f / static_cast<float>(edge_slope) : 0.0f;
-        if (d->own_limits) {
+        if (edges.size() > 1) {
             const size_t at = std::min<size_t>(2 * p, edges.size() - 2);
-            plane.limits = { static_cast<float>(edges[at]),
-                             static_cast<float>(edges[at + 1]) };
+            const double low = edges[at];
+            const double high = edges[at + 1];
+            plane.limits = { static_cast<float>(low),
+                             static_cast<float>(high) };
+            plane.limit_kinds =
+                limit_kinds(low, high, !whole && spec.chroma != 0);
+            if (low == 0.0 && high == 0.0) {
+                spec.edges = 0;
+            }
         }
 
         if (type == kPoisson && add_noise) {
@@ -985,6 +1127,8 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
                 const double b = sharp / -50.0 + 1.0;
                 return has_sharp ? bicubic(x, b, (1.0 - b) / 2.0) : lanczos3(x);
             };
+            std::array<int, kSteps> before {};
+            std::array<int, kSteps> after {};
             for (size_t call = 0; call + 1 < sizes.size(); ++call) {
                 std::array<std::array<int, 2>, 2> plane_sizes {};
                 for (int i = 0; i < 2; ++i) {
@@ -1011,9 +1155,20 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
                     const int length = to[axis];
                     const double part =
                         1.0 - static_cast<double>(from[axis]) / length;
+                    const double support = has_sharp ? 2.0 : 3.0;
+                    int taps = kTaps;
+                    if (shrinks) {
+                        taps = std::min(make_axis(filter, support, from[axis],
+                                                  length, whole)
+                                            .size,
+                                        from[axis]);
+                    }
+                    before[step] = from[axis];
+                    after[step] = length;
                     spec.axes[step] = axis;
+                    spec.taps[step] = taps;
                     plane.axis_at[step] = place();
-                    plane.axis_length[step] = length * (kTaps + 1);
+                    plane.axis_length[step] = length * (taps + 1);
                     for (int s = 0; s < (axis == 0 ? 2 : kSites); ++s) {
                         // Left of the middle or in it, and see GrainerPlane.
                         const double shift =
@@ -1022,19 +1177,23 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
                             : s == 0  ? 0.5 - 1.0 / (2 << subsampling)
                                       : 0.0;
                         const ResizeAxis sampled =
-                            make_axis(filter, has_sharp ? 2.0 : 3.0, from[axis],
-                                      length, whole, shift * part);
+                            make_axis(filter, support, from[axis], length,
+                                      whole, shift * part);
                         for (int i = 0; i < length; ++i) {
                             const int first =
-                                std::min(sampled.first[i], from[axis] - kTaps);
+                                std::min(sampled.first[i], from[axis] - taps);
                             table.push_back(static_cast<uint32_t>(first));
-                            for (int k = 0; k < kTaps; ++k) {
+                            for (int k = 0; k < taps; ++k) {
                                 table.push_back(sampled.weight(i, first + k));
                             }
                         }
                     }
                     ++step;
                 }
+            }
+            if (shrinks) {
+                plane.row_samples = static_cast<int64_t>(2 * spec.radius + 1) *
+                                    fit_tile(spec, before, after);
             }
         }
         if (type == kPerlin || type == kSimplex || type == kFbm) {
@@ -1078,6 +1237,8 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
         // 8 bits hold the noise of 8 and 16-bit clips, as vs-noise cuts it off.
         const bool wide = whole && bits != 8 && bits != 16;
         const int per_word = !whole ? 1 : wide ? 2 : 4;
+        const auto too_large =
+            "\"scale\" is too small for a clip of this size."s;
         GaussRandom random { .state = state };
         std::vector<float> above(noise[0].stride);
         std::array<int32_t, 2> data_at {};
@@ -1085,6 +1246,9 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
             const NoisePlan & plan = noise[p];
             if (plan.variance == 0.0f) {
                 continue; // and nothing is drawn
+            }
+            if (shrinks && plan.size() > INT32_MAX) {
+                return set_error(too_large);
             }
             // vs-noise's offsets are bytes, but it draws them for samples.
             std::array<std::vector<int>, 2> offsets; // of a plane, and of V
@@ -1117,9 +1281,13 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
             }
             data_at[p] = place();
             needed = std::min(needed, plan.size());
-            table.resize(
+            const size_t words =
                 table.size() +
-                static_cast<size_t>((needed + per_word - 1) / per_word));
+                static_cast<size_t>((needed + per_word - 1) / per_word);
+            if (shrinks && words * 4 > d->gpu->limits.maxStorageBufferRange) {
+                return set_error(too_large);
+            }
+            table.resize(words);
             for (int x = 0; x < plan.stride; ++x) {
                 above[x] = random.next(plan.variance);
             }
@@ -1171,8 +1339,11 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
         const auto groups = [](int samples, int each) {
             return static_cast<uint32_t>((samples + each - 1) / each);
         };
-        plane.grid_x = groups(plane.spec.width, tiled ? kTile : kLaneColumns);
-        plane.grid_y = groups(plane.spec.height, tiled ? kTile : kLaneRows);
+        plane.grid_x =
+            groups(plane.spec.width, tiled ? plane.spec.tile : kLaneColumns);
+        plane.grid_y =
+            groups(plane.spec.height, tiled ? plane.spec.tile : kLaneRows);
+        plane.row_samples *= plane.grid_x;
         if (auto e = vsfeel_plane_range_error(
                 strides[p > 0 ? 1 : 0], plane.spec.height, fmt.bytesPerSample,
                 *d->gpu, "a plane");
@@ -1216,30 +1387,36 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
                                    .shared_bytes = 8 };
     constexpr GpuWorkgroup average { .x = kAverageColumns, .shared_bytes = 8 };
     constexpr GpuWorkgroup tiles { .x = 256, .shared_bytes = 31384 };
-    const std::array<std::array<Kernel, 4>, 4> all_kernels {
-        std::array<Kernel, 4> {
+    const std::array<std::array<Kernel, 5>, 4> all_kernels {
+        std::array<Kernel, 5> {
             { { grainer_u8_spv, grainer_u8_spv_size, plain },
               { grainer_u8_scaled_spv, grainer_u8_scaled_spv_size, tiles },
               { grainer_u8_average_spv, grainer_u8_average_spv_size, average },
-              { grainer_u8_add_spv, grainer_u8_add_spv_size, plain } } },
-        std::array<Kernel, 4> {
+              { grainer_u8_add_spv, grainer_u8_add_spv_size, plain },
+              { grainer_u8_shrunk_spv, grainer_u8_shrunk_spv_size, tiles } } },
+        std::array<Kernel, 5> {
             { { grainer_u16_spv, grainer_u16_spv_size, plain },
               { grainer_u16_scaled_spv, grainer_u16_scaled_spv_size, tiles },
               { grainer_u16_average_spv, grainer_u16_average_spv_size,
                 average },
-              { grainer_u16_add_spv, grainer_u16_add_spv_size, plain } } },
-        std::array<Kernel, 4> {
+              { grainer_u16_add_spv, grainer_u16_add_spv_size, plain },
+              { grainer_u16_shrunk_spv, grainer_u16_shrunk_spv_size,
+                tiles } } },
+        std::array<Kernel, 5> {
             { { grainer_f16_spv, grainer_f16_spv_size, plain },
               { grainer_f16_scaled_spv, grainer_f16_scaled_spv_size, tiles },
               { grainer_f16_average_spv, grainer_f16_average_spv_size,
                 average },
-              { grainer_f16_add_spv, grainer_f16_add_spv_size, plain } } },
-        std::array<Kernel, 4> {
+              { grainer_f16_add_spv, grainer_f16_add_spv_size, plain },
+              { grainer_f16_shrunk_spv, grainer_f16_shrunk_spv_size,
+                tiles } } },
+        std::array<Kernel, 5> {
             { { grainer_f32_spv, grainer_f32_spv_size, plain },
               { grainer_f32_scaled_spv, grainer_f32_scaled_spv_size, tiles },
               { grainer_f32_average_spv, grainer_f32_average_spv_size,
                 average },
-              { grainer_f32_add_spv, grainer_f32_add_spv_size, plain } } }
+              { grainer_f32_add_spv, grainer_f32_add_spv_size, plain },
+              { grainer_f32_shrunk_spv, grainer_f32_shrunk_spv_size, tiles } } }
     };
     const auto & kernels = all_kernels[bits == 8    ? 0
                                        : whole      ? 1
@@ -1261,9 +1438,11 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
         if (!plane.process) {
             continue;
         }
-        const Kernel & kernel = kernels[add_noise                       ? 3
-                                        : plane.spec.axes[0] != kNoAxis ? 1
-                                                                        : 0];
+        const bool tiled = plane.spec.axes[0] != kNoAxis;
+        const Kernel & kernel = kernels[add_noise          ? 3
+                                        : tiled && shrinks ? 4
+                                        : tiled            ? 1
+                                                           : 0];
         add(kernel, plane.spec, plane.last);
         if (plane.spec.level) {
             GrainerSpec sums = plane.spec;

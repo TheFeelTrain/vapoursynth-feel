@@ -11,6 +11,10 @@ Run from the repository root:  tools/test.sh tests/test_grainer.py -q
 # ruff: noqa: E402
 
 import math
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -120,6 +124,8 @@ def test_seeds_repeat_after_256_frames(kind):
         {"protect_neutral_chroma": 0},
         {"protect_neutral_chroma_blend": 0.0},
         {"norm_brightness": 1},
+        {"norm_brightness": 1, "scale": [0.5, 0.6], "temporal": [0.3, 3]},
+        {"static": 1, "scale": [0.6, 0.5], "temporal": [0.5, 2]},
     ],
     ids=lambda k: "-".join(f"{a}={b}" for a, b in k.items()),
 )
@@ -138,9 +144,15 @@ def test_size(kind):
     assert_matches(make_clip("YUV420P16"), kind, size=[3.0, 1.7])
 
 
-@pytest.mark.parametrize("scale", [[1.02], [1.5], [2], [3.3], [2.7, 1.03], [1, 2]], ids=str)
+@pytest.mark.parametrize(
+    "scale",
+    [[1.02], [1.5], [2], [3.3], [2.7, 1.03], [1, 2]]
+    + [[0.25], [1 / 3], [0.5], [0.97], [1, 0.6], [0.7, 1.4], [0.4, 3.3]],
+    ids=str,
+)
 @pytest.mark.parametrize("fmt", ["YUV420P8", "YUV420P16", "YUV422PS"])
 def test_scale(fmt, scale):
+    """Above 1, below 1, and both, where up is in two passes and takes the other axis along."""
     pair = tuple((scale * 2)[:2])
     clip = make_clip(fmt)
     for kwargs in ({}, {"sharp": 70.0}, {"temporal": [0.4, 1]}):
@@ -152,12 +164,70 @@ def test_scale(fmt, scale):
 
 
 @pytest.mark.parametrize("bits", [8, 10, 16])
-@pytest.mark.parametrize("scale", [[1.5, 1], [1, 1.7], [2, 2]], ids=str)
+@pytest.mark.parametrize(
+    "scale", [[1.5, 1], [1, 1.7], [2, 2], [0.5, 1], [1, 0.6], [0.3, 0.3], [0.5, 3]], ids=str
+)
 def test_strong_grain_ends_where_the_range_does(bits, scale):
     """Scaling goes beyond the range. The dark clip leaves room to see a code too much."""
     fmt = core.query_video_format(vs.GRAY, vs.INTEGER, bits)
     clip = core.std.BlankClip(None, 256, 128, fmt.id, length=2, color=(1 << bits) // 6)
     assert_matches(clip, "simplex", (1,), strength=[600], scale=scale, protect_edges=0)
+
+
+@pytest.mark.parametrize("size", [(4, 4), (8, 6), (38, 40), (1000, 34)], ids=str)
+def test_scale_down_to_small_planes(size):
+    """Where the layer has fewer samples than the scaler reads, and at the ends of tiles."""
+    for fmt in (vs.YUV420P8, vs.YUV420P16, vs.YUV420PS):
+        for scale in ([0.25, 0.25], [0.9, 0.5]):
+            assert_matches(grey(fmt, *size), "gauss", (2,), scale=scale, protect_neutral_chroma=0)
+
+
+@pytest.mark.parametrize("scale", [[0.3, 0.3], [0.6, 0.6], [0.65, 0.65]], ids=str)
+def test_scale_down_in_tiles_that_leave_one_lane_alone(scale):
+    """17, 31, and 33 samples wide. With them a loop before a barrier hung an RTX 5070 Ti and
+    an RTX 5090, where one lane of 32 took one turn more than the others."""
+    clip = make_clip("GRAY8")
+    for kwargs in ({}, {"norm_brightness": 1}):
+        assert_matches(clip, "gauss", (2,), scale=scale, temporal=[0.4, 1], **kwargs)
+
+
+def test_scale_down_in_several_submissions():
+    """A slow frame goes out in parts, here for a GPU with one compute unit, and the averages
+    of its planes go from one part to the next."""
+    code = """
+from test_grainer import assert_matches, make_clip
+for more in ({}, {"norm_brightness": 1}):
+    assert_matches(
+        make_clip("YUV420P16"), "gauss", scale=[0.25, 0.25], temporal=[0.5, 3], **more
+    )
+"""
+    subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).parent,
+        env={**os.environ, "VSFEEL_LIMIT_COMPUTE_UNITS": "1"},
+        check=True,
+        timeout=300,
+    )
+
+
+def test_scale_down_measures_the_noise_it_stores():
+    """On a device with small buffers. The whole noise is larger, and luma without grain has
+    none."""
+    code = """
+import pytest, vapoursynth as vs
+from test_grainer import assert_matches, core, grey, make_clip
+assert_matches(make_clip("GRAYS"), "gauss", (0,), scale=[0.3, 0.3])
+assert_matches(grey(vs.YUV420PS, 1280, 720, 1), "gauss", (0,), strength=[0, 3], scale=[0.3, 0.3])
+with pytest.raises(vs.Error, match="too small for a clip of this size"):
+    core.vsfeel.Grainer(make_clip("GRAYS"), 3, scale=0.25)
+"""
+    subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).parent,
+        env={**os.environ, "VSFEEL_LIMIT_STORAGE_RANGE": str(14 << 20)},
+        check=True,
+        timeout=300,
+    )
 
 
 @pytest.mark.parametrize("field", [None, 0, 1])
@@ -166,7 +236,8 @@ def test_scale_follows_field_and_chroma_location(field, site):
     clip = core.std.SetFrameProps(make_clip("YUV420P16"), _ChromaLocation=site)
     if field is not None:
         clip = core.std.SetFrameProps(clip, _Field=field)
-    assert_matches(clip, "gauss", frames=(2,), scale=[1.7, 1.7])
+    for scale in ([1.7, 1.7], [0.6, 0.6]):
+        assert_matches(clip, "gauss", frames=(2,), scale=scale)
 
 
 @pytest.mark.parametrize("temporal", [[0.5, 1], [0, 2], [1, 4]], ids=str)
@@ -225,6 +296,45 @@ def test_own_limits():
         clip, "gauss", strength=9, protect_edges=([20000, 30000, 30000], [40000, 34000, 34000])
     )
     assert all(np.array_equal(a, b) for a, b in zip(got, pixels(want, 2), strict=True))
+
+
+@pytest.mark.parametrize("full", [0, 1], ids=["limited", "full"])
+@pytest.mark.parametrize("fmt", [vs.YUV420P8, vs.YUV420P10, vs.YUV420P16, vs.YUV420PS])
+def test_flags_and_limits(fmt, full):
+    """0 and 1 in a pair are vs-jetpack's flags or limits, which it tells apart by their type.
+    On luma and chroma close to the ends of both ranges."""
+    info = core.get_video_format(fmt)
+    whole = info.sample_type == vs.INTEGER
+    unit = 1 << (info.bits_per_sample - 8) if whole else 1 / 255
+
+    def strip(code):
+        colors = [code * unit, *[(code if whole else code - 127.5) * unit] * 2]
+        return core.std.BlankClip(None, 128, 128, fmt, length=1, color=colors)
+
+    clip = core.std.StackHorizontal([strip(code) for code in (3, 19, 90, 232, 237, 252)])
+    clip = core.std.SetFrameProps(clip, _Range=full)
+    low, high = 12.0 * unit, 254.0 * unit
+    cases = [
+        ([1, 1], (True, True)),
+        ([1, 0], (True, False)),
+        ([0, 1], (False, True)),
+        ([0, 0], (False, False)),
+        ([low, 1], (low, True)),
+        ([low, 0], (low, False)),
+        ([0, high], (0.0, high)),
+        ([1, high], (1.0, high)),
+        ([1, 0, low, 0], ([16.0 * unit, low, low], False)) if whole and not full else None,
+        ([-0.3, 1, -0.3, 0], (-0.3, [1.0, 0.0, 0.0])) if not whole else None,
+    ]
+    limit = 0 if whole else 1.5e-6
+    for edges, theirs in filter(None, cases):
+        for blend in (0.0, 4.0 * unit):
+            kwargs = {"strength": [30, 30], "protect_neutral_chroma": 0}
+            kwargs["protect_edges_blend"] = blend
+            got = core.vsfeel.Grainer(clip, protect_edges=edges, **kwargs)
+            want = original(clip, "gauss", protect_edges=theirs, **kwargs)
+            for a, b in zip(pixels(got, 0), pixels(want, 0), strict=True):
+                assert np.abs(a.astype(np.float64) - b).max() <= limit, (edges, blend)
 
 
 @pytest.mark.parametrize("blend", [0.05, 0.6])
@@ -408,8 +518,9 @@ def test_float_gets_grain_too(kind):
 @pytest.mark.parametrize("kind", REFERENCE)
 def test_half_floats(kind):
     """The reference takes none, so the 32-bit result is the measure."""
-    half, full = (grain(kind, f, temporal=[0.3, 1]) for f in (vs.GRAYH, vs.GRAYS))
-    assert np.abs(half - full).max() < 0.02 * max(1, np.abs(full).max() / 16)
+    for scale in (1, 0.5):
+        half, full = (grain(kind, f, temporal=[0.3, 1], scale=scale) for f in (vs.GRAYH, vs.GRAYS))
+        assert np.abs(half - full).max() < 0.02 * max(1, np.abs(full).max() / 16)
 
 
 def test_stays_on_the_gpu():
@@ -431,7 +542,7 @@ def test_stays_on_the_gpu():
         (vs.GRAY16, {"strength": -1}, '"strength" must be from 0'),
         (vs.YUV420P16, {"strength": [3, 2, 1]}, "both chroma planes need the same"),
         (vs.RGB48, {"strength": [3, 2, 1]}, "same .strength. for all planes"),
-        (vs.GRAY16, {"scale": 0.5}, '"scale" must be from 1'),
+        (vs.GRAY16, {"scale": 0.2}, '"scale" must be from 0.25'),
         (vs.GRAY16, {"scale": 50}, '"scale" is too large'),
         (vs.GRAY16, {"size": 0}, '"size" must be from'),
         (vs.GRAY16, {"temporal": [2, 1]}, "from 0 to 1"),
@@ -448,6 +559,12 @@ def test_rejects(fmt, kwargs, message):
     clip = core.std.BlankClip(None, 128, 96, fmt, length=2)
     with pytest.raises(vs.Error, match=message):
         core.vsfeel.Grainer(clip, **{"strength": 3, **kwargs})
+
+
+def test_scale_rejects_more_noise_than_a_card_holds():
+    clip = core.std.BlankClip(None, 16384, 16384, vs.GRAYS, length=1)
+    with pytest.raises(vs.Error, match='"scale" is too small for a clip of this size'):
+        core.vsfeel.Grainer(clip, 3, scale=0.25)
 
 
 def assert_adds(clip, frames=(0, 5), **kwargs):
