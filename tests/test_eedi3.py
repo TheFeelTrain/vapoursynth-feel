@@ -68,7 +68,9 @@ from conftest import (
     eval_parallel,
     frame_to_ndarray,
     plane as _plane,
+    reference_compare,
     reference_or_skip,
+    reference_spec,
     right_half_mask,
     source_clip,
     widen_half as _widen_half,
@@ -768,6 +770,21 @@ def test_eedi3_matches_vk2_reference(bits, cases):
         assert maxdiff < tol or maxdiff == 0, (
             f"max diff {maxdiff} vs eedi3vk2 for {kwargs} (tol {tol})"
         )
+
+
+@pytest.mark.parametrize("field,order", [(0, 2), (1, 1), (2, 1), (2, 2), (3, 1), (3, 2)])
+def test_eedi3_field_order_matches_reference(field, order):
+    """``_FieldBased`` decides which lines stay, whatever ``field`` says."""
+    reference_or_skip("eedi3vk2", "EEDI3")
+    spec = reference_spec(
+        "eedi3vk2",
+        "EEDI3",
+        "gray16",
+        frames=(0, 1),
+        kwargs={"field": field},
+        props={"_FieldBased": order},
+    )
+    assert reference_compare(spec)["maxdiff"] == 0
 
 
 @pytest.mark.parametrize("nrad", [0, 1, 2, 3])

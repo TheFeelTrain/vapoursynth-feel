@@ -548,6 +548,8 @@ def build_clip(spec):
         raise SystemExit("bad clip kind %r" % kind)
     if spec.get("crop"):
         clip = core.std.Crop(clip, **spec["crop"])
+    if spec.get("props"):
+        clip = core.std.SetFrameProps(clip, **spec["props"])
     return clip
 
 
@@ -660,6 +662,7 @@ def reference_spec(
     guide=None,
     guide_kwarg="ref",
     crop=None,
+    props=None,
     vsfeel_filter=None,
     source=None,
     diff_tol=None,
@@ -672,6 +675,7 @@ def reference_spec(
     reference has and vsfeel does not (e.g. nnedi3vk's ``coopvec``), and
     ``vsfeel_kwargs`` only to vsfeel's;
     ``guide`` is a JSONable description of the joint-filter clip, if any;
+    ``props`` are frame properties to set on the clip;
     ``source`` overrides the input file (default: the committed noise clip);
     ``diff_tol`` counts only differences above it in ``ndiff_frac`` (default:
     any nonzero difference); ``upload`` puts the clip in GPU memory, for a
@@ -694,6 +698,8 @@ def reference_spec(
         spec["planes"] = list(planes)
     if crop is not None:
         spec["crop"] = dict(crop)
+    if props is not None:
+        spec["props"] = dict(props)
     if guide is not None:
         spec["guide"] = dict(guide)
         spec["guide_kwarg"] = guide_kwarg
