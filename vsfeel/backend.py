@@ -15,10 +15,10 @@ import os
 import sys
 import threading
 from collections.abc import Callable, Generator, MutableMapping, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from functools import wraps
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, Self, overload
 
 if TYPE_CHECKING:
     import vapoursynth as vs
@@ -41,6 +41,14 @@ def _drop_unsupported(func: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
     if signature is None:
         return kwargs
     return {k: v for k, v in kwargs.items() if k in signature.parameters}
+
+
+def _check_fp16(fp16: bool | None) -> None:
+    """Refuse the one value that vsfeel can't do. ``None`` is the default of vsscale's backends."""
+    if fp16 is not None and not fp16:
+        raise ValueError(
+            "vsfeel.Backend: fp16=False is not supported, ArtCNN always runs in fp16 if the GPU can"
+        )
 
 
 def _cpu_in_cpu_out(func: Callable[..., vs.VideoNode]) -> Callable[..., vs.VideoNode]:
@@ -302,13 +310,33 @@ class FeelBackend:
         """
         return self.plugin.BM3D
 
-    def __init__(self) -> None:
+    def __init__(self, *, fp16: bool | None = None) -> None:
+        _check_fp16(fp16)
         self._plugin: _FeelBM3DPlugin | None = None
 
-    @contextmanager
+    @overload
     def __call__(
-        self, *, bilateral: bool = True, gauss_blur: bool = True
-    ) -> Generator[Self, None, None]:
+        self, *, bilateral: bool = ..., gauss_blur: bool = ..., fp16: None = ...
+    ) -> AbstractContextManager[Self]: ...
+
+    @overload
+    def __call__(self, *, fp16: bool) -> Self: ...
+
+    def __call__(
+        self, *, bilateral: bool = True, gauss_blur: bool = True, fp16: bool | None = None
+    ) -> Self | AbstractContextManager[Self]:
+        """Return a context manager, see ``_as_default``, or with ``fp16`` this backend itself.
+
+        ``fp16=True`` changes nothing. It lets ``ArtCNN(backend=Backend.TRT(fp16=True))``
+        become ``ArtCNN(backend=vsfeel.Backend(fp16=True))``.
+        """
+        if fp16 is None:
+            return self._as_default(bilateral=bilateral, gauss_blur=gauss_blur)
+        _check_fp16(fp16)
+        return self
+
+    @contextmanager
+    def _as_default(self, *, bilateral: bool, gauss_blur: bool) -> Generator[Self, None, None]:
         """Route the ``backend=`` defaults of vs-jetpack through vsfeel.
 
         Usage (no vs-jetpack changes needed)::

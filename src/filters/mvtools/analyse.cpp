@@ -1412,22 +1412,6 @@ static std::string block_error(int blk_x, int blk_y, int overlap_x,
     return {};
 }
 
-// Frame 0's properties say how a super or vector clip was made.
-template <typename T>
-static std::string read_geometry(VSNode * node, const char * what,
-                                 const char * makers, T & geometry,
-                                 const VSAPI * vsapi) {
-    char err[512] {};
-    const VSFrame * frame = vsapi->getFrame(0, node, err, sizeof(err));
-    if (!frame) {
-        return "frame 0 of \""s + what + "\" failed: " + err;
-    }
-    const bool ok = mv_import(frame, geometry, vsapi);
-    vsapi->freeFrame(frame);
-    return ok ? std::string {}
-              : "\""s + what + "\" must come from vsfeel's " + makers + ".";
-}
-
 static std::string read_arguments(const VSMap * in, const VSAPI * vsapi,
                                   int pel, SearchArgs & args) {
     const auto number = [&](const char * name, int fallback) {
@@ -1530,11 +1514,7 @@ static std::string vectors_error(const VSVideoInfo & vi,
         return "\"vectors\" were made for another frame size, \"pel\" or bit "
                "depth than \"super\".";
     }
-    if (vi.format.colorFamily != cfGray || vi.format.sampleType != stInteger ||
-        vi.format.bitsPerSample != 32 || g.nbx < 1 || g.nby < 1 ||
-        g.blk_x <= g.overlap_x || g.blk_y <= g.overlap_y ||
-        g.blk_x != g.blk_y || vi.width != mv_vector_frame_w(g) ||
-        vi.height != mv_vector_frame_h(g)) {
+    if (g.blk_x != g.blk_y || !mv_vectors_fit(vi, g)) {
         return "\"vectors\" is not a clip that vsfeel's Analyse, AnalyseMany or "
                "Recalculate made.";
     }
@@ -1579,8 +1559,8 @@ static void VS_CC SearchCreate(const VSMap * in, VSMap * out, void * userData,
     d->sample_type = super_vi->format.sampleType == stInteger ? 0
                      : super_vi->format.bitsPerSample == 16   ? 1
                                                               : 2;
-    if (auto e =
-            read_geometry(d->super, "super", "Super", d->super_geometry, vsapi);
+    if (auto e = mv_read_geometry(d->super, "super", "Super", d->super_geometry,
+                                  vsapi);
         !e.empty()) {
         return set_error(e);
     }
@@ -1596,9 +1576,9 @@ static void VS_CC SearchCreate(const VSMap * in, VSMap * out, void * userData,
         if (vectors_vi->numFrames != d->num_frames) {
             return set_error("\"super\" and \"vectors\" must be equally long.");
         }
-        if (auto e = read_geometry(d->vectors, "vectors",
-                                   "Analyse, AnalyseMany or Recalculate", d->in,
-                                   vsapi);
+        if (auto e = mv_read_geometry(d->vectors, "vectors",
+                                      "Analyse, AnalyseMany or Recalculate",
+                                      d->in, vsapi);
             !e.empty()) {
             return set_error(e);
         }
@@ -1652,9 +1632,11 @@ static void VS_CC SearchCreate(const VSMap * in, VSMap * out, void * userData,
     }
     const int directions = static_cast<int>(d->out.direction.size());
     const auto geometry = [&](int step) {
-        return vector_geometry(s, blk[0] >> step, blk[1] >> step,
-                               overlap[0] >> step, overlap[1] >> step,
-                               number("chroma", 1) != 0, directions);
+        MvVectorGeometry g = vector_geometry(
+            s, blk[0] >> step, blk[1] >> step, overlap[0] >> step,
+            overlap[1] >> step, number("chroma", 1) != 0, directions);
+        g.floats = d->sample_type * 16;
+        return g;
     };
     d->out.geometry = geometry(refine);
     const auto device = get_gpu_device(core, vsapi);

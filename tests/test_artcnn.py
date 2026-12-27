@@ -633,6 +633,15 @@ def test_vsscale_backend(monkeypatch, tmp_path, gpu):
     with pytest.raises(TypeError, match="unexpected keyword argument 'num_streams'"):
         onnx.ArtCNN.C4F16(backend=Backend, num_streams=2)
 
+    # like vsscale's backends, in both ways to pass it
+    for scaler in (
+        onnx.ArtCNN.C4F16(backend=Backend(fp16=True)),
+        onnx.ArtCNN.C4F16(backend=Backend, fp16=True),
+    ):
+        np.testing.assert_array_equal(_planes(scaler.supersample(gray)), _planes(doubled))
+    with pytest.raises(ValueError, match="fp16=False is not supported"):
+        Backend(fp16=False)
+
 
 def _released():
     """ArtCNN's own files, where vs-jetpack has downloaded them for all scripts."""

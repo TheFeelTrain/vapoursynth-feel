@@ -1,0 +1,209 @@
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Ported from MVUtensils (https://github.com/myrsloik/mvutensils, version 2 of
+// the GPL or later) by Fredrik Mellbin, which continues MVTools by Manao,
+// A.G. Balakhnin (Fizick), dubhater and others.
+
+/*
+ * VectorLengthMask, SADMask, OcclusionMask and SCDetection: what the vectors say.
+ *
+ *   BLOCKS counts the blocks above thscd1 and gives every block its value
+ *   RESIZE enlarges the values to the frame, bilinear between the blocks' centres
+ */
+
+layout(constant_id = 0) const int NBX = 239;
+layout(constant_id = 1) const int NBY = 134;
+layout(constant_id = 2) const int RECORDS = 240; // records per row of the vector clip
+layout(constant_id = 3) const int KIND = 0;
+#define LENGTH 0
+#define SAD 1
+#define OCCLUSION 2
+#define COUNT 3 // SCDetection: no values
+layout(constant_id = 4) const uint SCD_SAD = 0;
+layout(constant_id = 5) const uint SCD_BLOCKS = 0;
+layout(constant_id = 6) const int TIME_X = 0; // blocks per step of a vector, in 4096ths
+layout(constant_id = 7) const int TIME_Y = 0;
+layout(constant_id = 8) const int SAD_SHIFT = 0; // to the SAD of 8-bit samples
+layout(constant_id = 9) const int BITS = 0; // of the mask, 0 for floats
+layout(constant_id = 10) const float NORM_X = 1.0; // floats: (n * NORM) ^ GAMMA
+layout(constant_id = 11) const float NORM_Y = 1.0;
+layout(constant_id = 12) const float GAMMA = 1.0;
+layout(constant_id = 13) const int WIDTH = 1920;
+layout(constant_id = 14) const int HEIGHT = 1080;
+layout(constant_id = 15) const int STRIDE = 1920;
+layout(constant_id = 16) const int STEP_X = 8; // from one block to the next
+layout(constant_id = 17) const int STEP_Y = 8;
+layout(constant_id = 18) const int CENTRE_X = 8; // of the first block
+layout(constant_id = 19) const int CENTRE_Y = 8;
+layout(constant_id = 20) const float HALF_X = 0.0625; // 0.5 / STEP_X
+layout(constant_id = 21) const float HALF_Y = 0.0625;
+layout(constant_id = 22) const uint SCVAL = 0; // a code, or a float's bits
+
+layout(push_constant) uniform PushConstants {
+    int dir;   // of the vector clip
+    int slot;  // its counter
+    int later; // whether its reference comes later than the frame
+} pc;
+
+// Per direction and block, row after row: x | y << 16, SAD.
+layout(std430, binding = 0) restrict readonly buffer VectorBuf { uvec2 record[]; };
+// The blocks above thscd1. For a mask one counter, then every block's value: a code or,
+// as none is negative and their bits sort alike, a float's bits.
+layout(std430, binding = 1) restrict buffer ValueBuf { uint value[]; };
+#define VALUES 1
+
+#if defined(ENTRY_BLOCKS)
+
+// Per axis: the first n that reaches 1, 2, ... the largest code.
+layout(std430, binding = 2) restrict readonly buffer TableBuf { uint table[]; };
+
+// The mask for n: a squared length, a SAD, or by how much two vectors overlap. The host
+// tabulates integers, for which the last bit of a power counts.
+uint level(uint n, int axis) {
+    if (BITS == 0) {
+        const float x = float(n) * (axis == 0 ? NORM_X : NORM_Y);
+        const float l = GAMMA == 0.0   ? 1.0
+                        : n == 0       ? 0.0
+                        : GAMMA == 1.0 ? x
+                        : GAMMA == 0.5 ? sqrt(x)
+                                       : pow(x, GAMMA);
+        return floatBitsToUint(min(l, 1.0));
+    }
+    uint code = 0;
+    for (int b = BITS - 1; b >= 0; --b) {
+        const uint more = code + (1u << b);
+        code = table[axis * ((1 << BITS) - 1) + more - 1] <= n ? more : code;
+    }
+    return code;
+}
+
+uvec2 block(ivec2 b) {
+    return record[(pc.dir * NBY + b.y) * RECORDS + b.x];
+}
+
+ivec2 vector(uvec2 r) {
+    return ivec2(bitfieldExtract(int(r.x), 0, 16), int(r.x) >> 16);
+}
+
+int at(ivec2 b) {
+    return VALUES + b.y * NBX + b.x;
+}
+
+// Neighbours whose vectors run into each other by `n` hide what lies between them.
+void hide(ivec2 b, ivec2 along, int n, int time, int blocks, int axis) {
+    if (n <= 0) {
+        return;
+    }
+    const int here = b[axis];
+    const int end = here + 1 - (n * time >> 12);
+    const int first = pc.later != 0 ? max(end, 0) : here;
+    const int last = pc.later != 0 ? here + 1 : min(end, blocks - 1);
+    const uint o = level(uint(n), axis);
+    for (int i = first; i <= last; ++i) {
+        atomicMax(value[at(b + (i - here) * along)], o);
+    }
+}
+
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() {
+    const ivec2 b = ivec2(gl_GlobalInvocationID.xy);
+    const bool inside = b.x < NBX && b.y < NBY;
+    const uvec2 own = inside ? block(b) : uvec2(0);
+    const uint changed = subgroupAdd(uint(own.y > SCD_SAD));
+    if (subgroupElect() && changed > 0) {
+        atomicAdd(value[pc.slot], changed);
+    }
+    if (!inside || KIND == COUNT) {
+        return;
+    }
+    const ivec2 v = vector(own);
+    if (KIND == LENGTH) {
+        value[at(b)] = level(uint(v.x * v.x) + uint(v.y * v.y), 0);
+    } else if (KIND == SAD) {
+        const ivec2 from = b - sign(v) * (abs(v) * ivec2(TIME_X, TIME_Y) >> 12);
+        const bool there = all(greaterThanEqual(from, ivec2(0))) &&
+                           all(lessThan(from, ivec2(NBX, NBY)));
+        value[at(b)] = level((there ? block(from).y : own.y) >> SAD_SHIFT, 0);
+    } else {
+        if (b.x < NBX - 1) {
+            hide(b, ivec2(1, 0), v.x - vector(block(b + ivec2(1, 0))).x, TIME_X, NBX, 0);
+        }
+        if (b.y < NBY - 1) {
+            hide(b, ivec2(0, 1), v.y - vector(block(b + ivec2(0, 1))).y, TIME_Y, NBY, 1);
+        }
+    }
+}
+
+#else
+
+#if defined(IO_F16)
+// packHalf2x16 may round toward zero, a store of a half does not.
+layout(std430, binding = 3) restrict writeonly buffer MaskBuf { float16_t mask[]; };
+#else
+layout(std430, binding = 3) restrict writeonly buffer MaskBuf { uint mask[]; };
+#endif
+
+#if defined(IO_U8) || defined(IO_U16)
+#define VALUE(i) float(value[i])
+#define BIAS 0.5
+#else
+#define VALUE(i) uintBitsToFloat(value[i])
+#define BIAS 0.0
+#endif
+
+// Fused, as in MVUtensils' builds for CPUs with AVX2 or newer: otherwise single codes differ.
+// Outside the outermost centres the nearest value counts alone.
+float sample_at(ivec2 p) {
+    const ivec2 from = p - ivec2(CENTRE_X, CENTRE_Y);
+    const ivec2 b = min(max(from, ivec2(0)) / ivec2(STEP_X, STEP_Y), ivec2(NBX, NBY) - 1);
+    const ivec2 next = min(b + 1, ivec2(NBX, NBY) - 1);
+    const vec2 f = mix(vec2(2 * (from - b * ivec2(STEP_X, STEP_Y)) + 1) * vec2(HALF_X, HALF_Y),
+                       vec2(0.0), lessThan(from, ivec2(0)));
+    const int above = VALUES + b.y * NBX;
+    const int below = VALUES + next.y * NBX;
+    const vec2 left = vec2(VALUE(above + b.x), VALUE(below + b.x));
+    const vec2 right = vec2(VALUE(above + next.x), VALUE(below + next.x));
+    precise vec2 rows = fma(right - left, f.xx, left + BIAS);
+    precise float o = fma(rows.y - rows.x, f.y, rows.x);
+    return o;
+}
+
+// A lane writes four samples.
+layout(local_size_x = 8, local_size_y = 8) in;
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy) * ivec2(4, 1);
+    if (p.x >= WIDTH || p.y >= HEIGHT) {
+        return;
+    }
+    const int to = p.y * STRIDE + p.x;
+    const bool cut = value[0] > SCD_BLOCKS;
+    uint o[4];
+    for (int k = 0; k < 4; ++k) {
+        const float s = sample_at(p + ivec2(k, 0));
+#if defined(IO_U8) || defined(IO_U16)
+        o[k] = cut ? SCVAL : uint(s);
+#else
+        o[k] = cut ? SCVAL : floatBitsToUint(s);
+#endif
+    }
+#if defined(IO_U8)
+    mask[to / 4] = o[0] | o[1] << 8 | o[2] << 16 | o[3] << 24;
+#elif defined(IO_U16)
+    mask[to / 2] = o[0] | o[1] << 16;
+    mask[to / 2 + 1] = o[2] | o[3] << 16;
+#else
+    for (int k = 0; k < 4; ++k) {
+#if defined(IO_F16)
+        mask[to + k] = float16_t(uintBitsToFloat(o[k]));
+#else
+        mask[to + k] = o[k];
+#endif
+    }
+#endif
+}
+
+#endif
