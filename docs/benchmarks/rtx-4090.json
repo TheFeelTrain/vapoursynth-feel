@@ -160,13 +160,25 @@
    "f32": [41675.4]
   },
   "ArtCNN, C4F16": {
-   "reference": "trt4 11.5.0.63"
+   "u16": [857.06],
+   "reference": "trt12 11.5.0.63",
+   "f16": [857.69, 798.99],
+   "f32": [480.71, 351.33],
+   "cpu": "AMD Ryzen 9 7950X 16-Core Processor"
   },
   "ArtCNN, C4F32": {
-   "reference": "trt4 11.5.0.63"
+   "u16": [370.42],
+   "reference": "trt_rtx 1.8.2.18",
+   "f16": [370.42, 446.94],
+   "f32": [297.82, 375.18],
+   "cpu": "AMD Ryzen 9 7950X 16-Core Processor"
   },
   "ArtCNN, R8F64": {
-   "reference": "trt_rtx 1.8.2.18"
+   "u16": [54.64],
+   "reference": "trt_rtx 1.8.2.18",
+   "f16": [54.61, 53.39],
+   "f32": [53.21, 53.41],
+   "cpu": "AMD Ryzen 9 7950X 16-Core Processor"
   },
   "feel_clamp": {
    "u16": [3325.3],
@@ -181,6 +193,17 @@
    "u16": [35160.8],
    "f16": [32887.9],
    "f32": [40349.6]
+  },
+  "ArtCNN, R16F96": {
+   "u16": [14.62],
+   "reference": "trt6 11.5.0.63",
+   "f16": [14.6, 10.91],
+   "f32": [14.53, 10.92],
+   "cpu": "AMD Ryzen 9 7950X 16-Core Processor"
+  },
+  "ContraDehalo": {
+   "u16": [30673.58],
+   "f32": [27885.95]
   }
  }
 }
