@@ -436,7 +436,9 @@ def artcnn_note(gpu: dict[str, Any]) -> str:
         note += " MIGraphX takes f32 clips only."
     units = "the [matrix units](filters/model.md)"
     if short(gpu["gpu"]) in MATRIX_UNITS:
-        return f"{note} vsfeel ran on {units}, which it doesn't use on Windows yet."
+        return f"{note} vsfeel ran on {units}."
+    if "NVIDIA" in gpu["gpu"]:
+        return f"{note} vsfeel ran without {units} that it uses now."
     return f"{note} vsfeel ran without {units} that it uses on Linux now."
 
 

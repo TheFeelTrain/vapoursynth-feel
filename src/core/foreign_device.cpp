@@ -1,4 +1,12 @@
-#if !defined(_WIN32)
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <unistd.h>
 #endif
 
@@ -10,6 +18,9 @@
 #include <utility>
 
 #include "foreign_device.h"
+#ifdef _WIN32
+#include <vulkan/vulkan_win32.h>
+#endif
 
 using namespace std::string_literals;
 
@@ -19,6 +30,22 @@ constexpr uint64_t kWaitStepNs = 2'000'000'000ULL;
 constexpr auto kMaxStall = std::chrono::seconds(120);
 constexpr int kMaxPlanes = 3;
 
+#ifdef _WIN32
+constexpr auto kMemHandleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+constexpr auto kSemHandleType =
+    VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+constexpr const char * kExtMemExt = VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME;
+constexpr const char * kExtSemExt =
+    VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME;
+constexpr const char * kImportSemProc = "vkImportSemaphoreWin32HandleKHR";
+#else
+constexpr auto kMemHandleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+constexpr auto kSemHandleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT;
+constexpr const char * kExtMemExt = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
+constexpr const char * kExtSemExt = VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME;
+constexpr const char * kImportSemProc = "vkImportSemaphoreFdKHR";
+#endif
+
 std::mutex g_foreign_lock;
 std::map<VkDevice, std::weak_ptr<ForeignDevice>> g_foreign_devices;
 
@@ -26,14 +53,47 @@ std::string vk_err(const char * what, VkResult r) {
     return std::string(what) + " failed: " + vk_result_string(r);
 }
 
-void close_fd(intptr_t handle) {
-#if !defined(_WIN32)
+void close_handle(intptr_t handle) {
+#ifdef _WIN32
+    if (handle != 0 &&
+        reinterpret_cast<HANDLE>(handle) != INVALID_HANDLE_VALUE) {
+        ::CloseHandle(reinterpret_cast<HANDLE>(handle));
+    }
+#else
     if (handle >= 0) {
         ::close(static_cast<int>(handle));
     }
-#else
-    (void)handle;
 #endif
+}
+
+std::string update_vram_res(const VSVULKANAPI * api, VSCore * core,
+                            VSGPUMemoryReservation *& res, VkDeviceSize & bytes,
+                            int64_t delta_bytes) {
+    if (delta_bytes == 0 || api == nullptr) {
+        return {};
+    }
+    const int64_t next = static_cast<int64_t>(bytes) + delta_bytes;
+    const VkDeviceSize clamped = next > 0 ? static_cast<VkDeviceSize>(next) : 0;
+    if (clamped == 0) {
+        if (res != nullptr) {
+            api->releaseGPUMemoryReservation(res);
+            res = nullptr;
+        }
+    } else if (res == nullptr) {
+        if (core == nullptr) {
+            return {};
+        }
+        char err[256] {};
+        res = api->reserveGPUMemory(core, static_cast<int64_t>(clamped), err,
+                                    sizeof(err));
+        if (res == nullptr) {
+            return "reserveGPUMemory failed: "s + err;
+        }
+    } else {
+        api->updateGPUMemoryReservation(res, static_cast<int64_t>(clamped));
+    }
+    bytes = clamped;
+    return {};
 }
 
 VkResult create_timeline_sem(const VSVulkanFunctions & vk, VkDevice dev,
@@ -182,10 +242,9 @@ ForeignDevice::acquire(VSCore * core, const GPUDevice & core_gpu,
         core_gpu.api->getVulkanCoreInfo(core, &info, err, sizeof(err)) != 0) {
         return fail("core Vulkan query failed: "s + err);
     }
-    if (info.exportHandleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
-        info.semaphoreExportHandleType !=
-            VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT) {
-        return fail("core does not expose opaque-fd external handles");
+    if (info.exportHandleType != static_cast<int>(kMemHandleType) ||
+        info.semaphoreExportHandleType != static_cast<int>(kSemHandleType)) {
+        return fail("core does not expose supported external handle types");
     }
 
     std::lock_guard<std::mutex> lock(g_foreign_lock);
@@ -207,10 +266,9 @@ ForeignDevice::acquire(VSCore * core, const GPUDevice & core_gpu,
     auto has_ext = [&](const char * name) {
         return vsfeel_device_extension_present(cvk, phys, name);
     };
-    if (!core_gpu.feat_shader_float16 ||
-        !has_ext(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) ||
-        !has_ext(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)) {
-        return fail("physical device lacks float16 or external fd extensions");
+    if (!core_gpu.feat_shader_float16 || !has_ext(kExtMemExt) ||
+        !has_ext(kExtSemExt)) {
+        return fail("physical device lacks float16 or external extensions");
     }
 
     const bool has_cm = has_ext(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
@@ -242,6 +300,10 @@ ForeignDevice::acquire(VSCore * core, const GPUDevice & core_gpu,
     cvk->vkGetPhysicalDeviceProperties2(phys, &props2);
 
     auto dev = std::shared_ptr<ForeignDevice>(new ForeignDevice());
+#if VS_GPU_IMPORT_CHARGED_AGAIN
+    dev->core_ = core;
+    dev->core_api_ = core_gpu.api;
+#endif
     dev->max_imported_blocks_ = static_cast<size_t>(
         std::clamp(env_int("VSFEEL_FOREIGN_IMPORT_CACHE", 8), 4, 256));
     bool enable_cm = has_cm && q_cm.cooperativeMatrix &&
@@ -348,8 +410,7 @@ ForeignDevice::acquire(VSCore * core, const GPUDevice & core_gpu,
         .features = { .shaderInt16 = VK_TRUE }
     };
 
-    const char * exts[4] { VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
-                           VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME };
+    const char * exts[4] { kExtMemExt, kExtSemExt };
     uint32_t ext_count = 2;
     if (enable_cm) {
         exts[ext_count++] = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
@@ -392,10 +453,9 @@ ForeignDevice::acquire(VSCore * core, const GPUDevice & core_gpu,
     VS_VK_FUNCTION_LIST(LOAD_FOREIGN_VK)
 #undef LOAD_FOREIGN_VK
 
-    dev->pfn_import_sem_fd_ =
-        dev->proc<PFN_vkImportSemaphoreFdKHR>("vkImportSemaphoreFdKHR");
-    if (dev->pfn_import_sem_fd_ == nullptr) {
-        return fail("missing Vulkan proc: vkImportSemaphoreFdKHR");
+    dev->pfn_import_sem_ = dev->proc<PFN_vkVoidFunction>(kImportSemProc);
+    if (dev->pfn_import_sem_ == nullptr) {
+        return fail(std::string("missing Vulkan proc: ") + kImportSemProc);
     }
     const VkDeviceQueueInfo2 q_info { .sType =
                                           VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2,
@@ -584,6 +644,13 @@ ForeignDevice::~ForeignDevice() {
             vk_.vkDestroyBuffer(device_, blk.buffer, nullptr);
             vk_.vkFreeMemory(device_, blk.memory, nullptr);
         }
+#if VS_GPU_IMPORT_CHARGED_AGAIN
+        if (import_vram_res_ != nullptr && core_api_ != nullptr) {
+            core_api_->releaseGPUMemoryReservation(import_vram_res_);
+            import_vram_res_ = nullptr;
+            import_vram_bytes_ = 0;
+        }
+#endif
         vk_.vkDestroySemaphore(device_, device_timeline_, nullptr);
         if (vk_.vkDestroyDevice != nullptr) {
             vk_.vkDestroyDevice(device_, nullptr);
@@ -595,12 +662,11 @@ std::string ForeignDevice::import_plane(const VSVulkanExportedMemory & exp,
                                         ForeignBufferSlice & out,
                                         std::vector<uint64_t> & touched) {
     const VkDeviceSize align = gpu_->limits.minStorageBufferOffsetAlignment;
-    if (is_lost() ||
-        exp.handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
+    if (is_lost() || exp.handleType != static_cast<int>(kMemHandleType) ||
         exp.memorySize == 0 || exp.size == 0 || exp.offset > exp.memorySize ||
         exp.size > exp.memorySize - exp.offset ||
         (align > 1 && (exp.offset % align) != 0)) {
-        close_fd(exp.handle);
+        close_handle(exp.handle);
         return is_lost() ? "foreign Vulkan device was lost"
                          : "invalid exported GPU plane metadata";
     }
@@ -609,7 +675,7 @@ std::string ForeignDevice::import_plane(const VSVulkanExportedMemory & exp,
     VkBuffer buf = VK_NULL_HANDLE;
     if (auto it = imported_blocks_.find(exp.memoryId);
         it != imported_blocks_.end()) {
-        close_fd(exp.handle);
+        close_handle(exp.handle);
         ImportedBlock & blk = it->second;
         if (exp.offset > blk.size || exp.size > blk.size - exp.offset) {
             return "exported plane exceeds cached imported block size";
@@ -621,11 +687,41 @@ std::string ForeignDevice::import_plane(const VSVulkanExportedMemory & exp,
         if (imported_blocks_.size() >= max_imported_blocks_) {
             reap_import_cache_locked(max_imported_blocks_ - 1);
         }
+#if VS_GPU_IMPORT_CHARGED_AGAIN
+        if (auto e = update_vram_res(core_api_, core_, import_vram_res_,
+                                     import_vram_bytes_,
+                                     static_cast<int64_t>(exp.memorySize));
+            !e.empty()) {
+            reap_import_cache_locked(0);
+            if (auto e2 = update_vram_res(core_api_, core_, import_vram_res_,
+                                          import_vram_bytes_,
+                                          static_cast<int64_t>(exp.memorySize));
+                !e2.empty()) {
+                close_handle(exp.handle);
+                return e2;
+            }
+        }
+        auto unreserve = [&]() {
+            (void)update_vram_res(core_api_, core_, import_vram_res_,
+                                  import_vram_bytes_,
+                                  -static_cast<int64_t>(exp.memorySize));
+        };
+#else
+        auto unreserve = []() {};
+#endif
+#ifdef _WIN32
+        VkImportMemoryWin32HandleInfoKHR imp {
+            .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR,
+            .handleType = kMemHandleType,
+            .handle = reinterpret_cast<HANDLE>(exp.handle)
+        };
+#else
         VkImportMemoryFdInfoKHR imp {
             .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
-            .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+            .handleType = kMemHandleType,
             .fd = static_cast<int>(exp.handle)
         };
+#endif
         const VkMemoryAllocateInfo mai {
             .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
             .pNext = &imp,
@@ -633,17 +729,29 @@ std::string ForeignDevice::import_plane(const VSVulkanExportedMemory & exp,
             .memoryTypeIndex = exp.memoryTypeIndex
         };
         VkDeviceMemory mem = VK_NULL_HANDLE;
-        if (VkResult r = vk_.vkAllocateMemory(device_, &mai, nullptr, &mem);
-            r != VK_SUCCESS) {
-            close_fd(exp.handle);
-            if (r == VK_ERROR_DEVICE_LOST) {
+        VkResult r_alloc = vk_.vkAllocateMemory(device_, &mai, nullptr, &mem);
+        if (r_alloc == VK_ERROR_OUT_OF_DEVICE_MEMORY ||
+            r_alloc == VK_ERROR_OUT_OF_HOST_MEMORY) {
+            reap_import_cache_locked(0);
+            r_alloc = vk_.vkAllocateMemory(device_, &mai, nullptr, &mem);
+        }
+#ifdef _WIN32
+        close_handle(exp.handle);
+#else
+        if (r_alloc != VK_SUCCESS) {
+            close_handle(exp.handle);
+        }
+#endif
+        if (r_alloc != VK_SUCCESS) {
+            unreserve();
+            if (r_alloc == VK_ERROR_DEVICE_LOST) {
                 mark_lost(true);
             }
-            return vk_err("foreign memory import", r);
+            return vk_err("foreign memory import", r_alloc);
         }
         VkExternalMemoryBufferCreateInfo ext_bci {
             .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
-            .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT
+            .handleTypes = kMemHandleType
         };
         const VkBufferCreateInfo bci {
             .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -655,11 +763,13 @@ std::string ForeignDevice::import_plane(const VSVulkanExportedMemory & exp,
         if (VkResult r = vk_.vkCreateBuffer(device_, &bci, nullptr, &buf);
             r != VK_SUCCESS) {
             vk_.vkFreeMemory(device_, mem, nullptr);
+            unreserve();
             return vk_err("vkCreateBuffer(import)", r);
         }
         if (VkResult r = bind_buffer(vk_, device_, buf, mem); r != VK_SUCCESS) {
             vk_.vkDestroyBuffer(device_, buf, nullptr);
             vk_.vkFreeMemory(device_, mem, nullptr);
+            unreserve();
             return vk_err("vkBindBufferMemory2(import)", r);
         }
         import_lru_.push_front(exp.memoryId);
@@ -703,6 +813,7 @@ void ForeignDevice::reap_import_cache_locked(size_t target_size) {
         }
         return;
     }
+    VkDeviceSize freed = 0;
     auto it = import_lru_.end();
     while (imported_blocks_.size() > target_size && it != import_lru_.begin()) {
         --it;
@@ -713,39 +824,64 @@ void ForeignDevice::reap_import_cache_locked(size_t target_size) {
         }
         if (map_it->second.pin_count == 0 &&
             map_it->second.last_submit_seq <= done) {
+            freed += map_it->second.size;
             vk_.vkDestroyBuffer(device_, map_it->second.buffer, nullptr);
             vk_.vkFreeMemory(device_, map_it->second.memory, nullptr);
             imported_blocks_.erase(map_it);
             it = import_lru_.erase(it);
         }
     }
+#if VS_GPU_IMPORT_CHARGED_AGAIN
+    if (freed > 0) {
+        (void)update_vram_res(core_api_, core_, import_vram_res_,
+                              import_vram_bytes_, -static_cast<int64_t>(freed));
+    }
+#else
+    (void)freed;
+#endif
 }
 
 std::string
-ForeignDevice::import_semaphore_fd(const VSVulkanExportedSemaphore & exp,
-                                   VkSemaphore & out) {
-    if (exp.handleType != VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT) {
-        close_fd(exp.handle);
+ForeignDevice::import_semaphore(const VSVulkanExportedSemaphore & exp,
+                                VkSemaphore & out) {
+    if (exp.handleType != static_cast<int>(kSemHandleType)) {
+        close_handle(exp.handle);
         return "unexpected exported semaphore handle type";
     }
     VkSemaphore sem = VK_NULL_HANDLE;
     if (VkResult r = create_timeline_sem(vk_, device_, sem); r != VK_SUCCESS) {
-        close_fd(exp.handle);
+        close_handle(exp.handle);
         return vk_err("vkCreateSemaphore(import)", r);
     }
+#ifdef _WIN32
+    const VkImportSemaphoreWin32HandleInfoKHR imp {
+        .sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_WIN32_HANDLE_INFO_KHR,
+        .semaphore = sem,
+        .handleType = kSemHandleType,
+        .handle = reinterpret_cast<HANDLE>(exp.handle)
+    };
+    const VkResult r = reinterpret_cast<PFN_vkImportSemaphoreWin32HandleKHR>(
+        pfn_import_sem_)(device_, &imp);
+    close_handle(exp.handle);
+#else
     const VkImportSemaphoreFdInfoKHR imp {
         .sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
         .semaphore = sem,
-        .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT,
+        .handleType = kSemHandleType,
         .fd = static_cast<int>(exp.handle)
     };
-    if (VkResult r = pfn_import_sem_fd_(device_, &imp); r != VK_SUCCESS) {
-        close_fd(exp.handle);
+    const VkResult r = reinterpret_cast<PFN_vkImportSemaphoreFdKHR>(
+        pfn_import_sem_)(device_, &imp);
+    if (r != VK_SUCCESS) {
+        close_handle(exp.handle);
+    }
+#endif
+    if (r != VK_SUCCESS) {
         vk_.vkDestroySemaphore(device_, sem, nullptr);
         if (r == VK_ERROR_DEVICE_LOST) {
             mark_lost(true);
         }
-        return vk_err("vkImportSemaphoreFdKHR", r);
+        return vk_err(kImportSemProc, r);
     }
     out = sem;
     return {};
@@ -876,7 +1012,7 @@ ForeignSession::create(std::shared_ptr<ForeignDevice> dev, VSCore * core,
             &exp, err, sizeof(err)) != 0) {
         return fail("exportGPUSemaphore(timeline) failed: "s + err);
     }
-    if (auto e = s->dev_->import_semaphore_fd(exp, s->foreign_timeline_);
+    if (auto e = s->dev_->import_semaphore(exp, s->foreign_timeline_);
         !e.empty()) {
         return fail(std::move(e));
     }
@@ -885,33 +1021,9 @@ ForeignSession::create(std::shared_ptr<ForeignDevice> dev, VSCore * core,
 
 std::string ForeignSession::reserve_vram_delta(VSCore * core,
                                                int64_t delta_bytes) {
-    if (delta_bytes == 0) {
-        return {};
-    }
     std::lock_guard<std::mutex> lock(vram_lock_);
-    const int64_t next = static_cast<int64_t>(reserved_bytes_) + delta_bytes;
-    const VkDeviceSize clamped = next > 0 ? static_cast<VkDeviceSize>(next) : 0;
-    if (clamped == 0) {
-        if (vram_res_ != nullptr) {
-            core_gpu_->api->releaseGPUMemoryReservation(vram_res_);
-            vram_res_ = nullptr;
-        }
-    } else if (vram_res_ == nullptr) {
-        if (core == nullptr) {
-            return {};
-        }
-        char err[256] {};
-        vram_res_ = core_gpu_->api->reserveGPUMemory(
-            core, static_cast<int64_t>(clamped), err, sizeof(err));
-        if (vram_res_ == nullptr) {
-            return "reserveGPUMemory failed: "s + err;
-        }
-    } else {
-        core_gpu_->api->updateGPUMemoryReservation(
-            vram_res_, static_cast<int64_t>(clamped));
-    }
-    reserved_bytes_ = clamped;
-    return {};
+    return update_vram_res(core_gpu_->api, core, vram_res_, reserved_bytes_,
+                           delta_bytes);
 }
 
 std::string ForeignSession::make_buffer(VSCore * core, VkDeviceSize bytes,
@@ -1030,7 +1142,7 @@ std::string ForeignSession::import_input_semaphore(VSCore * core,
         return "exportGPUSemaphore(input) failed: "s + err;
     }
     VkSemaphore sem = VK_NULL_HANDLE;
-    if (auto e = dev_->import_semaphore_fd(exp, sem); !e.empty()) {
+    if (auto e = dev_->import_semaphore(exp, sem); !e.empty()) {
         return e;
     }
     uint64_t done = 0;

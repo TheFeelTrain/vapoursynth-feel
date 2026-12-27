@@ -16,10 +16,9 @@
 // does not enable yet (VK_KHR_cooperative_matrix, VK_NV_cooperative_vector).
 // One shared second VkDevice is created on demand per core VkDevice on the same
 // VkPhysicalDevice, enabling every supported extension in ForeignFeature.
-// Planes and timeline semaphores cross zero-copy via Linux opaque fds. Windows
-// support (OPAQUE_WIN32, CloseHandle, vkImportSemaphoreWin32HandleKHR, and
-// VS_GPU_IMPORT_CHARGED_AGAIN accounting) belongs in foreign_device.cpp at
-// close_fd, import_plane, reap_import_cache_locked, and import_semaphore_fd.
+// Planes and timeline semaphores cross zero-copy via Linux opaque fds or
+// Windows opaque Win32 NT handles (with VS_GPU_IMPORT_CHARGED_AGAIN VRAM
+// reservation accounting on Windows).
 //
 // Removal checklist once VapourSynth enables these extensions natively:
 //   1. Delete src/core/foreign_device.{h,cpp}.
@@ -102,8 +101,8 @@ struct ForeignDevice {
                              std::vector<uint64_t> & touched);
     void release_blocks(const std::vector<uint64_t> & ids, uint64_t seq);
     void reap_import_cache_locked(size_t target_size);
-    std::string import_semaphore_fd(const VSVulkanExportedSemaphore & exp,
-                                    VkSemaphore & out);
+    std::string import_semaphore(const VSVulkanExportedSemaphore & exp,
+                                 VkSemaphore & out);
     std::string alloc_buffer(
         VkDeviceSize bytes, VkBufferUsageFlags usage,
         VkMemoryPropertyFlags required, ForeignBuffer & out,
@@ -124,7 +123,7 @@ struct ForeignDevice {
     VkQueue compute_queue_ { VK_NULL_HANDLE };
     std::mutex queue_lock_, import_lock_;
     VSVulkanFunctions vk_ {};
-    PFN_vkImportSemaphoreFdKHR pfn_import_sem_fd_ { nullptr };
+    PFN_vkVoidFunction pfn_import_sem_ { nullptr };
     VkPhysicalDeviceMemoryProperties mem_props_ {};
     bool cm_16x16x16_fp16_ { false }, cm_16x16x16_fp32_ { false };
     bool cm_16x8x16_fp32_ { false };
@@ -135,6 +134,12 @@ struct ForeignDevice {
     std::unordered_map<uint64_t, ImportedBlock> imported_blocks_;
     std::list<uint64_t> import_lru_;
     size_t max_imported_blocks_ { 8 };
+#if VS_GPU_IMPORT_CHARGED_AGAIN
+    VSCore * core_ { nullptr };
+    const VSVULKANAPI * core_api_ { nullptr };
+    VSGPUMemoryReservation * import_vram_res_ { nullptr };
+    VkDeviceSize import_vram_bytes_ { 0 };
+#endif
 };
 
 // Per-filter-instance state on a ForeignDevice: one core-exported timeline,
