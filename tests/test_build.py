@@ -767,7 +767,7 @@ def test_benchmark_page_artcnn_has_its_own_table(page):
         before, _, after = tab.partition("**ArtCNN**")
         assert "[ArtCNN" not in before
         assert re.findall(r"\[ArtCNN, (\w+)\]", after) == ["R8F64", "C4F32", "C4F16"]
-        assert "from RAM" in after and ("MIGraphX" in after) == tab.startswith("Radeon")
+        assert "from RAM" in after and ("MIGraphX" in after) == ("on a Radeon" in tab)
     assert "[ArtCNN" not in texts[page.README]
     assert "ArtCNN is compared with" in texts[page.README]
 
@@ -783,7 +783,7 @@ def test_benchmark_page_names_the_cpu(monkeypatch, tmp_path, page):
 
     def tab():
         text = page.pages()[tmp_path / "performance.md"]
-        return re.search(r'=== "Radeon RX 9070 XT"\n(.*?)(?==== |\Z)', text, re.DOTALL)[1]
+        return re.search(r'=== "9070 XT"\n(.*?)(?==== |\Z)', text, re.DOTALL)[1]
 
     assert "on a Radeon RX 9070 XT and an Intel Core Ultra 9 285K (" in tab()
     cpu = {"cpu": ryzen, "fps": {"Repair": {"u16": [50.0]}, "Unsharpen": {"u16": [25.0]}}}

@@ -434,6 +434,8 @@ def artcnn_note(gpu: dict[str, Any]) -> str:
         note += " TensorRT is fastest with f16 clips, so its setting was chosen with them."
     else:
         note += " MIGraphX takes f32 clips only."
+    if not any(B.FORMAT_TYPES.keys() & x.keys() for r, x in gpu["fps"].items() if "ArtCNN" in r):
+        return f"{note} ArtCNN got faster since the last run. New numbers follow soon."
     units = "the [matrix units](filters/model.md)"
     if short(gpu["gpu"]) in MATRIX_UNITS:
         return f"{note} vsfeel ran on {units}."
@@ -465,7 +467,8 @@ def pages() -> dict[Path, str]:
         gpu["gpu"]: sum(x.get("u16", [0])[0] for x in gpu["fps"].values()) for gpu in gpus.values()
     }
     for gpu in sorted(gpus.values(), key=lambda gpu: -speed[gpu["gpu"]]):
-        page += [f'=== "{short(gpu["gpu"])}"\n', textwrap.indent(intro(gpu), "    ")]
+        tab = short(gpu["gpu"]).removeprefix("Radeon RX ")
+        page += [f'=== "{tab}"\n', textwrap.indent(intro(gpu), "    ")]
         for title, cells in names(gpu).items():
             if not gpu["fps"].keys() & cells.keys():  # nothing measured
                 continue

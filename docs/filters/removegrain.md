@@ -35,7 +35,7 @@ core.vsfeel.RemoveGrain(
 - ### `planes`
     (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV).
 
-Also accepts 8- to 15-bit integer clips. Beyond the edges of the picture, it is mirrored.
+Also accepts 8- to 15-bit integer clips. Beyond the edges of the frame, it is mirrored.
 
 ## Examples
 

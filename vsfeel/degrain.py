@@ -142,7 +142,7 @@ def feel_degrain(
 ) -> vs.VideoNode | tuple[vs.VideoNode, vs.VideoNode]:
     """Same as ``vsdenoise.mc_degrain``, on the GPU.
 
-    Averages each block of the picture with the blocks it moved from and to in the
+    Averages each block of the frame with the blocks it moved from and to in the
     frames before and after, which removes noise and keeps moving detail.
 
     Args:
@@ -292,8 +292,8 @@ def feel_clamp(
 ) -> vs.VideoNode:
     """Same as ``vsdenoise.mc_clamp``, on the GPU and with vsfeel's motion vectors.
 
-    Limits a filtered clip to the range that the source has in the same place of the
-    picture, in this frame and, moved along with the motion, in the frames around it.
+    Limits a filtered clip to the range that the source has at the same position in
+    this frame and, moved along with the motion, in the frames around it.
 
     Args:
         flt: Filtered clip.

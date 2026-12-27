@@ -15,7 +15,7 @@ core.vsfeel.DCTFilter(
 ## Parameters
 
 - ### `factors`
-    (float[], 8 values, range: 0..1): How much of each frequency to keep, from the lowest to the highest. `1` keeps a frequency unchanged, lower values weaken it, and `0` removes it. The first value is the average brightness of a block, so keep it at `1`, or the picture gets darker and its colors shift.
+    (float[], 8 values, range: 0..1): How much of each frequency to keep, from the lowest to the highest. `1` keeps a frequency unchanged, lower values weaken it, and `0` removes it. The first value is the average brightness of a block, so keep it at `1`, or the output gets darker and its colors shift.
 - ### `planes`
     (int[], default: all): Which planes to process (`0` is luma, `1` is U, and `2` is V in YUV).
 
