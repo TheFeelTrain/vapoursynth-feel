@@ -59,6 +59,8 @@ aa = vsfeel.feel_aa(depth(clip, 32), supersampler=ArtCNN.R8F64(backend=vsfeel.Ba
 
 vs-jetpack finds the model file and converts the clip for you, but accepts float clips only. Some of vs-jetpack's steps run on the CPU, so the result can be a CPU clip even if you pass a GPU clip.
 
+Model always computes in half float (fp16) when the GPU supports it, regardless of the clip's format. `vsfeel.Backend(fp16=True)` works as well, so you can swap it in for vs-jetpack's `Backend.TRT(fp16=True)`, but `fp16=False` is an error.
+
 Or call `core.vsfeel.Model` directly with an ONNX file:
 
 ```python
