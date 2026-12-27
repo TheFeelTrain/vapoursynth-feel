@@ -1342,9 +1342,8 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
         return set_error(e);
     }
 
-    if ((d->channels >= 32 || d->in_ch == 3 || io_idx == 1) &&
-        !d->gpu->feat_shader_rte_float16) {
-        return set_error("device cannot run this network/format (needs "
+    if (!d->gpu->feat_shader_rte_float16) {
+        return set_error("device cannot run ArtCNN (needs "
                          "shaderRoundingModeRTEFloat16).");
     }
 

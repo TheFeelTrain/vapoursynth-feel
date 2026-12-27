@@ -130,9 +130,7 @@ int feature_index(int y, int x, int group) {
 layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
 
 layout(std430, binding = 0) readonly buffer SrcBuf { IO_TYPE src[]; };
-#if F == 16
-layout(std430, binding = 1) writeonly buffer DstBuf { uvec4 dst[]; };
-#elif F == 64
+#if F == 16 || F == 64
 struct FirstH8 {
     f16vec4 lo;
     f16vec4 hi;
@@ -186,10 +184,7 @@ void main() {
             FIRST_9TAP(w0, p0, p1, p2, p3, p4, p5, p6, p7, p8);
 
             const int idx = feature_index(oy, ox, mg);
-#if F == 16
-            dst[idx] = uvec4(packHalf2x16(a0.xy), packHalf2x16(a0.zw),
-                             packHalf2x16(a1.xy), packHalf2x16(a1.zw));
-#elif F == 64
+#if F == 16 || F == 64
             // Explicit conversions get RTE via spirv_rte_half.py. Packing both
             // f16vec4 halves into a 16-byte struct issues one 128-bit store.
             dst[idx] = FirstH8(f16vec4(a0), f16vec4(a1));
@@ -1020,6 +1015,19 @@ void main() {
 #error "ENTRY_WINO_COOPMAT requires FP16_ACC"
 #endif
 
+layout(constant_id = 0) const int ACT_MODE = 0;
+layout(constant_id = 1) const int HAS_SKIP = 0;
+
+f16vec2 cm_apply_act_f16(f16vec2 v) {
+    if (ACT_MODE == 1) {
+        return max(v, f16vec2(0.0));
+    }
+    if (ACT_MODE == 2) {
+        return v / (f16vec2(1.0) + exp(-v));
+    }
+    return v;
+}
+
 #if F == 96
 
 // 384 threads (6 tile-rows x 2 channel halves = 32x12 output px = 96 tiles/WG,
@@ -1032,9 +1040,6 @@ void main() {
 // (12 x 128 uvec4) to stage both output rows per output block together.
 layout(local_size_x = 32, local_size_y = 12, local_size_z = 1) in;
 
-layout(constant_id = 0) const int ACT_MODE = 0;
-layout(constant_id = 1) const int HAS_SKIP = 0;
-
 layout(std430, binding = 0) readonly buffer InBuf { uvec4 in_buf[]; };
 layout(std430, binding = 1) writeonly buffer OutBuf { uvec4 out_buf[]; };
 layout(std430, binding = 2) readonly buffer SkipBuf { uvec4 skip_buf[]; };
@@ -1046,16 +1051,6 @@ shared uvec4 s_in[1190];
 // Double-buffered padded weights: 2 x 96 oc x 9 uvec4 = 1,728 uvec4 (27,648 B).
 // Reused in the epilogue for 12 subgroups x 2 rows x 64 uvec4 = 1,536 uvec4.
 shared uvec4 s_u[1728];
-
-vec2 cm_apply_act(vec2 v) {
-    if (ACT_MODE == 1) {
-        return max(v, vec2(0.0));
-    }
-    if (ACT_MODE == 2) {
-        return v / (vec2(1.0) + exp(-v));
-    }
-    return v;
-}
 
 void main() {
     const uint sg = gl_SubgroupID;
@@ -1357,6 +1352,10 @@ void main() {
         const int ob_global = ob_base + ob;
         const vec4 b0 = b_buf[pc.b_offset + ob_global * 4 + int(half_blk) * 2 + 0];
         const vec4 b1 = b_buf[pc.b_offset + ob_global * 4 + int(half_blk) * 2 + 1];
+        const f16vec2 hb0 = unpackFloat2x16(packHalf2x16(b0.xy));
+        const f16vec2 hb1 = unpackFloat2x16(packHalf2x16(b0.zw));
+        const f16vec2 hb2 = unpackFloat2x16(packHalf2x16(b1.xy));
+        const f16vec2 hb3 = unpackFloat2x16(packHalf2x16(b1.zw));
         coopMatStore(y00[ob], s_u, sg_base + 0u,  4u, gl_CooperativeMatrixLayoutRowMajor);
         coopMatStore(y01[ob], s_u, sg_base + 2u,  4u, gl_CooperativeMatrixLayoutRowMajor);
         coopMatStore(y10[ob], s_u, sg_base + 64u, 4u, gl_CooperativeMatrixLayoutRowMajor);
@@ -1375,21 +1374,21 @@ void main() {
                     const int ox = wg_x + int(x_off);
                     if (ox < pc.width) {
                         const uvec4 v = s_u[rbase + x_off * 2u + half_blk];
-                        vec2 c0 = cm_apply_act(unpackHalf2x16(v.x) + b0.xy);
-                        vec2 c1 = cm_apply_act(unpackHalf2x16(v.y) + b0.zw);
-                        vec2 c2 = cm_apply_act(unpackHalf2x16(v.z) + b1.xy);
-                        vec2 c3 = cm_apply_act(unpackHalf2x16(v.w) + b1.zw);
+                        f16vec2 c0 = cm_apply_act_f16(unpackFloat2x16(v.x) + hb0);
+                        f16vec2 c1 = cm_apply_act_f16(unpackFloat2x16(v.y) + hb1);
+                        f16vec2 c2 = cm_apply_act_f16(unpackFloat2x16(v.z) + hb2);
+                        f16vec2 c3 = cm_apply_act_f16(unpackFloat2x16(v.w) + hb3);
                         if (HAS_SKIP != 0) {
                             const uvec4 sk =
                                 skip_buf[row_skip_base + ox * 2 + int(half_blk)];
-                            c0 += unpackHalf2x16(sk.x);
-                            c1 += unpackHalf2x16(sk.y);
-                            c2 += unpackHalf2x16(sk.z);
-                            c3 += unpackHalf2x16(sk.w);
+                            c0 += unpackFloat2x16(sk.x);
+                            c1 += unpackFloat2x16(sk.y);
+                            c2 += unpackFloat2x16(sk.z);
+                            c3 += unpackFloat2x16(sk.w);
                         }
                         out_buf[row_out_base + ox * 2 + int(half_blk)] = uvec4(
-                            packHalf2x16(c0), packHalf2x16(c1),
-                            packHalf2x16(c2), packHalf2x16(c3));
+                            packFloat2x16(c0), packFloat2x16(c1),
+                            packFloat2x16(c2), packFloat2x16(c3));
                     }
                 }
             }
@@ -1425,9 +1424,6 @@ const int CM_SMEM_U4 = CM_IN_U4 + 2 * CM_W_SMEM_U4; // 2,002 uvec4 = 32,032 B
 
 layout(local_size_x = 32, local_size_y = 4, local_size_z = 1) in;
 
-layout(constant_id = 0) const int ACT_MODE = 0;
-layout(constant_id = 1) const int HAS_SKIP = 0;
-
 layout(std430, binding = 0) readonly buffer InBuf { uvec4 in_buf[]; };
 layout(std430, binding = 1) writeonly buffer OutBuf { uvec4 out_buf[]; };
 layout(std430, binding = 2) readonly buffer SkipBuf { uvec4 skip_buf[]; };
@@ -1435,16 +1431,6 @@ layout(std430, binding = 3) readonly buffer WeightBuf { uvec4 w_buf[]; };
 layout(std430, binding = 4) readonly buffer BiasBuf { vec4 b_buf[]; };
 
 shared uvec4 smem[CM_SMEM_U4];
-
-f16vec2 cm_apply_act_f16(f16vec2 v) {
-    if (ACT_MODE == 1) {
-        return max(v, f16vec2(0.0));
-    }
-    if (ACT_MODE == 2) {
-        return v / (f16vec2(1.0) + exp(-v));
-    }
-    return v;
-}
 
 void cm_load_in(int cb16, int tid, int wg_x, int wg_y) {
     for (int idx = tid; idx < CM_IN_LOADS; idx += CM_WG_THREADS) {
@@ -1689,9 +1675,6 @@ const int CM_PF_N = (CM_W_U4 + CM_WG_THREADS - 1) / CM_WG_THREADS;
 
 layout(local_size_x = 32, local_size_y = CM_NSG, local_size_z = 1) in;
 
-layout(constant_id = 0) const int ACT_MODE = 0;
-layout(constant_id = 1) const int HAS_SKIP = 0;
-
 layout(std430, binding = 0) readonly buffer InBuf { uvec4 in_buf[]; };
 layout(std430, binding = 1) writeonly buffer OutBuf { uvec4 out_buf[]; };
 layout(std430, binding = 2) readonly buffer SkipBuf { uvec4 skip_buf[]; };
@@ -1708,19 +1691,10 @@ shared uvec4 s_u[2 * CM_W_SMEM_U4];
 shared uvec4 s_u[CM_W_SMEM_U4];
 #endif
 
-vec2 cm_apply_act(vec2 v) {
-    if (ACT_MODE == 1) {
-        return max(v, vec2(0.0));
-    }
-    if (ACT_MODE == 2) {
-        return v / (vec2(1.0) + exp(-v));
-    }
-    return v;
-}
-
 void cm_store_corner(
     coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> m,
-    uint sg, uint tx, uint ch_half, int ob_global, int oy, int ox, vec4 b0, vec4 b1) {
+    uint sg, uint tx, uint ch_half, int ob_global, int oy, int ox,
+    f16vec2 hb0, f16vec2 hb1, f16vec2 hb2, f16vec2 hb3) {
     const uint base = sg * 32u;
     coopMatStore(m, s_in, base, 2u, gl_CooperativeMatrixLayoutRowMajor);
     controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup,
@@ -1728,26 +1702,22 @@ void cm_store_corner(
 
     if (oy < pc.dst_h && ox < pc.width) {
         const uvec4 v = s_in[base + tx * 2u + ch_half];
-        vec2 c0 = unpackHalf2x16(v.x);
-        vec2 c1 = unpackHalf2x16(v.y);
-        vec2 c2 = unpackHalf2x16(v.z);
-        vec2 c3 = unpackHalf2x16(v.w);
-        c0 = cm_apply_act(c0 + b0.xy);
-        c1 = cm_apply_act(c1 + b0.zw);
-        c2 = cm_apply_act(c2 + b1.xy);
-        c3 = cm_apply_act(c3 + b1.zw);
+        f16vec2 c0 = cm_apply_act_f16(unpackFloat2x16(v.x) + hb0);
+        f16vec2 c1 = cm_apply_act_f16(unpackFloat2x16(v.y) + hb1);
+        f16vec2 c2 = cm_apply_act_f16(unpackFloat2x16(v.z) + hb2);
+        f16vec2 c3 = cm_apply_act_f16(unpackFloat2x16(v.w) + hb3);
 
         const int ch_idx = ob_global * 2 + int(ch_half);
         if (HAS_SKIP != 0) {
             const uvec4 sk = skip_buf[((oy + pc.skip_y_off) * pc.width + ox) * F8 + ch_idx];
-            c0 += unpackHalf2x16(sk.x);
-            c1 += unpackHalf2x16(sk.y);
-            c2 += unpackHalf2x16(sk.z);
-            c3 += unpackHalf2x16(sk.w);
+            c0 += unpackFloat2x16(sk.x);
+            c1 += unpackFloat2x16(sk.y);
+            c2 += unpackFloat2x16(sk.z);
+            c3 += unpackFloat2x16(sk.w);
         }
         out_buf[(oy * pc.width + ox) * F8 + ch_idx] = uvec4(
-            packHalf2x16(c0), packHalf2x16(c1),
-            packHalf2x16(c2), packHalf2x16(c3));
+            packFloat2x16(c0), packFloat2x16(c1),
+            packFloat2x16(c2), packFloat2x16(c3));
     }
 
     controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup,
@@ -2047,10 +2017,14 @@ void main() {
         const int ob_global = ob_base + ob;
         const vec4 b0 = b_buf[pc.b_offset + ob_global * 4 + int(ch_half) * 2 + 0];
         const vec4 b1 = b_buf[pc.b_offset + ob_global * 4 + int(ch_half) * 2 + 1];
-        cm_store_corner(y00[ob], sg, tx, ch_half, ob_global, oy0 + 0, ox0 + 0, b0, b1);
-        cm_store_corner(y01[ob], sg, tx, ch_half, ob_global, oy0 + 0, ox0 + 1, b0, b1);
-        cm_store_corner(y10[ob], sg, tx, ch_half, ob_global, oy0 + 1, ox0 + 0, b0, b1);
-        cm_store_corner(y11[ob], sg, tx, ch_half, ob_global, oy0 + 1, ox0 + 1, b0, b1);
+        const f16vec2 hb0 = unpackFloat2x16(packHalf2x16(b0.xy));
+        const f16vec2 hb1 = unpackFloat2x16(packHalf2x16(b0.zw));
+        const f16vec2 hb2 = unpackFloat2x16(packHalf2x16(b1.xy));
+        const f16vec2 hb3 = unpackFloat2x16(packHalf2x16(b1.zw));
+        cm_store_corner(y00[ob], sg, tx, ch_half, ob_global, oy0 + 0, ox0 + 0, hb0, hb1, hb2, hb3);
+        cm_store_corner(y01[ob], sg, tx, ch_half, ob_global, oy0 + 0, ox0 + 1, hb0, hb1, hb2, hb3);
+        cm_store_corner(y10[ob], sg, tx, ch_half, ob_global, oy0 + 1, ox0 + 0, hb0, hb1, hb2, hb3);
+        cm_store_corner(y11[ob], sg, tx, ch_half, ob_global, oy0 + 1, ox0 + 1, hb0, hb1, hb2, hb3);
     }
 }
 #endif
