@@ -104,6 +104,13 @@ struct Tuning {
     // Apply artcnn_large_strip_px only when the cooperative-matrix path is
     // active; plain Winograd stays on the 1920 * 544 base.
     bool artcnn_large_strip_coopmat_only = false;
+    // Target input pixels per strip for 96-channel models (R16F96) on the
+    // cooperative-matrix path: 1920 * 272 (272 rows at 1080p) by default so
+    // integrated GPUs keep submissions well below driver timeouts (a 544-row
+    // strip took ~363 ms on a busy Radeon 8060S, estimated to exceed 1 s on
+    // smaller APUs such as 780M/860M); 1920 * 544 on discrete GPUs (NVIDIA and
+    // discrete Radeon).
+    int artcnn_f96_coopmat_strip_px = 1920 * 272;
     // Pre-record the internal ArtCNN Winograd chain into reusable secondary
     // command buffers on NVIDIA so per-frame recording does not hit the
     // driver's slow [vkrt] probe phase on sustained runs.
@@ -134,6 +141,7 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver, uint32_t warps,
             t.artcnn_c4f16_strip_h = 384;
             t.artcnn_c4f32_strip_h = 0;
             t.artcnn_large_strip_px = 1920 * 1088;
+            t.artcnn_f96_coopmat_strip_px = 1920 * 544;
         } else {
             // Three C4F32 tensors with halos fit the 8060S cache at 1080p.
             t.artcnn_c4f32_strip_h = 64;
@@ -181,6 +189,7 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver, uint32_t warps,
         t.artcnn_wino_t4_f32 = mesh_derivatives;
         t.artcnn_coopmat = true;
         t.artcnn_c4f16_strip_h = 256;
+        t.artcnn_f96_coopmat_strip_px = 1920 * 544;
         // Full 1080p frame in one submission (four 544-row strips at 2160p) on
         // Ampere+ cards with >= 46 SMs on the cooperative-matrix path (measured
         // ~12.4 ms on RTX 5090, ~25.4 ms on RTX 5070 Ti; Turing and smaller

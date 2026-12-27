@@ -300,13 +300,15 @@ static const SingleShaderRow kWinoCmShaders[4] {
       { .x = 32, .y = 12, .z = 1, .shared_bytes = 46688 } },
 };
 
-static const SingleShaderRow kWinoCmAmdShaders[3] {
+static const SingleShaderRow kWinoCmAmdShaders[4] {
     { { artcnn_wino_cm_amd_f16_fp16_spv, artcnn_wino_cm_amd_f16_fp16_spv_size },
       { .x = 128, .y = 1, .z = 1, .shared_bytes = 11904 } },
     { { artcnn_wino_cm_amd_f32_fp16_spv, artcnn_wino_cm_amd_f32_fp16_spv_size },
       { .x = 128, .y = 1, .z = 1, .shared_bytes = 11904 } },
     { { artcnn_wino_cm_amd_f64_fp16_spv, artcnn_wino_cm_amd_f64_fp16_spv_size },
       { .x = 128, .y = 1, .z = 1, .shared_bytes = 9600 } },
+    { { artcnn_wino_cm_amd_f96_fp16_spv, artcnn_wino_cm_amd_f96_fp16_spv_size },
+      { .x = 384, .y = 1, .z = 1, .shared_bytes = 11904 } },
 };
 
 // ---------------------------------------------------------------------------
@@ -1362,26 +1364,26 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
         vsfeel_limit_u32("VSFEEL_LIMIT_WARPS_PER_SM", d->gpu->warps_per_sm) ==
             32 &&
         vsfeel_nvidia_driver_major(*d->gpu) < kTuringMinCoopMatDriver;
-    // Wave64 AMD cooperative-matrix Winograd stops at 64 channels; 96-channel
-    // models stay on plain Winograd on AMD unless overridden via
-    // VSFEEL_ARTCNN_COOPMAT=1.
-    const bool default_coopmat =
-        tuning.artcnn_coopmat &&
-        (d->channels <= 64 || !tuning.artcnn_coopmat_amd);
     const bool want_coopmat =
         !turing_old_driver &&
-        env_flag_or("VSFEEL_ARTCNN_COOPMAT", default_coopmat);
+        env_flag_or("VSFEEL_ARTCNN_COOPMAT", tuning.artcnn_coopmat);
     const bool want_coopmat_amd =
-        d->channels <= 64 &&
         env_flag_or("VSFEEL_ARTCNN_COOPMAT_AMD", tuning.artcnn_coopmat_amd);
     if (want_coopmat && d->fp16_acc && d->gpu->compute_full_subgroups) {
         const GpuWorkgroup & cm_wg = kWinoCmShaders[f_idx].workgroup;
+        const GpuWorkgroup & amd_wg = kWinoCmAmdShaders[f_idx].workgroup;
         std::string foreign_reason;
         auto fdev = ForeignDevice::acquire(core, *d->gpu, kForeignCoopMat,
                                            foreign_reason);
         const bool use_amd =
             fdev && want_coopmat_amd && fdev->has_coopmat_16x16x16_fp32() &&
-            fdev->gpu().resolve_subgroup_size(64, 128u, coopmat_sg_size);
+            fdev->gpu().limits.maxComputeSharedMemorySize >=
+                amd_wg.shared_bytes &&
+            fdev->gpu().limits.maxComputeWorkGroupInvocations >=
+                amd_wg.x * amd_wg.y &&
+            fdev->gpu().limits.maxComputeWorkGroupSize[0] >= amd_wg.x &&
+            fdev->gpu().resolve_subgroup_size(64, amd_wg.x * amd_wg.y,
+                                              coopmat_sg_size);
         const bool use_nv =
             fdev && !use_amd && fdev->has_coopmat_16x16x16_fp16() &&
             fdev->gpu().limits.maxComputeSharedMemorySize >=
@@ -1431,8 +1433,10 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
 
     // Strip height keeps intermediate tensors in cache on small C models and
     // keeps each submission of a larger one short: tuning.artcnn_large_strip_px
-    // input pixels up to R8F64 (<= 64 ch, cost < 2), and 1920 * 544 / (cost / 2)
-    // for heavier plain-only networks such as R16F96.
+    // input pixels up to R8F64 (<= 64 ch, cost < 2),
+    // tuning.artcnn_f96_coopmat_strip_px for 96-channel cooperative-matrix
+    // models, and 1920 * 544 / (cost / 2) for heavier plain networks such as
+    // plain R16F96.
     const bool small = d->arch == 0 && d->channels <= 32;
     const int cost = d->num_layers * d->channels * d->channels / (27 * 64 * 64);
     const int base_strip_px =
@@ -1440,9 +1444,9 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
          (d->wino_coopmat || !tuning.artcnn_large_strip_coopmat_only))
             ? tuning.artcnn_large_strip_px
             : (1920 * 544);
-    const int target_strip_px =
-        base_strip_px /
-        ((d->wino_coopmat && d->channels == 96) ? 1 : std::max(1, cost / 2));
+    const int target_strip_px = (d->wino_coopmat && d->channels == 96)
+                                    ? tuning.artcnn_f96_coopmat_strip_px
+                                    : (base_strip_px / std::max(1, cost / 2));
     int default_strip =
         std::max(64, ((target_strip_px / std::max(1, d->vi->width)) + 7) & ~7);
     if (small) {
@@ -1933,8 +1937,7 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
     const WinoRow & wino_row = kWinoShaders[f_idx];
     const SingleShaderRow & wino_t2_row = kWinoT2Shaders[f_idx];
     const SingleShaderRow & wino_cm_row =
-        d->wino_coopmat_amd ? kWinoCmAmdShaders[std::min(f_idx, 2)]
-                            : kWinoCmShaders[f_idx];
+        d->wino_coopmat_amd ? kWinoCmAmdShaders[f_idx] : kWinoCmShaders[f_idx];
     const ShaderBlob & first_spv = first_row.io[io_idx];
     const ShaderBlob & tail_spv = tail_row.io[io_idx];
     const ShaderBlob & wino_spv =

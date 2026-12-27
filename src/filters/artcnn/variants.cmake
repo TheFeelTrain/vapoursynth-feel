@@ -14,11 +14,8 @@ foreach(f IN LISTS VK_ARTCNN_WIDTHS)
             "artcnn_wino_t4_f32_fp16|${CMAKE_CURRENT_LIST_DIR}/artcnn.comp|-DENTRY_WINO_T4 -DF=32 -DFP16_ACC")
     endif()
     list(APPEND VK_VARIANTS
-        "artcnn_wino_cm_f${f}_fp16|${CMAKE_CURRENT_LIST_DIR}/artcnn.comp|-DENTRY_WINO_COOPMAT -DF=${f} -DFP16_ACC")
-    if(NOT f EQUAL 96)
-        list(APPEND VK_VARIANTS
-            "artcnn_wino_cm_amd_f${f}_fp16|${CMAKE_CURRENT_LIST_DIR}/artcnn.comp|-DENTRY_WINO_COOPMAT_AMD -DF=${f} -DFP16_ACC")
-    endif()
+        "artcnn_wino_cm_f${f}_fp16|${CMAKE_CURRENT_LIST_DIR}/artcnn.comp|-DENTRY_WINO_COOPMAT -DF=${f} -DFP16_ACC"
+        "artcnn_wino_cm_amd_f${f}_fp16|${CMAKE_CURRENT_LIST_DIR}/artcnn.comp|-DENTRY_WINO_COOPMAT_AMD -DF=${f} -DFP16_ACC")
     foreach(io IN LISTS VK_ARTCNN_IO_TYPES)
         string(TOUPPER "${io}" io_define)
         list(APPEND VK_VARIANTS
