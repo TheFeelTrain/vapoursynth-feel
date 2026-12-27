@@ -159,22 +159,13 @@
    "f32": [37543.7]
   },
   "ArtCNN, C4F16": {
-   "u16": [670.5],
-   "f16": [667.5],
-   "reference": "migx v17.1",
-   "f32": [486.8, 184.1]
+   "reference": "migx v17.1"
   },
   "ArtCNN, C4F32": {
-   "u16": [241.0],
-   "f16": [240.0],
-   "reference": "migx v17.1",
-   "f32": [244.1, 156.6]
+   "reference": "migx v17.1"
   },
   "ArtCNN, R8F64": {
-   "u16": [19.2],
-   "f16": [19.2],
-   "reference": "migx v17.1",
-   "f32": [19.3, 17.4]
+   "reference": "migx v17.1"
   }
  },
  "gpu": "AMD Radeon RX 7900 XTX (RADV NAVI31)",

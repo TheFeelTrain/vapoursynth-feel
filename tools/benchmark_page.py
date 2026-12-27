@@ -434,6 +434,8 @@ def artcnn_note(gpu: dict[str, Any]) -> str:
         note += " TensorRT is fastest with f16 clips, so its setting was chosen with them."
     else:
         note += " MIGraphX takes f32 clips only."
+    if not any(B.FORMAT_TYPES.keys() & x.keys() for r, x in gpu["fps"].items() if "ArtCNN" in r):
+        return f"{note} ArtCNN got faster since the last run. New numbers follow soon."
     units = "the [matrix units](filters/model.md)"
     if short(gpu["gpu"]) in MATRIX_UNITS:
         return f"{note} vsfeel ran on {units}."
