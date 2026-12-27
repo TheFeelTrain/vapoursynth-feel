@@ -66,6 +66,17 @@ of the super and vector frames, which the search shares.
 - **`feel_clamp` is Compensate with `interleave=0` and one `std.Expr`.** The vectors' property names
   the super clip they need. First `min` with the upper limit, then `max` with the lower one, as in
   vs-jetpack: with a negative `clamp` the limits can cross.
+- **The masks and SCDetection (`mask.comp`, `mask.cpp`) only read the vectors.** One pass counts the
+  blocks above `thscd1` and gives every block a value, a second one enlarges the values.
+  - An integer mask's values come from a table with the first SAD, length, or overlap that reaches
+    each code: MVUtensils takes a power in doubles and cuts it off, which no GPU's `pow` repeats.
+  - OcclusionMask spreads a value over several blocks and keeps the largest. `atomicMax` does that
+    for floats, too, because the bits of floats that are not negative sort like the floats.
+  - The enlarging uses `fma()`: MVUtensils' builds for CPUs with AVX2 or newer fuse there, and
+    without it single codes differ with an overlap of a quarter or in 16 bits. A driver that
+    splits it would show the same.
+  - SCDetection's properties are needed on the CPU. A frame of two counters is all that
+    `std.GPUDownload` brings there, and the clip's planes are never touched.
 - **u16 sums are exact in floats** (at most 65535 * 256 + 128). f32 adds in MVUtensils'
   order with `precise` and without `fma`, which RADV would split anyway.
 - **f16 is stored through `float16_t`**: `packHalf2x16` truncates on RADV and moved 47% of

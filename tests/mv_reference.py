@@ -25,7 +25,10 @@ SUPER_FIELDS = (
     "Bits",
     "Sharp",
 )
-VECTOR_FIELDS = (*SUPER_FIELDS[:11], "NBlkX", "NBlkY", *SUPER_FIELDS[12:], "Directions")
+VECTOR_FIELDS = (
+    *(*SUPER_FIELDS[:11], "NBlkX", "NBlkY", *SUPER_FIELDS[12:]),
+    *("Directions", "Floats"),
+)
 
 
 def _pitch(samples: int, to: int = 16) -> int:
@@ -171,6 +174,7 @@ def vectors_from_mvu(clips: list[vs.VideoNode]) -> vs.VideoNode:
         min(q(f, "BitsPerSample"), 16),
         2,
         len(clips),
+        q(f, "BitsPerSample") // 32 * 32,
     ]
     deltas = [q(c.get_frame(0), "DeltaFrame") for c in clips]
     blank = core.std.BlankClip(

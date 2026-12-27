@@ -46,3 +46,11 @@ foreach(io u8 u16 f16 f32)
             "super_${io}_level|${CMAKE_CURRENT_LIST_DIR}/degrain.comp|-DENTRY_LEVEL -DIO_${io_define}")
     endif()
 endforeach()
+# The masks: a value per block, then the frame per sample type.
+list(APPEND VK_VARIANTS
+    "mask_blocks|${CMAKE_CURRENT_LIST_DIR}/mask.comp|-DENTRY_BLOCKS")
+foreach(io u8 u16 f16 f32)
+    string(TOUPPER "${io}" io_define)
+    list(APPEND VK_VARIANTS
+        "mask_${io}|${CMAKE_CURRENT_LIST_DIR}/mask.comp|-DIO_${io_define}")
+endforeach()

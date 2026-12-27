@@ -395,6 +395,7 @@ add_library(vsfeel SHARED
     src/filters/hysteresis/hysteresis.cpp
     src/filters/dfttest/dfttest.cpp
     src/filters/mvtools/degrain.cpp
+    src/filters/mvtools/mask.cpp
     src/filters/mvtools/super.cpp
     src/filters/nlmeans/nlmeans.cpp
     src/filters/wnnm/wnnm.cpp

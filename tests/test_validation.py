@@ -355,7 +355,8 @@ _SCRIPT = textwrap.dedent(f"""\
         else:
             node = core.vsfeel.RemoveGrain(yuv, mode=[3, 8, 15])
     elif name.startswith("Motion"):
-        # Super, the search with its steps, Degrain, and Compensate. Blocks of 16 have kernels of
+        # Super, the search with its steps, Degrain, SCDetection, Compensate, and a mask, whose
+        # frames ClipToProp asks for. Blocks of 16 have kernels of
         # their own, and refining in a filter of its own reads another clip's vectors.
         fmt = dict(Motion_f16=vs.YUV420PH, Motion_f32=vs.YUV420PS).get(name, vs.YUV420P16)
         yuv = core.resize.Point(core.resize.Bicubic(src, format=vs.YUV420PS), format=fmt)
@@ -363,8 +364,9 @@ _SCRIPT = textwrap.dedent(f"""\
         sup = core.vsfeel.Super(yuv, blksize=blk, overlap=blk // 2)
         vectors = core.vsfeel.AnalyseMany(sup, radius=1, refine=0 if blk == 16 else 2)
         vectors = core.vsfeel.Recalculate(sup, vectors, blksize=8, overlap=4)
-        node = core.vsfeel.Degrain(yuv, vectors)
+        node = core.vsfeel.SCDetection(core.vsfeel.Degrain(yuv, vectors), vectors)
         node = core.vsfeel.Compensate(node, sup, vectors)
+        node = core.std.ClipToProp(node, core.vsfeel.OcclusionMask(vectors)[0])
     elif name.startswith("Retinex"):
         # Every pass once, with counters that the next one reads.
         node = core.vsfeel.Retinex(dict(Retinex=g16, Retinex_f16=gh, Retinex_f32=gs)[name])

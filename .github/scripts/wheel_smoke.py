@@ -49,12 +49,16 @@ EXPECTED = {
     "Median",
     "NLMeans",
     "NNEDI3",
+    "OcclusionMask",
     "Recalculate",
     "RemoveGrain",
     "Repair",
     "Retinex",
+    "SADMask",
+    "SCDetection",
     "Super",
     "Unsharpen",
+    "VectorLengthMask",
     "WNNM",
 }
 LIBRARY = {"win32": "vsfeel.dll", "darwin": "libvsfeel.dylib"}.get(sys.platform, "libvsfeel.so")
