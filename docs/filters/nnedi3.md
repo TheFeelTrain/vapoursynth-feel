@@ -23,7 +23,7 @@ core.vsfeel.NNEDI3(
 - ### `field`
     (int): Which lines to keep, using the same `0`..`3` values as [EEDI3](eedi3.md) (`0` keeps odd lines, `1` keeps even lines, `2` and `3` output double-rate frames and cannot be used with `dh=1`). Frame properties behave differently than in EEDI3: `_FieldBased` overrides only `2` and `3`, and with `dh=1`, `_Field=0` acts as `1` and `_Field=1` acts as `0`.
 - ### `dh`
-    (int, default: 0): Set to `1` (or `True`) to double the height, keeping all source lines and filling the gaps between them. This shifts the picture by half a pixel, which [`vsfeel.NNEDI3`](../functions/backend.md#vsfeelnnedi3) corrects.
+    (int, default: 0): Set to `1` (or `True`) to double the height, keeping all source lines and filling the gaps between them. This shifts the output by half a pixel, which [`vsfeel.NNEDI3`](../functions/backend.md#vsfeelnnedi3) corrects.
 - ### `planes`
     (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV). With `dh=1`, all planes must be processed. Otherwise, each processed plane needs an even height.
 - ### `nsize`

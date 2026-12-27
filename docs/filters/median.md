@@ -19,7 +19,7 @@ core.vsfeel.Median(
 - ### `planes`
     (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV).
 
-Also accepts 8- to 15-bit integer clips. Beyond the edges of the picture, it is mirrored.
+Also accepts 8- to 15-bit integer clips. Beyond the edges of the frame, it is mirrored.
 
 ## Examples
 
@@ -40,4 +40,4 @@ cleaned = core.vsfeel.Median(clip, radius=3)
 
 ## `radius=1` and `std.Median`
 
-`core.std.Median` from VapourSynth runs on the GPU, too, and gives the same result as `radius=1` everywhere but in the outermost row or column of pixels on each side. There this filter mirrors the picture like zsmooth. If you only need a 3x3 median, there is no need to switch.
+`core.std.Median` from VapourSynth runs on the GPU, too, and gives the same result as `radius=1` everywhere but in the outermost row or column of pixels on each side. There this filter mirrors the frame like zsmooth. If you only need a 3x3 median, there is no need to switch.

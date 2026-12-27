@@ -98,10 +98,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Half-float output rounds to nearest even on NVIDIA GPUs instead of truncating, and Deband no longer turns a finite half-float sample into infinity
 - Box no longer shifts subsampled chroma against luma on clips with left, top, or bottom chroma location
 - EEDI3, EEDI3H, and EEDI3AA apply `mclip` to the right part of the chroma planes on 4:2:0 and 4:2:2 clips
-- WNNM at `radius=0` picks the same blocks as vszip when several match equally well, and no longer spreads NaN or infinite samples to distant parts of the picture
+- WNNM at `radius=0` picks the same blocks as vszip when several match equally well, and no longer spreads NaN or infinite samples to distant parts of the frame
 - BM3D with `radius` above 0 no longer fails every later frame after one frame fails or after a seek, and returns to full speed after seeking backwards
 - BM3D works through vs-jetpack 3.0's `backend=vsfeel.Backend`
-- DFTTest rejects `slocation`, `ssx`, `ssy`, and `sst` curves that do not start at frequency 0, which corrupted the picture
+- DFTTest rejects `slocation`, `ssx`, `ssy`, and `sst` curves that do not start at frequency 0, which corrupted the output
 - DFTTest and WNNM no longer free GPU memory that earlier frames still read when a frame fails right after running short of VRAM
 - EEDI3, EEDI3H, EEDI3AA, and WNNM no longer depend on driver behavior that Vulkan does not guarantee, which could have caused wrong output or a hang
 - NLMeans no longer turns single pixels black with `wref=0`

@@ -2,7 +2,7 @@
 
 Vulkan version of `fine_dehalo` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy. Original Avisynth version by Didée.
 
-Removes halos around lines by running [DehaloAlpha](dehaloalpha.md) only inside a narrow band next to detected lines, leaving both the lines and the rest of the picture untouched.
+Removes halos around lines by running [DehaloAlpha](dehaloalpha.md) only inside a narrow band next to detected lines, leaving both the lines and the rest of the frame untouched.
 
 ```python
 core.vsfeel.FineDehalo(

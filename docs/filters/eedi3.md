@@ -40,7 +40,7 @@ core.vsfeel.EEDI3(
     With `dh=1`, all source lines are kept (on odd lines for `0`, even lines for `1`), and `2` and `3` are not allowed. The `_FieldBased` frame property always overrides `field`: `_FieldBased=1` forces `0`/`2`, and `_FieldBased=2` forces `1`/`3`.
 
 - ### `dh`
-    (int, default: 0): Set to `1` (or `True`) to double the height (or width for `EEDI3H`), keeping every source line and filling the gaps between them. This shifts the picture by half a pixel, which [`vsfeel.EEDI3`](../functions/backend.md#vsfeeleedi3) corrects.
+    (int, default: 0): Set to `1` (or `True`) to double the height (or width for `EEDI3H`), keeping every source line and filling the gaps between them. This shifts the output by half a pixel, which [`vsfeel.EEDI3`](../functions/backend.md#vsfeeleedi3) corrects.
 - ### `planes`
     (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV). With `dh=1`, all planes must be processed. Otherwise, each processed plane needs an even height (width for `EEDI3H`).
 - ### `alpha`

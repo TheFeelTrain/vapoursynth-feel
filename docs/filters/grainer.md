@@ -53,8 +53,8 @@ core.vsfeel.Grainer(
 - ### `scale`
     (float[], default: 1, range: >= 0.25): Changes the size of the grain, as one value or `[width, height]`:
 
-    - Above `1`, the grain is made on a smaller picture and scaled up to the clip, which makes it coarser.
-    - Below `1`, the grain is made on a larger picture and scaled down, which makes it weaker: at `0.5`, `gauss` is about half as strong. The blobs of `perlin`, `simplex`, and `fbm_simplex` get smaller, too. To make up for the weaker grain, raise `strength` (with `poisson`, lower it). Lower values of `scale` take longer.
+    - Above `1`, the grain is generated at a lower resolution and scaled up to match the clip, which makes it coarser.
+    - Below `1`, the grain is generated at a higher resolution and scaled down, which makes it weaker: at `0.5`, `gauss` is about half as strong. The blobs of `perlin`, `simplex`, and `fbm_simplex` get smaller, too. To make up for the weaker grain, raise `strength` (with `poisson`, lower it). Lower values of `scale` take longer.
 - ### `sharp`
     (float[], optional): Scales the grain with a bicubic filter when `scale` isn't `1`, both up and down; by default, Lanczos is used instead. A single value replaces `scaler=GrainFactoryBicubic(sharp)` from vs-jetpack and uses the same numbers: `50` is Catmull-Rom, and higher values are sharper. Two values `[b, c]` set B and C of the bicubic filter like `scaler=Bicubic(b, c)` in vs-jetpack, such as `[1/3, 1/3]` for Mitchell.
 - ### `temporal`
