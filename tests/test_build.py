@@ -654,7 +654,7 @@ def test_benchmark_page_measures_vram(monkeypatch, tmp_path, page):
     halves = [re.findall(r"\[([^]]+)\]\(", x) for x in text.splitlines() if x.startswith("| [")]
     left, right = ([x[i] for x in halves if i < len(x)] for i in (0, 1))
     assert left + right == sorted(after, key=str.lower) and len(left) - len(right) in (0, 1)
-    by_hand = page.VRAM.read_text().partition("\n\nNote that")
+    by_hand = page.VRAM.read_text().partition("\n\nA script that does")
     assert by_hand[1] and text.endswith("".join(by_hand[1:]))
 
 
@@ -773,7 +773,7 @@ def test_benchmark_page_artcnn_has_its_own_table(page):
             "C4F32",
             "C4F16",
         ]
-        assert "from RAM" in after
+        assert "from RAM" in after and page.ARTCNN_FP16 in after
         assert ("MIGraphX" in after) == ("on a Radeon" in tab)
         # Without any numbers, the note says so instead.
         measured = re.search(r"\[ArtCNN, .*\d / ", after) is not None

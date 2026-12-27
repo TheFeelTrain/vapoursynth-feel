@@ -17,11 +17,11 @@ core.vsfeel.Deblock(
 ## Parameters
 
 - ### `quant`
-    (int, default: 25, range: 0..60): Overall deblocking strength. Higher values smooth stronger blocking but also blur more detail; values below `16` do nothing unless the offsets raise them.
+    (int, default: 25, range: 0..60): Overall deblocking strength. Higher values smooth stronger blocking but also blur more detail. Values below `16` do nothing unless the offsets raise them.
 - ### `aoffset`
-    (int, default: 0): Offset added to `quant` for the largest step that gets smoothed and the largest change allowed. Higher values smooth stronger edges. Can be negative; `quant + aoffset` is clamped to `0..60`, and values below `16` do nothing.
+    (int, default: 0): Offset added to `quant` for the largest step that gets smoothed and the largest change allowed. Higher values smooth stronger edges. Can be negative. `quant + aoffset` is clamped to `0..60`, and values below `16` do nothing.
 - ### `boffset`
-    (int, default: 0): Offset added to `quant` for how flat both sides of an edge must be before deblocking runs. Higher values also smooth edges in textured areas. Can be negative; `quant + boffset` is clamped to `0..60`, and values below `16` do nothing.
+    (int, default: 0): Offset added to `quant` for how flat both sides of an edge must be before deblocking runs. Higher values also smooth edges in textured areas. Can be negative. `quant + boffset` is clamped to `0..60`, and values below `16` do nothing.
 - ### `planes`
     (int[], default: all): Which planes to process (`0` is luma, `1` is U, and `2` is V in YUV).
 

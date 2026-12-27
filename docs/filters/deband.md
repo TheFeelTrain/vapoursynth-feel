@@ -24,7 +24,7 @@ core.vsfeel.Deband(
 - ### `threshold`
     (float[], default: 3.0, range: >= 0): How strong the debanding is, out of `1000`. Higher values remove stronger banding but also soften fine detail. `0` leaves only grain.
 - ### `radius`
-    (float[], default: 16.0, range: >= 0): Sampling distance in pixels for the first pass; later passes reach farther. Larger values catch wider gradients, while smaller values smooth more strongly. `0` leaves only grain.
+    (float[], default: 16.0, range: >= 0): Sampling distance in pixels for the first pass. Later passes reach farther. Larger values catch wider gradients, while smaller values smooth more strongly. `0` leaves only grain.
 - ### `grain`
     (float[], default: 4.0, range: >= 0): How much grain to add after debanding, out of `1000`. Set to `0` for no grain, or to use [Grainer](grainer.md) instead. HDR clips need less, because grain can change their brightness.
 - ### `planes`
@@ -57,4 +57,4 @@ debanded = placebo_deband(clip)
 debanded = core.vsfeel.Deband(clip, iterations=4, grain=0)
 ```
 
-Output can differ slightly: through vs-placebo 2.0.4, results depend on the order in which frames are requested.
+Output can differ slightly because, through vs-placebo 2.0.4, results depend on the order in which frames are requested.

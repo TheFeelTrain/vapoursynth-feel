@@ -47,7 +47,7 @@ with vsfeel.Backend():
 <!-- The extra download is a workaround: remove this paragraph with _cpu_in_cpu_out in vsfeel/backend.py. -->
 If the clip is in CPU memory, the result comes back to CPU memory too, because vs-jetpack cannot merge CPU and GPU clips yet. This adds one download for each `bilateral` or `gauss_blur` call. Calling either directly with `backend=vsfeel.Backend` returns a GPU clip.
 
-When vapoursynth-feel already has the filter, use it instead: [BasedAA](../filters/basedaa.md) is faster than `based_aa` with this backend.
+When vapoursynth-feel already has the filter, use it instead. [BasedAA](../filters/basedaa.md) is faster than `based_aa` with this backend.
 
 ## Scalers and antialiasers
 
@@ -73,7 +73,7 @@ vsfeel.NNEDI3(
 
 - `scaler` (default: `Catrom`): Resizer used to fix the half-pixel shift from doubling and scale to the final size.
 - `nsize`, `nns`, `qual`, `etype`, `pscrn` (int, defaults: 0, 4, 2, 0, 4): Passed to [NNEDI3](../filters/nnedi3.md), using higher-quality defaults here.
-- `tff` (bool, default: `None`): Field order when deinterlacing; defaults to reading it from the clip.
+- `tff` (bool, default: `None`): Field order when deinterlacing. Defaults to reading it from the clip.
 - `double_rate` (bool, default: `True`): Deinterlace to two frames per input frame, or antialias from both fields.
 - `transpose_first` (bool, default: `False`): Set to `True` to process horizontally before vertically.
 - `noshift` (bool, default: `False`): Set to `True` to skip fixing the half-pixel shift.

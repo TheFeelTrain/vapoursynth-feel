@@ -82,7 +82,7 @@ Hover over a name for its settings. vs-jetpack and references marked * run on th
 | [ArtCNN, C4F32](https://docs.thefeeltra.in/filters/model/ "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | `386 / 401 (0.96x)` | `377 / 278 (1.36x)` |
 | [ArtCNN, C4F16](https://docs.thefeeltra.in/filters/model/ "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=12)).supersample(clip)">trt12 11.5.0.63</span> | `740 / 753 (0.98x)` | `444 / 326 (1.36x)` |
 
-ArtCNN ran on machines with a Ryzen 5 9600X (`R8F64`, `C4F32`) and a Core Ultra 7 265 (`R16F96`, `C4F16`).
+The columns show the input format. vsfeel and the references always compute in fp16. ArtCNN ran on machines with a Ryzen 5 9600X (`R8F64`, `C4F32`) and a Core Ultra 7 265 (`R16F96`, `C4F16`).
 
 ## License
 

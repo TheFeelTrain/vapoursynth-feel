@@ -24,7 +24,7 @@ core.vsfeel.DebandDetailMask(
 - ### `pf_sigma`
     (float, default: 1.0, range: 0..12): Prefilter blur to keep noise out of the mask. Set to `0` to turn it off.
 - ### `brz`
-    (float[], default: `[0.038, 0.068]`, range: 0..1): Two thresholds (for detail and edges) deciding what becomes white in the mask. Must have two values; lower values protect more detail (more white).
+    (float[], default: `[0.038, 0.068]`, range: 0..1): Two thresholds (for detail and edges) deciding what becomes white in the mask. Must have two values. Lower values protect more detail (more white).
 - ### `rg_mode`
     (int, default: 17, range: 0..28): RemoveGrain mode that cleans noise out of the mask. Set to `0` to turn it off.
 

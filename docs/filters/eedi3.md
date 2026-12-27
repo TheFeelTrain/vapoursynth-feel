@@ -44,9 +44,9 @@ core.vsfeel.EEDI3(
 - ### `planes`
     (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV). With `dh=1`, all planes must be processed. Otherwise, each processed plane needs an even height (width for `EEDI3H`).
 - ### `alpha`
-    (float, default: 0.2, range: 0..1): How strongly matching neighborhoods connect edges. Higher values connect more edges; `alpha + beta` must be at most `1`.
+    (float, default: 0.2, range: 0..1): How strongly matching neighborhoods connect edges. Higher values connect more edges. `alpha + beta` must be at most `1`.
 - ### `beta`
-    (float, default: 0.25, range: 0..1): How strongly vertical differences resist connecting edges. Higher values connect fewer edges, and `beta=1` turns edge connection off; `alpha + beta` must be at most `1`.
+    (float, default: 0.25, range: 0..1): How strongly vertical differences resist connecting edges. Higher values connect fewer edges, and `beta=1` turns edge connection off. `alpha + beta` must be at most `1`.
 - ### `gamma`
     (float, default: 20.0, range: >= 0): How smoothly edge angles stay aligned from pixel to pixel. Higher values penalize sudden direction changes.
 - ### `nrad`
@@ -60,7 +60,7 @@ core.vsfeel.EEDI3(
 - ### `vthresh0`, `vthresh1`, `vthresh2`
     (float, defaults: 32.0, 64.0, 4.0, range: > 0): Thresholds for `vcheck`. Lowering `vthresh0` or `vthresh1`, or raising `vthresh2`, uses the fallback more often.
 - ### `sclip`
-    (clip, optional): Fallback clip used where `vcheck` catches an error; defaults to vertical cubic interpolation. Must match the output format, dimensions, and frame count, and has no effect when `vcheck=0`.
+    (clip, optional): Fallback clip used where `vcheck` catches an error. Defaults to vertical cubic interpolation. Must match the output format, dimensions, and frame count, and has no effect when `vcheck=0`.
 - ### `mclip`
     (clip, optional): Grayscale mask (a clip marking which pixels to process) where black pixels fall back to cubic interpolation and run faster. Must be gray and match the dimensions and frame count of `clip` (any bit depth).
 

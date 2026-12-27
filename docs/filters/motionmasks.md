@@ -34,7 +34,7 @@ With vectors from [Analyse](analyse.md), each filter returns one mask. With vect
     - **OcclusionMask:** reaches white when neighboring blocks move toward each other by `ml / 80` of the distance between them (1.25x at the default `100`).
 
 - ### `gamma`
-    (float, default: 1.0, range: >= 0): Adjusts the curve of mid-level values in the mask. Values above `1` darken weaker areas; values below `1` brighten them.
+    (float, default: 1.0, range: >= 0): Adjusts the curve of mid-level values in the mask. Values above `1` darken weaker areas, and values below `1` brighten them.
 - ### `time`
     (float, default: 100.0, range: 0..100): No effect in VectorLengthMask.
 

@@ -14,7 +14,7 @@ core.vsfeel.GaussBlur(
 ## Parameters
 
 - ### `sigma`
-    (float[], default: 0.5): How strong the blur is, in pixels. Takes one value for all planes or one per plane; `0` skips a plane, and giving one value scales subsampled chroma (color) down automatically. The largest allowed `sigma` is about a third of the plane's shorter side.
+    (float[], default: 0.5): How strong the blur is, in pixels. Takes one value for all planes or one per plane. `0` skips a plane, and giving one value scales subsampled chroma (color) down automatically. The largest allowed `sigma` is about a third of the plane's shorter side.
 
 Works on whole frames and ignores `_FieldBased`. Separate interlaced video into fields before calling this filter. vs-jetpack's `gauss_blur` on the CPU blurs each field of an interlaced frame separately.
 

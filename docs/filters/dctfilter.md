@@ -44,6 +44,6 @@ filtered = core.zsmooth.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])
 filtered = core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])
 ```
 
-The output matches VapourSynth-DCTFilter within rounding: at most 1 in integer clips. zsmooth's output also differs in blocks cut off by the right or bottom edge, because it fills them with a mirror image instead of repeating the last column or row.
+The output matches VapourSynth-DCTFilter within rounding, differing by at most 1 in integer clips. zsmooth's output also differs in blocks cut off by the right or bottom edge, because it fills them with a mirror image instead of repeating the last column or row.
 
 vs-jetpack's `deblock_qed` calls `core.zsmooth.DCTFilter`. To replace all of `deblock_qed`, use [DeblockQED](deblockqed.md).

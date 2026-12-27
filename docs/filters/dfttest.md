@@ -54,7 +54,7 @@ core.vsfeel.DFTTest(
 - ### `sosize`
     (int, default: 12, values: 0..8, 12, 14, or 15): How many pixels adjacent blocks overlap. Higher values reduce block artifacts, but `14` is more than 4x as slow as `12` (while `8` is more than twice as fast).
 - ### `tbsize`
-    (int, default: 3, values: 1, 3, 5, or 7): Number of frames filtered together. `1` filters each frame alone (faster); `5` and `7` use more neighbors and run about 1.5x to 2x as slow.
+    (int, default: 3, values: 1, 3, 5, or 7): Number of frames filtered together. `1` filters each frame alone and runs faster. `5` and `7` use more neighbors and run about 1.5x to 2x as slow.
 - ### `swin`, `twin`
     (int, defaults: 0, 7, range: 0..11): Spatial and temporal window shapes: `0` Hann, `1` Hamming, `2` Blackman, `3` 4-term Blackman-Harris, `4` Kaiser-Bessel, `5` 7-term Blackman-Harris, `6` flat top, `7` rectangular, `8` Bartlett, `9` Bartlett-Hann, `10` Nuttall, `11` Blackman-Nuttall.
 - ### `sbeta`, `tbeta`
@@ -62,9 +62,9 @@ core.vsfeel.DFTTest(
 - ### `zmean`
     (int, default: 1): Set to `1` to subtract each block's average brightness before filtering.
 - ### `f0beta`
-    (float, default: 1.0, range: > 0): Curve exponent for `ftype=0` (`1.0` is standard; `0.5` takes a square root).
+    (float, default: 1.0, range: > 0): Curve exponent for `ftype=0`. `1.0` is standard, and `0.5` takes a square root.
 - ### `ssystem`
-    (int, default: 0, values: 0 or 1): How frequency-dependent strengths are combined. `0` multiplies the horizontal, vertical, and temporal lookups; `1` uses one radial lookup from `slocation` (or `sst`).
+    (int, default: 0, values: 0 or 1): How frequency-dependent strengths are combined. `0` multiplies the horizontal, vertical, and temporal lookups, and `1` uses one radial lookup from `slocation` (or `sst`).
 - ### `slocation`, `ssx`, `ssy`, `sst`
     (float[], optional): Frequency-dependent strengths, used instead of `sigma`, as `[freq, sigma, ...]` pairs from `0.0` (large, coarse shapes) to `1.0` (finest detail and grain), with both endpoints required. `slocation` applies to all directions and overrides the per-axis `ssx` (horizontal), `ssy` (vertical), and `sst` (temporal) lists.
 - ### `planes`

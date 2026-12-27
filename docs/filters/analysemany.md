@@ -56,7 +56,7 @@ core.vsfeel.AnalyseMany(
 - ### `refine`
     (int, default: 0): How many times to split blocks in half for finer motion tracking. The last split must not go below 8x8. Needs an `overlap` of half.
 - ### `thsad`
-    (int, default: 200): Used with `refine`: split blocks whose match error is above this limit are searched again. Uses the same scale as [Degrain](degrain.md)'s `thsad`.
+    (int, default: 200): Used with `refine`. Split blocks whose match error is above this limit are searched again. The limit is on the same scale as [Degrain](degrain.md)'s `thsad`.
 - ### `radius`
     (int, default: 1, range: 1..25): How many frames before and after the current one to search.
 - ### `search`
@@ -66,7 +66,7 @@ core.vsfeel.AnalyseMany(
 - ### `levels`, `searchparam`, `lsad`, `plevel`, `globalmv`, `pnew`, `pzero`, `pglobal`, `meander`
     (int, defaults: 0, 2, 400, 1, 1, 25, `pnew`, 0, 1): Fine-tuning parameters matching MVUtensils.
 - ### `trymany`
-    (int, default: 0): Currently accepts only its default value.
+    (int, default: 0): Accepts only its default value.
 
 See also [Differences from MVUtensils](super.md#differences-from-mvutensils).
 

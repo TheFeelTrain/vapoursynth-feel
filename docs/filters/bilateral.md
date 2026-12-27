@@ -23,9 +23,9 @@ core.vsfeel.Bilateral(
 Parameters with `[]` take one value for all planes or one per plane.
 
 - ### `sigma_spatial`
-    (float[], default: 3.0, range: >= 0): How wide the blur spreads, in pixels. Higher values smooth a wider area and run slower (about 3.6x as slow at `6`). `0` skips a plane; giving one value scales subsampled chroma (color) down automatically.
+    (float[], default: 3.0, range: >= 0): How wide the blur spreads, in pixels. Higher values smooth a wider area and run slower (about 3.6x as slow at `6`). `0` skips a plane. Giving one value scales subsampled chroma (color) down automatically.
 - ### `sigma_color`
-    (float[], default: 0.02, range: >= 0): How different a neighbor can be and still get blended, relative to the full sample range. Lower values keep more edges; `0` skips a plane.
+    (float[], default: 0.02, range: >= 0): How different a neighbor can be and still get blended, relative to the full sample range. Lower values keep more edges, and `0` skips a plane.
 - ### `radius`
     (int[], default: `3 * sigma_spatial`, range: 1..32767): Window radius in pixels around each pixel. Larger windows take longer to process. A single value sets only the first plane, and the others keep their default.
 - ### `use_shared_memory`
@@ -33,7 +33,7 @@ Parameters with `[]` take one value for all planes or one per plane.
 - ### `ref`
     (clip, optional): Guide clip used to measure edges while still blurring `clip`, helpful when `clip` is noisy. Must match `clip` in format, dimensions, and frame count.
 - ### `block_x`, `block_y`
-    (int, defaults: 32, 8 or 16): GPU work-group size (`block_y` switches to `16` when `radius` is above `12`). Affects speed only.
+    (int, defaults: 32, 8 or 16): GPU work-group size. `block_y` switches to `16` when `radius` is above `12`. Affects speed only.
 - ### `fast`
     (int, default: 0): Set to `1` for about 2x the speed with a tiny accuracy trade-off, matching vszip's `BilateralDirect`.
 

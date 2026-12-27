@@ -20,7 +20,7 @@ With the default `delta=1`, `_SceneChangePrev` is `1` on the first frame of each
 - ### `clip`
     (clip): Clip to tag with the properties, in any format. Its pixels are unchanged, and it stays on the GPU or in RAM.
 - ### `vectors`
-    (clip): Motion vectors. Vectors from [AnalyseMany](analysemany.md) set both properties; vectors from [Analyse](analyse.md) set `_SceneChangeNext` when `delta` is positive and `_SceneChangePrev` when `delta` is negative.
+    (clip): Motion vectors. Vectors from [AnalyseMany](analysemany.md) set both properties. Vectors from [Analyse](analyse.md) set `_SceneChangeNext` when `delta` is positive and `_SceneChangePrev` when `delta` is negative.
 - ### `thscd1`, `thscd2`
     (int / float, defaults: 400, 51.0, ranges: 0..16320, 0..100): Scene-change detection limits. `thscd1` is the block difference (on the same scale as `thsad` in [Degrain](degrain.md)) that counts a block as changed, and `thscd2` is the percentage of changed blocks that triggers a scene change.
 

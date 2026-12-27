@@ -23,7 +23,7 @@ Accepts all parameters of [EEDI3](eedi3.md) except `dh`, with these differences:
 - ### `sclip`
     (clip, optional): Fallback clip for failed checks. Must match `clip` in format and size, with 2 frames per input frame.
 - ### `mclip`
-    (clip, optional): Grayscale mask (a clip marking which pixels get the edge search). Black pixels still fall back to cubic interpolation rather than staying untouched; use [BasedAA](basedaa.md) to skip flat areas. Must be gray and match `clip` in dimensions and frame count (any bit depth).
+    (clip, optional): Grayscale mask (a clip marking which pixels get the edge search). Black pixels still fall back to cubic interpolation rather than staying untouched. Use [BasedAA](basedaa.md) to skip flat areas. Must be gray and match `clip` in dimensions and frame count (any bit depth).
 
 Every processed plane must have even width and height.
 

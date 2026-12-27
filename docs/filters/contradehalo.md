@@ -27,7 +27,7 @@ core.vsfeel.ContraDehalo(
 - ### `alpha`
     (float, default: 2.49): Multiplied with `level`, so changing one is enough.
 - ### `planes`
-    (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only). In vs-jetpack, `planes=None` processes all planes; here, it is the same as leaving `planes` out, so pass `planes=[0, 1, 2]`.
+    (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only). In vs-jetpack, `planes=None` processes all planes. Here, it is the same as leaving `planes` out, so pass `planes=[0, 1, 2]`.
 
 Also accepts 8- to 15-bit integer clips. Both clips must match in format, dimensions, and frame count.
 

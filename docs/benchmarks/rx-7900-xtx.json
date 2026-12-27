@@ -159,13 +159,50 @@
    "f32": [37543.7]
   },
   "ArtCNN, C4F16": {
-   "reference": "migx v17.1"
+   "u16": [859.68],
+   "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+   "f16": [859.49],
+   "reference": "migx v17.1",
+   "f32": [481.43, 178.35]
   },
   "ArtCNN, C4F32": {
-   "reference": "migx v17.1"
+   "u16": [345.14],
+   "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+   "f16": [346.28],
+   "reference": "migx v17.1",
+   "f32": [338.95, 168.59]
   },
   "ArtCNN, R8F64": {
-   "reference": "migx v17.1"
+   "u16": [25.13],
+   "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+   "f16": [24.94],
+   "reference": "migx v17.1",
+   "f32": [24.75, 17.34]
+  },
+  "ArtCNN, R16F96": {
+   "u16": [4.74],
+   "cpu": "AMD Ryzen 9 7950X 16-Core Processor",
+   "f16": [4.74],
+   "reference": "migx v17.1",
+   "f32": [4.72, 4.24]
+  },
+  "Median": {
+   "u16": [48199.53],
+   "f16": [47640.68],
+   "f32": [32109.17]
+  },
+  "RemoveGrain": {
+   "u16": [63590.58],
+   "f16": [62835.45],
+   "f32": [40588.14]
+  },
+  "ContraDehalo": {
+   "u16": [31561.41],
+   "f32": [26342.5]
+  },
+  "feel_clamp": {
+   "u16": [1852.98],
+   "f32": [1341.16]
   }
  },
  "gpu": "AMD Radeon RX 7900 XTX (RADV NAVI31)",

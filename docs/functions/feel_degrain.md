@@ -38,7 +38,7 @@ vsfeel.feel_degrain(
 - ### `tr`
     (int, default: 1, range: 1..25): How many frames before and after the current one to use.
 - ### `blksize`
-    (int, default: 16, values: 8, 16, 32, 64, or 128): Starting block size in pixels. Larger blocks run faster (especially on the GPU), but track fine motion less closely.
+    (int, default: 16, values: 8, 16, 32, 64, or 128): Starting block size in pixels. Larger blocks run faster, especially on the GPU, but track fine motion less closely.
 - ### `overlap_div`
     (int, default: 2, or two values): Which part of a block overlaps the next one: `2` is a half (the most), `4` a quarter, and `0` none. Less overlap runs faster.
 - ### `refine`
@@ -50,13 +50,13 @@ vsfeel.feel_degrain(
 - ### `limit`
     (default: `None`, range: > 0): Largest allowed change per pixel on an 8-bit scale, as one value or `(luma, chroma)`.
 - ### `thscd`
-    (default: `None`): Scene-change limits; see `thscd1` and `thscd2` in [Degrain](../filters/degrain.md).
+    (default: `None`): Scene-change limits. See `thscd1` and `thscd2` in [Degrain](../filters/degrain.md).
 - ### `export_globals`
     (bool, default: `False`): Set to `True` to return `(denoised, vectors)` for reuse in another call or in [feel_clamp](feel_clamp.md).
 - ### `planes`
-    (default: `None`): Which planes to process; defaults to all planes.
+    (default: `None`): Which planes to process. Defaults to all planes.
 
-Accepts gray and YUV clips. Performs best with large block sizes: at the defaults and 1080p, `mc_degrain` on a Core Ultra 9 285K (22 of its 24 threads) was faster than RTX 50 cards only with very strong noise, but faster than an RTX 3060, RTX 2080 Ti, or Radeon 8060S from moderate grain on.
+Accepts gray and YUV clips. Performs best with large block sizes. At the defaults and 1080p, `mc_degrain` on a Core Ultra 9 285K (22 of its 24 threads) was faster than RTX 50 cards only with very strong noise, but faster than an RTX 3060, RTX 2080 Ti, or Radeon 8060S from moderate grain on.
 
 ## Examples
 

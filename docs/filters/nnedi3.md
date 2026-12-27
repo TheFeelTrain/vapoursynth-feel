@@ -37,9 +37,9 @@ core.vsfeel.NNEDI3(
 - ### `pscrn`
     (int, default: 2, range: 0..4): Prescreener that sends simple pixels to fast cubic interpolation instead of the neural network:
 
-    - `0`: Off (every pixel uses the neural network; 10x to 20x slower).
+    - `0`: Off. Every pixel uses the neural network, which is 10x to 20x slower.
     - `1`: Original prescreener.
-    - `2`, `3`, `4`: New prescreener at levels 0, 1, and 2; higher sends more pixels to the network for slightly better quality (`4` is about 2x as slow).
+    - `2`, `3`, `4`: New prescreener at levels 0, 1, and 2. Higher values send more pixels to the network for slightly better quality, and `4` is about 2x as slow.
 
 Compared with vszip: 16-bit output differs by at most 1. vszip's `int16_predictor` does not exist here.
 

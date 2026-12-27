@@ -70,7 +70,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=12)).supersample(clip)">trt12 11.5.0.63</span> | <code> 706 / --- (0.00x)</code> | <code> 704 / 762 (0.92x)</code> | <code>545 / 361 (1.51x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=6)).supersample(clip)">trt6 11.5.0.63</span> | <code>1021 / --- (0.00x)</code> | <code>1016 / 828 (1.23x)</code> | <code>548 / 358 (1.53x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md).
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md).
 
 === "RTX 4090"
 
@@ -137,7 +137,74 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT_RTX(num_streams=3)).supersample(clip)">trt_rtx 1.8.2.18</span> | <code>370 / --- (0.00x)</code> | <code>370 / 447 (0.83x)</code> | <code>298 / 375 (0.79x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=12)).supersample(clip)">trt12 11.5.0.63</span> | <code>857 / --- (0.00x)</code> | <code>858 / 799 (1.07x)</code> | <code>481 / 351 (1.37x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md).
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md).
+
+=== "7900 XTX"
+
+    FPS measured at 1080p on a Radeon RX 7900 XTX and an AMD Ryzen 9 7950X (vsfeel / reference).
+
+    **Filters**
+
+    | Filter | Reference | u16 | f16 | f32 |
+    |---|---|---:|---:|---:|
+    | [AddNoise](filters/addnoise.md "core.vsfeel.AddNoise(clip)") | <span title="core.noise.Add(clip)">noise 1.3*</span> | <code>58679 / 8772   (6.69x)</code> | <code>57682 / ---     (0.00x)</code> | <code>37544 / 4309   (8.71x)</code> |
+    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 6630 / 4590   (1.44x)</code> | <code> 6618 / 4549    (1.45x)</code> | <code> 6646 / 4576   (1.45x)</code> |
+    | [BM3D](filters/bm3d.md "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | <code> 1453 / ---    (0.00x)</code> | <code> 1462 / ---     (0.00x)</code> | <code> 1425 / 1389   (1.03x)</code> |
+    | [DCTFilter](filters/dctfilter.md "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | <span title="core.dctf.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])">dctf 4.0</span> | <code>57622 / 54386  (1.06x)</code> | <code>58240 / 58466   (1.00x)</code> | <code>42351 / 34855  (1.22x)</code> |
+    | [Deband](filters/deband.md "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | <span title="core.vszip.DebandPlacebo(clip, iterations=4, grain=0.0)">vszip 25.0</span> | <code>13184 / 11209  (1.18x)</code> | <code>11368 / 11053   (1.03x)</code> | <code> 8137 / 5876   (1.38x)</code> |
+    | [Deblock](filters/deblock.md "core.vsfeel.Deblock(clip)") | <span title="core.deblock.Deblock(clip)">deblock 10.0</span> | <code>44146 / 45555  (0.97x)</code> | <code>46137 / 44758   (1.03x)</code> | <code>35356 / 30299  (1.17x)</code> |
+    | [DFTTest](filters/dfttest.md "core.vsfeel.DFTTest(clip)") | <span title="core.vszip.DFTTest(clip)">vszip 25.0</span> | <code> 5456 / 3491   (1.56x)</code> | <code> 5583 / ---     (0.00x)</code> | <code> 5459 / 3673   (1.49x)</code> |
+    | [EEDI3](filters/eedi3.md "core.vsfeel.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | <span title="core.vszip.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)">vszip 25.0</span> | <code> 9645 / 1749   (5.51x)</code> | <code> 8072 / 1556    (5.19x)</code> | <code> 7743 / 1507   (5.14x)</code> |
+    | [GaussBlur](filters/gaussblur.md "core.vsfeel.GaussBlur(clip, sigma=3.0)") | <span title="core.vszip.GaussBlur(clip, sigma=3.0)">vszip 25.0</span> | <code>49053 / 44695  (1.10x)</code> | <code>46906 / 41813   (1.12x)</code> | <code>36310 / 36569  (0.99x)</code> |
+    | [Hysteresis](filters/hysteresis.md "core.vsfeel.Hysteresis(ref, clip)") | <span title="core.hysteresis.Hysteresis(ref, clip)">hysteresis 1.3*</span> | <code>27254 / 2237  (12.18x)</code> | <code>26735 / ---     (0.00x)</code> | <code>21287 / 1633  (13.03x)</code> |
+    | [Median](filters/median.md "core.vsfeel.Median(clip, radius=2)") | <span title="core.zsmooth.Median(clip, radius=2)">zsmooth 0.20*</span> | <code>48200 / 5720   (8.43x)</code> | <code>47641 / 1119   (42.59x)</code> | <code>32109 / 2615  (12.28x)</code> |
+    | [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)") | <span title="core.vszip.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)">vszip 25.0</span> | <code> 2862 / 799    (3.58x)</code> | <code> 3126 / 810     (3.86x)</code> | <code> 2696 / 710    (3.80x)</code> |
+    | [NNEDI3](filters/nnedi3.md "core.vsfeel.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)") | <span title="core.vszip.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)">vszip 25.0</span> | <code> 6623 / 6469   (1.02x)</code> | <code> 6144 / 5126    (1.20x)</code> | <code> 5894 / 4941   (1.19x)</code> |
+    | [RemoveGrain](filters/removegrain.md "core.vsfeel.RemoveGrain(clip, mode=17)") | <span title="core.zsmooth.RemoveGrain(clip, mode=17)">zsmooth 0.20*</span> | <code>63591 / 5683  (11.19x)</code> | <code>62835 / 375   (167.63x)</code> | <code>40588 / 2726  (14.89x)</code> |
+    | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth 0.20*</span> | <code>40442 / 4942   (8.18x)</code> | <code>40417 / 81    (498.61x)</code> | <code>37475 / 2300  (16.30x)</code> |
+    | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk r4</span> | <code> 3850 / ---    (0.00x)</code> | <code> 3845 / ---     (0.00x)</code> | <code> 4072 / 103   (39.65x)</code> |
+
+    **Equivalents to vs-jetpack**
+
+    | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
+    |---|---|---:|---:|
+    | [AWarpSharp](filters/awarpsharp.md "core.vsfeel.AWarpSharp(clip)") | <span title="vsrgtools.awarpsharp(clip)">awarpsharp</span> | <code>17129 / 710    (24.13x)</code> | <code>15682 / 406  (38.66x)</code> |
+    | [BasedAA](filters/basedaa.md "core.vsfeel.BasedAA(clip)") | <span title="vsaa.based_aa(clip, supersampler=NNEDI3(gpu=True))">based_aa</span> | <code>  640 / 33     (19.12x)</code> | <code>  475 / 24   (20.20x)</code> |
+    | [ContraDehalo](filters/contradehalo.md "core.vsfeel.ContraDehalo(denoised, clip)") | <span title="vsrgtools.contrasharpening_dehalo(denoised, clip)">contrasharpening_dehalo</span> | <code>31561 / 954    (33.08x)</code> | <code>26342 / 424  (62.14x)</code> |
+    | [ContraSharp](filters/contrasharp.md "core.vsfeel.ContraSharp(denoised, clip, fine=True)") | <span title="vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)">contrasharpening</span> | <code>29621 / 251   (118.05x)</code> | <code>26070 / 116 (224.74x)</code> |
+    | [DebandDetailMask](filters/debanddetailmask.md "core.vsfeel.DebandDetailMask(clip)") | <span title="vsdeband.deband_detail_mask(clip)">deband_detail_mask</span> | <code> 6738 / 149    (45.07x)</code> | <code> 7364 / 82   (89.33x)</code> |
+    | [DeblockQED](filters/deblockqed.md "core.vsfeel.DeblockQED(clip)") | <span title="vsdenoise.deblock_qed(clip)">deblock_qed</span> | <code>26640 / 436    (61.17x)</code> | <code>21428 / 202 (106.18x)</code> |
+    | [DehaloAlpha](filters/dehaloalpha.md "core.vsfeel.DehaloAlpha(clip)") | <span title="vsdehalo.dehalo_alpha(clip)">dehalo_alpha</span> | <code> 9335 / 233    (40.00x)</code> | <code>11976 / 132  (90.93x)</code> |
+    | [EdgeCleaner](filters/edgecleaner.md "core.vsfeel.EdgeCleaner(clip)") | <span title="vsdehalo.edge_cleaner(clip)">edge_cleaner</span> | <code>33490 / 532    (62.95x)</code> | <code>30419 / 243 (125.37x)</code> |
+    | [FineDehalo](filters/finedehalo.md "core.vsfeel.FineDehalo(clip)") | <span title="vsdehalo.fine_dehalo(clip)">fine_dehalo</span> | <code>10540 / 144    (73.28x)</code> | <code>10511 / 73  (143.58x)</code> |
+    | [FineSharp](filters/finesharp.md "core.vsfeel.FineSharp(clip)") | <span title="vsrgtools.fine_sharp(clip)">fine_sharp</span> | <code>23266 / 335    (69.38x)</code> | <code>22098 / 154 (143.61x)</code> |
+    | [Grainer, gauss](filters/grainer.md "core.vsfeel.Grainer(clip, 2, type=&quot;gauss&quot;)") | <span title="vsdeband.Grainer.GAUSS(clip, 2)">Grainer.GAUSS</span> | <code>38372 / 990    (38.76x)</code> | <code>26189 / 452  (57.95x)</code> |
+    | [Grainer, perlin](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;perlin&quot;)") | <span title="vsdeband.Grainer.PERLIN(clip, 5)">Grainer.PERLIN</span> | <code>20957 / 263    (79.56x)</code> | <code>20350 / 259  (78.71x)</code> |
+    | [Grainer, simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;simplex&quot;)") | <span title="vsdeband.Grainer.SIMPLEX(clip, 5)">Grainer.SIMPLEX</span> | <code>21492 / 196   (109.39x)</code> | <code>21064 / 194 (108.32x)</code> |
+    | [Grainer, fbm_simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 8, type=&quot;fbm_simplex&quot;)") | <span title="vsdeband.Grainer.FBM_SIMPLEX(clip, 8)">Grainer.FBM_SIMPLEX</span> | <code> 6728 / 42    (160.18x)</code> | <code> 7069 / 42  (167.56x)</code> |
+    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>33139 / 7.1  (4693.94x)</code> | <code>26197 / ---   (0.00x)</code> |
+    | [Grainer, placebo](filters/grainer.md "core.vsfeel.Grainer(clip, 20, type=&quot;placebo&quot;)") | <span title="vsdeband.Grainer.PLACEBO(clip, 20)">Grainer.PLACEBO</span> | <code>33860 / 608    (55.72x)</code> | <code>26831 / ---   (0.00x)</code> |
+    | [HQDering](filters/hqdering.md "core.vsfeel.HQDering(clip)") | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | <code>12400 / 243    (51.06x)</code> | <code>13924 / 114 (122.03x)</code> |
+    | [Unsharpen](filters/unsharpen.md "core.vsfeel.Unsharpen(clip)") | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | <code>37503 / 1702   (22.03x)</code> | <code>27157 / 783  (34.70x)</code> |
+
+    **Functions**
+
+    | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
+    |---|---|---:|---:|
+    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code> 522 / 34  (15.16x)</code> | <code> 333 / 28  (11.97x)</code> |
+    | [feel_clamp](functions/feel_clamp.md "vsfeel.feel_clamp(denoised, clip, vectors, clamp=1)") | <span title="vsdenoise.mc_clamp(denoised, clip, mv, clamp=1)">mc_clamp</span> | <code>1853 / 271  (6.85x)</code> | <code>1341 / 146  (9.21x)</code> |
+    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code> 355 / 78   (4.55x)</code> | <code> 337 / 40   (8.45x)</code> |
+
+    **ArtCNN**
+
+    | Filter | Reference | u16 | f16 | f32 |
+    |---|---|---:|---:|---:|
+    | [ArtCNN, R8F64](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R8F64&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.R8F64(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code> 25 / --- (0.00x)</code> | <code> 25 / --- (0.00x)</code> | <code> 25 / 17  (1.43x)</code> |
+    | [ArtCNN, R16F96](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R16F96&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.R16F96(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>4.7 / --- (0.00x)</code> | <code>4.7 / --- (0.00x)</code> | <code>4.7 / 4.2 (1.11x)</code> |
+    | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F32(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>345 / --- (0.00x)</code> | <code>346 / --- (0.00x)</code> | <code>339 / 169 (2.01x)</code> |
+    | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F16(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>860 / --- (0.00x)</code> | <code>859 / --- (0.00x)</code> | <code>481 / 178 (2.70x)</code> |
+
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. MIGraphX takes f32 clips only. vsfeel ran on the [matrix units](filters/model.md). On Radeon cards, it uses them on Linux only.
 
 === "RTX 5070 Ti"
 
@@ -204,70 +271,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>391 / --- (0.00x)</code> | <code>386 / 401 (0.96x)</code> | <code>377 / 278 (1.36x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=12)).supersample(clip)">trt12 11.5.0.63</span> | <code>745 / --- (0.00x)</code> | <code>740 / 753 (0.98x)</code> | <code>444 / 326 (1.36x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on machines with a Ryzen 5 9600X (`R8F64`, `C4F32`) and a Core Ultra 7 265 (`R16F96`, `C4F16`).
-
-=== "7900 XTX"
-
-    FPS measured at 1080p on a Radeon RX 7900 XTX and an AMD Ryzen 9 7950X (vsfeel / reference).
-
-    **Filters**
-
-    | Filter | Reference | u16 | f16 | f32 |
-    |---|---|---:|---:|---:|
-    | [AddNoise](filters/addnoise.md "core.vsfeel.AddNoise(clip)") | <span title="core.noise.Add(clip)">noise 1.3*</span> | <code>58679 / 8772   (6.69x)</code> | <code>57682 / ---     (0.00x)</code> | <code>37544 / 4309   (8.71x)</code> |
-    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 6630 / 4590   (1.44x)</code> | <code> 6618 / 4549    (1.45x)</code> | <code> 6646 / 4576   (1.45x)</code> |
-    | [BM3D](filters/bm3d.md "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | <code> 1453 / ---    (0.00x)</code> | <code> 1462 / ---     (0.00x)</code> | <code> 1425 / 1389   (1.03x)</code> |
-    | [DCTFilter](filters/dctfilter.md "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | <span title="core.dctf.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])">dctf 4.0</span> | <code>57622 / 54386  (1.06x)</code> | <code>58240 / 58466   (1.00x)</code> | <code>42351 / 34855  (1.22x)</code> |
-    | [Deband](filters/deband.md "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | <span title="core.vszip.DebandPlacebo(clip, iterations=4, grain=0.0)">vszip 25.0</span> | <code>13184 / 11209  (1.18x)</code> | <code>11368 / 11053   (1.03x)</code> | <code> 8137 / 5876   (1.38x)</code> |
-    | [Deblock](filters/deblock.md "core.vsfeel.Deblock(clip)") | <span title="core.deblock.Deblock(clip)">deblock 10.0</span> | <code>44146 / 45555  (0.97x)</code> | <code>46137 / 44758   (1.03x)</code> | <code>35356 / 30299  (1.17x)</code> |
-    | [DFTTest](filters/dfttest.md "core.vsfeel.DFTTest(clip)") | <span title="core.vszip.DFTTest(clip)">vszip 25.0</span> | <code> 5456 / 3491   (1.56x)</code> | <code> 5583 / ---     (0.00x)</code> | <code> 5459 / 3673   (1.49x)</code> |
-    | [EEDI3](filters/eedi3.md "core.vsfeel.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | <span title="core.vszip.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)">vszip 25.0</span> | <code> 9645 / 1749   (5.51x)</code> | <code> 8072 / 1556    (5.19x)</code> | <code> 7743 / 1507   (5.14x)</code> |
-    | [GaussBlur](filters/gaussblur.md "core.vsfeel.GaussBlur(clip, sigma=3.0)") | <span title="core.vszip.GaussBlur(clip, sigma=3.0)">vszip 25.0</span> | <code>49053 / 44695  (1.10x)</code> | <code>46906 / 41813   (1.12x)</code> | <code>36310 / 36569  (0.99x)</code> |
-    | [Hysteresis](filters/hysteresis.md "core.vsfeel.Hysteresis(ref, clip)") | <span title="core.hysteresis.Hysteresis(ref, clip)">hysteresis 1.3*</span> | <code>27254 / 2237  (12.18x)</code> | <code>26735 / ---     (0.00x)</code> | <code>21287 / 1633  (13.03x)</code> |
-    | [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)") | <span title="core.vszip.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)">vszip 25.0</span> | <code> 2862 / 799    (3.58x)</code> | <code> 3126 / 810     (3.86x)</code> | <code> 2696 / 710    (3.80x)</code> |
-    | [NNEDI3](filters/nnedi3.md "core.vsfeel.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)") | <span title="core.vszip.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)">vszip 25.0</span> | <code> 6623 / 6469   (1.02x)</code> | <code> 6144 / 5126    (1.20x)</code> | <code> 5894 / 4941   (1.19x)</code> |
-    | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth 0.20*</span> | <code>40442 / 4942   (8.18x)</code> | <code>40417 / 81    (498.61x)</code> | <code>37475 / 2300  (16.30x)</code> |
-    | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk r4</span> | <code> 3850 / ---    (0.00x)</code> | <code> 3845 / ---     (0.00x)</code> | <code> 4072 / 103   (39.65x)</code> |
-
-    **Equivalents to vs-jetpack**
-
-    | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
-    |---|---|---:|---:|
-    | [AWarpSharp](filters/awarpsharp.md "core.vsfeel.AWarpSharp(clip)") | <span title="vsrgtools.awarpsharp(clip)">awarpsharp</span> | <code>17129 / 710    (24.13x)</code> | <code>15682 / 406  (38.66x)</code> |
-    | [BasedAA](filters/basedaa.md "core.vsfeel.BasedAA(clip)") | <span title="vsaa.based_aa(clip, supersampler=NNEDI3(gpu=True))">based_aa</span> | <code>  640 / 33     (19.12x)</code> | <code>  475 / 24   (20.20x)</code> |
-    | [ContraSharp](filters/contrasharp.md "core.vsfeel.ContraSharp(denoised, clip, fine=True)") | <span title="vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)">contrasharpening</span> | <code>29621 / 251   (118.05x)</code> | <code>26070 / 116 (224.74x)</code> |
-    | [DebandDetailMask](filters/debanddetailmask.md "core.vsfeel.DebandDetailMask(clip)") | <span title="vsdeband.deband_detail_mask(clip)">deband_detail_mask</span> | <code> 6738 / 149    (45.07x)</code> | <code> 7364 / 82   (89.33x)</code> |
-    | [DeblockQED](filters/deblockqed.md "core.vsfeel.DeblockQED(clip)") | <span title="vsdenoise.deblock_qed(clip)">deblock_qed</span> | <code>26640 / 436    (61.17x)</code> | <code>21428 / 202 (106.18x)</code> |
-    | [DehaloAlpha](filters/dehaloalpha.md "core.vsfeel.DehaloAlpha(clip)") | <span title="vsdehalo.dehalo_alpha(clip)">dehalo_alpha</span> | <code> 9335 / 233    (40.00x)</code> | <code>11976 / 132  (90.93x)</code> |
-    | [EdgeCleaner](filters/edgecleaner.md "core.vsfeel.EdgeCleaner(clip)") | <span title="vsdehalo.edge_cleaner(clip)">edge_cleaner</span> | <code>33490 / 532    (62.95x)</code> | <code>30419 / 243 (125.37x)</code> |
-    | [FineDehalo](filters/finedehalo.md "core.vsfeel.FineDehalo(clip)") | <span title="vsdehalo.fine_dehalo(clip)">fine_dehalo</span> | <code>10540 / 144    (73.28x)</code> | <code>10511 / 73  (143.58x)</code> |
-    | [FineSharp](filters/finesharp.md "core.vsfeel.FineSharp(clip)") | <span title="vsrgtools.fine_sharp(clip)">fine_sharp</span> | <code>23266 / 335    (69.38x)</code> | <code>22098 / 154 (143.61x)</code> |
-    | [Grainer, gauss](filters/grainer.md "core.vsfeel.Grainer(clip, 2, type=&quot;gauss&quot;)") | <span title="vsdeband.Grainer.GAUSS(clip, 2)">Grainer.GAUSS</span> | <code>38372 / 990    (38.76x)</code> | <code>26189 / 452  (57.95x)</code> |
-    | [Grainer, perlin](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;perlin&quot;)") | <span title="vsdeband.Grainer.PERLIN(clip, 5)">Grainer.PERLIN</span> | <code>20957 / 263    (79.56x)</code> | <code>20350 / 259  (78.71x)</code> |
-    | [Grainer, simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;simplex&quot;)") | <span title="vsdeband.Grainer.SIMPLEX(clip, 5)">Grainer.SIMPLEX</span> | <code>21492 / 196   (109.39x)</code> | <code>21064 / 194 (108.32x)</code> |
-    | [Grainer, fbm_simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 8, type=&quot;fbm_simplex&quot;)") | <span title="vsdeband.Grainer.FBM_SIMPLEX(clip, 8)">Grainer.FBM_SIMPLEX</span> | <code> 6728 / 42    (160.18x)</code> | <code> 7069 / 42  (167.56x)</code> |
-    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>33139 / 7.1  (4693.94x)</code> | <code>26197 / ---   (0.00x)</code> |
-    | [Grainer, placebo](filters/grainer.md "core.vsfeel.Grainer(clip, 20, type=&quot;placebo&quot;)") | <span title="vsdeband.Grainer.PLACEBO(clip, 20)">Grainer.PLACEBO</span> | <code>33860 / 608    (55.72x)</code> | <code>26831 / ---   (0.00x)</code> |
-    | [HQDering](filters/hqdering.md "core.vsfeel.HQDering(clip)") | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | <code>12400 / 243    (51.06x)</code> | <code>13924 / 114 (122.03x)</code> |
-    | [Unsharpen](filters/unsharpen.md "core.vsfeel.Unsharpen(clip)") | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | <code>37503 / 1702   (22.03x)</code> | <code>27157 / 783  (34.70x)</code> |
-
-    **Functions**
-
-    | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
-    |---|---|---:|---:|
-    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code>522 / 34 (15.16x)</code> | <code>333 / 28 (11.97x)</code> |
-    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code>355 / 78  (4.55x)</code> | <code>337 / 40  (8.45x)</code> |
-
-    **ArtCNN**
-
-    | Filter | Reference | u16 | f16 | f32 |
-    |---|---|---:|---:|---:|
-    | [ArtCNN, R8F64](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R8F64&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.R8F64(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>---  </code> | <code>---  </code> | <code>---  </code> |
-    | [ArtCNN, R16F96](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R16F96&#x27;))") | --- | <code>---  </code> | <code>---  </code> | <code>---  </code> |
-    | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F32(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>---  </code> | <code>---  </code> | <code>---  </code> |
-    | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F16(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>---  </code> | <code>---  </code> | <code>---  </code> |
-
-    The references take their frames from RAM and return them there, so vsfeel does the same. MIGraphX takes f32 clips only. ArtCNN got faster since the last run. New numbers follow soon.
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on machines with a Ryzen 5 9600X (`R8F64`, `C4F32`) and a Core Ultra 7 265 (`R16F96`, `C4F16`).
 
 === "RTX 5070"
 
@@ -334,7 +338,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>297 / --- (0.00x)</code> | <code>295 / 297 (1.00x)</code> | <code>292 / 294 (1.00x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=8)).supersample(clip)">trt8 11.5.0.63</span> | <code>628 / --- (0.00x)</code> | <code>633 / 600 (1.06x)</code> | <code>558 / 595 (0.94x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on a machine with an EPYC 9354.
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on a machine with an EPYC 9354.
 
 === "RTX 4070"
 
@@ -401,7 +405,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT_RTX(num_streams=5)).supersample(clip)">trt_rtx5 1.8.2.18</span> | <code>208 / --- (0.00x)</code> | <code>210 / 194 (1.08x)</code> | <code>180 / 193 (0.93x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=6)).supersample(clip)">trt6 11.5.0.63</span> | <code>476 / --- (0.00x)</code> | <code>479 / 434 (1.10x)</code> | <code>284 / 196 (1.45x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on a machine with a Ryzen 5 5600X.
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on a machine with a Ryzen 5 5600X.
 
 === "RTX 2080 Ti"
 
@@ -468,7 +472,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=2)).supersample(clip)">trt2 11.5.0.63</span> | <code>---              </code> | <code>---              </code> | <code>---              </code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>---              </code> | <code>---              </code> | <code>---              </code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on a machine with a Xeon E5-2673 v4.
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on a machine with a Xeon E5-2673 v4.
 
 === "Radeon 8060S"
 
@@ -534,7 +538,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F32(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>107 / --- (0.00x)</code> | <code>106 / --- (0.00x)</code> | <code>103 / 62  (1.67x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F16(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>315 / --- (0.00x)</code> | <code>309 / --- (0.00x)</code> | <code>307 / 137 (2.23x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. MIGraphX takes f32 clips only. vsfeel ran on the [matrix units](filters/model.md). On Radeon cards, it uses them on Linux only. ArtCNN ran on a machine with a RYZEN AI MAX+ 395.
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. MIGraphX takes f32 clips only. vsfeel ran on the [matrix units](filters/model.md). On Radeon cards, it uses them on Linux only. ArtCNN ran on a machine with a RYZEN AI MAX+ 395.
 
 === "RTX 3060"
 
@@ -601,6 +605,6 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>110 / --- (0.00x)</code> | <code>111 / 98  (1.13x)</code> | <code> 98 / 98  (1.00x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=6)).supersample(clip)">trt6 11.5.0.63</span> | <code>216 / --- (0.00x)</code> | <code>216 / 230 (0.94x)</code> | <code>173 / 232 (0.75x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on a machine with a Xeon W-2133.
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on a machine with a Xeon W-2133.
 
 Hover over a name for its settings. vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3 and `Grainer.PLACEBO`. The Radeon 8060S was measured only once, on a shared machine.

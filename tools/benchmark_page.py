@@ -48,6 +48,8 @@ ARTCNN_BLURB = (
     "[Model](filters/model.md) runs them on NVIDIA and AMD GPUs, exactly like vs-mlrt. The table "
     "compares it against TensorRT, and the [Performance](performance.md) page lists additional GPUs."
 )
+# Below its tables.
+ARTCNN_FP16 = "The columns show the input format. vsfeel and the references always compute in fp16."
 RADEON = "The Radeon 8060S was measured only once, on a shared machine."
 VRAM_LIMIT = 5000  # MB, what VapourSynth takes of a GPU with 8 GB
 # Rows beside those of the Performance page.
@@ -466,7 +468,8 @@ def artcnn_cpus(gpu: dict[str, Any], named: str) -> str:
 def artcnn_note(gpu: dict[str, Any], cpu: str) -> str:
     """The text under a GPU's ArtCNN table."""
     note = (
-        "The references take their frames from RAM and return them there, so vsfeel does the same."
+        f"{ARTCNN_FP16} The references take their frames from RAM and return them there, so vsfeel "
+        "does the same."
     )
     if "NVIDIA" in gpu["gpu"]:
         note += " TensorRT is fastest with f16 clips, so its setting was chosen with them."
@@ -530,8 +533,8 @@ def pages() -> dict[Path, str]:
         # A long name may, at a zero-width space. GitHub removes <wbr>.
         text = re.sub(r">\w{20,}</", lambda m: m[0].replace("_", "_&#8203;"), text)
         own += [f"#### {title}\n", *[f"{ARTCNN_BLURB}\n"] * artcnn, f"{text}\n"]
-        if artcnn and (cpus := artcnn_cpus(gpu, cpu_for(gpu)["cpu"])):
-            own.append(f"{cpus}\n")
+        if artcnn:
+            own.append(f"{ARTCNN_FP16} {artcnn_cpus(gpu, cpu_for(gpu)['cpu'])}".strip() + "\n")
     text = re.sub(r"\]\(([\w/]+)\.md", rf"]({DOCS_URL}\1/", "\n".join(own))
     cells = {row: x.split(" | ")[0] for table in names().values() for row, x in table.items()}
     cells["Grainer"] = cells["Grainer, gauss"].replace(", gauss", "", 1)

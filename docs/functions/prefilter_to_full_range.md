@@ -26,7 +26,7 @@ vsfeel.prefilter_to_full_range(
 
 Accepts gray and YUV clips in 8- to 16-bit integer, half float, or 32-bit float. Clips whose resolution changes work too, but run on the CPU.
 
-Whether an integer clip is already full range is read from its first frame. Float clips always count as full range. The curve changes luma (brightness) only; chroma changes only when the range is converted.
+Whether an integer clip is already full range is read from its first frame. Float clips always count as full range. The curve changes luma (brightness) only. Chroma changes only when the range is converted.
 
 ## Examples
 
