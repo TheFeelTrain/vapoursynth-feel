@@ -724,7 +724,7 @@ def test_benchmark_page_artcnn_rows(monkeypatch, tmp_path, page):
                 assert cells[row].endswith(f">{used}</span>")
             else:
                 assert cells[row].endswith(" | ---")
-            assert card["fps"][row] == measured
+            assert card["fps"][row] == measured | {"cpu": card["cpu"]}
 
     # benchmark.py rejects chroma/unknown models rather than feeding them GRAY16.
     bench = _load_module("benchmark", BENCHMARK)
@@ -785,6 +785,17 @@ def test_benchmark_page_artcnn_has_its_own_table(page):
     assert "(https://docs.thefeeltra.in/performance/)" in after
     assert "\n| Filter | Reference | f16 | f32 |\n" in after
     assert re.findall(r"\[ArtCNN, (\w+)\]", after) == ["R8F64", "R16F96", "C4F32", "C4F16"]
+
+    # The CPU of ArtCNN's machine is named if the page names another one for the GPU.
+    amd, epyc = "AMD Ryzen 9 9900X 12-Core Processor", "AMD EPYC 9684X 96-Core Processor"
+    gpu = {"fps": {f"ArtCNN, {x}": {"cpu": amd} for x in ("C4F16", "R16F96", "R8F64")}}
+    assert page.artcnn_cpus(gpu, amd) == page.artcnn_cpus({"fps": {}}, amd) == ""
+    assert page.artcnn_cpus(gpu, epyc) == "ArtCNN ran on a machine with a Ryzen 9 9900X."
+    gpu["fps"]["ArtCNN, C4F32"] = {"cpu": epyc}
+    assert page.artcnn_cpus(gpu, amd) == (
+        "ArtCNN ran on machines with a Ryzen 9 9900X (`R8F64`, `R16F96`, `C4F16`) "
+        "and an EPYC 9684X (`C4F32`)."
+    )
 
     # A network that wasn't measured on this GPU still has its row, without a reference.
     gpu = {"fps": {"ArtCNN, R8F64": {"reference": "migx v17.1", "f32": [2.0, 1.0]}}}

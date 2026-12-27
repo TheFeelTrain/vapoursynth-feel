@@ -258,6 +258,8 @@ def measure(name: str, wanted: list[str]) -> None:
         elif "reference" in entry:
             entry.clear()  # maybe it's another one this time
         entry[fmt] = fps
+        if row.startswith("ArtCNN"):  # its clips go through RAM, see artcnn_cpus
+            entry["cpu"] = data["cpu"]
         text = json.dumps(data, indent=1)
         text = re.sub(r"\[\s+([^]]*?)\s+\]", lambda m: f"[{' '.join(m[1].split())}]", text)
         path.write_text(text + "\n")
@@ -446,7 +448,22 @@ def short(name: str) -> str:
     )
 
 
-def artcnn_note(gpu: dict[str, Any]) -> str:
+def artcnn_cpus(gpu: dict[str, Any], named: str) -> str:
+    """The CPUs that ArtCNN was measured with, unless it's only the one ``named`` above anyway."""
+    rows: dict[str, list[str]] = {}
+    for row, _ in VARIANTS["artcnn"]:
+        if cpu := gpu["fps"].get(row, {}).get("cpu"):
+            rows.setdefault(cpu, []).append(f"`{row.partition(', ')[2]}`")
+    if rows.keys() <= {named}:
+        return ""
+    cpus = [f"{'an' if short(cpu)[0] in 'AEIO' else 'a'} {short(cpu)}" for cpu in rows]
+    if len(cpus) == 1:
+        return f"ArtCNN ran on a machine with {cpus[0]}."
+    cpus = [f"{cpu} ({', '.join(nets)})" for cpu, nets in zip(cpus, rows.values())]
+    return f"ArtCNN ran on machines with {', '.join(cpus[:-1])} and {cpus[-1]}."
+
+
+def artcnn_note(gpu: dict[str, Any], cpu: str) -> str:
     """The text under a GPU's ArtCNN table."""
     note = (
         "The references take their frames from RAM and return them there, so vsfeel does the same."
@@ -458,9 +475,9 @@ def artcnn_note(gpu: dict[str, Any]) -> str:
     if not any(B.FORMAT_TYPES.keys() & x.keys() for r, x in gpu["fps"].items() if "ArtCNN" in r):
         return f"{note} ArtCNN got faster since the last run. New numbers follow soon."
     note += " vsfeel ran on the [matrix units](filters/model.md)."
-    if "NVIDIA" in gpu["gpu"]:
-        return note
-    return f"{note} On Radeon cards, it uses them on Linux only."
+    if "NVIDIA" not in gpu["gpu"]:
+        note += " On Radeon cards, it uses them on Linux only."
+    return f"{note} {artcnn_cpus(gpu, cpu)}".strip()
 
 
 def pages() -> dict[Path, str]:
@@ -494,7 +511,7 @@ def pages() -> dict[Path, str]:
             formats = C.FORMATS if title in C.TABLES else B.FORMAT_TYPES
             text = f"**{title}**\n\n{table(title, cells, gpu, cpu_for(gpu), formats)}\n"
             if title == "ArtCNN":
-                text += f"\n{artcnn_note(gpu)}\n"
+                text += f"\n{artcnn_note(gpu, cpu_for(gpu)['cpu'])}\n"
             page.append(textwrap.indent(text, "    "))
     page.append(f"{hover} {on_cpu} and `Grainer.PLACEBO`. {RADEON}\n")
 
@@ -511,6 +528,8 @@ def pages() -> dict[Path, str]:
         text = table(title, cells, gpu, cpu_for(gpu), ("f16", "f32") if artcnn else C.FORMATS)
         text = re.sub(CELL, lambda m: m[0].replace(" ", "\N{NO-BREAK SPACE}"), text)
         own += [f"#### {title}\n", *[f"{ARTCNN_BLURB}\n"] * artcnn, f"{text}\n"]
+        if artcnn and (cpus := artcnn_cpus(gpu, cpu_for(gpu)["cpu"])):
+            own.append(f"{cpus}\n")
     text = re.sub(r"\]\(([\w/]+)\.md", rf"]({DOCS_URL}\1/", "\n".join(own))
     cells = {row: x.split(" | ")[0] for table in names().values() for row, x in table.items()}
     cells["Grainer"] = cells["Grainer, gauss"].replace(", gauss", "", 1)

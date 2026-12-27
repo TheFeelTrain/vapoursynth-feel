@@ -163,19 +163,22 @@
    "u16": [315.3],
    "f16": [309.0],
    "reference": "migx v17.1",
-   "f32": [306.6, 137.3]
+   "f32": [306.6, 137.3],
+   "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
   },
   "ArtCNN, C4F32": {
    "u16": [107.4],
    "f16": [105.5],
    "reference": "migx v17.1",
-   "f32": [103.0, 61.6]
+   "f32": [103.0, 61.6],
+   "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
   },
   "ArtCNN, R8F64": {
    "u16": [7.75],
    "f16": [7.17],
    "reference": "migx v17.1",
-   "f32": [6.74, 5.21]
+   "f32": [6.74, 5.21],
+   "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
   },
   "feel_clamp": {
    "u16": [589.3],
