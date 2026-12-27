@@ -109,7 +109,7 @@ VARIANTS: dict[str, tuple[tuple[str, str], ...]] = {
     "artcnn": tuple((f"ArtCNN, {m}", f"model={m}") for m in ("R8F64", "R16F96", "C4F32", "C4F16")),
 }
 # Every row takes the one that is the fastest on that GPU, of those that are installed.
-ARTCNN_REFERENCES = ("trt2", "trt4", "trt6", "trt_rtx", "trt_rtx5", "migx")
+ARTCNN_REFERENCES = ("trt2", "trt4", "trt6", "trt8", "trt12", "trt_rtx", "trt_rtx5", "migx")
 ON_CPU = ("hysteresis", "noise", "zsmooth")
 NOT_TAKEN = {  # formats that the reference of a filter, or this reference, doesn't support
     "addnoise": ("f16",),
@@ -128,6 +128,8 @@ PACKAGES = {  # else vapoursynth-<name>
     "trt2": "tensorrt-cu13-libs",
     "trt4": "tensorrt-cu13-libs",
     "trt6": "tensorrt-cu13-libs",
+    "trt8": "tensorrt-cu13-libs",
+    "trt12": "tensorrt-cu13-libs",
     "trt_rtx": "tensorrt-rtx-cu13-libs",
     "trt_rtx5": "tensorrt-rtx-cu13-libs",
     "vs-jetpack": "vsjetpack",
