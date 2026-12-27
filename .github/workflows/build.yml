@@ -94,7 +94,8 @@ jobs:
         fi
     - name: Install glslc
       if: steps.published.outputs.skip != 'true'
-      run: dnf -y --setopt=timeout=60 --setopt=retries=2 install glslc
+      # It comes from AppStream. EPEL isn't needed, and loading its package list hung twice.
+      run: dnf -y --disablerepo='epel*' --setopt=timeout=60 --setopt=retries=2 install glslc
     - name: Build and repair
       if: steps.published.outputs.skip != 'true'
       run: |
