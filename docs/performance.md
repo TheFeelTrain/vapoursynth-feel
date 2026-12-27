@@ -200,7 +200,7 @@ hide:
 
     The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. ArtCNN got faster since the last run. New numbers follow soon.
 
-=== "Radeon RX 7900 XTX"
+=== "7900 XTX"
 
     FPS measured at 1080p on a Radeon RX 7900 XTX and an AMD Ryzen 9 7950X (vsfeel / reference).
 

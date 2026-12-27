@@ -467,7 +467,8 @@ def pages() -> dict[Path, str]:
         gpu["gpu"]: sum(x.get("u16", [0])[0] for x in gpu["fps"].values()) for gpu in gpus.values()
     }
     for gpu in sorted(gpus.values(), key=lambda gpu: -speed[gpu["gpu"]]):
-        page += [f'=== "{short(gpu["gpu"])}"\n', textwrap.indent(intro(gpu), "    ")]
+        tab = short(gpu["gpu"]).removeprefix("Radeon RX ")
+        page += [f'=== "{tab}"\n', textwrap.indent(intro(gpu), "    ")]
         for title, cells in names(gpu).items():
             if not gpu["fps"].keys() & cells.keys():  # nothing measured
                 continue
