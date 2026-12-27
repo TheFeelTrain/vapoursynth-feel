@@ -34,7 +34,7 @@ core.vsfeel.Degrain(
 - ### `limit`
     (float[], default: unlimited, range: > 0): Largest allowed change per pixel, as `[luma, chroma]` in the clip's native scale (in 16-bit integer, `256` equals one 8-bit step).
 - ### `weights`
-    (int[], default: equal): Relative weight for each frame: `2 * radius + 1` non-negative integers from the last frame to the first, with the current frame in the middle. `0` excludes a neighboring frame, but the current one still fills in where blocks do not match.
+    (int[], default: equal): Relative weight for each frame, given as `2 * radius + 1` non-negative integers from the last frame to the first, with the current frame in the middle. `0` excludes a neighboring frame, but the current one still fills in where blocks do not match.
 - ### `thscd1`, `thscd2`
     (int / float, defaults: 400, 51.0, ranges: 0..16320, 0..100): Scene-change detection limits so frames across a cut are not blended. `thscd1` is the difference (same scale as `thsad`) that marks a block as changed, and `thscd2` is the percentage of changed blocks that triggers a scene change.
 - ### `center`

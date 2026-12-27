@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - 12 new filters and functions have been added
   - AddNoise, a GPU version of vs-noise, the standalone noise step from Grainer
-  - Compensate, a GPU version of MVUtensils' filter that takes the vectors of AnalyseMany as well: the moved neighbors come in one clip for a temporal denoiser, or with `interleave=0` as separate clips
+  - Compensate, a GPU version of MVUtensils' filter that takes the vectors of AnalyseMany as well. The moved neighbors come in one clip for a temporal denoiser, or with `interleave=0` as separate clips
   - ContraDehalo, a GPU version of `vsrgtools.contrasharpening_dehalo` to restore sharpness after dehaloing
   - Median, a GPU version of zsmooth's filter with a radius of up to 3
   - Model, which runs ArtCNN's ONNX files like a vs-mlrt plugin. `vsfeel.Backend` uses it for vs-jetpack's `ArtCNN`
@@ -28,7 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - EEDI3 and EEDI3H with `hp=1` no longer hang RTX 50 cards when a plane has certain odd sizes, such as the chroma of a 4:2:0 clip cropped to 1914 pixels
 - NLMeans no longer hangs RTX 50 cards with `d=0`, `a=1`, and `s=7` on a 16-bit YUV444 or RGB clip with an `rclip`
-- `feel_aa`: the built-in Prewitt edge mask matches `based_aa` up to the edge of the frame, and `show_mask` returns a full-range clip (in half floats it keeps the range of the source, as in `based_aa`)
+- `feel_aa`: the built-in Prewitt edge mask matches `based_aa` up to the edge of the frame, and `show_mask` returns a full-range clip. In half floats, `show_mask` keeps the range of the source, as in `based_aa`
 - `feel_aa` no longer ignores the settings of an edge detector, such as `Prewitt(multi=2)`
 - `feel_degrain`: the error for `blksize=8` with the default `refine` says what to change
 - FineDehalo: the error for a `blur` above 7 names an argument that exists

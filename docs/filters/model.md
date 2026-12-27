@@ -6,7 +6,7 @@ ArtCNN doubles the size of anime, or repairs chroma (color planes) and JPEG dama
 
 On NVIDIA cards, vsfeel automatically uses the card's matrix units (tensor cores), running `R16F96` 1.3x to 1.7x as fast as TensorRT at its best settings and `R8F64` 1.0x to 1.2x as fast. For `C4F32` and `C4F16`, speed ranges from 0.75x to 1.5x on RTX 30 cards and newer, depending on the card and clip format, though `C4F16` is clearly faster when frames stay on the GPU. On Radeon cards, vsfeel is faster than MIGraphX. See [Performance](../performance.md) for speeds by card.
 
-RTX 20 cards need driver 615 or newer to use their matrix units (without them, TensorRT is still more than twice as fast). Radeon cards from the RX 7000 series on use theirs on Linux.
+RTX 20 cards need driver 615 or newer to use their matrix units. Without them, TensorRT is still more than twice as fast. Radeon cards from the RX 7000 series on use theirs on Linux.
 
 ```python
 core.vsfeel.Model(
@@ -29,12 +29,12 @@ core.vsfeel.Model(
     | `R8F64_Chroma`, `R8F64_Chroma_DN` | YUV 4:4:4 | The same clip with new U and V planes |
     | `R8F64_JPEG420`, `R8F64_JPEG444` | RGB (or YUV 4:4:4, for a network that was trained on it) | The same format |
 
-    **Float clips go to the network unchanged, expecting 0 to 1 in every plane.** That includes U and V, which run from -0.5 to 0.5 in VapourSynth and the other filters here, so add 0.5 before and subtract 0.5 after (vs-jetpack does this automatically). 16-bit integer clips need no adjustment: they are converted using `_Range` (`1` = full range, `0` or absent = limited range, except in RGB where absent means full).
+    **Float clips go to the network unchanged, expecting 0 to 1 in every plane.** That includes U and V, which run from -0.5 to 0.5 in VapourSynth and the other filters here, so add 0.5 before and subtract 0.5 after (vs-jetpack does this automatically). 16-bit integer clips need no adjustment. They are converted using `_Range` (`1` = full range, `0` or absent = limited range, except in RGB where absent means full).
 
 - ### `network_path`
     (string): Path to the ONNX file. It must use one of ArtCNN's two layouts (3x3 convolutions with ReLU, or residual blocks with SiLU) at 16, 32, 64, or 96 channels. Unsupported networks such as Waifu2x and DPIR return an error explaining what does not match.
 - ### `overlap`, `tilesize`
-    (int[], defaults: 0, full frame): Accepted as width and height for vs-mlrt compatibility, but ignored. Frames are always processed in seamless strips that match whole-frame output (unlike tiled backends, which can differ along tile edges) while keeping memory use low.
+    (int[], defaults: 0, full frame): Accepted as width and height for vs-mlrt compatibility, but ignored. Frames are always processed in seamless strips that match whole-frame output and keep memory use low. Tiled backends can differ along tile edges.
 - ### `flexible_output_prop`
     (string, optional): Store each output plane as a gray frame in the frame properties `<name>0`, `<name>1`, and so on, for `std.PropToClip`. The function then returns a dict with `clip` and `num_planes`. Used by vs-jetpack for the chroma networks.
 

@@ -18,9 +18,9 @@ core.vsfeel.AWarp(
 ## Parameters
 
 - ### `mask`
-    (clip): Edge mask guiding the warp. Must match `clip` in format, dimensions, and frame count, or `clip` can be 4x the width and height of `mask` for higher precision (output matches `mask`'s size). Upscale that 4x clip with `src_left=0.375` and `src_top=0.375`, or the output shifts. With a 4x clip, `planes` must include every plane.
+    (clip): Edge mask guiding the warp. Must match `clip` in format, dimensions, and frame count, or `clip` can be 4x the width and height of `mask` for higher precision. The output matches `mask`'s size. Upscale that 4x clip with `src_left=0.375` and `src_top=0.375`, or the output shifts. With a 4x clip, `planes` must include every plane.
 - ### `depth_h`, `depth_v`
-    (int[], defaults: 3, `depth_h`, range: -128..127): Horizontal and vertical warp strength. Higher positive values pull lines thinner; negative values blur. Accepts one value per plane, or one value for luma (brightness) with subsampled chroma (color) halved in each subsampled direction.
+    (int[], defaults: 3, `depth_h`, range: -128..127): Horizontal and vertical warp strength. Higher positive values pull lines thinner, and negative values blur. Accepts one value per plane, or one value for luma (brightness) with subsampled chroma (color) halved in each subsampled direction.
 - ### `mask_first_plane`
     (int, default: 1 for YUV): Set to `1` to use the mask's luma plane for all planes. Ignored on 4:4:4 clips, where each plane uses the matching plane of `mask`.
 - ### `planes`

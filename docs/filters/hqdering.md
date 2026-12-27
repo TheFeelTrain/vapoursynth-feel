@@ -29,9 +29,9 @@ core.vsfeel.HQDering(
 `drrep`, `dark_thr`, `bright_thr`, and `elast` take one value for all planes or one per plane.
 
 - ### `smooth`
-    (clip, optional): Custom smoothed clip blended in around lines; by default, a light blur and median of `clip`. Must match `clip` in format, dimensions, and frame count (may be gray when processing luma, the brightness plane, only).
+    (clip, optional): Custom smoothed clip blended in around lines. By default, a light blur and median of `clip`. Must match `clip` in format, dimensions, and frame count (may be gray when processing luma, the brightness plane, only).
 - ### `ringmask`
-    (clip, optional): Custom mask (a grayscale image marking where to smooth); by default, built around detected lines with the five settings below. May always be gray.
+    (clip, optional): Custom mask (a grayscale image marking where to smooth). By default, built around detected lines with the five settings below. May always be gray.
 - ### `mrad`
     (int, default: 1, range: 0..14): How far outward from lines the ringing mask reaches, in pixels.
 - ### `msmooth`
@@ -45,9 +45,9 @@ core.vsfeel.HQDering(
 - ### `contra`
     (float, default: 1.4): Strength of sharpening applied to `smooth` to recover lost crispness. `0` turns it off.
 - ### `drrep`
-    (int[], default: 24, range: 0..24 or 26..28): [Repair](repair.md) mode used to restore detail; `0` turns it off. Recommended modes are `24`, `23`, `13`, `12`, and `1`.
+    (int[], default: 24, range: 0..24 or 26..28): [Repair](repair.md) mode used to restore detail. `0` turns it off. Recommended modes are `24`, `23`, `13`, `12`, and `1`.
 - ### `ref`
-    (clip, optional): Reference clip used for `dark_thr` and `bright_thr`; defaults to `clip`. Same format rules as `smooth`.
+    (clip, optional): Reference clip used for `dark_thr` and `bright_thr`. Defaults to `clip`. Same format rules as `smooth`.
 - ### `dark_thr`, `bright_thr`
     (float[], defaults: 12, `dark_thr / 4`, range: 0..255): Maximum darkening and brightening allowed per pixel, on an 8-bit scale.
 - ### `elast`

@@ -36,9 +36,9 @@ vsfeel.feel_aa(
 - ### `downscaler`
     (default: `None`): Scaler used to shrink back to the original size. Defaults to `Box`, or `Catrom` when `rfactor` is not a whole number.
 - ### `supersampler`
-    (default: `ArtCNN`): Upscaler used before antialiasing. `Point`, `Bilinear`, `Bicubic`, `Lanczos`, `Spline`, and [`vsfeel.NNEDI3`](backend.md#vsfeelnnedi3) run on the GPU; others like `ArtCNN` upload once after upscaling. `ArtCNN(backend=vsfeel.Backend)` runs on the GPU through [Model](../filters/model.md), without another runtime.
+    (default: `ArtCNN`): Upscaler used before antialiasing. `Point`, `Bilinear`, `Bicubic`, `Lanczos`, `Spline`, and [`vsfeel.NNEDI3`](backend.md#vsfeelnnedi3) run on the GPU. Others like `ArtCNN` upload once after upscaling. `ArtCNN(backend=vsfeel.Backend)` runs on the GPU through [Model](../filters/model.md), without another runtime.
 - ### `antialiaser`
-    (default: `EEDI3`): Antialiaser run on the upscaled clip; defaults to [`vsfeel.EEDI3`](backend.md#vsfeeleedi3), which has `based_aa`'s settings. Extra keyword arguments are forwarded to it.
+    (default: `EEDI3`): Antialiaser run on the upscaled clip. Defaults to [`vsfeel.EEDI3`](backend.md#vsfeeleedi3), which has `based_aa`'s settings. Extra keyword arguments are forwarded to it.
 - ### `prefilter`
     (default: `False`): Prefiltered clip or function applied before antialiasing.
 - ### `postfilter`

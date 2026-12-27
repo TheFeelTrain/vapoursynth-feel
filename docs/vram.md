@@ -1,4 +1,4 @@
-# VRAM Usage
+# VRAM usage
 
 A GPU with 8 GB is enough for every filter here, at 2160p as well. The table shows the most VRAM a script needs with only this filter in it: 4:2:0 clips with 16 bits, 16 frames at once, and the limit VapourSynth sets itself on a GPU with 8 GB. Measured on an RTX 5070 Ti Laptop. A Radeon 8060S takes about the same, except for EEDI3 with up to 3.8 GB at 2160p. Hover over a name for its settings.
 
@@ -21,9 +21,9 @@ A GPU with 8 GB is enough for every filter here, at 2160p as well. The table sho
 | [EEDI3](filters/eedi3.md "core.vsfeel.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | 1.4 GB | 2.8 GB | [Unsharpen](filters/unsharpen.md "core.vsfeel.Unsharpen(clip)") | 0.4 GB | 1.0 GB |
 | [EEDI3AA](filters/eedi3aa.md "core.vsfeel.EEDI3AA(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | 2.2 GB | 3.3 GB | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | 0.6 GB | 1.5 GB |
 
-Note that a script that does nothing but upload and download takes 0.1 GB at 1080p and 0.5 GB at 2160p.
+A script that does nothing but upload and download takes 0.1 GB at 1080p and 0.5 GB at 2160p.
 
-## Multiple Filters
+## Multiple filters
 
 Multiple filters share the 16 frames, so a script needs less than their sum:
 
@@ -32,16 +32,16 @@ Multiple filters share the 16 frames, so a script needs less than their sum:
 | `feel_degrain` as `ref`, BM3D on luma, and WNNM on chroma | 2.8 GB | 5.9 GB |
 | BasedAA, FineDehalo, and Deband | 3.2 GB | 6.4 GB |
 
-## What Affects VRAM Usage
+## What affects VRAM usage
 
 - **Frames at once:** vspipe works on as many frames as your CPU has threads. With 8, 16, and 32 frames, `feel_degrain` takes 1.2, 1.5, and 1.8 GB at 1080p.
 - **Bit depth:** In 32-bit float, `feel_degrain` takes 2.5 GB instead of 1.5 GB, and BM3D 1.2 GB instead of 0.9 GB.
 - **Settings:** BM3D takes 0.5 GB with `radius=0` and 1.0 GB with `radius=4`.
 - **The GPU's VRAM:** EEDI3, EEDI3AA, BasedAA, and `feel_aa` compute more frames together on a larger GPU. BasedAA takes 4.0 GB instead of 3.1 GB on a GPU with 12 GB.
 
-## Setting a Limit
+## Setting a limit
 
-VapourSynth sets its limit to two thirds of the VRAM that is free when the script starts, or to an eighth of the RAM at most on integrated graphics. When a script reaches it, fewer frames run at once: it gets slower, but it doesn't stop. One frame always runs, so a script can also go over the limit.
+VapourSynth sets its limit to two thirds of the VRAM that is free when the script starts, or to an eighth of the RAM at most on integrated graphics. When a script reaches the limit, fewer frames run at once. The script gets slower, but it doesn't stop. One frame always runs, so a script can also go over the limit.
 
 To leave more for other programs, set a lower limit at the top of the script:
 

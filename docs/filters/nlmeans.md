@@ -23,7 +23,7 @@ core.vsfeel.NLMeans(
 ## Parameters
 
 - ### `d`
-    (int, default: 1, range: 0..16): How many frames before and after the current one to use. `0` works on each frame alone (about 3x faster); `2` is slower.
+    (int, default: 1, range: 0..16): How many frames before and after the current one to use. `0` works on each frame alone and is about 3x faster, while `2` is slower.
 - ### `a`
     (int, default: 2, range: 1..64): Search window radius in pixels within each frame. Larger windows get much slower (about 3x as slow at `4`, 10x at `8`).
 - ### `s`

@@ -2,7 +2,7 @@
 
 Vulkan version of [zsmooth](https://github.com/adworacz/zsmooth)'s Median by adworacz.
 
-Replaces each pixel with the [median](https://en.wikipedia.org/wiki/Median_filter) of the box around it: the value in the middle once all of them are sorted. That removes single odd pixels and thin lines, but keeps edges sharp.
+Replaces each pixel with the [median](https://en.wikipedia.org/wiki/Median_filter) of the box around it, which is the middle value once all of them are sorted. That removes single odd pixels and thin lines, but keeps edges sharp.
 
 ```python
 core.vsfeel.Median(

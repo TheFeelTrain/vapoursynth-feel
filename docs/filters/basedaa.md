@@ -4,7 +4,7 @@ Vulkan version of `based_aa` from [vs-jetpack](https://github.com/Jaded-Encoding
 
 Smooths [aliasing](https://en.wikipedia.org/wiki/Jaggies) (jagged, stair-stepped lines) on edges while leaving the rest of the frame untouched. It doubles the frame size, antialiases the edges with [EEDI3](eedi3.md), and scales back down.
 
-BasedAA is a single filter: it always upscales with NNEDI3, needs no vs-jetpack, and is faster than [`vsfeel.feel_aa`](../functions/feel_aa.md). That Python function chains several filters so you can swap steps, such as upscaling with ArtCNN (`based_aa`'s default). Use it as well for `based_aa`'s `rfactor`, `pscale`, `downscaler`, `prefilter`, and `antialiaser`, for another function as `postfilter`, and for EEDI3's `nrad`, `mdis`, `hp`, and `vcheck`.
+BasedAA is a single filter that always upscales with NNEDI3, needs no vs-jetpack, and is faster than [`vsfeel.feel_aa`](../functions/feel_aa.md). That Python function chains several filters so you can swap steps, such as upscaling with ArtCNN (`based_aa`'s default). Use it as well for `based_aa`'s `rfactor`, `pscale`, `downscaler`, `prefilter`, and `antialiaser`, for another function as `postfilter`, and for EEDI3's `nrad`, `mdis`, `hp`, and `vcheck`.
 
 ```python
 core.vsfeel.BasedAA(
@@ -23,9 +23,9 @@ core.vsfeel.BasedAA(
 ## Parameters
 
 - ### `mask`
-    (clip, optional): Custom edge mask (a grayscale image where brighter pixels get more antialiasing); by default, one is built using `mask_thr`. Black (`0`) pixels skip the edge search, so a tighter mask runs faster. Must match `clip` in dimensions, frame count, bit depth, and integer/float type, and may be gray. For `based_aa`'s `mask=False` (antialias the whole frame), pass a white clip.
+    (clip, optional): Custom edge mask (a grayscale image where brighter pixels get more antialiasing). By default, one is built using `mask_thr`. Black (`0`) pixels skip the edge search, so a tighter mask runs faster. Must match `clip` in dimensions, frame count, bit depth, and integer/float type, and may be gray. For `based_aa`'s `mask=False` (antialias the whole frame), pass a white clip.
 - ### `mask_thr`
-    (int, default: 60, range: 0..255): Edge threshold for the built-in mask. Higher values restrict antialiasing to stronger edges; lower values include fainter ones. Ignored when `mask` is given.
+    (int, default: 60, range: 0..255): Edge threshold for the built-in mask. Higher values restrict antialiasing to stronger edges, and lower values include fainter ones. Ignored when `mask` is given.
 - ### `alpha`, `beta`, `gamma`
     (float, defaults: 0.125, 0.25, 40): Edge-connection weights passed to [EEDI3](eedi3.md).
 - ### `vthresh`

@@ -43,17 +43,17 @@ Parameters with `[]` (except `planes`) take one value for all planes or one per 
 - ### `rx`, `ry`
     (int, defaults: 2, `rx`, range: 0..6): Horizontal and vertical width in pixels of the halo band around detected lines.
 - ### `thmi`, `thma`
-    (float[], defaults: 80, 128, range: 0..255 on integer clips): Lower and upper edge thresholds for finding lines. Below `thmi` is not a line, above `thma` is a line, and values in between fade smoothly. Integer clips clamp values above 255 to the peak; float clips use them as given.
+    (float[], defaults: 80, 128, range: 0..255 on integer clips): Lower and upper edge thresholds for finding lines. Below `thmi` is not a line, above `thma` is a line, and values in between fade smoothly. Integer clips clamp values above 255 to the peak, and float clips use them as given.
 - ### `thlimi`, `thlima`
-    (float[], defaults: 50, 100, range: 0..255 on integer clips): Lower and upper thresholds for the mask that excludes closely packed lines. Integer clips clamp values above 255 to the peak; float clips use them as given.
+    (float[], defaults: 50, 100, range: 0..255 on integer clips): Lower and upper thresholds for the mask that excludes closely packed lines. Integer clips clamp values above 255 to the peak, and float clips use them as given.
 - ### `exclude`
     (int[], default: 1): Set to `1` to skip areas with closely packed lines, such as text.
 - ### `pre_ss`
-    (int, default: 1, values: 1, 2, or 4): Upscale with [NNEDI3](nnedi3.md) before dehaloing for cleaner results. `2` is about 3.6x as slow and `4` is much slower; cannot be used with `edgemask` or `dehaloed`.
+    (int, default: 1, values: 1, 2, or 4): Upscale with [NNEDI3](nnedi3.md) before dehaloing for cleaner results. `2` is about 3.6x as slow, and `4` is much slower. Cannot be used with `edgemask` or `dehaloed`.
 - ### `planes`
-    (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only). In vs-jetpack, `planes=None` processes all planes; here, it is the same as leaving `planes` out, so pass `planes=[0, 1, 2]`.
+    (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only). In vs-jetpack, `planes=None` processes all planes. Here, it is the same as leaving `planes` out, so pass `planes=[0, 1, 2]`.
 - ### `edgemask`
-    (clip, optional): Custom edge mask (a clip marking lines); by default, built with Robinson3. Must match `clip` in format, dimensions, and frame count (may be gray when processing luma only).
+    (clip, optional): Custom edge mask (a clip marking lines). By default, built with Robinson3. Must match `clip` in format, dimensions, and frame count (may be gray when processing luma only).
 - ### `dehaloed`
     (clip, optional): Custom dehaloed clip to apply inside the halo band instead of running DehaloAlpha. Same format rules as `edgemask`.
 - ### `show_mask`

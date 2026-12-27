@@ -18,14 +18,14 @@ core.vsfeel.DeblockQED(
 
 ## Parameters
 
-`quant`, `alpha`, and `beta` each take `[border, interior]` (for block borders and interiors, not per plane); a single value sets only the border.
+`quant`, `alpha`, and `beta` each take `[border, interior]` for block borders and interiors, not per plane. A single value sets only the border.
 
 - ### `quant`
     (int[], default: `[24, 26]`, range: 0..60): Overall deblocking strength. Higher values smooth stronger blocking (for example, `[30, 32]`).
 - ### `alpha`
-    (int[], default: `[1, 1]`): Offset added to `quant` for the largest step that gets smoothed and the largest change allowed. Can be negative; `quant + alpha` is clamped to `0..60`, and values below `16` do nothing.
+    (int[], default: `[1, 1]`): Offset added to `quant` for the largest step that gets smoothed and the largest change allowed. Can be negative. `quant + alpha` is clamped to `0..60`, and values below `16` do nothing.
 - ### `beta`
-    (int[], default: `[2, 2]`): Offset added to `quant` for how flat both sides of a border must be before deblocking runs. Can be negative; `quant + beta` is clamped to `0..60`, and values below `16` do nothing.
+    (int[], default: `[2, 2]`): Offset added to `quant` for how flat both sides of a border must be before deblocking runs. Can be negative. `quant + beta` is clamped to `0..60`, and values below `16` do nothing.
 - ### `chroma_mode`
     (int, default: 0): How chroma (color) planes are deblocked:
 

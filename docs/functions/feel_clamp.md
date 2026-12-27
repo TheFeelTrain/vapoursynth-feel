@@ -2,7 +2,7 @@
 
 Vulkan version of `mc_clamp` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy.
 
-Limits a filtered clip to the range of its source: each pixel stays between the lowest and highest source values at that spot across the current frame and its motion-aligned neighbors. That way a strong sharpener adds almost no halos.
+Limits a filtered clip to the range of its source. Each pixel stays between the lowest and highest source values at that spot across the current frame and its motion-aligned neighbors. That way a strong sharpener adds almost no halos.
 
 It is a Python function that needs vs-jetpack and takes motion vectors from [feel_degrain](feel_degrain.md) or [AnalyseMany](../filters/analysemany.md).
 
@@ -34,7 +34,7 @@ vsfeel.feel_clamp(
 - ### `time`
     (float, default: 100.0, range: 0..100): How far to move the blocks, as a percentage of their motion.
 - ### `thscd`
-    (default: `None`): Scene-change limits; see `thscd1` and `thscd2` in [Compensate](../filters/compensate.md). If every neighbor counts as a scene change, for example with heavy noise, only the range of `src` itself is left, which undoes the filter with `clamp=0`. Raise the first limit if that happens.
+    (default: `None`): Scene-change limits. See `thscd1` and `thscd2` in [Compensate](../filters/compensate.md). If every neighbor counts as a scene change, for example with heavy noise, only the range of `src` itself is left, which undoes the filter with `clamp=0`. Raise the first limit if that happens.
 
 Accepts gray and YUV clips in 8- to 16-bit integer, half float, or 32-bit float.
 

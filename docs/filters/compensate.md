@@ -17,7 +17,7 @@ core.vsfeel.Compensate(
 )
 ```
 
-## What You Get
+## What you get
 
 - **With vectors from [AnalyseMany](analysemany.md):** `2 * radius + 1` frames for every frame of `clip`, in order of time. The middle one is the frame itself, and the others are its neighbors, moved to match it. Run a temporal denoiser on this clip, then keep the middle frames with `std.SelectEvery`.
 - **With vectors from AnalyseMany and `interleave=0`:** a list with a clip for each neighbor, without `clip` itself: the next frame, the previous one, the second next, the second previous, and so on. Each clip has the length and frame rate of `clip`.
