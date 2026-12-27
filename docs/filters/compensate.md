@@ -17,13 +17,13 @@ core.vsfeel.Compensate(
 )
 ```
 
-## What you get
+## Output
 
 - **With vectors from [AnalyseMany](analysemany.md):** `2 * radius + 1` frames for every frame of `clip`, in order of time. The middle one is the frame itself, and the others are its neighbors, moved to match it. Run a temporal denoiser on this clip, then keep the middle frames with `std.SelectEvery`.
 - **With vectors from AnalyseMany and `interleave=0`:** a list with a clip for each neighbor, without `clip` itself: the next frame, the previous one, the second next, the second previous, and so on. Each clip has the length and frame rate of `clip`.
 - **With vectors from [Analyse](analyse.md):** one frame for every frame of `clip`, moved to match it. Which neighbor it comes from was chosen with `delta` in Analyse.
 
-Where there is no neighbor, or a scene cut lies in between, you get the frame of `clip` itself.
+Where there is no neighbor, or a scene cut lies in between, the output is the frame of `clip` itself.
 
 ## Parameters
 
