@@ -288,6 +288,12 @@ float weight(float sum) {
                 NARROW(den > 0.0 ? s + acc[c * VN + i] / den : s); \
         }
 
+// Word `i` of tile `t`, whose first sample is (x, y) of plane `p`.
+void load_far(int t, int i, int p, int x, int y) {
+    far_tile[t * FAR_TILE + i] =
+        packed_or_zero(p, x + (i % FAR_W) * PER_WORD, y + i / FAR_W);
+}
+
 void main() {
     const int lid = int(gl_LocalInvocationID.x);
     // vkCmdDispatchBase would do this too, but NVIDIA's driver 580 can take a cached
@@ -345,11 +351,12 @@ void main() {
                 const int p = ((t + (CLIPS - 1) * CHANNELS) %
                                (CLIPS * CHANNELS)) * LAYERS + NLM_D + u;
                 // As many turns for every lane: where one of 32 took one more, RTX 50
-                // cards hung (LOOP_END in notes/GRAINER.md).
-                for (int i = lid; i < (FAR_TILE + THREADS - 1) / THREADS * THREADS; i += THREADS)
-                    if (i < FAR_TILE)
-                        far_tile[t * FAR_TILE + i] = packed_or_zero(
-                            p, fx - lead + (i % FAR_W) * PER_WORD, fy + i / FAR_W);
+                // cards hung (LOOP_END in notes/GRAINER.md). The words that are left come
+                // after the loop: a test in every turn cost up to 12%.
+                for (int i = lid; i < FAR_TILE / THREADS * THREADS; i += THREADS)
+                    load_far(t, i, p, fx - lead, fy);
+                if (lid < FAR_TILE % THREADS)
+                    load_far(t, FAR_TILE / THREADS * THREADS + lid, p, fx - lead, fy);
             }
 
             const int offsets = (BLOCK * BLOCK) >> SHARE;
