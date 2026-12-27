@@ -1,4 +1,4 @@
-"""``core.vsfeel.Super``, ``Degrain`` and ``Compensate`` against MVUtensils.
+"""``core.vsfeel.Super``, ``Degrain``, ``Compensate``, and the masks against MVUtensils.
 
 They get MVUtensils' own vectors, so a wrong search cannot hide or cause an
 error here. Integers must be identical. MVUtensils' floats depend on the CPU: ours are
@@ -53,6 +53,13 @@ def cuts(fmt, size):
     """Two frames, then two of their negative, and so on."""
     clip = make_clip(fmt, size)[:8]
     return core.std.FrameEval(clip, lambda n: clip if n % 4 < 2 else clip.std.Invert())
+
+
+def pan(fmt, size):
+    """The test clip through a window that moves by 10 and 4 pixels per frame."""
+    clip = make_clip(fmt)[:5]
+    window = [clip.std.CropAbs(*size, left=10 * n, top=4 * n) for n in range(5)]
+    return core.std.FrameEval(window[0], lambda n: window[n])
 
 
 def blocks(blksize):
@@ -335,6 +342,120 @@ def test_compensate_half_is_rounded_float(tmp_path):
     assert_same(actual, [p.astype(np.float16) for p in expected], tmp_path, "f16")
 
 
+MASKS = ("SADMask", "VectorLengthMask", "OcclusionMask")
+KEEP = {"thscd1": 16320, "thscd2": 100.0}
+
+
+@pytest.mark.parametrize(
+    "make,fmt,size,blksize,grid,args",
+    [
+        (pan, "YUV420P16", (330, 190), 16, {}, KEEP),
+        (
+            pan,
+            "YUV420P8",
+            (320, 180),
+            8,
+            {},
+            {**KEEP, "gamma": 1.4, "time": 70.0, "ml": 30.0},
+        ),
+        (pan, "GRAY8", (201, 117), 32, {"overlap": 0}, {**KEEP, "gamma": 0.6, "ml": 9.0}),
+        (
+            pan,
+            "YUV420P10",
+            (330, 190),
+            16,
+            {"overlap": 4},
+            {**KEEP, "gamma": 2.3, "time": 33.0},
+        ),
+        (noise, "GRAY16", (200, 120), 8, {}, {**KEEP, "gamma": 0.7, "time": 0.0, "ml": 300.0}),
+        (noise, "GRAY16", (200, 120), 8, {"pel": 1}, {**KEEP, "gamma": 0.0}),
+        (pan, "YUV420PS", (322, 182), 16, {}, KEEP),
+        (pan, "YUV420PS", (322, 182), 16, {}, {**KEEP, "gamma": 1.7, "ml": 25.0}),
+        # Two of three frames next to a cut.
+        (cuts, "YUV420P8", (320, 180), 16, {}, {"scval": 99.6, "ml": 20.0}),
+        (cuts, "YUV420PS", (320, 180), 16, {}, {"scval": 0.25, "thscd1": 300, "thscd2": 40.0}),
+    ],
+    ids=str,
+)
+def test_masks_match_reference(make, fmt, size, blksize, grid, args, tmp_path):
+    """Every direction of AnalyseMany is a clip of its own."""
+    clip = make(fmt, size)[:5]
+    _, vectors = search(clip, 2, blksize, **grid)
+    tol = FLOAT_TOL if fmt.endswith("S") else 0.0
+    for name in MASKS:
+        actual = getattr(core.vsfeel, name)(vectors_from_mvu(vectors), **args)
+        values = set()
+        for i, (mask, one) in enumerate(zip(actual, vectors, strict=True)):
+            expected = getattr(core.mvu, name)(one, **args)
+            assert mask.format.id == expected.format.id
+            for n in range(clip.num_frames):
+                a, b = pixels(mask, n), pixels(expected, n)
+                assert_same(a, b, tmp_path, f"{name} {i}, frame {n}", tol, float(tol > 0))
+                values.update(np.unique(b[0])[:20])
+            assert dict(cpu_node(mask).get_frame(2).props) == dict(expected.get_frame(2).props)
+        assert len(values) > 9 or args.get("gamma") == 0.0, "the reference did nothing"
+
+
+def test_masks_of_half_are_rounded_float():
+    """Within half a step: a driver may round the last sum to a half at once."""
+    vectors = vectors_from_mvu(search(pan("YUV420PS", (320, 180)), 1, 16)[1])
+    made = list(vectors.get_frame(1).props["FeelVectors"])
+    made[20] = 16  # as of a half clip
+    halves = vectors.std.SetFrameProps(FeelVectors=made)
+    for name in MASKS:
+        half, single = (getattr(core.vsfeel, name)(v, **KEEP)[1] for v in (halves, vectors))
+        assert half.format.id == vs.GRAYH
+        a, b = pixels(half, 1)[0], pixels(single, 1)[0]
+        assert np.all(np.abs(a - b) <= np.spacing(a) / 2 + 1e-9), name
+
+
+@pytest.mark.parametrize("args", [{}, {"thscd1": 100, "thscd2": 10.0}], ids=str)
+def test_scene_detection_matches_reference(args):
+    """From AnalyseMany the nearest frame to either side counts, from Analyse the only one."""
+    clip = cuts("YUV420P16", (320, 180))
+    _, (following, previous, _, far) = search(clip, 2, 16)
+    expected = clip
+    for one in (following, previous):
+        expected = core.mvu.SCDetection(expected, one, **args)
+    many = vectors_from_mvu([far, previous, following])
+
+    def found(node):
+        props = [f.props for f in cpu_node(node).frames()]
+        return [(p.get("_SceneChangePrev"), p.get("_SceneChangeNext")) for p in props]
+
+    for given in (clip, core.std.GPUUpload(clip)):
+        actual = core.vsfeel.SCDetection(given, many, **args)
+        assert actual.gpu_resident == given.gpu_resident
+        assert found(actual) == found(expected)
+    assert len(set(found(expected))) > 1
+    one = core.vsfeel.SCDetection(clip, vectors_from_mvu([far]), **args)
+    assert found(one) == found(core.mvu.SCDetection(clip, far, **args))
+
+
+@pytest.mark.parametrize(
+    "args,message",
+    [
+        ({"ml": 0.0}, "ml"),
+        ({"gamma": -1.0}, "gamma"),
+        ({"time": 101.0}, "time"),
+        ({"scval": 256.0}, "between 0 and 255"),
+        ({"thscd2": 101.0}, "thscd2"),
+    ],
+    ids=str,
+)
+def test_masks_reject(args, message):
+    clip = core.std.BlankClip(format=vs.GRAY8, width=64, height=64, length=2)
+    vectors = core.vsfeel.Analyse(core.vsfeel.Super(clip, **blocks(8)))
+    with pytest.raises(vs.Error, match=f"SADMask: .*{message}"):
+        core.vsfeel.SADMask(vectors, **args)
+    with pytest.raises(vs.Error, match="SADMask: .*must come from"):
+        core.vsfeel.SADMask(clip)
+    with pytest.raises(vs.Error, match="SADMask: .*is not a clip that"):
+        core.vsfeel.SADMask(core.std.CropAbs(vectors, 16, 2))
+    with pytest.raises(vs.Error, match="SCDetection: .*as many frames"):
+        core.vsfeel.SCDetection(clip, vectors[0])
+
+
 def test_radius_takes_the_nearest_vectors(tmp_path):
     clip = noise("GRAY16", (200, 120))
     sup, vectors = search(clip, 3, 8)
@@ -383,6 +504,17 @@ def test_simultaneous_requests_on_the_gpu(tmp_path):
         with future.result(timeout=120) as f:
             assert f.props["MyTag"] == 7
             assert_same([np.asarray(p).copy() for p in f], serial[n], tmp_path, f"frame {n}")
+
+    # The clips of a mask share a pool.
+    masks, inserted = transfers(lambda: core.vsfeel.OcclusionMask(vectors, **KEEP))
+    assert masks[0].gpu_resident and not inserted, inserted
+    down = [(i, n, cpu_node(mask)) for i, mask in enumerate(masks) for n in range(clip.num_frames)]
+    serial = [pixels(mask, n) for _, n, mask in down]
+    for (i, n, _), future, same in zip(
+        down, [m.get_frame_async(n) for _, n, m in down], serial, strict=True
+    ):
+        with future.result(timeout=120) as f:
+            assert_same([np.asarray(f[0]).copy()], same, tmp_path, f"mask {i}, frame {n}")
 
 
 @pytest.mark.parametrize(

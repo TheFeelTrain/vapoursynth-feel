@@ -21,7 +21,9 @@ nav = [
         { "AnalyseMany" = "filters/analysemany.md" },
         { "Compensate" = "filters/compensate.md" },
         { "Degrain" = "filters/degrain.md" },
+        { "Motion Masks" = "filters/motionmasks.md" },
         { "Recalculate" = "filters/recalculate.md" },
+        { "SCDetection" = "filters/scdetection.md" },
         { "Super" = "filters/super.md" },
     ] },
     { "Interpolation" = [

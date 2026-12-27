@@ -1968,6 +1968,8 @@ void vsfeel_register_grainer(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_hysteresis(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_dfttest(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_motion(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
+void vsfeel_register_motion_masks(const VSPLUGINAPI * vspapi,
+                                  VSPlugin * plugin);
 void vsfeel_register_nlmeans(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_awarp(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_edging(const VSPLUGINAPI * vspapi, VSPlugin * plugin);

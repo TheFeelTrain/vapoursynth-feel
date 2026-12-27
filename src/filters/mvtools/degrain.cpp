@@ -754,20 +754,9 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out, void * userData,
         return set_error("\"time\" must be a percentage from 0 to 100.");
     }
 
-    int64_t thscd1 = vsapi->mapGetInt(in, "thscd1", 0, &error);
-    if (error) {
-        thscd1 = 400;
-    }
-    float thscd2 =
-        static_cast<float>(vsapi->mapGetFloat(in, "thscd2", 0, &error));
-    if (error) {
-        thscd2 = 51.0f;
-    }
-    if (thscd1 < 0 || thscd1 > 8 * 8 * 255) {
-        return set_error("\"thscd1\" must be between 0 and 16320.");
-    }
-    if (!(thscd2 >= 0.0f && thscd2 <= 100.0f)) {
-        return set_error("\"thscd2\" must be a percentage from 0 to 100.");
+    MvSceneLimits scene;
+    if (auto e = mv_scene_limits(in, g, vsapi, scene); !e.empty()) {
+        return set_error(e);
     }
 
     const auto limit = pair("limit", std::numeric_limits<double>::infinity(),
@@ -847,10 +836,8 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out, void * userData,
         .records = records,
         .dirs = dirs,
         .sets = sets,
-        .scd_sad = static_cast<uint32_t>(
-            std::llround(static_cast<double>(thscd1) * scale)),
-        .scd_blocks = static_cast<uint32_t>(static_cast<float>(
-            static_cast<double>(thscd2) * g.nbx * g.nby / 100.0)),
+        .scd_sad = scene.sad,
+        .scd_blocks = scene.blocks,
         .peak = is_float ? 65535 : mv_peak(bits),
         .unit = 2 / g.pel,
         .pel_shift = g.pel / 2,

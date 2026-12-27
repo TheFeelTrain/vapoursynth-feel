@@ -138,7 +138,8 @@ MVUtensils: https://github.com/myrsloik/mvutensils
 Copyright(c)2006 A.G.Balakhnin aka Fizick
 By Fredrik Mellbin. Continues MVTools (https://github.com/dubhater/vapoursynth-mvtools) by
 Manao, Fizick, dubhater, and others
-In: Analyse, AnalyseMany, Compensate, Degrain, Recalculate, Super, feel_degrain
+In: Analyse, AnalyseMany, Compensate, Degrain, OcclusionMask, Recalculate, SADMask, SCDetection,
+Super, VectorLengthMask, feel_degrain
 
 Version 3 or later:
 

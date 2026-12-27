@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -154,6 +155,7 @@ struct MvVectorGeometry {
     int bits { 16 }; // the super's, which the SADs are made from
     int sharp { 2 }; // the super's
     int directions {};
+    int floats {}; // the bits of a float clip's samples, 0 for integers
 
     bool operator==(const MvVectorGeometry &) const = default;
 };
@@ -189,6 +191,38 @@ inline double mv_sad_scale(const MvVectorGeometry & g) {
     const double chroma =
         g.chroma ? 1.0 + 2.0 / ((1 << g.ss_w) * (1 << g.ss_h)) : 1.0;
     return g.blk_x * g.blk_y / 64.0 * chroma * (mv_peak(g.bits) / 255.0);
+}
+
+// A direction with more than `blocks` blocks above `sad` is a scene change.
+struct MvSceneLimits {
+    uint32_t sad {}, blocks {};
+};
+
+// From "thscd1" and "thscd2". Returns what is wrong with them, or nothing.
+inline std::string mv_scene_limits(const VSMap * in, const MvVectorGeometry & g,
+                                   const VSAPI * vsapi,
+                                   MvSceneLimits & limits) {
+    int error = 0;
+    int64_t thscd1 = vsapi->mapGetInt(in, "thscd1", 0, &error);
+    if (error) {
+        thscd1 = 400;
+    }
+    float thscd2 =
+        static_cast<float>(vsapi->mapGetFloat(in, "thscd2", 0, &error));
+    if (error) {
+        thscd2 = 51.0f;
+    }
+    if (thscd1 < 0 || thscd1 > 8 * 8 * 255) {
+        return "\"thscd1\" must be between 0 and 16320.";
+    }
+    if (!(thscd2 >= 0.0f && thscd2 <= 100.0f)) {
+        return "\"thscd2\" must be a percentage from 0 to 100.";
+    }
+    limits.sad = static_cast<uint32_t>(
+        std::llround(static_cast<double>(thscd1) * mv_sad_scale(g)));
+    limits.blocks = static_cast<uint32_t>(static_cast<float>(
+        static_cast<double>(thscd2) * g.nbx * g.nby / 100.0));
+    return {};
 }
 
 namespace mv_detail {
@@ -265,4 +299,30 @@ inline bool mv_import(const VSFrame * frame, MvVectors & m,
                            static_cast<int>(v[head + 2 * i + 1]) };
     }
     return true;
+}
+
+// Frame 0's properties say how a super or vector clip was made.
+template <typename T>
+std::string mv_read_geometry(VSNode * node, const char * what,
+                             const char * makers, T & geometry,
+                             const VSAPI * vsapi) {
+    const std::string name = "\"" + std::string(what) + "\"";
+    char err[512] {};
+    const VSFrame * frame = vsapi->getFrame(0, node, err, sizeof(err));
+    if (!frame) {
+        return "frame 0 of " + name + " failed: " + err;
+    }
+    const bool ok = mv_import(frame, geometry, vsapi);
+    vsapi->freeFrame(frame);
+    return ok ? std::string {}
+              : name + " must come from vsfeel's " + makers + ".";
+}
+
+// Whether a clip has room for the vectors its properties speak of.
+inline bool mv_vectors_fit(const VSVideoInfo & vi, const MvVectorGeometry & g) {
+    return vi.format.colorFamily == cfGray &&
+           vi.format.sampleType == stInteger && vi.format.bitsPerSample == 32 &&
+           g.nbx >= 1 && g.nby >= 1 && g.blk_x > g.overlap_x &&
+           g.blk_y > g.overlap_y && vi.width == mv_vector_frame_w(g) &&
+           vi.height == mv_vector_frame_h(g);
 }
