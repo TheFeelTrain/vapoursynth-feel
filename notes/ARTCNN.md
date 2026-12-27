@@ -63,6 +63,7 @@ Peak 16-request VRAM screens on RTX 5070 Ti Laptop (`GRAY16` / `YUV444P16`, defa
     | RTX 3060 | 3.4 | 2.3 | | 3.4, 3.5 |
 
   And on the 5090 and 5070 it is 74 dB from ONNX Runtime with 595, 88 dB with every other driver and card tried. Neither has a workaround.
+- **The matrix path in `R8F64` needs a new driver on the RTX 5070 Ti**: 33.0 fps with 595.99.02 and 32.4 with 610.57.04, against 39.3 with 620.73.04, on three machines, while TensorRT stays between 33.4 and 34.9. The RTX 5070 and 5090 already have their full speed with 615.71.09, and the RTX 4070 and 4090 with 595.
 - **Explicit FP16 rounding**: `ENTRY_FIRST` writes `f16vec4` directly at every width (`FirstH8` at `F = 16, 64`; paired `f16vec4` at `F = 32, 96`) so SPIR-V uses round-to-nearest-even, and `C4F32`/`R8F64` fold outer Winograd rows first, raising `R8F64` plain accuracy from 73.7–76.6 dB to 85.0–90.9 dB against CPU ORT FP32; moving `F = 16` off `packHalf2x16` also raised Radeon 8060S `C4F16` (two 1080p frames) from `76.1 -> 80.6–80.7 dB` plain and `77.0–77.1 -> 84.1–84.2 dB` AMD WMMA (`GRAYS`; `73.7–74.3 -> 75.7–76.7 dB` `GRAYH`, neutral `0.99–1.00x` median speed) and raised RTX 2080 Ti (620.70.06) `C4F16` plain 10-frame 1080p mean from `74.77 -> 77.30 dB` `GRAYH` (+2.5 dB on average, better in 9 of 10 frames with bright-frame exceptions) and `77.84 -> 82.42 dB` `GRAYS` (better in 8 of 10 frames), matching RTX 3060 (`77.30` / `82.42 dB`) and eliminating Turing's systematic dark bias while RTX 3060 and RTX 4070 plain outputs stay bit-identical.
 - **Against TensorRT at its best** (TensorRT 11.5.0.63, TensorRT-RTX 1.8.2.18, vs-jetpack 3.0.0 with `fp16=True`, 1080p, half-float clips, 16 requests, both orders, 2026-12-26). fps, ours / our cooperative matrix path / TensorRT / TensorRT-RTX, with the fewest streams within 2% of the fastest in brackets. From RAM to RAM:
 
@@ -108,7 +109,7 @@ Peak 16-request VRAM screens on RTX 5070 Ti Laptop (`GRAY16` / `YUV444P16`, defa
   |---|---|---|
   | RTX 5090 | 615.71.09 | `R8F64`, `R16F96` |
   | RTX 5090, another host | 620.73.04 | `C4F32`, `C4F16` |
-  | RTX 4090 | not noted | all four |
+  | RTX 4090 | 595.99.02 | all four |
   | RTX 5070 Ti | 620.73.04 | `R8F64`, `C4F32` |
   | RTX 5070 Ti, another host | 595.99.02 | `R16F96`, `C4F16` |
   | RTX 5070 | 615.71.09 | all four |
