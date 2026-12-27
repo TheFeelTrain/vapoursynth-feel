@@ -148,13 +148,16 @@ def test_size(kind):
     assert_matches(make_clip("YUV420P16"), kind, size=[3.0, 1.7])
 
 
+UP = [[1.02], [1.5], [2], [3.3], [2.7, 1.03], [1, 2]]
+DOWN = [[0.25], [1 / 3], [0.5], [0.97], [1, 0.6], [0.7, 1.4], [0.4, 3.3]]
+
+
 @pytest.mark.parametrize(
-    "scale",
-    [[1.02], [1.5], [2], [3.3], [2.7, 1.03], [1, 2]]
-    + [[0.25], [1 / 3], [0.5], [0.97], [1, 0.6], [0.7, 1.4], [0.4, 3.3]],
+    "fmt,scale",
+    [("YUV420P16", scale) for scale in UP + DOWN]
+    + [(fmt, scale) for fmt in ("YUV420P8", "YUV422PS") for scale in ([2.7, 1.03], [1, 0.6])],
     ids=str,
 )
-@pytest.mark.parametrize("fmt", ["YUV420P8", "YUV420P16", "YUV422PS"])
 def test_scale(fmt, scale):
     """Above 1, below 1, and both, where up is in two passes and takes the other axis along."""
     pair = tuple((scale * 2)[:2])
@@ -168,21 +171,22 @@ def test_scale(fmt, scale):
 
 
 @pytest.mark.parametrize(
-    "sharp",
+    "fmt,sharp",
     [
-        [1 / 3, 1 / 3],
-        [0, 0.75],
-        [1, 0],
-        [-1, 1.5],
-        [-0.5, 0.25],
-        [-1, 0],
-        [0, -0.5],
-        [-1, -1],
-        -50.0,
+        ("YUV420P16", [1 / 3, 1 / 3]),
+        ("YUV420P16", [0, 0.75]),
+        ("YUV420P16", [1, 0]),
+        ("YUV420P16", [-1, 1.5]),
+        ("YUV420P16", [-0.5, 0.25]),
+        ("YUV420P16", [-1, 0]),
+        ("YUV420P16", [0, -0.5]),
+        ("YUV420P16", [-1, -1]),
+        ("YUV420P16", -50.0),
+        ("YUV420P8", [-1, 1.5]),
+        ("YUV422PS", [-1, 1.5]),
     ],
     ids=str,
 )
-@pytest.mark.parametrize("fmt", ["YUV420P8", "YUV420P16", "YUV422PS"])
 def test_sharp(fmt, sharp):
     """vs-jetpack's Bicubic with B and C or a sharpness, up, down, and both."""
     for scale in ([1.5, 1.5], [3.3, 3.3], [0.9, 0.9], [0.6, 0.6], [0.25, 0.25], [0.5, 2]):

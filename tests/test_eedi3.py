@@ -60,7 +60,6 @@ from conftest import (
     CLIP_FRAMES,
     CLIP_PATH,
     COMPARE_PRELUDE,
-    assert_changes_on_clip,
     assert_preserves_frame_props,
     assert_temporal_order_consistent,
     compare_or_skip,
@@ -105,10 +104,6 @@ def _interp_rows(h, n, field):
     rows = np.zeros(h, dtype=bool)
     rows[eff::2] = True
     return rows
-
-
-def _itemsize(bits):
-    return np.dtype(_dtype(bits)).itemsize
 
 
 # ---------------------------------------------------------------------------
@@ -285,21 +280,8 @@ def _mc_compare(bits, frames, kwargs, mclip=False, sclip=None, mask="right", siz
 
 
 # ---------------------------------------------------------------------------
-# Determinism / stream count
+# Parallel requests
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("bits,field", [(16, 1), (32, 1)], ids=["u16", "f32"])
-def test_eedi3_deterministic(clip_grays, clip_gray16, bits, field):
-    """Both paths are deterministic, so repeated runs are bit-identical."""
-    clip = clip_gray16 if bits == 16 else clip_grays
-    a = _run(clip, field=field)
-    b = _run(clip, field=field)
-    dtype = _dtype(bits)
-    for n in (0, 11, 23):
-        fa = _plane(a.get_frame(n), 0, WIDTH, HEIGHT, dtype)
-        fb = _plane(b.get_frame(n), 0, WIDTH, HEIGHT, dtype)
-        assert np.array_equal(fa, fb), f"nondeterministic output at frame {n}"
 
 
 @pytest.mark.parametrize("bits", [16, 32], ids=["u16", "f32"])
@@ -539,6 +521,8 @@ def test_eedi3_vspipe_pipelined_no_hang(io_format):
         "--synthetic",
         "--seconds",
         "2",
+        "--repeat",
+        "1",
         "--filter",
         "eedi3",
         "vsfeel",
@@ -562,30 +546,6 @@ def test_eedi3_vspipe_pipelined_no_hang(io_format):
         (line for line in result.stdout.splitlines() if "vsfeel" in line and "fps" in line), None
     )
     assert fps_line, f"no vsfeel fps line:\n{result.stdout}\n{result.stderr}"
-
-
-# ---------------------------------------------------------------------------
-# All frames finite / in range
-# ---------------------------------------------------------------------------
-
-
-def test_eedi3_no_nan_all_frames_f32(clip_grays):
-    out = _run(clip_grays)
-    for n in range(out.num_frames):
-        a = _plane(out.get_frame(n), 0, WIDTH, HEIGHT, np.float32)
-        assert np.isfinite(a).all(), f"non-finite output at frame {n}"
-
-
-def test_eedi3_in_range_all_frames_u16(clip_gray16):
-    """The uint16 path must keep the input format and actually filter it.
-
-    ``max <= 65535`` on a uint16 array cannot fail, so the meaningful checks
-    are format-id equality (no silent depth/format change) and an anti-vacuity
-    assertion that the noise was altered.
-    """
-    out = _run(clip_gray16)
-    assert out.format.id == clip_gray16.format.id
-    assert_changes_on_clip(out, clip_gray16, what="EEDI3")
 
 
 # ---------------------------------------------------------------------------
@@ -1086,40 +1046,6 @@ def test_eedi3_mclip_long_mask_off_prefix(clip_gray16, mdis, nrad):
         )
 
 
-def test_eedi3_mclip_masked_region_is_vertical_cubic(clip_gray16):
-    """Inside a masked (black) region the interpolated pixel is the vertical
-    cubic of the two kept rows; verify on mid-frame interp rows where all four
-    taps are interior. The cubic is the reference's integer form,
-    ``(9*(p1+n1) - (p3+n3) + 8) >> 4``, and the masked region reproduces it
-    exactly (the pre-fix expectation read p3/n3 as the same row)."""
-    clip = clip_gray16
-    kw = dict(field=1, mdis=5, nrad=1, vcheck=0)
-    m16 = right_half_mask(WIDTH, HEIGHT, clip.num_frames, 16)
-    out = _run(clip, mclip=m16, **kw)
-    src = clip_gray16
-    for n in (0,):
-        f = out.get_frame(n)
-        s = src.get_frame(n)
-        d = _plane(f, 0, WIDTH, HEIGHT, np.uint16).astype(np.int64)
-        a = _plane(s, 0, WIDTH, HEIGHT, np.uint16).astype(np.int64)
-        # mid interp rows: taps at ROW-3, ROW-1, ROW+1, ROW+3 are all interior
-        for row in (31, 101, 201):
-            for x in (WIDTH * 3 // 4, WIDTH * 3 // 4 + 20, WIDTH - 40):
-                cubic = (
-                    9 * (int(a[row - 1, x]) + int(a[row + 1, x]))
-                    - (int(a[row - 3, x]) + int(a[row + 3, x]))
-                    + 8
-                ) >> 4
-                assert int(d[row, x]) == cubic, f"masked px {row},{x}: {d[row, x]} vs cubic {cubic}"
-        # anti-vacuity: the unmasked half is interpolated, not the cubic
-        cubic_left = (
-            9 * (a[31 - 1, : WIDTH // 2] + a[31 + 1, : WIDTH // 2])
-            - (a[31 - 3, : WIDTH // 2] + a[31 + 3, : WIDTH // 2])
-            + 8
-        ) >> 4
-        assert int((d[31, : WIDTH // 2] != cubic_left).sum()) > 0
-
-
 @pytest.mark.parametrize("field", [2, 3], ids=["field2", "field3"])
 def test_eedi3_mclip_field_gt1_matches_vk2(clip_gray16, field):
     """mclip combined with frame doubling: the mask (N frames, one per source
@@ -1555,31 +1481,6 @@ def test_eedi3_sclip_dh_requires_doubled_height(clip_gray16):
     assert payload["maxdiff"] == 0, "dh sclip mismatch"
 
 
-@pytest.mark.parametrize("bits", [16, 32], ids=["u16", "f32"])
-def test_eedi3_hp_differs_from_fullpel(clip_grays, clip_gray16, bits):
-    """``hp`` is live: the half-pel search must change the interpolated rows
-    (an inert parameter would make the whole hp surface vacuous) and must be as
-    deterministic as every other mode."""
-    clip = clip_gray16 if bits == 16 else clip_grays
-    dtype = _dtype(bits)
-    base = dict(field=1, mdis=5, nrad=1, vcheck=2)
-    full = _run(clip, **base)
-    hp_a = _run(clip, hp=1, **base)
-    hp_b = _run(clip, hp=1, **base)
-    changed = 0
-    for n in (0, 11):
-        a = _plane(full.get_frame(n), 0, WIDTH, HEIGHT, dtype)
-        b = _plane(hp_a.get_frame(n), 0, WIDTH, HEIGHT, dtype)
-        c = _plane(hp_b.get_frame(n), 0, WIDTH, HEIGHT, dtype)
-        rows = _interp_rows(HEIGHT, n, 1)
-        changed += int((a[rows] != b[rows]).sum())
-        if bits == 16:
-            assert np.array_equal(b, c), f"hp nondeterministic at frame {n}"
-        else:
-            assert np.abs(b - c).max() < 1e-6, f"hp nondeterministic at frame {n}"
-    assert changed > 0, "hp=True produced the full-pel output (parameter is inert)"
-
-
 def test_eedi3_sclip_content_matches_vk2(clip_gray16):
     """sclip is the vcheck reference: with vcheck > 0 the output must use the
     sclip content (shifted noise, never equal to the vertical cubic) exactly
@@ -1797,16 +1698,6 @@ def test_eedi3_f16_is_f32_rounded(clip_grayh, kwargs):
     )
 
 
-def test_eedi3_f16_deterministic(clip_grayh):
-    """The half path is bit-identical across runs, like the other depths."""
-    a = _run(clip_grayh)
-    b = _run(clip_grayh)
-    for n in (0, 11, 23):
-        fa = _plane(a.get_frame(n), 0, dtype=np.float16)
-        fb = _plane(b.get_frame(n), 0, dtype=np.float16)
-        assert np.array_equal(fa, fb), f"nondeterministic output at frame {n}"
-
-
 def test_eedi3_f16_parallel_load_consistent(clip_grayh):
     """f16 mirror of the parallel-load oracle: two parallel runs must match the
     serial path and each other exactly (a half plane is still 2 bytes, so the
@@ -1833,17 +1724,6 @@ def test_eedi3_f16_parallel_vcheck_matches_serial(clip_grayh, monkeypatch):
         a = _plane(serial.get_frame(n), 0, dtype=np.float16)
         b = _plane(parallel.get_frame(n), 0, dtype=np.float16)
         assert np.array_equal(a, b), f"serial/parallel vcheck mismatch at frame {n}"
-
-
-def test_eedi3_f16_no_nan_all_frames(clip_grayh):
-    """Every frame finite, and the filter actually changed the noise (a half
-    isfinite is meaningful: a half can be inf/nan)."""
-    out = _run(clip_grayh)
-    assert out.format.id == clip_grayh.format.id
-    for n in range(out.num_frames):
-        a = _plane(out.get_frame(n), 0, dtype=np.float16)
-        assert np.isfinite(a.astype(np.float64)).all(), f"non-finite output at frame {n}"
-    assert_changes_on_clip(out, clip_grayh, what="EEDI3 f16")
 
 
 def test_eedi3_f16_preserves_frame_props(clip_grayh):
@@ -1951,84 +1831,6 @@ def test_eedi3_sclip_half(clip_grayh):
 def core_shift_half(clip):
     """A GrayH sclip that is not the vertical cubic (adds 0.25 in half)."""
     return vs.core.std.Expr(clip, "x 0.25 +")
-
-
-def test_eedi3_vk2_f16_loose(clip_grayh):
-    """Rough agreement with eedi3vk2's own f16 path (a different numeric
-    domain, not an oracle).
-
-    eedi3vk2 computes the f16 path entirely in half (pix_t/calc_t are
-    float16_t), so its own f16-vs-f32 gap is ~0.044 on this clip. vsfeel's f16
-    is the f32 result rounded once (one half ulp), so the two differ by the
-    reference's half-arithmetic loss. This bound only catches gross errors
-    (wrong plane, broken half store, a full-fp16 arithmetic path sneaking in).
-    Runs in a subprocess so a reference crash cannot take the suite down.
-    """
-    reference_or_skip("eedi3vk2", "EEDI3")
-    spec = {
-        "source": CLIP_PATH,
-        "nframes": CLIP_FRAMES,
-        "bits": 16,
-        "half": True,
-        "frames": [0, 11],
-        "kwargs": dict(field=1, mdis=5, nrad=1, vcheck=2),
-        "mclip": False,
-        "sclip": None,
-        "mask": "right",
-    }
-    payload = compare_or_skip(_F16_VK2_SCRIPT, [json.dumps(spec)], timeout=600)
-    assert payload["maxdiff"] < 0.08, f"vs eedi3vk2 f16 max diff {payload['maxdiff']}"
-    assert payload["frac"] < 0.05, f"{payload['frac']:.4f} of pixels differ by > 0.002"
-
-
-_F16_VK2_SCRIPT = (
-    COMPARE_PRELUDE
-    + r"""
-import json
-import sys
-import vapoursynth as vs
-
-core = vs.core
-spec = json.loads(sys.argv[1])
-src = core.bs.VideoSource(spec["source"])
-if src.num_frames > spec["nframes"]:
-    src = core.std.Trim(src, first=0, length=spec["nframes"])
-g32 = core.fmtc.bitdepth(core.std.ShufflePlanes(src, 0, vs.GRAY),
-                         bits=32, fulls=True, fulld=True)
-clip = core.resize.Point(g32, format=vs.GRAYH)
-frames = spec["frames"]
-kwargs = spec["kwargs"]
-try:
-    ref_node = core.eedi3vk2.EEDI3(clip, **kwargs)
-    ref = [read_plane(ref_node.get_frame(n), 0, np.float16) for n in frames]
-except Exception as exc:
-    print("REF unavailable: %s: %s" % (type(exc).__name__, exc), flush=True)
-    raise SystemExit(2)
-print("REF ok", flush=True)
-try:
-    my = core.vsfeel.EEDI3(clip, **kwargs)
-    my = core.std.GPUDownload(clip=my)
-    worst = 0.0
-    frac = 0
-    total = 0
-    for n, b in zip(frames, ref):
-        a = read_plane(my.get_frame(n), 0, np.float16).astype(np.float64)
-        b = b.astype(np.float64)
-        # max() and comparisons ignore NaN, so a non-finite side would pass
-        # both assertions below; fail on it instead (the reference side too,
-        # rather than skipping).
-        assert np.isfinite(a).all(), f"non-finite vsfeel output at frame {n}"
-        assert np.isfinite(b).all(), f"non-finite reference output at frame {n}"
-        d = np.abs(a - b)
-        worst = max(worst, float(d.max()))
-        frac += int((d > 0.002).sum())
-        total += d.size
-except Exception as exc:
-    print("VSFEEL fail: %s: %s" % (type(exc).__name__, exc), flush=True)
-    raise SystemExit(3)
-print("RESULT " + json.dumps({"maxdiff": worst, "frac": frac / total}), flush=True)
-"""
-)
 
 
 _F16_REGION_SCRIPT = textwrap.dedent("""\

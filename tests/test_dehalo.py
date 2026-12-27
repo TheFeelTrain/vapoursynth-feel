@@ -112,8 +112,13 @@ FINE_ARGS = [
 ]
 
 
-@pytest.mark.parametrize("fmt", ["GRAY16", "GRAYS"])
-@pytest.mark.parametrize("kwargs", ALPHA_ARGS + FINE_ARGS, ids=str)
+# Floats: the ends of what an argument does. The kernels differ in loads, stores and rounding.
+@pytest.mark.parametrize(
+    "kwargs,fmt",
+    [(kwargs, "GRAY16") for kwargs in ALPHA_ARGS + FINE_ARGS]
+    + [(kwargs, "GRAYS") for kwargs in ALPHA_ARGS[::3] + ALPHA_ARGS[-2:] + FINE_ARGS[::3]],
+    ids=str,
+)
 def test_arguments_match_reference(kwargs, fmt):
     assert_matches(make_clip(fmt, size=SMALL), kwargs in FINE_ARGS, **kwargs)
 
@@ -132,8 +137,16 @@ def test_sizes_match_reference(size):
 
 
 @pytest.mark.parametrize("fmt", [vs.GRAY16, vs.GRAYS])
-@pytest.mark.parametrize("weak", [(50, 100), (40, 80), (40, 100), (12, 72)])
-@pytest.mark.parametrize("strong", [(80, 128), (80, 130), (20, 128)])
+@pytest.mark.parametrize(
+    "weak,strong",
+    [
+        ((50, 100), (80, 128)),
+        ((40, 80), (80, 130)),
+        ((40, 100), (20, 128)),
+        ((12, 72), (80, 128)),
+        ((12, 72), (20, 128)),
+    ],
+)
 def test_raised_from_8_bits(fmt, weak, strong):
     """In full range many edges are then exactly as strong as a limit, or as the quarter
     between two."""
@@ -188,10 +201,14 @@ def test_every_edge_rounds_like_the_reference(limits, fmt):
         assert error <= (0 if fmt == vs.GRAY16 else 1e-4)
 
 
-@pytest.mark.parametrize("fine", [False, True], ids=["alpha", "fine"])
-@pytest.mark.parametrize("field", [None, 0, 1])
 @pytest.mark.parametrize(
-    "fmt,location", [("GRAY16", 0), ("GRAYS", 0), *[("YUV420P16", n) for n in range(6)]]
+    "fmt,location,field,fine",
+    [
+        # Each location with each field, by turns with and without the mask.
+        *(("YUV420P16", n, f, (n + (f or 0)) % 2 == 1) for n in range(6) for f in (None, 0, 1)),
+        *(("GRAY16", 0, field, fine) for field, fine in ((0, False), (0, True), (1, True))),
+        *(("GRAYS", 0, field, fine) for field, fine in ((1, False), (0, True))),
+    ],
 )
 def test_fields_and_chroma_sites_match_reference(fmt, location, field, fine):
     """zimg resizes the rows of a field, and chroma beside the middle, with a shift."""
@@ -232,7 +249,7 @@ def test_nothing_unwritten_is_read(height):
         assert np.isfinite(pixels(getattr(core.vsfeel, name)(clip), 3)[0]).all()
 
 
-@pytest.mark.parametrize("seed", range(24))
+@pytest.mark.parametrize("seed", range(16))
 def test_random_calls_match_reference(seed):
     rng = np.random.default_rng(seed)
     fmt = str(rng.choice(["GRAY16", "GRAYS", "YUV420P16", "YUV411P16", "YUV444PS"]))

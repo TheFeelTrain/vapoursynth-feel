@@ -123,7 +123,8 @@ def test_strength_follows_the_range(fmt, tmp_path):
 
 
 @pytest.mark.parametrize("fmt", ["GRAY8", "GRAY16", "YUV444PS"])
-@pytest.mark.parametrize("mode", [0, 1, 2, 3, 4, 6, 8, 10, 12, 14, 17, 18, 20, 21, 23, 26, 27, 28])
+# One mode of every kind; HQDering, which shares the code, has them all.
+@pytest.mark.parametrize("mode", [0, 3, 8, 10, 14, 17, 21, 27])
 def test_contra_sharp(fmt, mode, tmp_path):
     clip = make_clip(fmt)
     flt = softened(clip)
@@ -205,8 +206,13 @@ DEHALO_FORMATS = [
 ]
 
 
-@pytest.mark.parametrize("fmt", DEHALO_FORMATS)
-@pytest.mark.parametrize("kwargs", [{}, {"level": 0.5, "alpha": 1}, {"level": -8}], ids=str)
+@pytest.mark.parametrize(
+    "fmt,kwargs",
+    [(fmt, {}) for fmt in DEHALO_FORMATS]
+    + [(fmt, {"level": 0.5, "alpha": 1}) for fmt in ("GRAY16", "GRAYS")]
+    + [(fmt, {"level": -8}) for fmt in ("GRAY8", "GRAY16", "GRAYS")],
+    ids=str,
+)
 def test_contra_dehalo(fmt, kwargs, tmp_path):
     """On footage, and on noise with both ends of the range."""
     clip = make_clip(fmt)

@@ -32,11 +32,12 @@ class TestRepair(FilterTests):
     second_input = "repairclip"
     switches = ("VSFEEL_REPAIR_STAGE",)
 
-    cases = [Case(fmt, {"mode": [m]}) for fmt in ("GRAY16", "GRAYH", "GRAYS") for m in MODES]
+    # test_ties_and_saturation has every mode in every format. These are about the planes.
+    cases = [Case(fmt, {"mode": [3]}) for fmt in ("GRAY16", "GRAYH", "GRAYS")]
     cases += [
         Case(fmt, {"mode": modes})
         for fmt in ("YUV420P16", "YUV444PH", "RGB48", "RGBH", "RGBS")
-        for modes in ([3, 12, 12], [2, 12, 1], [4, 13, 0], [8, 21, 24])
+        for modes in ([4, 13, 0], [8, 21, 24])
     ]
     cases += [Case("YUV420P16", skip_luma)]
     # Ragged sizes: the pitch is wider than the picture.
@@ -58,11 +59,9 @@ class TestRemoveGrain(FilterTests):
     skip_luma = {"mode": [0, 5, 24]}
     half = {"tol": 1e-7, "share": 1e-3}  # RADV cuts off averages below half's full precision
 
-    cases = [
-        Case(fmt, {"mode": [m]}, **AVERAGES.get((fmt[-1], m), {}))
-        for fmt in ("GRAY8", "GRAY10", "GRAY16", "GRAYH", "GRAYS")
-        for m in MODES
-    ]
+    # Every mode: test_remove_grain_ties_and_saturation. 10 bits run the 16-bit kernel.
+    cases = [Case(fmt, {"mode": [3]}) for fmt in ("GRAY8", "GRAY16", "GRAYH", "GRAYS")]
+    cases += [Case("GRAY10", {"mode": [m]}) for m in (3, 8, 12, 16, 19, 22)]
     cases += [
         Case(fmt, {"mode": modes})
         for fmt in ("YUV420P8", "YUV420P16", "YUV444PH", "RGB24", "RGBS")
@@ -172,9 +171,7 @@ def test_median_of_a_tiny_plane(tmp_path):
 
 
 @pytest.mark.parametrize("mode", [26, 27, 28])
-@pytest.mark.parametrize(
-    "fmt", ["GRAY16", "GRAYH", "GRAYS", "YUV420P16", "YUV444PH", "YUV444PS", "RGB48", "RGBS"]
-)
+@pytest.mark.parametrize("fmt", ["YUV420P16", "YUV444P16", "YUV444PH", "YUV444PS", "RGB48"])
 def test_modes_of_vs_jetpack(fmt, mode, tmp_path):
     """The real clip against itself mirrored, at a ragged size, and ties and saturation."""
     vsrgtools = pytest.importorskip("vsrgtools")

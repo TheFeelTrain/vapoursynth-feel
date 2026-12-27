@@ -143,11 +143,20 @@ def ramp_of(fmt, full):
 CURVES = ((), (1.0,), (0.0, 0.5), (3.5, 0.2), (18.0,), (1.0, 5), (900, 1e-3))
 
 
-@pytest.mark.parametrize("full", [0, 1, None])
-@pytest.mark.parametrize(
-    "fmt",
+FORMATS = (
     "GRAY8 YUV420P8 YUV440P8 YUV422P10 YUV420P12 GRAY16 YUV420P16 YUV444P16 GRAY32 "
-    "GRAYH YUV420PH GRAYS YUV444PS".split(),
+    "GRAYH YUV420PH GRAYS YUV444PS"
+).split()
+
+
+# Each range for 8 and 16 bits and floats, and one or two for the others.
+@pytest.mark.parametrize(
+    "fmt,full",
+    [
+        *((fmt, full) for fmt in ("YUV420P8", "YUV420P16", "YUV444PS") for full in (0, 1, None)),
+        *((fmt, (0, 1, None)[i % 3]) for i, fmt in enumerate(FORMATS)),
+        *(("YUV422P10", 1), ("GRAY32", 0), ("YUV420PH", 0)),
+    ],
 )
 def test_prefilter_matches_reference(fmt, full, tmp_path):
     clip = ramp_of(fmt, full)

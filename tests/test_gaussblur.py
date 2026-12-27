@@ -10,8 +10,7 @@ from harness import HALF_TIES, Case, FilterTests
 # A radius up to 80 (sigma 27; 40 on NVIDIA) takes one pass, with a wider tile
 # above 32 (sigma 11), and anything wider takes two. A wide half kernel can land
 # on the other side of a rounding tie.
-NARROW = (0.5, 1.0, 1.2)
-WIDE = (1.4, 2.0, 5.0, 11.0, 20.0, 40.0, 80.0)
+SIGMAS = (0.5, 1.0, 1.2, 1.4, 2.0, 5.0, 11.0, 20.0, 40.0, 80.0)
 
 
 class TestGaussBlur(FilterTests):
@@ -21,12 +20,13 @@ class TestGaussBlur(FilterTests):
     skip_luma = {"sigma": [0.0, 3.0]}
     half = HALF_TIES
 
-    cases = [Case(fmt, {"sigma": s}) for fmt in ("GRAY16", "GRAYS") for s in NARROW + WIDE]
-    cases += [Case("GRAYH", {"sigma": s}) for s in NARROW]
-    cases += [Case("GRAYH", {"sigma": s}, **HALF_TIES) for s in WIDE]
+    # Floats run the same passes: one of each kind.
+    cases = [Case("GRAY16", {"sigma": s}) for s in SIGMAS]
+    cases += [Case("GRAYS", {"sigma": s}) for s in (0.5, 1.4, 20.0, 40.0)]
+    cases += [Case("GRAYH", {"sigma": 1.2})]
+    cases += [Case("GRAYH", {"sigma": s}, **HALF_TIES) for s in (1.4, 20.0, 40.0)]
     cases += [
-        Case(fmt, args, **ties)
-        for fmt, ties in (("YUV420P16", {}), ("YUV420PS", {}), ("YUV420PH", HALF_TIES))
+        Case("YUV420P16", args)
         for args in (
             {},  # the defaults, chroma following the subsampling
             {"sigma": 2.0},
@@ -38,8 +38,12 @@ class TestGaussBlur(FilterTests):
         )
     ]
     cases += [
+        Case(fmt, args, **ties)
+        for fmt, ties in (("YUV420PS", {}), ("YUV420PH", HALF_TIES))
+        for args in ({}, {"sigma": [0.5, 1.4, 30.0]})
+    ]
+    cases += [
         Case("YUV422PS", {}),  # subsampled in one direction only
-        Case("YUV444PH", {"sigma": [2.0, 2.0, 2.0]}, **HALF_TIES),
         Case("YUV444PH", {"sigma": [0.5, 1.4, 30.0]}, **HALF_TIES),
         Case("RGB48", {"sigma": 2.0}),
         Case("RGBS", {"sigma": 0.5}),
@@ -52,7 +56,6 @@ class TestGaussBlur(FilterTests):
         Case(fmt, {"sigma": sigma}, size=size, **ties)
         for fmt, ties in (("GRAY16", {}), ("GRAYS", {}), ("GRAYH", HALF_TIES))
         for sigma, size in (
-            (1.0, (613, 357)),
             (20.0, (613, 357)),
             (40.0, (613, 357)),
             (4.0, (32, 32)),
@@ -63,8 +66,7 @@ class TestGaussBlur(FilterTests):
     cases += [
         Case(fmt, {"sigma": sigma}, poke=poke, **ties)
         for fmt, ties in (("GRAYS", {}), ("GRAYH", HALF_TIES))
-        for sigma in (5.0, 20.0, 40.0)
-        for poke in (math.nan, math.inf, -math.inf)
+        for sigma, poke in ((5.0, math.nan), (20.0, math.inf), (40.0, math.nan), (40.0, -math.inf))
     ]
 
     rejects = [

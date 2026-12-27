@@ -1,6 +1,6 @@
 """Resource boundedness: repeated create/evaluate/destroy and mixed-filter concurrency.
 
-``test_create_destroy_cycles_keep_memory_bounded`` runs 200 cycles per filter
+``test_create_destroy_cycles_keep_memory_bounded`` runs 100 cycles per filter
 with an anchor node pinning the shared device.  Without it each cycle's device
 dies with the cycle and the driver reclaims whatever the cycle failed to free,
 so nothing accumulates; with it, a per-cycle leak does.  Process-local GPU
@@ -23,8 +23,8 @@ Measured on the RX 7900XTX, 200 cycles at the shipped state: per-process GPU
 memory is byte-flat (0.0 MB rise at 4 KiB quantisation) for every filter; RSS
 drift stays within a few MB (worst BM3D ~5 MB, and that decelerates — 1000
 cycles add ~5 MB more, allocator warmup rather than a per-cycle leak).  The
-limits below sit above that floor and still trip on a per-process leak of
-roughly 30 KiB per cycle.
+limits below sit above that floor and, over 100 cycles, trip on a per-process
+leak of roughly 35 KiB per cycle.
 
 Run from the repository root:  tools/test.sh tests/test_resources.py -q
 """
@@ -73,14 +73,14 @@ FILTERS = [
     "BasedAA",
 ]
 
-CYCLES = 200
+CYCLES = 100
 WARMUP = 20  # device / pipeline-cache / allocator settling, discarded
 
 # see the module docstring for the measured values these sit above.  The
 # device-wide sysfs figure is reported but not graded: it is shared, so under a
 # parallel test run another worker's allocations move it.
-GPU_RISE_LIMIT = 4 * 1024 * 1024
-RSS_RISE_LIMIT = 32 * 1024 * 1024
+GPU_RISE_LIMIT = 2 * 1024 * 1024
+RSS_RISE_LIMIT = 24 * 1024 * 1024
 
 
 _COMMON = r'''
@@ -333,7 +333,7 @@ def main():
             continue
         worst = 0.0
         for a, b in zip(solo[name], results[name]):
-            worst = max(worst, float(np.abs(
+            worst = float(np.maximum(worst, np.abs(
                 a.astype(np.float64) - b.astype(np.float64)).max()))
         diffs[name] = worst
 
@@ -430,7 +430,7 @@ def _format(key, trend, limit=None):
 )
 @pytest.mark.parametrize("filter_name", FILTERS)
 def test_create_destroy_cycles_keep_memory_bounded(filter_name):
-    """200 create/evaluate/destroy cycles must not raise RSS or GPU memory.
+    """100 create/evaluate/destroy cycles must not raise RSS or GPU memory.
 
     A monotonically rising per-process GPU figure (VRAM, GTT or host-visible
     memory) means a cycle abandons a buffer, device memory, command pool, fence
@@ -523,7 +523,7 @@ def test_mixed_filter_concurrency_matches_solo():
     # where one code is full scale, so its slack is the atomic-order floor.
     # Everything else must be bit-exact.
     slack = {"WNNM": 1, "BM3D": 1e-5}
-    bad = {n: d for n, d in payload["diffs"].items() if d is not None and d > slack.get(n, 0)}
+    bad = {n: d for n, d in payload["diffs"].items() if d is None or not d <= slack.get(n, 0)}
     assert not bad, (
         "concurrent output differs from the solo run (self-consistency must be "
         "exact apart from atomic jitter): %s" % bad

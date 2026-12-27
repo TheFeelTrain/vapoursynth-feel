@@ -601,22 +601,6 @@ def test_a_copied_plane_keeps_its_seed_slot(clip_yuv420p16):
         ("clip_grays", np.float32),
     ],
 )
-def test_deterministic(request, fixture, dtype):
-    """Two instances produce bit-identical output."""
-    clip = request.getfixturevalue(fixture)
-    a, b = _run(clip), _run(clip)
-    for n in (0, 11):
-        assert np.array_equal(_px(a, 0, n, dtype), _px(b, 0, n, dtype)), n
-
-
-@pytest.mark.parametrize(
-    "fixture,dtype",
-    [
-        ("clip_gray16", np.uint16),
-        ("clip_grayh", np.float16),
-        ("clip_grays", np.float32),
-    ],
-)
 def test_parallel_load_matches_serial(request, fixture, dtype):
     """The pipelined path (every frame in flight) matches a serial pull."""
     clip = request.getfixturevalue(fixture)

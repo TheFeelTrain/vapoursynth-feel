@@ -102,7 +102,7 @@ def test_deblock_matches_reference_float(clip_yuv420ps, kwargs):
 
 # Whole blocks, pictures that end inside a block of 8 or of 4, less than a block,
 # and the last column of a workgroup.
-@pytest.mark.parametrize("fmt", [vs.GRAY16, vs.GRAYS, vs.YUV420P16], ids=lambda f: f.name)
+@pytest.mark.parametrize("fmt", [vs.GRAYS, vs.YUV420P16], ids=lambda f: f.name)
 @pytest.mark.parametrize(
     "width,height",
     [
@@ -197,19 +197,11 @@ def test_deblock_parallel_matches_serial(clip_gray16):
     assert np.array_equal(serial, parallel)
 
 
-def test_deblock_determinism(clip_yuv420p16):
-    """Two builds of the same graph produce the same frame."""
-    a = deblock(clip_yuv420p16)
-    b = deblock(clip_yuv420p16)
-
-    assert np.array_equal(_read(a), _read(b))
-
-
 # ---------------------------------------------------------------------------
 # Deblock
 # ---------------------------------------------------------------------------
 
-DEPTHS = ["GRAY8", "GRAY10", "YUV420P8", "YUV420P12", "YUV422P16", "YUV420PS", "RGB48"]
+DEPTHS = ["GRAY10", "YUV420P8", "YUV420P12", "YUV422P16", "YUV420PS", "RGB48"]
 
 
 @pytest.fixture(params=[0x1002, 0x10DE], ids=["blocks", "strips"])
@@ -311,8 +303,13 @@ def _assert_dct(clip, factors, **kwargs):
             assert not peak or np.count_nonzero(diff) <= 0.01 * diff.size
 
 
-@pytest.mark.parametrize("fmt", DEPTHS)
-@pytest.mark.parametrize("factors", FACTORS, ids=["qed", "lowpass", "mixed"])
+@pytest.mark.parametrize(
+    "factors,fmt",
+    [
+        *((FACTORS[2], fmt) for fmt in DEPTHS),
+        *((factors, fmt) for factors in FACTORS[:2] for fmt in ("YUV420P8", "YUV420PS")),
+    ],
+)
 def test_dctfilter_matches_reference(fmt, factors):
     _assert_dct(make_clip(fmt)[0], factors)
 

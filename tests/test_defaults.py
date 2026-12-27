@@ -11,7 +11,6 @@ import pytest
 import vapoursynth as vs
 
 from conftest import (
-    F16_STEP,
     cpu_node,
     format_dtype,
     plane_to_ndarray,
@@ -20,24 +19,14 @@ from conftest import (
     source_clip,
 )
 
-# The same defaults at every depth the reference can read: u16 output is graded
-# in whole codes, half in half steps (the references' f16 store rounding), and
-# the f32 rows as before. The YUV420 rows exercise the per-plane chroma default
-# (Bilateral's sigma and NLMeans' `channels=auto`) instead of a Gray clip.
+# The YUV420 rows have the defaults that differ for chroma: Bilateral's sigma and NLMeans'
+# `channels=auto`. A default is the same at every depth, so each filter has one there.
 CASES = [
     # (name, plugin, reference filter, clip kind, vsfeel kwargs, bound)
     ("Bilateral", "vszipcl", "Bilateral", "grays", {}, 1e-6),
-    ("Bilateral", "vszipcl", "Bilateral", "gray16", {}, 1.0),
-    ("Bilateral", "vszipcl", "Bilateral", "grayh", {}, F16_STEP),
     ("Bilateral", "vszipcl", "Bilateral", "yuv420p16", {}, 1.0),
-    ("GaussBlur", "vszipcl", "GaussBlur", "grays", {}, 0),
     ("GaussBlur", "vszipcl", "GaussBlur", "gray16", {}, 1.0),
-    ("GaussBlur", "vszipcl", "GaussBlur", "grayh", {}, F16_STEP),
-    ("DFTTest", "vszipcl", "DFTTest", "grays", {}, 1e-6),
     ("DFTTest", "vszipcl", "DFTTest", "gray16", {}, 1.0),
-    ("NLMeans", "vszipcl", "NLMeans", "grays", {}, 1e-6),
-    ("NLMeans", "vszipcl", "NLMeans", "gray16", {}, 1.0),
-    ("NLMeans", "vszipcl", "NLMeans", "grayh", {}, F16_STEP),
     ("NLMeans", "vszipcl", "NLMeans", "yuv420p16", {}, 1.0),
     ("WNNM", "vszip", "WNNM", "grays", {}, 8e-3),
 ]

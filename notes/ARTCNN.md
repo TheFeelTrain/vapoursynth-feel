@@ -116,7 +116,7 @@ Peak 16-request VRAM screens on RTX 5070 Ti Laptop (`GRAY16` / `YUV444P16`, defa
     | `C4F32` | 64 rows: 240.0 / 263.8 | 192 rows: 308.0 / 330.1 | full: 320.7 / **341.5** (+34% / +29% vs 64) |
     | `C4F16` | 128 rows: 600.0 / 647.0 | 384 rows: **778.7 / 766.7** (+30% / +19% vs 128) | full: 720.8 / 732.4 |
 
-  - **Radeon 8060S 1080p ABBA** (4 rounds x 7s + 1.5s warmup, `requests=4`, `threads=4`, exclusive `gpuslot.sh 6`, 2026-12-26; APU shared TDP with host load 3.9–17.1 gave 2–4% CV when quiet and 7–17% CV under background CPU load; BBB PSNR vs ORT FP32):
+  - **Radeon 8060S 1080p ABBA** (4 rounds x 7s + 1.5s warmup, `requests=4`, `threads=4`, with nothing else on the GPU, 2026-12-26; APU shared TDP with host load 3.9–17.1 gave 2–4% CV when quiet and 7–17% CV under background CPU load; BBB PSNR vs ORT FP32):
 
     | Model | `f32` GPU plain / WMMA | `f32` RAM plain / WMMA | `u16` GPU plain / WMMA | `u16` RAM plain / WMMA | `f32` BBB PSNR plain / WMMA |
     |---|---|---|---|---|---|

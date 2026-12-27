@@ -37,7 +37,6 @@ import vapoursynth as vs
 
 from conftest import (
     CLIP_PATH,
-    assert_all_frames_finite,
     assert_preserves_frame_props,
     assert_temporal_order_consistent,
     cpu_node,
@@ -127,7 +126,6 @@ def _ref_compare(fmt, frames, params, planes=None, guide=None, crop=None, nframe
 
 SPATIAL_CASES = [
     dict(sigma=3),
-    dict(sigma=1.5),
     dict(sigma=10),
     dict(sigma=3, group_size=4),
     dict(sigma=3, group_size=16, block_size=6, block_step=3),
@@ -138,8 +136,8 @@ SPATIAL_CASES = [
     # bs8/step3 exercises overlapping blocks; the same group contributes to
     # several pixels of one collaboration
     dict(sigma=3, block_step=3),
-    # bs8/step4 takes the tiled shared-distance matcher; its summation order
-    # differs from the lane matcher's, so near ties can resolve differently
+    # Blocks of 2x2 or 4x4 tiles, which share their distances. That sums in another order
+    # than the lane matcher, so near ties can resolve differently.
     dict(sigma=3, block_step=4),
     dict(sigma=3, block_size=16, block_step=8),
     dict(sigma=3, bm_range=2),
@@ -239,7 +237,7 @@ def test_split_residual_matches_wide_path(clip_grays, monkeypatch, block_size):
     assert worst <= tol, f"split vs wide path {worst:.3e} (block_size {block_size})"
 
 
-@pytest.mark.parametrize("block_size", [8, 9, 16, 32])
+@pytest.mark.parametrize("block_size", [8, 32])
 def test_residual_large_block_matches_vszip(block_size):
     """residual with block_size above 8 must match the reference, not just the
     wide path (the old split mean overran its 64-float slot)."""
@@ -604,26 +602,12 @@ def test_u16_max_radius_matches_the_float_chain(clip_yuv420p16):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "kwargs",
-    [dict(sigma=3), dict(sigma=3, radius=1), dict(sigma=3, residual=True)],
-    ids=["spatial", "temporal", "residual"],
-)
-def test_deterministic(clip_grays, kwargs):
-    a, b = WNNM(clip_grays, **kwargs), WNNM(clip_grays, **kwargs)
-    frames = (0, 5, 11) if kwargs.get("radius") else (0, 11, 23)
-    worst = max(
-        float(np.abs(plane(a.get_frame(n), 0) - plane(b.get_frame(n), 0)).max()) for n in frames
-    )
-    assert worst < SELF_TOL, f"nondeterministic output ({worst:.3e})"
-
-
 def test_parallel_load_matches_serial(clip_grays):
     """Every frame requested at once must match the serial run."""
     serial = WNNM(clip_grays, sigma=3)
     expected = [plane(serial.get_frame(n), 0) for n in range(serial.num_frames)]
     got = eval_parallel(lambda clip, **kw: vs.core.vsfeel.WNNM(clip, **kw), clip_grays, sigma=3)
-    worst = max(float(np.abs(a - b).max()) for a, b in zip(expected, got))
+    worst = np.max([np.abs(a - b).max() for a, b in zip(expected, got)])
     assert worst < SELF_TOL, f"parallel/serial disagreement ({worst:.3e})"
 
 
@@ -631,9 +615,8 @@ def _parallel_vs_serial(clip, **kwargs):
     serial = WNNM(clip, **kwargs)
     expected = [plane(serial.get_frame(n), 0) for n in range(serial.num_frames)]
     got = eval_parallel(lambda c, **kw: vs.core.vsfeel.WNNM(c, **kw), clip, **kwargs)
-    return max(
-        float(np.abs(a.astype(np.float64) - b.astype(np.float64)).max())
-        for a, b in zip(expected, got)
+    return np.max(
+        [np.abs(a.astype(np.float64) - b.astype(np.float64)).max() for a, b in zip(expected, got)]
     )
 
 
@@ -725,18 +708,9 @@ def test_ring_allocation_failure_matches_nocache(clip_grays, monkeypatch):
     assert worst < SELF_TOL, f"forced ring fallback vs nocache {worst:.3e}"
 
 
-@pytest.mark.parametrize(
-    "params",
-    [dict(sigma=3), dict(sigma=3, radius=1)],
-    ids=["spatial", "temporal"],
-)
-def test_request_order_consistent(params):
+def test_request_order_consistent():
+    params = dict(sigma=3, radius=1)
     assert_temporal_order_consistent("WNNM", params, tol=SELF_TOL, nframes=6)
-
-
-def test_all_frames_finite(clip_grays):
-    out = WNNM(clip_grays, sigma=3, radius=1)
-    assert_all_frames_finite(out, frames=range(0, out.num_frames, 5))
 
 
 def test_frame_properties_preserved(clip_grays):

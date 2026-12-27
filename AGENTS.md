@@ -260,9 +260,11 @@ iterate every frame they are handed, so the whole file would make a full run
 much longer without covering anything new. A test that needs a longer run asks
 for one explicitly.
 
-- Tests must verify **correctness against the reference behavior** and
-  **self-consistency** (determinism across runs, multi-stream vs single-stream
-  agreement, parallel-load consistency).
+- Tests must verify **correctness against the reference behavior** and that
+  **frames requested at the same time** equal the serial ones, once per
+  concurrency path. BM3D has several: radius 0 or more, gray, color, and RGB.
+- A comparison must also fail on NaN. Python's `max(worst, nan)` drops it:
+  use `np.maximum`, or assert that both sides are finite.
 - The `tests/` folder has `conftest.py` with shared fixtures/helpers
   (`WIDTH`, `HEIGHT`, `CLIP_PATH`, `frame_to_ndarray`, ...).
 - `test_gaussblur.py` and `test_repair.py` are tables over `tests/harness.py`: a
@@ -337,6 +339,12 @@ Do not add:
   existing tests. A sibling test earns its place only when it reaches a distinct
   kernel, storage width or creation-time choice, and its docstring should say
   which one.
+- **A comparison of two equal calls** where the same path is already compared with
+  the reference bit for bit. Within a tolerance, a result that changes from run to
+  run can pass.
+- **A full sweep per format.** Sweep the options on one format, and give the other
+  formats the cases that reach a different kernel or host path, such as loading a
+  guide or a mask.
 - **Tests about the test harness.** Do not add pytest tests that shell out to
   `tools/test.sh` or `tools/test_changed.sh` to pin their flags, defaults or
   output. Run the script when changing it. A harness test pays its runtime on

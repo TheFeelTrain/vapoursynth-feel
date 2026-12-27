@@ -361,6 +361,8 @@ def test_directions_in_batches():
     supers = [mvu.Super(clip, **size) for size in (old, new)]
     expected = mvu.AnalyseMany(supers[0], **args, **old)
     expected = mvu.Recalculate(supers[1], expected, satd=1, mvlambda=100, **new)
+    # The frames before and behind the clip are missing.
+    expected = {n: [mv.mvu_vectors(c.get_frame(n)) for c in expected] for n in (0, 12)}
     first, second = map(mv.super_from_mvu, supers)
     for actual in (
         vsfeel.AnalyseMany(first, refine=1, **args, **old),
@@ -368,9 +370,9 @@ def test_directions_in_batches():
             second, vsfeel.AnalyseMany(first, **args, **old), satd=1, mvlambda=100, **new
         ),
     ):
-        for n in (0, 12):  # the frames before and behind the clip are missing
+        for n, vectors in expected.items():
             got = mv.vectors(cpu_node(actual).get_frame(n))
-            assert_equal(got, dict(zip(got, (mv.mvu_vectors(c.get_frame(n)) for c in expected))))
+            assert_equal(got, dict(zip(got, vectors, strict=True)))
 
 
 @pytest.mark.parametrize(

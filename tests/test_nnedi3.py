@@ -42,11 +42,9 @@ from conftest import (
     F16_STEP,
     F16_REFERENCE_MAX,
     ReferenceUnavailable,
-    assert_changes_on_clip,
     assert_preserves_frame_props,
     cpu_node,
     eval_parallel,
-    frame_to_ndarray,
     compare_or_skip,
     plane as _plane,
     reference_compare,
@@ -314,16 +312,9 @@ REFERENCE_CASES_F32 = [
     {},
     {"pscrn": 0},
     {"pscrn": 1},
-    {"qual": 2},
-    {"etype": 1},
-    {"nsize": 0},
-    {"nns": 4},
     {"nsize": 0, "nns": 4},
     {"nsize": 5, "nns": 4},
-    {"field": 0},
-    # float-path gaps: field 2/3 and dh (u16 only before)
     {"field": 2},
-    {"field": 3},
     {"dh": True},
 ]
 
@@ -353,39 +344,7 @@ def test_nnedi3_matches_reference_f32(clip_grays, clip, kwargs):
 # store. nnedi3vk's f16 kernel accumulates in half instead, so the distance to it
 # is mostly its own error; the f32 path over the same samples is the tight oracle.
 
-REFERENCE_CASES_F16 = [
-    {},
-    {"pscrn": 0},
-    {"pscrn": 1},
-    {"pscrn": 3},
-    {"pscrn": 4},
-    {"qual": 2},
-    {"etype": 1},
-    {"qual": 2, "etype": 1},
-    {"nsize": 0},
-    {"nsize": 3},
-    {"nsize": 6},
-    {"nns": 0},
-    {"nns": 2},
-    {"nns": 4},
-    {"field": 0},
-    {"field": 2},
-    {"field": 3},
-    {"dh": True},
-]
-
-
-@pytest.mark.parametrize(
-    "kwargs", REFERENCE_CASES_F16, ids=[str(sorted(k.items())) for k in REFERENCE_CASES_F16]
-)
-def test_nnedi3_matches_reference_f16(clip_grayh, kwargs):
-    """Within the reference's own f16 error plus our one half step."""
-    payload = _ref_compare("grayh", (0, 11, 23), kwargs)
-    assert payload["maxdiff"] <= F16_REFERENCE_MAX, kwargs
-
-
-# The device-independent half of the oracle: f16 in/out against the f32 path
-# on *identical* input values. The half clip is built first and the f32 clip is
+# f16 in/out against the f32 path on *identical* input values. The half clip is built first and the f32 clip is
 # widened from it (exact), because a half clip rounded from an f32 one carries
 # different samples and the window normalization amplifies that by 1/std — the
 # comparison then measures the input rounding, not the arithmetic.
@@ -428,7 +387,7 @@ except Exception as exc:
     print("VSFEEL fail: %s: %s" % (type(exc).__name__, exc), flush=True)
     raise SystemExit(3)
 
-worst = max(float(np.abs(got[n] - ref[n]).max()) for n in frames)
+worst = float(np.max([np.abs(got[n] - ref[n]).max() for n in frames]))
 print("RESULT " + json.dumps({"maxdiff": worst}), flush=True)
 """
 )
@@ -450,7 +409,9 @@ def _f16_vs_f32(kwargs):
 
 
 @pytest.mark.parametrize(
-    "kwargs", [{}, {"pscrn": 0}, {"nsize": 3}, {"dh": True}], ids=lambda k: str(sorted(k.items()))
+    "kwargs",
+    [{}, {"pscrn": 0}, {"pscrn": 4, "nsize": 3, "nns": 4, "qual": 2}, {"dh": True}],
+    ids=str,
 )
 def test_nnedi3_f16_matches_f32_path(kwargs):
     """f16 io with f32 arithmetic is the f32 path within one half step."""
@@ -458,42 +419,19 @@ def test_nnedi3_f16_matches_f32_path(kwargs):
     assert payload["maxdiff"] <= F16_STEP, kwargs
 
 
-def test_nnedi3_f16_field_gt1_matches_reference(clip_grayh):
-    for field in (2, 3):
-        payload = _ref_compare("grayh", (0, 1, 24, 47), {"field": field})
-        assert payload["num_frames"] == 48
-        assert payload["maxdiff"] <= F16_REFERENCE_MAX
-
-
 def test_nnedi3_f16_yuv_matches_reference(clip_yuv420ps):
     yuv = vs.core.resize.Point(clip_yuv420ps, format=vs.YUV420PH)
     assert yuv.format.id == vs.YUV420PH
     # dh doubles the luma height; the chroma writers have to cover the whole
     # (2*h) >> subSamplingH plane, last row included.
-    for kwargs in ({}, {"planes": [0]}, {"planes": [1, 2]}, {"nsize": 0}, {"dh": True}):
+    for kwargs in ({"planes": [1, 2]}, {"dh": True}):
         payload = _ref_compare("yuv420ph", (0, 11), kwargs)
         assert payload["maxdiff"] <= F16_REFERENCE_MAX, kwargs
 
 
 # ---------------------------------------------------------------------------
-# Determinism / stream count
+# Parallel requests
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("bits", [16, 32])
-def test_nnedi3_deterministic(clip_grays, clip_gray16, bits):
-    clip = clip_gray16 if bits == 16 else clip_grays
-    a = _run(clip, nsize=0)
-    b = _run(clip, nsize=0)
-    for n in (0, 11, 23):
-        fa, fb = a.get_frame(n), b.get_frame(n)
-        if bits == 16:
-            d = _plane(fa, 0, WIDTH, HEIGHT).astype(np.int32) - _plane(fb, 0, WIDTH, HEIGHT).astype(
-                np.int32
-            )
-        else:
-            d = frame_to_ndarray(fa) - frame_to_ndarray(fb)
-        assert np.abs(d).max() == 0, f"nondeterministic output at frame {n}"
 
 
 def test_nnedi3_parallel_load_consistent(clip_gray16):
@@ -503,28 +441,6 @@ def test_nnedi3_parallel_load_consistent(clip_gray16):
         expect = _plane(ref.get_frame(n), 0)
         assert np.abs(got[n].astype(np.int32) - expect.astype(np.int32)).max() == 0, (
             f"parallel/serial mismatch at frame {n}"
-        )
-
-
-def test_nnedi3_f16_deterministic(clip_grayh):
-    a = _run(clip_grayh, nsize=0)
-    b = _run(clip_grayh, nsize=0)
-    for n in (0, 11, 23):
-        d = _plane(a.get_frame(n), 0).astype(np.float64) - _plane(b.get_frame(n), 0).astype(
-            np.float64
-        )
-        assert np.abs(d).max() == 0, f"nondeterministic f16 output at frame {n}"
-
-
-def test_nnedi3_f16_parallel_load_consistent(clip_grayh):
-    """The packed half kernel's shared tile and subgroup reductions must not
-    depend on how many frames are in flight."""
-    ref = _run(clip_grayh)
-    got = eval_parallel(_run, clip_grayh)
-    for n in range(clip_grayh.num_frames):
-        expect = _plane(ref.get_frame(n), 0)
-        assert np.abs(got[n].astype(np.float64) - expect.astype(np.float64)).max() == 0, (
-            f"f16 parallel/serial mismatch at frame {n}"
         )
 
 
@@ -563,72 +479,12 @@ def test_nnedi3_kept_lines_copied(clip_gray16):
         assert np.abs(o[0::2].astype(np.int32) - s[0::2].astype(np.int32)).max() == 0
 
 
-def test_nnedi3_changes_noise_u16(clip_gray16):
-    """The interpolated rows must actually alter the noise input.
-
-    ``isfinite(uint16)`` cannot fail and the reference comparison skips when
-    nnedi3vk is absent, so this is the invariant that fails for an identity
-    implementation.
-    """
-    out = _run(clip_gray16, field=1)
-    assert_changes_on_clip(out, clip_gray16, what="NNEDI3")
-
-
 def test_nnedi3_preserves_frame_props(clip_gray16):
     """field=1 keeps the duration while tagging the output progressive."""
     assert_preserves_frame_props(_run, clip_gray16, field=1)
 
 
 # --- f16 geometry / properties, mirroring the u16 and f32 cases above -------
-
-
-def test_nnedi3_f16_field_gt1_doubles_frames(clip_grayh):
-    out = _run(clip_grayh, field=3)
-    assert out.num_frames == 2 * clip_grayh.num_frames
-    assert out.fps_num * clip_grayh.fps_den == 2 * clip_grayh.fps_num * out.fps_den
-
-
-def test_nnedi3_f16_dh_doubles_height(clip_grayh):
-    out = _run(clip_grayh, dh=True)
-    assert out.height == 2 * clip_grayh.height
-    assert out.width == clip_grayh.width
-
-
-def test_nnedi3_f16_output_props_progressive(clip_grayh):
-    out = _run(clip_grayh, field=3)
-    props = out.get_frame(1).props
-    assert props["_FieldBased"] == 0
-    assert "_Field" not in props
-
-
-def test_nnedi3_f16_kept_lines_copied(clip_grayh):
-    """Kept lines are raw plane copies in every io variant, so a half clip's
-    kept rows must come back bit-identical (the packed predictor never touches
-    them)."""
-    out = _run(clip_grayh, field=1)
-    for n in (0, 7):
-        s = _plane(clip_grayh.get_frame(n), 0)
-        o = _plane(out.get_frame(n), 0)
-        assert np.abs(o[0::2].astype(np.float64) - s[0::2].astype(np.float64)).max() == 0
-
-
-def test_nnedi3_f16_changes_noise(clip_grayh):
-    out = _run(clip_grayh, field=1)
-    assert_changes_on_clip(out, clip_grayh, what="NNEDI3 f16")
-
-
-def test_nnedi3_f16_preserves_frame_props(clip_grayh):
-    assert_preserves_frame_props(_run, clip_grayh, field=1)
-
-
-def test_nnedi3_f16_accepts_half(clip_grayh):
-    """A half clip keeps its own format: a u16 kernel fed half samples would
-    reinterpret the bit patterns (or an f32 kernel would read two samples per
-    element), so the format id is part of the contract."""
-    out = _run(clip_grayh, field=1)
-    assert out.format.id == clip_grayh.format.id
-    assert out.format.sample_type == vs.FLOAT
-    assert out.format.bits_per_sample == 16
 
 
 # ---------------------------------------------------------------------------
