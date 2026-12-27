@@ -527,6 +527,8 @@ def pages() -> dict[Path, str]:
         artcnn = title == "ArtCNN"
         text = table(title, cells, gpu, cpu_for(gpu), ("f16", "f32") if artcnn else C.FORMATS)
         text = re.sub(CELL, lambda m: m[0].replace(" ", "\N{NO-BREAK SPACE}"), text)
+        # A long name may, at a zero-width space. GitHub removes <wbr>.
+        text = re.sub(r">\w{20,}</", lambda m: m[0].replace("_", "_&#8203;"), text)
         own += [f"#### {title}\n", *[f"{ARTCNN_BLURB}\n"] * artcnn, f"{text}\n"]
         if artcnn and (cpus := artcnn_cpus(gpu, cpu_for(gpu)["cpu"])):
             own.append(f"{cpus}\n")

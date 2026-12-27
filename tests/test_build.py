@@ -786,6 +786,10 @@ def test_benchmark_page_artcnn_has_its_own_table(page):
     assert "\n| Filter | Reference | f16 | f32 |\n" in after
     assert re.findall(r"\[ArtCNN, (\w+)\]", after) == ["R8F64", "R16F96", "C4F32", "C4F16"]
 
+    # A long name in the README has a place to break.
+    assert ">contrasharpening_&#8203;dehalo</span>" in texts[page.README]
+    assert "&#8203;" not in texts[page.DOCS / "performance.md"]
+
     # The CPU of ArtCNN's machine is named if the page names another one for the GPU.
     amd, epyc = "AMD Ryzen 9 9900X 12-Core Processor", "AMD EPYC 9684X 96-Core Processor"
     gpu = {"fps": {f"ArtCNN, {x}": {"cpu": amd} for x in ("C4F16", "R16F96", "R8F64")}}
