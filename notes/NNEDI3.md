@@ -270,6 +270,33 @@ second of standalone loops, as a share of the same loop with literal weights:
   0.98-1.06x once whole 1080p frames are downloaded; with 4 threads nothing. Left out:
   about 200 lines, with threads that wait and frames that are held. Built and tested as
   197cc15.
+- **Tensor cores through a second Vulkan device**, as ArtCNN does it in
+  `src/core/foreign_device.cpp`, so that `VK_NV_cooperative_vector` works on stock
+  VapourSynth. It only wins when the GPU is slow relative to the CPU. On an RTX 5070
+  Ti Laptop it ran up to 2.2x faster (`nsize=0, nns=4, qual=2`), but handing the planes
+  over takes ~60-100 us per frame: exporting each plane's memory anew (`exportGPUPlane`)
+  keeps the host CPU busy for ~150 us per frame on fast CPUs, and longer on older Xeons.
+  Speed against the f32 predictor on desktops, 1080p, `nsize=0`, `qual=2`:
+
+  | Card | nns=4 | nns=3 | `BasedAA` |
+  |---|---|---|---|
+  | RTX 5090 | 1.02x | 0.79x | 0.97x |
+  | RTX 4070 | 0.54x | 0.38x | |
+  | RTX 3060 | 1.42x | 0.69x | |
+  | RTX 2080 Ti | 0.76x | 0.45x | |
+
+  A ring buffer that both devices share, exported once when the filter is created,
+  removes the exports: kernel CPU time on the RTX 5090 falls from 72 to 12-14 us per
+  frame, in `BasedAA` from 2230 to 91. But 50-55 us per frame remain for the two copies
+  of a plane, waiting across the devices and switching between them, so it reaches only
+  1.12x, 0.83x and 0.90x there, with 16 slots and ~192 MiB more VRAM per filter. Built
+  and tested as 3fbb917, without the ring buffer.
+- **Shorter locks in that handover** (`ForeignSession::run_frame`): most of its time is
+  `vkGetMemoryFdKHR` (~30 us per plane) and `close` (~10 us), twice per plane, and the
+  submissions that release and acquire the planes. Importing the output outside the lock
+  makes 8 threads compete for the driver's lock instead: 318 us instead of 101 at the
+  defaults, 277 instead of 164 at nsize=0 with nns=4 and qual=2 (RTX 5070 Ti). Leaving
+  out the exports of planes that are known already needs a change in VapourSynth's API.
 
 ## Debug env vars
 

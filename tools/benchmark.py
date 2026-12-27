@@ -782,11 +782,15 @@ PLUGINS = {
     "mvu": Plugin("mvu"),
     # The oracle of Repair, RemoveGrain, and Median, on the CPU.
     "zsmooth": Plugin("zsmooth"),
-    # ArtCNN's oracles, through vs-jetpack: TensorRT with 2 and 4 streams, TensorRT-RTX and
-    # MIGraphX.
+    # ArtCNN's oracles, through vs-jetpack: TensorRT with 2 to 12 streams, TensorRT-RTX with 3
+    # and 5, and MIGraphX.
     "trt2": Plugin("trt"),
     "trt4": Plugin("trt"),
+    "trt6": Plugin("trt"),
+    "trt8": Plugin("trt"),
+    "trt12": Plugin("trt"),
     "trt_rtx": Plugin("trt_rtx"),
+    "trt_rtx5": Plugin("trt_rtx"),
     "migx": Plugin("migx"),
 }
 
@@ -1421,7 +1425,11 @@ def _artcnn_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
         "vsfeel": f"core.vsfeel.Model({clip}, vsscale.get_model_path('ArtCNN', 'ArtCNN_{model}'))",
         "trt2": call("TRT(num_streams=2)"),
         "trt4": call("TRT(num_streams=4)"),
+        "trt6": call("TRT(num_streams=6)"),
+        "trt8": call("TRT(num_streams=8)"),
+        "trt12": call("TRT(num_streams=12)"),
         "trt_rtx": call("TRT_RTX(num_streams=3)"),
+        "trt_rtx5": call("TRT_RTX(num_streams=5)"),
         "migx": f"core.std.Interleave([{call('MIGX()', f'{clip}[i::2]')} for i in range(2)])",
     }
 

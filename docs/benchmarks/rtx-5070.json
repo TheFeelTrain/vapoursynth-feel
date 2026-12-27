@@ -160,13 +160,25 @@
    "f32": [28417.0]
   },
   "ArtCNN, C4F16": {
-   "reference": "trt4 11.5.0.63"
+   "u16": [627.82],
+   "reference": "trt8 11.5.0.63",
+   "f16": [633.18, 600.07],
+   "f32": [558.07, 594.74],
+   "cpu": "AMD EPYC 9354 32-Core Processor"
   },
   "ArtCNN, C4F32": {
-   "reference": "trt4 11.5.0.63"
+   "u16": [297.11],
+   "reference": "trt4 11.5.0.63",
+   "f16": [295.46, 296.8],
+   "f32": [292.38, 293.76],
+   "cpu": "AMD EPYC 9354 32-Core Processor"
   },
   "ArtCNN, R8F64": {
-   "reference": "trt_rtx 1.8.2.18"
+   "u16": [27.28],
+   "reference": "trt_rtx5 1.8.2.18",
+   "f16": [27.07, 24.62],
+   "f32": [27.06, 24.56],
+   "cpu": "AMD EPYC 9354 32-Core Processor"
   },
   "feel_clamp": {
    "u16": [1865.9],
@@ -181,6 +193,17 @@
    "u16": [35125.6],
    "f16": [29297.0],
    "f32": [32241.1]
+  },
+  "ArtCNN, R16F96": {
+   "u16": [6.84],
+   "reference": "trt4 11.5.0.63",
+   "f16": [6.8, 4.05],
+   "f32": [6.8, 4.06],
+   "cpu": "AMD EPYC 9354 32-Core Processor"
+  },
+  "ContraDehalo": {
+   "u16": [14945.75],
+   "f32": [14045.37]
   }
  }
 }

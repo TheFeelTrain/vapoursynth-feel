@@ -4,7 +4,7 @@ Runs the [ArtCNN](https://github.com/Artoriuz/ArtCNN) neural networks by Artoriu
 
 ArtCNN doubles the size of anime, or repairs chroma (color planes) and JPEG damage at the original size. Model works like a [vs-mlrt](https://github.com/AmusementClub/vs-mlrt) plugin, so [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) can use it for its `ArtCNN` scalers without a separate runtime. New ONNX files work right away if they use the same layout.
 
-On an NVIDIA card, `R8F64` is about as fast as TensorRT with its best settings because vsfeel automatically uses the card's matrix units (tensor cores), while on Radeon cards vsfeel is faster than MIGraphX. If the frames stay on the GPU, `C4F32` is faster than TensorRT as well, and `C4F16` much faster. See [Performance](../performance.md) for speeds by card.
+On NVIDIA cards, vsfeel automatically uses the card's matrix units (tensor cores), running `R16F96` 1.3x to 1.7x as fast as TensorRT at its best settings and `R8F64` 1.0x to 1.2x as fast. For `C4F32` and `C4F16`, speed ranges from 0.75x to 1.5x on RTX 30 cards and newer, depending on the card and clip format, though `C4F16` is clearly faster when frames stay on the GPU. On Radeon cards, vsfeel is faster than MIGraphX. See [Performance](../performance.md) for speeds by card.
 
 RTX 20 cards need driver 615 or newer to use their matrix units (without them, TensorRT is still more than twice as fast). Radeon cards from the RX 7000 series on use theirs on Linux.
 

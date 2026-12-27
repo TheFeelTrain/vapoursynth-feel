@@ -160,13 +160,25 @@
    "f32": [21019.4]
   },
   "ArtCNN, C4F16": {
-   "reference": "trt4 11.5.0.63"
+   "u16": [476.47],
+   "reference": "trt6 11.5.0.63",
+   "f16": [478.64, 433.85],
+   "f32": [283.84, 195.51],
+   "cpu": "AMD Ryzen 5 5600X 6-Core Processor"
   },
   "ArtCNN, C4F32": {
-   "reference": "trt2 11.5.0.63"
+   "u16": [208.03],
+   "reference": "trt_rtx5 1.8.2.18",
+   "f16": [210.12, 193.99],
+   "f32": [180.25, 192.88],
+   "cpu": "AMD Ryzen 5 5600X 6-Core Processor"
   },
   "ArtCNN, R8F64": {
-   "reference": "trt_rtx 1.8.2.18"
+   "u16": [23.29],
+   "reference": "trt_rtx 1.8.2.18",
+   "f16": [22.8, 21.6],
+   "f32": [22.67, 21.65],
+   "cpu": "AMD Ryzen 5 5600X 6-Core Processor"
   },
   "feel_clamp": {
    "u16": [1628.7],
@@ -181,6 +193,17 @@
    "u16": [15878.0],
    "f16": [14472.4],
    "f32": [22008.7]
+  },
+  "ArtCNN, R16F96": {
+   "u16": [5.93],
+   "reference": "trt2 11.5.0.63",
+   "f16": [6.01, 4.25],
+   "f32": [5.9, 4.25],
+   "cpu": "AMD Ryzen 5 5600X 6-Core Processor"
+  },
+  "ContraDehalo": {
+   "u16": [14695.38],
+   "f32": [13818.29]
   }
  }
 }

@@ -489,6 +489,7 @@ def test_benchmark_page_cells(page):
     table = page.table("Filters", rows, gpu, cpu, page.B.FORMAT_TYPES).splitlines()
     assert len(table) == 3
     assert table[2].endswith("| `1000 / 250 (4.00x)` | `900 / --- (0.00x)` | `80 / 100 (0.80x)` |")
+    assert [page.number(x) for x in (0.94, 9.94, 9.96, 12.6)] == ["0.9", "9.9", "10", "13"]
     gpu["fps"] = {"Hysteresis": {"u16": [1000.4]}}  # a failed run leaves no fps
     assert page.table("Filters", rows, gpu, cpu, page.B.FORMAT_TYPES).endswith(
         "| `1000 / 250 (4.00x)` | `---  ` | `---  ` |"
@@ -687,7 +688,7 @@ def test_benchmark_page_fetches_artcnn(monkeypatch, tmp_path, page):
 
 
 def test_benchmark_page_artcnn_rows(monkeypatch, tmp_path, page):
-    """ArtCNN has three rows, each against the reference that is the fastest there, or none, and
+    """ArtCNN has a row per network, each against the reference that is the fastest there, or none, and
     its VRAM is measured on luma."""
     real_docs = page.DOCS
     rows = ["ArtCNN, C4F16", "ArtCNN, R8F64"]
@@ -723,7 +724,7 @@ def test_benchmark_page_artcnn_rows(monkeypatch, tmp_path, page):
                 assert cells[row].endswith(f">{used}</span>")
             else:
                 assert cells[row].endswith(" | ---")
-            assert card["fps"][row] == measured
+            assert card["fps"][row] == measured | {"cpu": card["cpu"]}
 
     # benchmark.py rejects chroma/unknown models rather than feeding them GRAY16.
     bench = _load_module("benchmark", BENCHMARK)
@@ -760,16 +761,59 @@ def test_benchmark_page_artcnn_rows(monkeypatch, tmp_path, page):
 
 
 def test_benchmark_page_artcnn_has_its_own_table(page):
-    """On the Performance page, the last one of a GPU, with a note. The README only links to it."""
+    """The last table of a GPU, with a note. In the README with a text above it, without u16."""
     texts = page.pages()
     _, *tabs = texts[page.DOCS / "performance.md"].split('\n=== "')
     for tab in tabs:
         before, _, after = tab.partition("**ArtCNN**")
         assert "[ArtCNN" not in before
-        assert re.findall(r"\[ArtCNN, (\w+)\]", after) == ["R8F64", "C4F32", "C4F16"]
-        assert "from RAM" in after and ("MIGraphX" in after) == ("on a Radeon" in tab)
-    assert "[ArtCNN" not in texts[page.README]
-    assert "ArtCNN is compared with" in texts[page.README]
+        assert re.findall(r"\[ArtCNN, (\w+)\]", after) == [
+            "R8F64",
+            "R16F96",
+            "C4F32",
+            "C4F16",
+        ]
+        assert "from RAM" in after
+        assert ("MIGraphX" in after) == ("on a Radeon" in tab)
+        # Without any numbers, the note says so instead.
+        measured = re.search(r"\[ArtCNN, .*\d / ", after) is not None
+        assert ("vsfeel ran on the [matrix units]" in after) == measured
+        assert ("New numbers follow soon." in after) != measured
+    before, _, after = texts[page.README].partition("#### ArtCNN\n\n")
+    assert "[ArtCNN, " not in before
+    assert "[Model](https://docs.thefeeltra.in/filters/model/)" in after
+    assert "(https://docs.thefeeltra.in/performance/)" in after
+    assert "\n| Filter | Reference | f16 | f32 |\n" in after
+    assert re.findall(r"\[ArtCNN, (\w+)\]", after) == ["R8F64", "R16F96", "C4F32", "C4F16"]
+
+    # A long name in the README has a place to break.
+    assert ">contrasharpening_&#8203;dehalo</span>" in texts[page.README]
+    assert "&#8203;" not in texts[page.DOCS / "performance.md"]
+
+    for name, cpu in (
+        ("Xeon E5-2673 v4", "Intel Xeon CPU E5-2673 v4 @ 2.30GHz"),
+        ("Xeon W-2133", "Intel Xeon W-2133 CPU @ 3.60GHz"),
+        ("Core Ultra 9 285K", "Intel Core Ultra 9 285K"),
+    ):
+        assert page.short(cpu) == name
+
+    # The CPU of ArtCNN's machine is named if the page names another one for the GPU.
+    amd, epyc = "AMD Ryzen 9 9900X 12-Core Processor", "AMD EPYC 9684X 96-Core Processor"
+    gpu = {"fps": {f"ArtCNN, {x}": {"cpu": amd} for x in ("C4F16", "R16F96", "R8F64")}}
+    assert page.artcnn_cpus(gpu, amd) == page.artcnn_cpus({"fps": {}}, amd) == ""
+    assert page.artcnn_cpus(gpu, epyc) == "ArtCNN ran on a machine with a Ryzen 9 9900X."
+    gpu["fps"]["ArtCNN, C4F32"] = {"cpu": epyc}
+    assert page.artcnn_cpus(gpu, amd) == (
+        "ArtCNN ran on machines with a Ryzen 9 9900X (`R8F64`, `R16F96`, `C4F16`) "
+        "and an EPYC 9684X (`C4F32`)."
+    )
+
+    # A network that wasn't measured on this GPU still has its row, without a reference.
+    gpu = {"fps": {"ArtCNN, R8F64": {"reference": "migx v17.1", "f32": [2.0, 1.0]}}}
+    table = page.table("ArtCNN", page.names(gpu)["ArtCNN"], gpu, {"fps": {}}, ["f32"])
+    _, _, r8f64, r16f96, *_ = table.splitlines()
+    assert "v17.1</span>" in r8f64 and "[ArtCNN, R16F96]" in r16f96
+    assert re.fullmatch(r".* \| --- \| `--- +` \|", r16f96)
 
 
 def test_benchmark_page_names_the_cpu(monkeypatch, tmp_path, page):

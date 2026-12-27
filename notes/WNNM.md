@@ -538,6 +538,34 @@ tests get at most a pointer.
 
 ## Do not retry
 
+- **Exact-output search and estimate dissections (2026-12-26, 1080p f32 and u16 on
+  an RTX 5070 Ti and a Radeon 8060S).** Removing all distance arithmetic from
+  `wnnm_match.comp` leaves 62-73% of match time on the RTX 5070 Ti and 46-57% on
+  the Radeon 8060S, which closes two screening routes at once: 8-bit
+  `dotPacked4x8EXT` screening (even with zero exact refinement) runs at 0.94-1.17x
+  on the RTX 5070 Ti and 1.18-1.39x on the Radeon 8060S, and a second Vulkan
+  device for NVIDIA matrix units spends ~50 us on handover against a 54-153 us
+  distance-math budget while temporal predictive windows are not a static GEMM.
+  None of the exact follow-ups on the remaining time reached 15% whole-frame on
+  either card: staging the reference block or a 4-block search window in shared
+  memory lost 16-43% on the RTX 5070 Ti and 3-27% on the Radeon 8060S; 2D tile
+  dispatch order was flat (-2% to +3%); skipping the per-column sort/merge behind
+  a subgroup-wide cutoff helped only `radius=2` on the Radeon 8060S (-11% match,
+  -7% frame) while regressing `radius=0`, chroma `radius=1` (+96% on the RTX 5070
+  Ti) and the RTX 5070 Ti overall; an unsorted lazy per-lane list with zero
+  bitonic sort/merge (bit-exact `WNNM_DUMP`) lost 8-26% on the RTX 5070 Ti and
+  9-60% on the Radeon 8060S; replacing the XOR-butterfly head reduction with
+  `subgroupMin`/`subgroupBallot` (bit-exact) lost 4-15% on the RTX 5070 Ti and
+  was flat to -18% on the Radeon 8060S; and flipping `SHARE` (4 vs 8 lanes per
+  group) in `wnnm_group.comp` lost 10-73% on the Radeon 8060S and saved at most
+  3.8% of the frame at `radius=1` on the RTX 5070 Ti while regressing `radius=2`
+  and chroma. On `u16` clips the widening copy and barrier add only 2-8% of the
+  frame on the RTX 5070 Ti (0% on `f32`), and RADV already merges `RowRef` into
+  two `global_load_b128` at 16 subgroups/SIMD. In `wnnm_group.comp`, the largest
+  slice is the scattered float `atomicAdd` writes (18-21% of frame at defaults,
+  12-14% at `radius=1`); the solve itself is only 4-8% on the RTX 5070 Ti and
+  0.4-3.9% on the Radeon 8060S. Reaching 15% faster without tensor cores requires
+  changing the distance arithmetic or ranking rather than exact-output tuning.
 - **Matching and estimate fused into one kernel** (no records, no barrier): 832 vs
   546 us at the defaults on an RTX 5070 Ti Laptop, 2717 vs 2410 on a Radeon 860M. A
   subgroup needs 32 blocks for the solve, so a frame is 22 long subgroups per SM.

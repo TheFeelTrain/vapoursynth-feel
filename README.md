@@ -10,7 +10,7 @@ Filter descriptions, parameters, and examples are in the [documentation](https:/
 # Filters only
 pip install vapoursynth-feel
 
-# With the Python functions (installs vs-jetpack, some of whose plugins aren't on PyPI)
+# With the Python functions (installs vs-jetpack, some of whose dependencies aren't on PyPI)
 pip install vapoursynth-feel[jetpack] --extra-index-url https://jaded-encoding-thaumaturgy.github.io/vs-wheels/simple
 ```
 
@@ -18,7 +18,7 @@ pip install vapoursynth-feel[jetpack] --extra-index-url https://jaded-encoding-t
 
 FPS measured at 1080p on an RTX 5070 Ti and an Intel Core Ultra 9 285K (vsfeel / reference).
 
-Hover over a name for its settings. See the [Performance page](https://docs.thefeeltra.in/performance/) for f16 and more GPUs.
+Hover over a name for its settings. vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3. See the [Performance page](https://docs.thefeeltra.in/performance/) for f16 and more GPUs.
 
 #### Filters
 
@@ -47,6 +47,7 @@ Hover over a name for its settings. See the [Performance page](https://docs.thef
 |---|---|---:|---:|
 | [AWarpSharp](https://docs.thefeeltra.in/filters/awarpsharp/ "core.vsfeel.AWarpSharp(clip)") | <span title="vsrgtools.awarpsharp(clip)">awarpsharp</span> | `15988 / 728    (21.95x)` | `17267 / 410  (42.10x)` |
 | [BasedAA](https://docs.thefeeltra.in/filters/basedaa/ "core.vsfeel.BasedAA(clip)") | <span title="vsaa.based_aa(clip, supersampler=NNEDI3(gpu=True))">based_aa</span> | `  586 / 36     (16.31x)` | `  445 / 24   (18.30x)` |
+| [ContraDehalo](https://docs.thefeeltra.in/filters/contradehalo/ "core.vsfeel.ContraDehalo(denoised, clip)") | <span title="vsrgtools.contrasharpening_dehalo(denoised, clip)">contrasharpening_&#8203;dehalo</span> | `23176 / 937    (24.73x)` | `21576 / 442  (48.84x)` |
 | [ContraSharp](https://docs.thefeeltra.in/filters/contrasharp/ "core.vsfeel.ContraSharp(denoised, clip, fine=True)") | <span title="vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)">contrasharpening</span> | `23263 / 249    (93.50x)` | `24893 / 123 (203.04x)` |
 | [DebandDetailMask](https://docs.thefeeltra.in/filters/debanddetailmask/ "core.vsfeel.DebandDetailMask(clip)") | <span title="vsdeband.deband_detail_mask(clip)">deband_detail_mask</span> | ` 8872 / 178    (49.79x)` | ` 8522 / 86   (98.98x)` |
 | [DeblockQED](https://docs.thefeeltra.in/filters/deblockqed/ "core.vsfeel.DeblockQED(clip)") | <span title="vsdenoise.deblock_qed(clip)">deblock_qed</span> | `24083 / 444    (54.29x)` | `18862 / 213  (88.72x)` |
@@ -56,7 +57,7 @@ Hover over a name for its settings. See the [Performance page](https://docs.thef
 | [FineSharp](https://docs.thefeeltra.in/filters/finesharp/ "core.vsfeel.FineSharp(clip)") | <span title="vsrgtools.fine_sharp(clip)">fine_sharp</span> | `21136 / 328    (64.42x)` | `23706 / 162 (146.52x)` |
 | [Grainer, gauss](https://docs.thefeeltra.in/filters/grainer/ "core.vsfeel.Grainer(clip, 2, type=&quot;gauss&quot;)") | <span title="vsdeband.Grainer.GAUSS(clip, 2)">Grainer.GAUSS</span> | `31882 / 1030   (30.94x)` | `26080 / 489  (53.38x)` |
 | [Grainer, fbm_simplex](https://docs.thefeeltra.in/filters/grainer/ "core.vsfeel.Grainer(clip, 8, type=&quot;fbm_simplex&quot;)") | <span title="vsdeband.Grainer.FBM_SIMPLEX(clip, 8)">Grainer.FBM_SIMPLEX</span> | ` 8028 / 42    (193.45x)` | ` 8273 / 42  (195.57x)` |
-| [Grainer, poisson](https://docs.thefeeltra.in/filters/grainer/ "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | `29622 / 9    (3366.08x)` | `26370 / ---   (0.00x)` |
+| [Grainer, poisson](https://docs.thefeeltra.in/filters/grainer/ "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | `29622 / 8.8  (3366.08x)` | `26370 / ---   (0.00x)` |
 | [HQDering](https://docs.thefeeltra.in/filters/hqdering/ "core.vsfeel.HQDering(clip)") | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | `13914 / 260    (53.62x)` | `13076 / 118 (110.81x)` |
 | [Unsharpen](https://docs.thefeeltra.in/filters/unsharpen/ "core.vsfeel.Unsharpen(clip)") | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | `42199 / 1663   (25.38x)` | `26512 / 817  (32.45x)` |
 
@@ -68,7 +69,20 @@ Hover over a name for its settings. See the [Performance page](https://docs.thef
 | [feel_clamp](https://docs.thefeeltra.in/functions/feel_clamp/ "vsfeel.feel_clamp(denoised, clip, vectors, clamp=1)") | <span title="vsdenoise.mc_clamp(denoised, clip, mv, clamp=1)">mc_clamp</span> | `2169 / 268  (8.10x)` | `1886 / 146 (12.93x)` |
 | [feel_degrain](https://docs.thefeeltra.in/functions/feel_degrain/ "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | ` 396 / 70   (5.63x)` | ` 356 / 34  (10.61x)` |
 
-vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3. ArtCNN is compared with TensorRT and MIGraphX on the [Performance page](https://docs.thefeeltra.in/performance/).
+#### ArtCNN
+
+[ArtCNN](https://github.com/Artoriuz/ArtCNN) is a set of neural networks by Artoriuz that double the size of anime, or repair chroma and JPEG damage.
+
+[Model](https://docs.thefeeltra.in/filters/model/) runs them on NVIDIA and AMD GPUs, exactly like vs-mlrt. The table compares it against TensorRT, and the [Performance](https://docs.thefeeltra.in/performance/) page lists additional GPUs.
+
+| Filter | Reference | f16 | f32 |
+|---|---|---:|---:|
+| [ArtCNN, R8F64](https://docs.thefeeltra.in/filters/model/ "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R8F64&#x27;))") | <span title="vsscale.ArtCNN.R8F64(backend=vsscale.Backend.TRT_RTX(num_streams=5)).supersample(clip)">trt_rtx5 1.8.2.18</span> | ` 39 / 34  (1.14x)` | ` 39 / 34  (1.14x)` |
+| [ArtCNN, R16F96](https://docs.thefeeltra.in/filters/model/ "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R16F96&#x27;))") | <span title="vsscale.ArtCNN.R16F96(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | `9.3 / 5.6 (1.67x)` | `9.3 / 5.5 (1.67x)` |
+| [ArtCNN, C4F32](https://docs.thefeeltra.in/filters/model/ "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | `386 / 401 (0.96x)` | `377 / 278 (1.36x)` |
+| [ArtCNN, C4F16](https://docs.thefeeltra.in/filters/model/ "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=12)).supersample(clip)">trt12 11.5.0.63</span> | `740 / 753 (0.98x)` | `444 / 326 (1.36x)` |
+
+ArtCNN ran on machines with a Ryzen 5 9600X (`R8F64`, `C4F32`) and a Core Ultra 7 265 (`R16F96`, `C4F16`).
 
 ## License
 

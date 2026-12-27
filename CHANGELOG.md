@@ -8,20 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- 12 new filters and functions have been added
+  - AddNoise, a GPU version of vs-noise, the standalone noise step from Grainer
+  - Compensate, a GPU version of MVUtensils' filter that takes the vectors of AnalyseMany as well: the moved neighbors come in one clip for a temporal denoiser, or with `interleave=0` as separate clips
+  - ContraDehalo, a GPU version of `vsrgtools.contrasharpening_dehalo` to restore sharpness after dehaloing
+  - Median, a GPU version of zsmooth's filter with a radius of up to 3
+  - Model, which runs ArtCNN's ONNX files like a vs-mlrt plugin. `vsfeel.Backend` uses it for vs-jetpack's `ArtCNN`
+    - On NVIDIA cards, it automatically uses the matrix units (tensor cores) on Linux and Windows, which makes it about two to three times as fast. RTX 20 cards need driver 615 or newer
+    - On AMD cards from the RX 7000 series on, it automatically uses the matrix units on Linux (RADV), which makes it faster and closer to 32-bit float ONNX Runtime
+  - OcclusionMask, SADMask, SCDetection, and VectorLengthMask, GPU versions of MVUtensils' filters that also accept vectors from AnalyseMany
+  - RemoveGrain, a GPU version of zsmooth's filter with all of its modes
+  - `vsfeel.feel_clamp`, a GPU version of `vsdenoise.mc_clamp` that takes the motion vectors of `feel_degrain`
+  - `vsfeel.prefilter_to_full_range`, a GPU version of vs-jetpack's function. `feel_degrain` now uses it for every curve, also when a preset such as QTGMC's sets `slope`
 - FineDehalo accepts `thmi`, `thma`, `thlimi`, and `thlima` above 255 on float clips, matching vs-jetpack
 - Grainer accepts the B and C of a bicubic filter in `sharp`, as in `sharp=[1/3, 1/3]`, matching `Bicubic(b, c)` in vs-jetpack
 - Grainer accepts `scale` from 0.25 to 1, for each axis separately if needed, matching vs-jetpack
-- `core.vsfeel.Compensate`, a GPU version of MVUtensils' filter that takes the vectors of `AnalyseMany` as well: the moved neighbors come in one clip for a temporal denoiser, or with `interleave=0` as separate clips
-- `core.vsfeel.ContraDehalo`, a GPU version of `vsrgtools.contrasharpening_dehalo` to restore sharpness after dehaloing
-- `core.vsfeel.AddNoise`, a GPU version of vs-noise, the standalone noise step from Grainer
-- `vsfeel.prefilter_to_full_range`, a GPU version of vs-jetpack's function. `feel_degrain` now uses it for every curve, also when a preset such as QTGMC's sets `slope`
-- `vsfeel.feel_clamp`, a GPU version of `vsdenoise.mc_clamp` that takes the motion vectors of `feel_degrain`
-- `core.vsfeel.Model` runs ArtCNN's ONNX files like a vs-mlrt plugin, and `vsfeel.Backend` does it for vs-jetpack's `ArtCNN`
-- `core.vsfeel.Model` automatically uses NVIDIA matrix units (tensor cores) on Linux and Windows for networks up to 96 channels (including `R16F96`), roughly doubling to tripling speed. RTX 20 cards need driver 615 or newer
-- `core.vsfeel.Model` automatically uses AMD matrix units on Linux (RADV, RX 7000 and newer) for networks up to 96 channels (including `R16F96`), improving speed and accuracy against 32-bit float ONNX Runtime
-- `core.vsfeel.RemoveGrain`, a GPU version of zsmooth's filter with all of its modes
-- `core.vsfeel.Median`, a GPU version of zsmooth's filter with a radius of up to 3
-- `core.vsfeel.OcclusionMask`, `SADMask`, `SCDetection`, and `VectorLengthMask`, GPU versions of MVUtensils' filters that also accept vectors from `AnalyseMany`
 
 ### Fixed
 

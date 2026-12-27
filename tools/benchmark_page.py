@@ -41,8 +41,13 @@ VRAM = DOCS / "vram.md"
 README_GPU = "rtx-5070-ti"
 DEFAULT_CPU = "Intel Core Ultra 9 285K"
 NOT_IN_README = ("Grainer, perlin", "Grainer, simplex", "Grainer, placebo")
-# Whose ArtCNN rows were measured with the matrix units, by the name in the page's tab.
-MATRIX_UNITS = ("RTX 5090", "RTX 5070 Ti")
+# What the README says about ArtCNN, above its table.
+ARTCNN_BLURB = (
+    "[ArtCNN](https://github.com/Artoriuz/ArtCNN) is a set of neural networks by Artoriuz that "
+    "double the size of anime, or repair chroma and JPEG damage.\n\n"
+    "[Model](filters/model.md) runs them on NVIDIA and AMD GPUs, exactly like vs-mlrt. The table "
+    "compares it against TensorRT, and the [Performance](performance.md) page lists additional GPUs."
+)
 RADEON = "The Radeon 8060S was measured only once, on a shared machine."
 VRAM_LIMIT = 5000  # MB, what VapourSynth takes of a GPU with 8 GB
 # Rows beside those of the Performance page.
@@ -75,6 +80,7 @@ ARTCNN_SHA256 = {
     "C4F16": "7a6436299b8c757dbb7084ac39a25c310db1941133e73d1ee3e74c8b3bddc1ca",
     "C4F32": "b1a1130469a0538d4484fc3d6ca39854ef3906a3a01df8799997b6ed0408f6ea",
     "R8F64": "e446f67ce1c36e281d4fccf3082956656d605c101450406fbec0ad372f44722c",
+    "R16F96": "498f1295c43f5799ef5bdea14a8f5b7a68d1f99ae67fee8a8f77ec9b25ca3e8d",
 }
 
 # The filters and what they are compared with: the fastest plugin that does the same work, on
@@ -100,10 +106,10 @@ FILTERS = {
 }
 # Filters that take more than one row: (row title, args string).
 VARIANTS: dict[str, tuple[tuple[str, str], ...]] = {
-    "artcnn": tuple((f"ArtCNN, {m}", f"model={m}") for m in ("R8F64", "C4F32", "C4F16")),
+    "artcnn": tuple((f"ArtCNN, {m}", f"model={m}") for m in ("R8F64", "R16F96", "C4F32", "C4F16")),
 }
 # Every row takes the one that is the fastest on that GPU, of those that are installed.
-ARTCNN_REFERENCES = ("trt2", "trt4", "trt_rtx", "migx")
+ARTCNN_REFERENCES = ("trt2", "trt4", "trt6", "trt8", "trt12", "trt_rtx", "trt_rtx5", "migx")
 ON_CPU = ("hysteresis", "noise", "zsmooth")
 NOT_TAKEN = {  # formats that the reference of a filter, or this reference, doesn't support
     "addnoise": ("f16",),
@@ -121,12 +127,19 @@ PACKAGES = {  # else vapoursynth-<name>
     "nss_vk": "vapoursynth-nssfactory",
     "trt2": "tensorrt-cu13-libs",
     "trt4": "tensorrt-cu13-libs",
+    "trt6": "tensorrt-cu13-libs",
+    "trt8": "tensorrt-cu13-libs",
+    "trt12": "tensorrt-cu13-libs",
     "trt_rtx": "tensorrt-rtx-cu13-libs",
+    "trt_rtx5": "tensorrt-rtx-cu13-libs",
     "vs-jetpack": "vsjetpack",
 }
 ARGS = {"bilateral": "fast=1"}  # the counterpart of vszip's, see _bilateral_build
 # Frames in flight, else 16: the number that the reference is fastest with.
 REQUESTS = {"median": 24, "removegrain": 24, "repair": 8}
+# ArtCNN's R networks run at 1 to 80 fps, too few frames for the usual 2 s, and TensorRT returns
+# them in bunches. The stall that forbids longer runs (see ADAPTIVE_SECONDS) doesn't show there.
+SLOW = B.RunSchedule(initial=(10.0,) * 3)
 # Arguments the calls pass that are the defaults anyway, so the hover text leaves them out.
 DEFAULTS = {
     "addnoise": "var=1.0, type=0",
@@ -232,7 +245,7 @@ def measure(name: str, wanted: list[str]) -> None:
         if not arms or wanted and row not in wanted:
             return
         got = run(arms)
-        fps = [round(got.get(arm, 0.0), 1) for arm in arms]
+        fps = [round(got.get(arm, 0.0), 2) for arm in arms]
         # Only a reference may have no fps, in a format it doesn't take.
         if any(not now and (taken or arm == "vsfeel") for arm, now in zip(arms, fps)):
             failed.append(f"{row} ({fmt})")
@@ -245,6 +258,8 @@ def measure(name: str, wanted: list[str]) -> None:
         elif "reference" in entry:
             entry.clear()  # maybe it's another one this time
         entry[fmt] = fps
+        if row.startswith("ArtCNN"):  # its clips go through RAM, see artcnn_cpus
+            entry["cpu"] = data["cpu"]
         text = json.dumps(data, indent=1)
         text = re.sub(r"\[\s+([^]]*?)\s+\]", lambda m: f"[{' '.join(m[1].split())}]", text)
         path.write_text(text + "\n")
@@ -254,10 +269,11 @@ def measure(name: str, wanted: list[str]) -> None:
             ns.requests = REQUESTS.get(fname, 16)
             setattr(ns, f"{fname}_args", args)
 
-            def run(arms: list[str], fname: str = fname) -> dict[str, float]:
+            def run(arms: list[str], row: str = row, fname: str = fname) -> dict[str, float]:
                 ns.plugins = arms
                 ns.no_download = fname != "artcnn"  # see its gpu_plugins
-                return B.bench_filter(fname, ns, schedule)
+                slow = row.startswith("ArtCNN, R")
+                return B.bench_filter(fname, ns, SLOW if slow else schedule)
 
             taken = ns.format not in NOT_TAKEN.get(fname, ())
             if fname == "artcnn":
@@ -347,8 +363,8 @@ def names(gpu: dict[str, Any] | None = None) -> dict[str, dict[str, str]]:
     all_calls = filter_calls()
     for row, fname, reference, _ in _filter_rows():
         calls = all_calls[row]
-        if fname == "artcnn" and gpu and row in gpu["fps"]:
-            reference = gpu["fps"][row].get("reference", "").split(" ")[0]
+        if fname == "artcnn" and gpu:
+            reference = gpu["fps"].get(row, {}).get("reference", "").split(" ")[0]
         shown = {row: "vsfeel", f"{reference}{'*' * (reference in ON_CPU)}": reference}
         (artcnn if fname == "artcnn" else filters)[row] = " | ".join(
             link(name, calls[plugin], DEFAULTS.get(fname, "")) if plugin else "---"
@@ -376,6 +392,11 @@ def version(reference: str) -> str:
     return f"\N{NO-BREAK SPACE}{number}"
 
 
+def number(fps: float) -> str:
+    """Whole, or with one decimal below 10."""
+    return f"{fps:.{int(fps < 9.95)}f}"
+
+
 def table(
     title: str,
     rows: dict[str, str],
@@ -384,6 +405,8 @@ def table(
     formats: Iterable[str],
 ) -> str:
     """One table of a GPU: vsfeel's fps, the reference's and the ratio, per row and format."""
+    if title == "ArtCNN":  # also the networks that weren't measured on this GPU
+        gpu = {"fps": dict.fromkeys(rows, {}) | gpu["fps"]}
     rows = {row: cells for row, cells in rows.items() if row in gpu["fps"]}
     used = {
         row: version((cpu["fps"].get(row, {}) | gpu["fps"][row]).get("reference", ""))
@@ -410,7 +433,7 @@ def table(
             # no reference: it doesn't take this format
             ratio = feel / reference if reference else 0
             cells.append(
-                (f"{feel:.0f}", f"/ {reference:.0f}" if reference else "/ ---", f"({ratio:.2f}x)")
+                (number(feel), f"/ {number(reference) if reference else '---'}", f"({ratio:.2f}x)")
             )
         a, b, c = (max(map(len, part)) for part in zip(*cells))
         columns.append([f"`{x:>{a}} {y:<{b}} {z:>{c}}`" for x, y, z in cells])
@@ -421,11 +444,26 @@ def table(
 def short(name: str) -> str:
     """The name of a GPU or CPU as people say it."""
     return re.sub(
-        r"^NVIDIA GeForce |^AMD |^Intel | Graphics| \(.*| CPU.*| \d+-Core.*| w/.*", "", name
+        r"^NVIDIA GeForce |^AMD |^Intel | Graphics| \(.*| CPU| @.*| \d+-Core.*| w/.*", "", name
     )
 
 
-def artcnn_note(gpu: dict[str, Any]) -> str:
+def artcnn_cpus(gpu: dict[str, Any], named: str) -> str:
+    """The CPUs that ArtCNN was measured with, unless it's only the one ``named`` above anyway."""
+    rows: dict[str, list[str]] = {}
+    for row, _ in VARIANTS["artcnn"]:
+        if cpu := gpu["fps"].get(row, {}).get("cpu"):
+            rows.setdefault(cpu, []).append(f"`{row.partition(', ')[2]}`")
+    if rows.keys() <= {named}:
+        return ""
+    cpus = [f"{'an' if short(cpu)[0] in 'AEIO' else 'a'} {short(cpu)}" for cpu in rows]
+    if len(cpus) == 1:
+        return f"ArtCNN ran on a machine with {cpus[0]}."
+    cpus = [f"{cpu} ({', '.join(nets)})" for cpu, nets in zip(cpus, rows.values())]
+    return f"ArtCNN ran on machines with {', '.join(cpus[:-1])} and {cpus[-1]}."
+
+
+def artcnn_note(gpu: dict[str, Any], cpu: str) -> str:
     """The text under a GPU's ArtCNN table."""
     note = (
         "The references take their frames from RAM and return them there, so vsfeel does the same."
@@ -436,12 +474,10 @@ def artcnn_note(gpu: dict[str, Any]) -> str:
         note += " MIGraphX takes f32 clips only."
     if not any(B.FORMAT_TYPES.keys() & x.keys() for r, x in gpu["fps"].items() if "ArtCNN" in r):
         return f"{note} ArtCNN got faster since the last run. New numbers follow soon."
-    units = "the [matrix units](filters/model.md)"
-    if short(gpu["gpu"]) in MATRIX_UNITS:
-        return f"{note} vsfeel ran on {units}."
-    if "NVIDIA" in gpu["gpu"]:
-        return f"{note} vsfeel ran without {units} that it uses now."
-    return f"{note} vsfeel ran without {units} that it uses on Linux now."
+    note += " vsfeel ran on the [matrix units](filters/model.md)."
+    if "NVIDIA" not in gpu["gpu"]:
+        note += " On Radeon cards, it uses them on Linux only."
+    return f"{note} {artcnn_cpus(gpu, cpu)}".strip()
 
 
 def pages() -> dict[Path, str]:
@@ -475,28 +511,27 @@ def pages() -> dict[Path, str]:
             formats = C.FORMATS if title in C.TABLES else B.FORMAT_TYPES
             text = f"**{title}**\n\n{table(title, cells, gpu, cpu_for(gpu), formats)}\n"
             if title == "ArtCNN":
-                text += f"\n{artcnn_note(gpu)}\n"
+                text += f"\n{artcnn_note(gpu, cpu_for(gpu)['cpu'])}\n"
             page.append(textwrap.indent(text, "    "))
     page.append(f"{hover} {on_cpu} and `Grainer.PLACEBO`. {RADEON}\n")
 
     gpu = gpus[README_GPU]
     own = [
         intro(gpu),
-        f"{hover} See the [Performance page](performance.md) for f16 and more GPUs.\n",
+        f"{hover} {on_cpu}. See the [Performance page](performance.md) for f16 and more GPUs.\n",
     ]
     for row in NOT_IN_README:
         gpu["fps"].pop(row, None)
-    # GitHub's page is narrower: without f16, and a cell never wraps.
-    tables = names(gpu)
-    del tables["ArtCNN"]
-    for title, cells in tables.items():
-        text = table(title, cells, gpu, cpu_for(gpu), C.FORMATS)
+    # GitHub's page is narrower: two formats, and a cell never wraps. TensorRT doesn't take u16.
+    for title, cells in names(gpu).items():
+        artcnn = title == "ArtCNN"
+        text = table(title, cells, gpu, cpu_for(gpu), ("f16", "f32") if artcnn else C.FORMATS)
         text = re.sub(CELL, lambda m: m[0].replace(" ", "\N{NO-BREAK SPACE}"), text)
-        own.append(f"#### {title}\n\n{text}\n")
-    artcnn = (
-        "ArtCNN is compared with TensorRT and MIGraphX on the [Performance page](performance.md)."
-    )
-    own.append(f"{on_cpu}. {artcnn}\n")
+        # A long name may, at a zero-width space. GitHub removes <wbr>.
+        text = re.sub(r">\w{20,}</", lambda m: m[0].replace("_", "_&#8203;"), text)
+        own += [f"#### {title}\n", *[f"{ARTCNN_BLURB}\n"] * artcnn, f"{text}\n"]
+        if artcnn and (cpus := artcnn_cpus(gpu, cpu_for(gpu)["cpu"])):
+            own.append(f"{cpus}\n")
     text = re.sub(r"\]\(([\w/]+)\.md", rf"]({DOCS_URL}\1/", "\n".join(own))
     cells = {row: x.split(" | ")[0] for table in names().values() for row, x in table.items()}
     cells["Grainer"] = cells["Grainer, gauss"].replace(", gauss", "", 1)

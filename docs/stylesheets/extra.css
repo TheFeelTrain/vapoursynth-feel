@@ -50,6 +50,12 @@
   top: 2.4rem;
   z-index: 1;
   background-color: var(--md-default-bg-color);
+  scrollbar-width: thin;
+}
+
+/* Nine cards fit beside each other. On narrower screens, a scrollbar shows that there are more. */
+.js .md-typeset .tabbed-labels > label > a {
+  padding-inline: 0.9em;
 }
 
 .js .md-typeset .tabbed-set > input ~ .tabbed-labels::before {
