@@ -237,6 +237,32 @@ def test_bilateral_wide_radius_gate_matches_reference_f32(clip_grays, radius):
     assert worst < REF_TOL, f"max diff {worst}"
 
 
+@pytest.mark.parametrize(
+    "fmt,tol,block",
+    [
+        ("gray16", 1.0, {}),
+        ("grayh", F16_TOL, {}),
+        ("gray16", 1.0, {"block_x": 8, "block_y": 16}),
+        ("grayh", F16_TOL, {"block_x": 8, "block_y": 16}),
+        ("grays", REF_TOL, {"block_x": 8, "block_y": 16}),
+    ],
+    ids=["u16", "f16", "u16-two", "f16-two", "f32-two"],
+)
+def test_bilateral_clipped_kernels_match_reference(fmt, tol, block):
+    """The clipped-border kernel for one column, and the one for two, which takes a smaller
+    block than a radius of 50 gets by itself."""
+    spec = reference_spec(
+        "vszipcl",
+        "Bilateral",
+        fmt,
+        frames=(0,),
+        kwargs=dict(sigma_spatial=2.0, sigma_color=0.05, radius=50),
+        vsfeel_kwargs=block,
+        crop={"left": 160, "right": 160, "top": 90, "bottom": 90},
+    )
+    assert reference_compare(spec)["maxdiff"] <= tol
+
+
 _TIER_BANNER_SCRIPT = r"""
 import json
 import sys
@@ -341,7 +367,9 @@ def test_bilateral_preserves_frame_props(clip_grays):
     )
 
 
-@pytest.mark.parametrize("fmt,tol", [("yuv420ps", REF_TOL), ("yuv420p16", 1.0)])
+@pytest.mark.parametrize(
+    "fmt,tol", [("yuv420ps", REF_TOL), ("yuv420p16", 1.0), ("yuv420ph", F16_TOL)]
+)
 def test_bilateral_x1_with_guide_matches_reference(fmt, tol):
     """The one-column shared kernel must index the guide through ref_offset.
 

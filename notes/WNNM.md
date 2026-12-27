@@ -590,6 +590,8 @@ tests get at most a pointer.
   to fail, as a real out-of-memory would.
 - `VSFEEL_WNNM_GROUP_WG=32|64` — force the temporal matcher's workgroup width
   instead of taking it from the device's wave.
+- `VSFEEL_LIMIT_FLOAT_ATOMICS=0` — tests only: a GPU without float atomics (Radeons before
+  RDNA 3, Intel's integrated ones), which gets the `_cas` kernels.
 - `VSFEEL_WNNM_GPUTRACE=<frame>` — one-shot GPU timestamps around that frame's
   matching, estimate and finish, printed to stderr. Feed the filter
   device-resident frames or the number is the upload.

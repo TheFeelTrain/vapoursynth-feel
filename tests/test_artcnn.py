@@ -9,12 +9,14 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 import pytest
 import vapoursynth as vs
 
 from artcnn_network import Network, network_file
+from conftest import COMPARE_PRELUDE
 
 core = vs.core
 
@@ -89,9 +91,9 @@ RGB = (vs.RGBS, vs.RGBH, vs.RGB48)
         ("R", 64, 3, 2, YUV),
         ("R", 64, 3, 3, YUV),
         ("R", 64, 3, 3, RGB),
-        ("C", 16, 3, 3, RGB[2:]),
-        ("C", 32, 3, 2, YUV[2:]),
-        ("R", 96, 3, 3, RGB[2:]),
+        ("C", 16, 3, 3, RGB),
+        ("C", 32, 3, 2, YUV),
+        ("R", 96, 3, 3, RGB),
         ("R", 16, 1, 4, GRAY[:1]),
         ("C", 64, 1, 4, GRAY[:1]),
     ],
@@ -206,6 +208,37 @@ def test_frames_at_once(monkeypatch, tmp_path, planes_in, planes_out, fmt, flexi
         got = list(pool.map(fetch, range(count)))
     for n in range(count):
         np.testing.assert_array_equal(got[n], _planes(alone, n))
+
+
+@pytest.mark.parametrize("layout,width", [("C", 16), ("C", 32), ("R", 64)])
+def test_matrices_of_32_lanes(monkeypatch, layout, width):
+    """NVIDIA's kernels for matrix units. A Radeon takes them when its own are switched off, and
+    a GPU without matrix units calculates the same in another way."""
+    monkeypatch.setenv("VSFEEL_ARTCNN_COOPMAT", "1")
+    monkeypatch.setenv("VSFEEL_ARTCNN_COOPMAT_AMD", "0")
+    picture = _picture(1)
+    got = _planes(core.vsfeel.Model(_clip(picture, vs.GRAYS), network_file(layout, width)))
+    assert np.abs(got - Network(layout, width).run(picture[0])).max() <= LIMIT
+
+
+def test_without_half_float_arithmetic():
+    """NVIDIA's GPUs before Turing have none, and get kernels that calculate in 32 bits."""
+    code = (
+        COMPARE_PRELUDE
+        + """
+from artcnn_network import Network, network_file
+from test_artcnn import LIMIT, _clip, _picture, _planes, core, vs
+for layout, width in (("C", 16), ("C", 32), ("R", 64), ("R", 96)):
+    picture = _picture(1)
+    got = core.vsfeel.Model(_clip(picture, vs.GRAYS), network_file(layout, width))
+    got, expected = _keep(_planes(got)), _keep(Network(layout, width).run(picture[0]))
+    assert np.abs(got - expected).max() <= LIMIT, width
+"""
+    )
+    env = {**os.environ, "VSFEEL_LIMIT_FLOAT16": "0"}
+    subprocess.run(
+        [sys.executable, "-c", code], cwd=Path(__file__).parent, env=env, check=True, timeout=300
+    )
 
 
 def test_turing_driver_gate():

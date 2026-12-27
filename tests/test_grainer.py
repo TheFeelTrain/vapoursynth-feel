@@ -548,7 +548,7 @@ def test_float_gets_grain_too(kind):
 @pytest.mark.parametrize("kind", REFERENCE)
 def test_half_floats(kind):
     """The reference takes none, so the 32-bit result is the measure."""
-    for scale in (1, 0.5):
+    for scale in (1, 0.5, 1.7):
         half, full = (grain(kind, f, temporal=[0.3, 1], scale=scale) for f in (vs.GRAYH, vs.GRAYS))
         assert np.abs(half - full).max() < 0.02 * max(1, np.abs(full).max() / 16)
 

@@ -429,10 +429,26 @@ def compare_or_skip(code, argv=(), timeout=600.0, env=None):
 
 # Inline prelude for the compare scripts (they run as ``python -c`` subprocesses
 # and cannot import this module).  ``read_plane`` is the stride-aware, copying
-# reader the subprocess uses for every plane.
+# reader the subprocess uses for every plane. If VSFEEL_COMPARE_PICTURES names a folder,
+# the last 160 planes of every subprocess stay there, in the order in which they were read:
+# without them nobody can tell which side of a failed comparison was wrong.
 COMPARE_PRELUDE = '''\
 import ctypes
+import os
+import time
 import numpy as np
+
+_kept = []
+
+
+def _keep(plane):
+    folder = os.environ.get("VSFEEL_COMPARE_PICTURES")
+    if folder:
+        _kept.append(os.path.join(folder, "%d-%d.npy" % (time.time_ns(), os.getpid())))
+        np.save(_kept[-1], plane)
+        if len(_kept) > 160:
+            os.remove(_kept.pop(0))
+    return plane
 
 
 def _plane_dims(frame, plane):
@@ -450,7 +466,7 @@ def read_plane(frame, plane, dtype):
     raw = np.ctypeslib.as_array(
         ctypes.cast(frame.get_read_ptr(plane), ctypes.POINTER(ctypes.c_uint8)),
         shape=(h, frame.get_stride(plane)))
-    return raw[:, :w * dt.itemsize].copy().view(dt).reshape(h, w)
+    return _keep(raw[:, :w * dt.itemsize].copy().view(dt).reshape(h, w))
 
 
 def cpu_node(node):

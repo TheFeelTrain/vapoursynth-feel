@@ -412,7 +412,7 @@ print("RESULT " + json.dumps({"maxdiff": worst}), flush=True)
 )
 
 
-def _f16_vs_f32(kwargs):
+def _f16_vs_f32(kwargs, env=None):
     """Run the vsfeel-only f16-vs-f32 oracle.
 
     Both sides are vsfeel, so a subprocess that cannot materialise the f32 side
@@ -422,6 +422,7 @@ def _f16_vs_f32(kwargs):
         return run_compare_subprocess(
             _F16_VS_F32_SCRIPT,
             [CLIP_PATH, json.dumps(dict(kwargs, field=1)), str(CLIP_FRAMES)],
+            env=env,
         )
     except ReferenceUnavailable as exc:
         raise AssertionError(f"the f32 side of the f16 oracle failed: {exc}") from exc
@@ -436,6 +437,13 @@ def test_nnedi3_f16_matches_f32_path(kwargs):
     """f16 io with f32 arithmetic is the f32 path within one half step."""
     payload = _f16_vs_f32(kwargs)
     assert payload["maxdiff"] <= F16_STEP, kwargs
+
+
+def test_nnedi3_per_neuron_predictor_on_floats():
+    """NVIDIA's predictor, against the reference in f32 and against that in f16."""
+    kwargs, env = {"nsize": 0, "nns": 4, "qual": 2}, {"VSFEEL_NNEDI3_PER_NEURON": "1"}
+    assert _ref_compare("grays", (0, 11), kwargs, env=env)["maxdiff"] <= 2e-6
+    assert _f16_vs_f32(kwargs, env)["maxdiff"] <= F16_STEP
 
 
 def test_nnedi3_f16_yuv_matches_reference(clip_yuv420ps):

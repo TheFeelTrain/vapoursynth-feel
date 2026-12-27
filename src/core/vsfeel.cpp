@@ -1178,7 +1178,10 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
     // subgroup size or full subgroups while the bit is actually set.
     dev->subgroup_size_control = f13.subgroupSizeControl == VK_TRUE;
     dev->compute_full_subgroups = f13.computeFullSubgroups == VK_TRUE;
-    dev->feat_shader_float16 = f12.shaderFloat16 == VK_TRUE;
+    // VSFEEL_LIMIT_FLOAT16=0 and VSFEEL_LIMIT_FLOAT_ATOMICS=0 stand for GPUs without
+    // them: NVIDIA's before Turing, and Radeons before the RX 7000 series.
+    dev->feat_shader_float16 =
+        f12.shaderFloat16 == VK_TRUE && env_int("VSFEEL_LIMIT_FLOAT16", 1) != 0;
 
     // The aggregation kernel calls atomicAdd on a float storage buffer, which
     // is shaderBufferFloat32AtomicAdd alone: shaderBufferFloat32Atomics (load,
@@ -1186,7 +1189,8 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
     // without the add. This flag is pure capability; whether the add is also
     // fast is workload-specific and decided where it is used.
     dev->feat_atomic_float32_add =
-        has_atomic_float && atomic_float.shaderBufferFloat32AtomicAdd;
+        has_atomic_float && atomic_float.shaderBufferFloat32AtomicAdd &&
+        env_int("VSFEEL_LIMIT_FLOAT_ATOMICS", 1) != 0;
 
     vsfeel_configure_pipeline_cache(*dev, props.properties);
 

@@ -124,6 +124,9 @@ def _ref_compare(fmt, frames, params, planes=None, guide=None, crop=None, nframe
 # Reference parity: spatial
 # ---------------------------------------------------------------------------
 
+# 204x120, which tiles of 2, 3, and 4 divide
+SMALL = {"left": 200, "right": 236, "top": 100, "bottom": 140}
+
 SPATIAL_CASES = [
     dict(sigma=3),
     dict(sigma=10),
@@ -175,6 +178,50 @@ def test_per_plane_sigma_matches_vszip(sigma):
     """sigma is per plane: 0 skips a plane (copied through), others inherit."""
     worst = _ref_compare("yuv420ps", (0, 11, 23), dict(sigma=sigma))
     assert worst <= REF_TOL, f"max abs diff {worst:.3e}"
+
+
+@pytest.mark.parametrize(
+    "block_size,block_step",
+    [(4, 2), (6, 2), (8, 2), (6, 3), (9, 3), (12, 3), (12, 6), (12, 4), (16, 4)],
+)
+def test_tiled_matchers_match_vszip(block_size, block_step):
+    """Each has another number of tiles in a block or a step, and a kernel of that shape.
+
+    They add distances in another order than vszip. On 8-bit samples many blocks are equally
+    similar, and that order decides which are taken; samples made from three planes tie less.
+    """
+    params = dict(sigma=[3, 0, 0], block_size=block_size, block_step=block_step)
+    worst = _ref_compare("rgbs", (5,), params, planes=(0,), crop=SMALL)
+    assert worst <= REF_TOL, f"max abs diff {worst:.3e} (params {params})"
+
+
+@pytest.mark.parametrize(
+    "kwargs,env",
+    [
+        ({}, {}),
+        ({"radius": 1}, {}),
+        ({"group_size": 16}, {}),
+        ({"group_size": 32}, {}),
+        (
+            {"group_size": 32},
+            {"VSFEEL_LIMIT_SUBGROUP_STAGES": "0", "VSFEEL_LIMIT_SUBGROUP_SIZE": "16"},
+        ),
+    ],
+    ids=["group8", "group8-wide", "group16", "rows", "rows-shared"],
+)
+def test_without_float_atomics_matches_vszip(kwargs, env):
+    """Radeons before the RX 7000 series and Intel's integrated GPUs have none, so each kernel
+    that adds up the frame has a second version for them."""
+    env = {"VSFEEL_LIMIT_FLOAT_ATOMICS": "0", **env}
+    worst = _ref_compare("grays", (5,), {"sigma": 3, **kwargs}, crop=SMALL, env=env)
+    assert worst <= REF_TOL, f"max abs diff {worst:.3e} (params {kwargs})"
+
+
+def test_window_of_nvidia_matches_vszip():
+    """There one subgroup searches up to 4096 samples, elsewhere 1024."""
+    params = dict(sigma=3, block_size=16, block_step=16, bm_range=20)
+    env = {"VSFEEL_LIMIT_VENDOR_ID": str(0x10DE)}
+    assert _ref_compare("grays", (5,), params, crop=SMALL, env=env) <= REF_TOL
 
 
 def test_rclip_matches_vszip(clip_grays):

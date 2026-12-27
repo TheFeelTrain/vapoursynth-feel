@@ -495,6 +495,18 @@ def test_eedi3_parallel_vcheck_matches_serial(clip_gray16, monkeypatch):
         assert np.array_equal(a, b), f"serial/parallel vcheck mismatch at frame {n}"
 
 
+@pytest.mark.parametrize("fmt", ["GRAY16", "GRAYH", "GRAYS"])
+def test_eedi3_serial_vcheck_with_a_mask(fmt, monkeypatch):
+    """The serial walk copies the rows that a mask leaves empty with a kernel of its own."""
+    clip = source_clip().resize.Point(format=getattr(vs, fmt))[:1].std.CropAbs(200, 120, 200, 100)
+    empty = vs.core.std.BlankClip(None, 200, 40, vs.GRAY8, length=1)
+    mask = vs.core.std.StackVertical([right_half_mask(200, 80, 1, 8), empty])
+    parallel = _run(clip, mclip=mask).get_frame(0)
+    monkeypatch.setenv("VSFEEL_EEDI3_VPARA", "0")
+    serial = _run(clip, mclip=mask).get_frame(0)
+    assert np.array_equal(np.asarray(serial[0]), np.asarray(parallel[0]))
+
+
 def test_eedi3_preserves_frame_props(clip_grays):
     """field=1 (no frame doubling) must keep every source property.
 

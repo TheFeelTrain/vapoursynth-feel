@@ -5,7 +5,9 @@ Run from the repository root:  tools/test.sh tests/test_gaussblur.py -q
 
 import math
 
-from harness import HALF_TIES, Case, FilterTests
+import pytest
+
+from harness import HALF_TIES, Case, FilterTests, assert_same, make_clip, pixels
 
 # A radius up to 80 (sigma 27; 40 on NVIDIA) takes one pass, with a wider tile
 # above 32 (sigma 11), and anything wider takes two. A wide half kernel can land
@@ -79,3 +81,12 @@ class TestGaussBlur(FilterTests):
         ("GRAY8", {}, "bitdepth"),
         ("GRAY10", {}, "bitdepth"),
     ]
+
+
+@pytest.mark.parametrize("fmt", ["GRAY16", "GRAYH", "GRAYS"])
+def test_weights_read_as_on_nvidia(fmt, monkeypatch, tmp_path):
+    """Its GPUs read the kernel's weights in another way."""
+    clip = make_clip(fmt)
+    expected = pixels(clip.vsfeel.GaussBlur(5.0), 0)
+    monkeypatch.setenv("VSFEEL_LIMIT_VENDOR_ID", str(0x10DE))
+    assert_same(pixels(clip.vsfeel.GaussBlur(5.0), 0), expected, tmp_path, fmt)
