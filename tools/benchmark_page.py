@@ -41,8 +41,6 @@ VRAM = DOCS / "vram.md"
 README_GPU = "rtx-5070-ti"
 DEFAULT_CPU = "Intel Core Ultra 9 285K"
 NOT_IN_README = ("Grainer, perlin", "Grainer, simplex", "Grainer, placebo")
-# Whose ArtCNN rows were measured with the matrix units, by the name in the page's tab.
-MATRIX_UNITS = ("RTX 5090", "RTX 5070 Ti", "Radeon 8060S")
 RADEON = "The Radeon 8060S was measured only once, on a shared machine."
 VRAM_LIMIT = 5000  # MB, what VapourSynth takes of a GPU with 8 GB
 # Rows beside those of the Performance page.
@@ -450,15 +448,10 @@ def artcnn_note(gpu: dict[str, Any]) -> str:
         note += " MIGraphX takes f32 clips only."
     if not any(B.FORMAT_TYPES.keys() & x.keys() for r, x in gpu["fps"].items() if "ArtCNN" in r):
         return f"{note} ArtCNN got faster since the last run. New numbers follow soon."
-    units = "the [matrix units](filters/model.md)"
-    if short(gpu["gpu"]) in MATRIX_UNITS:
-        note += f" vsfeel ran on {units}"
-    else:
-        note += f" vsfeel ran without {units} that it uses now"
+    note += " vsfeel ran on the [matrix units](filters/model.md)."
     if "NVIDIA" in gpu["gpu"]:
-        return note + "."
-    # Their matrix units don't take R16F96's 96 channels.
-    return note + ", except for `R16F96`. On Radeon cards, it uses them on Linux only."
+        return note
+    return f"{note} On Radeon cards, it uses them on Linux only."
 
 
 def pages() -> dict[Path, str]:

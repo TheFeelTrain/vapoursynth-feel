@@ -761,7 +761,7 @@ def test_benchmark_page_artcnn_rows(monkeypatch, tmp_path, page):
 
 
 def test_benchmark_page_artcnn_has_its_own_table(page):
-    """On the Performance page, the last one of a GPU, with a note. The README only links to it."""
+    """On the Performance page, the last table of a GPU, with a note. The README only links to it."""
     texts = page.pages()
     _, *tabs = texts[page.DOCS / "performance.md"].split('\n=== "')
     for tab in tabs:
@@ -774,8 +774,11 @@ def test_benchmark_page_artcnn_has_its_own_table(page):
             "C4F16",
         ]
         assert "from RAM" in after
-        for text in ("MIGraphX", "except for `R16F96`", "on Linux only"):
-            assert (text in after) == ("on a Radeon" in tab)
+        assert ("MIGraphX" in after) == ("on a Radeon" in tab)
+        # Without any numbers, the note says so instead.
+        measured = re.search(r"\[ArtCNN, .*\d / ", after) is not None
+        assert ("vsfeel ran on the [matrix units]" in after) == measured
+        assert ("New numbers follow soon." in after) != measured
     assert "[ArtCNN" not in texts[page.README]
     assert "ArtCNN is compared with" in texts[page.README]
 
