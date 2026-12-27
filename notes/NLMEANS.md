@@ -98,6 +98,9 @@ to f32 rounded once.
 - **The shared field is for one frame and a small radius.** It gains 14% (RTX 5070
   Ti Laptop) and 7% (Radeon 8060S) at `d=0 a=2` and nothing from `a=4`. At `d=1`
   its margin taxes 50 fields to save 12, and separate fields win by 9% and 34%.
+- **The words of the far tile that don't fill a turn are loaded after the loop.** Every
+  lane has to take as many turns, and a test for the end of the tile in every turn cost up
+  to 12% (RTX 4090, 595.99.02) and 10% (RTX 5070 Ti, 620.73.04), most with f32 chroma.
 - **NVIDIA's driver 595 costs the 50 series 9% to 26%.** The same build and call on an
   RTX 5070: 2066 / 2150 / 1522 fps (u16 / f16 / f32) with 595.91.07, and
   2262 / 2480 / 2062 with 615.71.09.
@@ -107,6 +110,7 @@ to f32 rounded once.
 - **2026-12-26 — every lane takes as many turns when a block loads the far tile.** With `d=0`, `a=1`,
   `s=7`, 3 channels, a guide, and 16-bit samples the tile has 1025 words for 128 lanes, which hung an
   RTX 5070 Ti (620.73.04), see `LOOP_END` in `notes/GRAINER.md`. No other setting gets there.
+  The first form tested for the end of the tile in every turn, see Performance.
 - **2026-12-23 — the fused dispatch replaced compose, weight and accumulation
   kernels** (20 modules became 3). Gone with them: the window ring and its lock,
   round sizing by cache size, the UV pair tiles, the two-pixel accumulation and
@@ -126,6 +130,9 @@ to f32 rounded once.
 
 ## Do not retry
 
+- **Counting turns instead of words in the loop that loads the far tile**: from 19% faster
+  to 18% slower on an RTX 4090 and from 12% faster to 9% slower on an RTX 5070 Ti, by
+  setting. `[[unroll]]` and `[[dont_unroll]]` don't change that.
 - **`vkCmdDispatchBase` for the parts of a frame**: NVIDIA's driver 580 (RTX 3060)
   leaves the pipeline's dispatch-base flag out of its cache key. With a cached
   pipeline that lacks it, every part lands on the first tiles and the rest of the
