@@ -70,7 +70,9 @@ Hover over a name for its settings. vs-jetpack and references marked * run on th
 
 #### ArtCNN
 
-[ArtCNN](https://github.com/Artoriuz/ArtCNN) is a set of neural networks by Artoriuz that double the size of anime, or repair chroma and JPEG damage. [Model](https://docs.thefeeltra.in/filters/model/) runs them on NVIDIA and AMD GPUs without a separate plugin such as vs-mlrt. The table compares it with TensorRT, and the [Performance page](https://docs.thefeeltra.in/performance/) has more GPUs and details.
+[ArtCNN](https://github.com/Artoriuz/ArtCNN) is a set of neural networks by Artoriuz that double the size of anime, or repair chroma and JPEG damage.
+
+[Model](https://docs.thefeeltra.in/filters/model/) runs them on NVIDIA and AMD GPUs, exactly like vs-mlrt. The table compares it against TensorRT, and the [Performance](https://docs.thefeeltra.in/performance/) page lists additional GPUs.
 
 | Filter | Reference | f16 | f32 |
 |---|---|---:|---:|

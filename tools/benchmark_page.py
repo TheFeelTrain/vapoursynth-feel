@@ -44,9 +44,9 @@ NOT_IN_README = ("Grainer, perlin", "Grainer, simplex", "Grainer, placebo")
 # What the README says about ArtCNN, above its table.
 ARTCNN_BLURB = (
     "[ArtCNN](https://github.com/Artoriuz/ArtCNN) is a set of neural networks by Artoriuz that "
-    "double the size of anime, or repair chroma and JPEG damage. [Model](filters/model.md) runs "
-    "them on NVIDIA and AMD GPUs without a separate plugin such as vs-mlrt. The table compares it "
-    "with TensorRT, and the [Performance page](performance.md) has more GPUs and details."
+    "double the size of anime, or repair chroma and JPEG damage.\n\n"
+    "[Model](filters/model.md) runs them on NVIDIA and AMD GPUs, exactly like vs-mlrt. The table "
+    "compares it against TensorRT, and the [Performance](performance.md) page lists additional GPUs."
 )
 RADEON = "The Radeon 8060S was measured only once, on a shared machine."
 VRAM_LIMIT = 5000  # MB, what VapourSynth takes of a GPU with 8 GB
