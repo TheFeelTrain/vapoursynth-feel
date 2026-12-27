@@ -790,6 +790,13 @@ def test_benchmark_page_artcnn_has_its_own_table(page):
     assert ">contrasharpening_&#8203;dehalo</span>" in texts[page.README]
     assert "&#8203;" not in texts[page.DOCS / "performance.md"]
 
+    for name, cpu in (
+        ("Xeon E5-2673 v4", "Intel Xeon CPU E5-2673 v4 @ 2.30GHz"),
+        ("Xeon W-2133", "Intel Xeon W-2133 CPU @ 3.60GHz"),
+        ("Core Ultra 9 285K", "Intel Core Ultra 9 285K"),
+    ):
+        assert page.short(cpu) == name
+
     # The CPU of ArtCNN's machine is named if the page names another one for the GPU.
     amd, epyc = "AMD Ryzen 9 9900X 12-Core Processor", "AMD EPYC 9684X 96-Core Processor"
     gpu = {"fps": {f"ArtCNN, {x}": {"cpu": amd} for x in ("C4F16", "R16F96", "R8F64")}}

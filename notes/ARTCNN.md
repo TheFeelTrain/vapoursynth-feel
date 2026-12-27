@@ -115,8 +115,11 @@ Peak 16-request VRAM screens on RTX 5070 Ti Laptop (`GRAY16` / `YUV444P16`, defa
   | RTX 5070 | 615.71.09 | all four |
   | RTX 4070 | 595.112.07 | all four |
   | RTX 3060 | 620.85.02 | all four |
+  | RTX 2080 Ti | 620.70.06 | `R8F64`, `R16F96` |
 
   These are the best of three hosts, but still below the limit in the next point: on the RTX 4090, TensorRT is 12% low in `C4F16` and ours 7%. On the RTX 5070 Ti, TensorRT is 5% low in `C4F16`. On the RTX 5070, ours is 22% low in `C4F16`. On the RTX 4070, TensorRT is 6% low in `C4F32`.
+
+  The RTX 2080 Ti's `C4F16` and `C4F32` are left out, because our runs scattered by 42% and 14% on the only host where TensorRT was close to its best (Xeon E5-2673 v4). We were behind there: 192 / 341 and 129 / 166 fps with f16 clips. On the other host, TensorRT was 53% and 10% low, and it was 173 / 168 and 143 / 160.
 
 - **Clip format**: TensorRT works in half floats, and vs-jetpack converts other clips on the CPU. On the 5070 Ti `C4F16` drops from 792 to 364 fps with 32-bit float clips, ours from 514 to 511. Compare with half-float clips. The page chooses TensorRT's setting with them for f32, too. On the RTX 5090, 5070, 4070 and 3060 hosts of the page it was also the best one with f32 clips, in all 12 cases. On hosts with a slow or busy CPU, which don't count, it was up to 15% behind.
 - **Cooperative matrix path** (`VSFEEL_ARTCNN_COOPMAT`, on by default on NVIDIA Linux/Windows and AMD RADV via `src/core/foreign_device.{h,cpp}`): uses `VK_KHR_cooperative_matrix` on a shared second `VkDevice` so stock VapourSynth R81–R83 runs matrix-core kernels without core changes. NVIDIA uses Wave32 16x16x16 FP16 Winograd (`ENTRY_WINO_COOPMAT`) and 16x8x16 FP32 tail (`ENTRY_TAIL_COOPMAT`). Tested on Windows 11 with an RTX 5070 Ti Laptop in a VM (`foreign=1 coopmat=1`, bit-identical to Linux on both paths, steady memory over 5,209 frames). NVIDIA's Windows driver leaves 3 event handles per `VkDevice` (reproduced in a standalone program without the plugin), so we do not work around it.

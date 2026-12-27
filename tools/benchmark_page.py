@@ -444,7 +444,7 @@ def table(
 def short(name: str) -> str:
     """The name of a GPU or CPU as people say it."""
     return re.sub(
-        r"^NVIDIA GeForce |^AMD |^Intel | Graphics| \(.*| CPU.*| \d+-Core.*| w/.*", "", name
+        r"^NVIDIA GeForce |^AMD |^Intel | Graphics| \(.*| CPU| @.*| \d+-Core.*| w/.*", "", name
     )
 
 
