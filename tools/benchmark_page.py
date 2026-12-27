@@ -499,7 +499,7 @@ def pages() -> dict[Path, str]:
     gpu = gpus[README_GPU]
     own = [
         intro(gpu),
-        f"{hover} See the [Performance page](performance.md) for f16 and more GPUs.\n",
+        f"{hover} {on_cpu}. See the [Performance page](performance.md) for f16 and more GPUs.\n",
     ]
     for row in NOT_IN_README:
         gpu["fps"].pop(row, None)
@@ -509,7 +509,6 @@ def pages() -> dict[Path, str]:
         text = table(title, cells, gpu, cpu_for(gpu), ("f16", "f32") if artcnn else C.FORMATS)
         text = re.sub(CELL, lambda m: m[0].replace(" ", "\N{NO-BREAK SPACE}"), text)
         own += [f"#### {title}\n", *[f"{ARTCNN_BLURB}\n"] * artcnn, f"{text}\n"]
-    own.append(f"{on_cpu}.\n")
     text = re.sub(r"\]\(([\w/]+)\.md", rf"]({DOCS_URL}\1/", "\n".join(own))
     cells = {row: x.split(" | ")[0] for table in names().values() for row, x in table.items()}
     cells["Grainer"] = cells["Grainer, gauss"].replace(", gauss", "", 1)

@@ -10,7 +10,7 @@ Filter descriptions, parameters, and examples are in the [documentation](https:/
 # Filters only
 pip install vapoursynth-feel
 
-# With the Python functions (installs vs-jetpack, some of whose plugins aren't on PyPI)
+# With the Python functions (installs vs-jetpack, some of whose dependencies aren't on PyPI)
 pip install vapoursynth-feel[jetpack] --extra-index-url https://jaded-encoding-thaumaturgy.github.io/vs-wheels/simple
 ```
 
@@ -18,7 +18,7 @@ pip install vapoursynth-feel[jetpack] --extra-index-url https://jaded-encoding-t
 
 FPS measured at 1080p on an RTX 5070 Ti and an Intel Core Ultra 9 285K (vsfeel / reference).
 
-Hover over a name for its settings. See the [Performance page](https://docs.thefeeltra.in/performance/) for f16 and more GPUs.
+Hover over a name for its settings. vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3. See the [Performance page](https://docs.thefeeltra.in/performance/) for f16 and more GPUs.
 
 #### Filters
 
@@ -78,8 +78,6 @@ Hover over a name for its settings. See the [Performance page](https://docs.thef
 | [ArtCNN, R16F96](https://docs.thefeeltra.in/filters/model/ "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R16F96&#x27;))") | --- | `---  ` | `---  ` |
 | [ArtCNN, C4F32](https://docs.thefeeltra.in/filters/model/ "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=2)).supersample(clip)">trt2 11.5.0.63</span> | `---  ` | `---  ` |
 | [ArtCNN, C4F16](https://docs.thefeeltra.in/filters/model/ "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | `---  ` | `---  ` |
-
-vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3.
 
 ## License
 
