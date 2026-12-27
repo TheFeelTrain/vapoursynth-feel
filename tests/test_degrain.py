@@ -375,7 +375,7 @@ KEEP = {"thscd1": 16320, "thscd2": 100.0}
         (cuts, "YUV420P8", (320, 180), 16, {}, {"scval": 99.6, "ml": 20.0}),
         (cuts, "YUV420PS", (320, 180), 16, {}, {"scval": 0.25, "thscd1": 300, "thscd2": 40.0}),
     ],
-    ids=str,
+    ids=lambda x: getattr(x, "__name__", str(x)),
 )
 def test_masks_match_reference(make, fmt, size, blksize, grid, args, tmp_path):
     """Every direction of AnalyseMany is a clip of its own."""
