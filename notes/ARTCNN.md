@@ -107,6 +107,7 @@ Peak 16-request VRAM screens on RTX 5070 Ti Laptop (`GRAY16` / `YUV444P16`, defa
   | Card | Driver | Networks |
   |---|---|---|
   | RTX 5090 | 615.71.09 | `R8F64`, `R16F96` |
+  | RTX 5090, another host | 620.73.04 | `C4F32`, `C4F16` |
 
 - **Clip format**: TensorRT works in half floats, and vs-jetpack converts other clips on the CPU. On the 5070 Ti `C4F16` drops from 792 to 364 fps with 32-bit float clips, ours from 514 to 511. Compare with half-float clips. The page chooses TensorRT's setting with them for f32, too. On the RTX 5090, 5070, 4070 and 3060 hosts of the page it was also the best one with f32 clips, in all 12 cases. On hosts with a slow or busy CPU, which don't count, it was up to 15% behind.
 - **Cooperative matrix path** (`VSFEEL_ARTCNN_COOPMAT`, on by default on NVIDIA Linux/Windows and AMD RADV via `src/core/foreign_device.{h,cpp}`): uses `VK_KHR_cooperative_matrix` on a shared second `VkDevice` so stock VapourSynth R81–R83 runs matrix-core kernels without core changes. NVIDIA uses Wave32 16x16x16 FP16 Winograd (`ENTRY_WINO_COOPMAT`) and 16x8x16 FP32 tail (`ENTRY_TAIL_COOPMAT`). Tested on Windows 11 with an RTX 5070 Ti Laptop in a VM (`foreign=1 coopmat=1`, bit-identical to Linux on both paths, steady memory over 5,209 frames). NVIDIA's Windows driver leaves 3 event handles per `VkDevice` (reproduced in a standalone program without the plugin), so we do not work around it.
