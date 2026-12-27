@@ -6,16 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v2.1.0] - 2026-12-27
+
 ### Added
 
 - 12 new filters and functions have been added
-  - AddNoise, a GPU version of vs-noise, the standalone noise step from Grainer
+  - AddNoise, a GPU version of vs-noise. The noise step used inside of the Grainer filter without additional processing
   - Compensate, a GPU version of MVUtensils' filter that takes the vectors of AnalyseMany as well. The moved neighbors come in one clip for a temporal denoiser, or with `interleave=0` as separate clips
   - ContraDehalo, a GPU version of `vsrgtools.contrasharpening_dehalo` to restore sharpness after dehaloing
   - Median, a GPU version of zsmooth's filter with a radius of up to 3
   - Model, which runs ArtCNN's ONNX files like a vs-mlrt plugin. `vsfeel.Backend` uses it for vs-jetpack's `ArtCNN`
-    - On NVIDIA cards, it automatically uses the matrix units (tensor cores) on Linux and Windows, which makes it about two to three times as fast. RTX 20 cards need driver 615 or newer
-    - On AMD cards from the RX 7000 series on, it automatically uses the matrix units on Linux (RADV), which makes it faster and closer to 32-bit float ONNX Runtime
+    - For NVIDIA cards, it uses matrix hardware acceleration (tensor cores) on both Linux and Windows. Note that RTX 20 cards require driver 615 or newer.
+    - For AMD 7000 series cards and newer, matrix units are available on Linux only. Windows, older AMD cards, and other drivers use the ~20% slower standard version.
   - OcclusionMask, SADMask, SCDetection, and VectorLengthMask, GPU versions of MVUtensils' filters that also accept vectors from AnalyseMany
   - RemoveGrain, a GPU version of zsmooth's filter with all of its modes
   - `vsfeel.feel_clamp`, a GPU version of `vsdenoise.mc_clamp` that takes the motion vectors of `feel_degrain`
@@ -28,20 +30,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - EEDI3 and EEDI3H with `hp=1` no longer hang RTX 50 cards when a plane has certain odd sizes, such as the chroma of a 4:2:0 clip cropped to 1914 pixels
 - NLMeans no longer hangs RTX 50 cards with `d=0`, `a=1`, and `s=7` on a 16-bit YUV444 or RGB clip with an `rclip`
-- `feel_aa`: the built-in Prewitt edge mask matches `based_aa` up to the edge of the frame, and `show_mask` returns a full-range clip. In half floats, `show_mask` keeps the range of the source, as in `based_aa`
+- `feel_aa`'s built-in Prewitt edge mask matches `based_aa` up to the edge of the frame, and `show_mask` returns a full-range clip. In half floats, `show_mask` keeps the range of the source, as in `based_aa`
 - `feel_aa` no longer ignores the settings of an edge detector, such as `Prewitt(multi=2)`
-- `feel_degrain`: the error for `blksize=8` with the default `refine` says what to change
-- FineDehalo: the error for a `blur` above 7 names an argument that exists
+- `feel_degrain`'s error for `blksize=8` with the default `refine` says what to change
+- FineDehalo's error for a `blur` above 7 names an argument that exists
 - Grainer takes a flag for each side in `protect_edges`, such as `[1, 0]` or `[4096, 0]`, like vs-jetpack, instead of removing all grain
-- EEDI3, EEDI3H, and EEDI3AA no longer slow down on 2160p clips on an RTX 4090, which makes EEDI3 and EEDI3AA up to 3.3x faster there, and `feel_aa` 2.9x at 1080p
-- FineSharp, ContraSharp with `fine`, and FineDehalo no longer round some samples differently on Windows than on Linux
+- EEDI3, EEDI3H, and EEDI3AA no longer slow down on 2160p clips on an RTX 4090. EEDI3 and EEDI3AA are up to 3.3x faster there, and `feel_aa` is 2.9x faster at 1080p
+- FineSharp, ContraSharp with `fine`, and FineDehalo no longer round some samples differently on Windows compared to Linux
 
 ## [v2.0.0] - 2026-12-25
 
 ### Added
 
-- Documentation with a page for every filter and function: https://docs.thefeeltra.in/
-- Over 20 new filters have been added
+- Documentation at https://docs.thefeeltra.in/ has a page for every filter and function
+- Over 20 new filters and functions have been added
   - AWarp, a GPU version of HolyWu's AWarp
   - AWarpSharp, a GPU version of `vsrgtools.awarpsharp`
   - BasedAA, a GPU version of `vsaa.based_aa` with NNEDI3 as the upscaler
@@ -60,13 +62,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Super, Analyse, AnalyseMany, Recalculate, and Degrain, GPU versions of MVUtensils' filters
   - Unsharpen, a GPU version of `vsrgtools.unsharpen`
   - `vsfeel.feel_degrain`, a GPU version of `vsdenoise.mc_degrain`
-- Bilateral: `fast=1` is about twice as fast and slightly less exact, like vszip's Bilateral
-- Repair: supports all of zsmooth's modes, `0-24`, vs-jetpack's `26-28`, and accepts `repairclip`, zsmooth's name for its reference clip
+- Bilateral at `fast=1` is about twice as fast and less exact, like vszip's Bilateral
+- Repair supports all of zsmooth's modes `0-24` and vs-jetpack's `26-28`, and accepts `repairclip`, zsmooth's name for its reference clip
 
 ### Removed
 
-- Every filter: `device_id` and `num_streams`, which did nothing. GaussBlur still accepts `num_streams` because vs-jetpack 3.0.0 passes it. In Bilateral, the arguments after them move up two places for positional calls.
-- EEDI3, EEDI3H, and EEDI3AA: `opt`, `ucubic`, and `cost3`, which did nothing. `vcheck` and everything after it move up three places for positional calls.
+- Every filter no longer accepts `device_id` and `num_streams`, which did nothing. GaussBlur still accepts `num_streams` because vs-jetpack 3.0.0 passes it. In Bilateral, the arguments after them move up two places for positional calls.
+- EEDI3, EEDI3H, and EEDI3AA no longer accept `opt`, `ucubic`, and `cost3`, which did nothing. `vcheck` and everything after it move up three places for positional calls.
 - GaussBlur no longer accepts a blur radius above 8191 (a `sigma` of about 2700)
 - `vsfeel.feel_dehalo`, use `core.vsfeel.FineDehalo`
 - `vsfeel.feel_sharp`, use `core.vsfeel.FineSharp`
@@ -91,7 +93,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - EEDI3, EEDI3H, GaussBlur, NLMeans, and WNNM use less VRAM
 - EEDI3, EEDI3H, and EEDI3AA compute one frame instead of up to eight for a seek, so scrubbing is faster
 - BM3D, WNNM, NNEDI3, EEDI3, EEDI3H, EEDI3AA, and GaussBlur start up to 5x faster the first time on a GPU, before its driver has cached them
-- WNNM is much closer to vszip with a `group_size` up to 16. The other filters above change only by rounding.
+- WNNM is closer to vszip with a `group_size` up to 16. The other filters above change only by rounding.
 - BM3D picks the same blocks on every NVIDIA GPU, which changes small patches of the output on Turing, Ampere, and Ada
 - NNEDI3 is more exact in 16-bit float, and works on GPU drivers without 32-wide subgroups
 
@@ -342,6 +344,7 @@ The plugin now uses the core's GPU device, queues, and transfers instead of mana
 - First release: Bilateral, BM3D, GaussBlur, DFTTest, NLMeans, EEDI3, EEDI3H, EEDI3AA, and NNEDI3
 - A benchmark harness, vs-jetpack backend integration, and Windows and Linux wheels
 
+[v2.1.0]: https://github.com/TheFeelTrain/vapoursynth-feel/compare/v2.0.0...v2.1.0
 [v2.0.0]: https://github.com/TheFeelTrain/vapoursynth-feel/compare/v1.5.1...v2.0.0
 [v1.5.1]: https://github.com/TheFeelTrain/vapoursynth-feel/compare/v1.5.0...v1.5.1
 [v1.5.0]: https://github.com/TheFeelTrain/vapoursynth-feel/compare/v1.4.0...v1.5.0
