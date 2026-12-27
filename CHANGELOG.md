@@ -21,7 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `core.vsfeel.Model` automatically uses AMD matrix units on Linux (RADV, RX 7000 and newer) for networks up to 96 channels (including `R16F96`), improving speed and accuracy against 32-bit float ONNX Runtime
 - `core.vsfeel.RemoveGrain`, a GPU version of zsmooth's filter with all of its modes
 - `core.vsfeel.Median`, a GPU version of zsmooth's filter with a radius of up to 3
-  - OcclusionMask, SADMask, SCDetection, and VectorLengthMask, GPU versions of MVUtensils' filters that take the vectors of AnalyseMany as well
+- `core.vsfeel.OcclusionMask`, `SADMask`, `SCDetection`, and `VectorLengthMask`, GPU versions of MVUtensils' filters that also accept vectors from `AnalyseMany`
 
 ### Fixed
 

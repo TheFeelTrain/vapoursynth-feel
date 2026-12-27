@@ -2,7 +2,7 @@
 
 Vulkan version of [MVUtensils](https://github.com/myrsloik/mvutensils) by Fredrik Mellbin, which continues [MVTools](https://github.com/dubhater/vapoursynth-mvtools) by Manao, Fizick, dubhater, and others.
 
-Finds scene changes from motion vectors and marks them in the frame properties `_SceneChangePrev` and `_SceneChangeNext`. Filters such as `std.AverageFrames` read these.
+Detects scene cuts from motion vectors and marks them with the frame properties `_SceneChangePrev` and `_SceneChangeNext`, which filters such as `std.AverageFrames` use to avoid blending across cuts.
 
 ```python
 core.vsfeel.SCDetection(
@@ -13,21 +13,21 @@ core.vsfeel.SCDetection(
 )
 ```
 
-`_SceneChangePrev` is `1` in the first frame of a scene and `_SceneChangeNext` in the last one, also at both ends of the clip. In all other frames they are `0`.
+With the default `delta=1`, `_SceneChangePrev` is `1` on the first frame of each scene (including the first frame of the clip), and `_SceneChangeNext` is `1` on the last frame of each scene (including the last frame of the clip). With a larger `delta`, that many frames are marked at each scene boundary instead (for example, the first two and last two frames with `delta=2`). All other frames get `0`.
 
 ## Parameters
 
 - ### `clip`
-    (clip): Clip that gets the properties, in any format. Its frames do not change, and it stays on the GPU or in RAM.
+    (clip): Clip to tag with the properties, in any format. Its pixels are unchanged, and it stays on the GPU or in RAM.
 - ### `vectors`
-    (clip): Motion vectors. Those from [AnalyseMany](analysemany.md) set both properties. Those from [Analyse](analyse.md) set one: `_SceneChangeNext` with a positive `delta`, `_SceneChangePrev` with a negative one.
+    (clip): Motion vectors. Vectors from [AnalyseMany](analysemany.md) set both properties; vectors from [Analyse](analyse.md) set `_SceneChangeNext` when `delta` is positive and `_SceneChangePrev` when `delta` is negative.
 - ### `thscd1`, `thscd2`
-    (int / float, defaults: 400, 51.0, ranges: 0..16320, 0..100): `thscd1` is the difference that marks a block as changed, on the scale of `thsad` in [Degrain](degrain.md), and `thscd2` is the percentage of changed blocks that makes a scene change.
+    (int / float, defaults: 400, 51.0, ranges: 0..16320, 0..100): Scene-change detection limits. `thscd1` is the block difference (on the same scale as `thsad` in [Degrain](degrain.md)) that counts a block as changed, and `thscd2` is the percentage of changed blocks that triggers a scene change.
 
 ## Examples
 
 ```python
-# Average each frame with its neighbors, but not across scene changes
+# Average each frame with its neighbors, without blending across scene changes
 prepared = core.vsfeel.Super(clip, blksize=16, overlap=8)
 vectors = core.vsfeel.AnalyseMany(prepared, radius=1)
 clip = core.vsfeel.SCDetection(clip, vectors)

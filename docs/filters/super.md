@@ -46,7 +46,7 @@ denoised = core.vsfeel.Degrain(clip, vectors)
 
 ## Differences from MVUtensils
 
-For all of the motion filters together:
+For all motion filters together:
 
 - Blocks must be square, from 8 to 128 pixels.
 - `refine` in Analyse and AnalyseMany needs an overlap of half. With others, call [Recalculate](recalculate.md) for each step.
@@ -55,5 +55,5 @@ For all of the motion filters together:
 - With `search=1`, `pelsearch` goes up to 4 only (in Recalculate, `searchparam`), because larger ranges would take seconds per frame in noisy video.
 - `pelclip` and `prefix` do not exist. Degrain needs its [`super`](degrain.md) clip only for some settings, and `center` replaces `centersuper`.
 - [Compensate](compensate.md) takes the vectors of several directions at once and then returns a group of frames for every frame, or with `interleave=0` a clip for each direction.
-- [SADMask, VectorLengthMask, and OcclusionMask](motionmasks.md) take several directions at once, too, and return a clip for each. [SCDetection](scdetection.md) then uses the nearest frame on both sides.
-- All filters of MVUtensils are available except the Flow filters (`Flow`, `FlowInter`, `FlowFPS`, and `FlowBlur`) and the Depan filters. Motion vectors do not work across the two plugins.
+- [SADMask, VectorLengthMask, and OcclusionMask](motionmasks.md) also accept multi-direction vectors from AnalyseMany and return one mask clip per direction. With those vectors, [SCDetection](scdetection.md) checks the nearest frame on each side.
+- All MVUtensils filters are included except the Flow filters (`Flow`, `FlowInter`, `FlowFPS`, and `FlowBlur`) and the Depan filters, with `Degrain1`, `Degrain2`, and so on combined into [Degrain](degrain.md) with `radius`. Motion vectors are not interchangeable between the two plugins.
