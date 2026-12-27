@@ -211,7 +211,7 @@ endforeach()
 #
 # Each rule also DEPENDS on a per-variant command stamp. Ninja tracks the
 # command line itself, but the default Unix Makefiles generator does not:
-# without the stamp a -D, a MAXW cache change, a different target env, a
+# without the stamp a -D, a different target env, a
 # new glslc or a changed fixed flag leaves a stale .spv behind and silently
 # ships the old kernel. The stamp holds the complete command (compiler and
 # version, fixed flags, variant flags, source), and is written with
@@ -468,9 +468,6 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(vsfeel PRIVATE -Werror)
     endif()
 endif()
-# Keep the host's EEDI3 vcheck LDS fit check in step with the -DMAXW the shader
-# was compiled with (defined above, in the EEDI3 shader block).
-target_compile_definitions(vsfeel PRIVATE EEDI3_MAXW_LDS=${EEDI3_MAXW})
 # The core's Vulkan device is reached through VSAPI::getVulkanAPI, which exists
 # only from API 4.3 on (R80). Defined for every TU so no include order can
 # silently drop the plugin back to API 4.0.

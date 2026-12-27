@@ -1,10 +1,11 @@
 # EEDI3 — notes
 
 Status: **shipped** — family-A semantics (eedi3m/eedi3vk2). u16/f32 bit-exact
-vs eedi3vk2 (k-order re-summed rolling sums, `precise` cost/relax/vcheck/cubic).
-f16 is **storage-only** (half copies/AA, f32 arithmetic); `hp` live and
-bit-exact. EEDI3/EEDI3H/EEDI3AA share kernels/geometry/pipelines on the **R80
-GPU API** (`vnode:gpu` in, `ffGPUOutput` out); parallel vcheck default.
+vs eedi3vk2, with or without `hp`, except for small differences from the parallel
+vcheck (k-order re-summed rolling sums, `precise` cost/relax/vcheck/cubic).
+f16 is **storage-only** (half copies/AA, f32 arithmetic). EEDI3/EEDI3H/EEDI3AA
+share kernels/geometry/pipelines on the **R80 GPU API** (`vnode:gpu` in,
+`ffGPUOutput` out); parallel vcheck default.
 
 Benchmark (`--filter eedi3`, the README's config; field=3, mdis=20, vcheck=2):
 1080p jpbd, mask, benchmark args, 5 s medians of 3 on an RX 7900 XTX, before the
@@ -173,9 +174,12 @@ evaluates each once, through shared memory; a row that does not fit takes the tr
 
 **Serial vs parallel.** The contract above is the serial walk
 (`VSFEEL_EEDI3_VPARA=0`), where `dst2p` is the already-vchecked previous row.
-The shipped default (`VPARA=6`) refines the un-vchecked row with that many
-Jacobi steps, so rows are independent and one workgroup owns each; 6 is
-bit-exact. Never read the row you are writing in place — vszipcl's 1-barrier
+The shipped form refines the un-vchecked row with six
+Jacobi steps, so rows are independent and one workgroup owns each. **The serial walk equals
+eedi3vk2, 6 steps nearly do**: chains of more than 6 rows keep a rest. 30 real 1080p frames with
+the defaults, u16: 6 of 31 million samples off by up to 2 codes, 130 after 5 steps, 1105 after 4;
+f32 (`hp=1`, 11 frames): 1628 of 11 million, up to 3.9e-5. It comes with the content, not the
+width: squashed pictures have longer chains (640x120: 6 in 3 frames). Never read the row you are writing in place — vszipcl's 1-barrier
 global-read model races that way (a lane writing `dst[r][x]` read by another
 computing `dst[r][x±dirc]`, up to 28 LSB at mdis=20, nondeterministic); the
 parallel form escapes by construction and the serial form reads `vout`.
@@ -262,7 +266,12 @@ survive. Superseded detail is deleted, not archived.
   (`POISON`, 57 random configurations), and it cost about 10%. The `PROBE` numbers
   in the rounds below describe the old kernel.
 - **2026-12-26 — the loops of `vc_ladder` take as many turns on every lane.** At widths of 125, 157,
-  189, ... they hung an RTX 5070 Ti (620.73.04), see `LOOP_END` in `notes/GRAINER.md`. No perf change.
+  189, ... they hung an RTX 5070 Ti (620.73.04), see `LOOP_END` in `notes/GRAINER.md`. vcheck +1.8%
+  on a Radeon 8060S (`hp=1`). The serial walk (`VPARA=0`) doesn't hang there.
+- **2026-12-26 — the vcheck forms that only a switch reached are gone** (18 shaders). One to five
+  Jacobi steps: one step was +11% on an RTX 5060, but the fewer steps, the more samples differ from
+  eedi3vk2 (see the vcheck contract). A serial walk through shared memory: 3% faster or 11% slower,
+  depending on how much the mask covers, and it hung the same card at widths of 129, 161, 193.
 - **2026-12-23 — its first form hung an RTX 5070 Ti laptop (Xid 109, 615.78.08).** That
   driver compiles a variable index into a vector inside an array wrongly (`four[j][b]`
   in the walk): a 60-line shader with only the walk is wrong there and right on
@@ -434,20 +443,14 @@ Mechanism only; none of this code ships. The numbers in rounds 2–13 are void
 
 ### Rounds 20–21 — the walk chain is dead; the vcheck verdict reverses
 
-- **Round 20 — the harness bug that voided round 15's probe numbers**: `ENTRY_ROW`'s
-  guard was `#if PROBE >= 3` instead of `== 3`, so levels 4-7 returned immediately
-  (1656 B vs 43720 B). New levels: 7/8 = an extra walk (f-dependent / independent),
-  9 = all columns to one address, 10 = 8 unrolled 4x, 12 = faithful no-row-kernel.
-  Always `stat` the built `.spv` size before trusting a PROBE number (see Method
-  rules; the shader comment in `eedi3.comp` records the sizes).
+- **Round 20 — the harness bug that voided round 15's probe numbers**: a wrong
+  `#if` in the ladder (gone since) made levels 4-7 return at once (1656 B vs 43720 B).
+  Always `stat` the built `.spv` before trusting an ablation (see Method rules).
 - **Breaking the walk's serial load chain is worth exactly zero** — issue/sector-
   throughput bound, not latency bound; 3840 dependent L1 loads per row are already
   overlapped. **2-bit pbt packing: ceiling ~5%, and the store is not bandwidth
   bound** — PROBE=9 is the direct proof (1/40th the traffic on one dirty line is
   *slower*, because repeated writes to one dirty line serialise).
-- **Ablate the row kernel with `PROBE=12`, never `PROBE=2`/`5`**: those return
-  with `dmap` stale, so the vcheck takes its `dirc == 0` fast branch and the row
-  kernel is overstated by ~9 points on EEDI3AA (shader comment in `eedi3.comp`).
 - **The environment is bimodal**: the same binary and vpy swung EEDI3AA and the
   vertical build while clocks, `gpu_busy_percent`, thermals, host CPU and
   MemAvailable stayed pinned. **Effects under ~5% are not measurable here**
@@ -456,9 +459,7 @@ Mechanism only; none of this code ships. The numbers in rounds 2–13 are void
   ping-pong removes one global read per `dirc != 0` pixel, but its walk must visit
   **every** row and ends with an extra full-width flush, while the global form skips
   fully-masked rows via `ENTRY_VCOPY` — and ~2/3 of AA rows are fully masked.
-  `VCHECK_LDS` now defaults to 0; the LDS pipeline is still built and selectable
-  with `VSFEEL_EEDI3_VCLDS=1`. Zipcl's H/V ratio is ~0.91; the reversal is
-  row-mask-density dependent.
+  Zipcl's H/V ratio is ~0.91; the reversal is row-mask-density dependent.
 - **Round 21 — EEDI3AA's horizontal compose merges in VRAM** (bit-exact): the two
   assembled horizontal planes used to go through staging for a CPU 50/50 merge.
   `ENTRY_COMPOSE` gained a `comp_fuse` push constant (sub-pass 0 parks O_0 in the
@@ -496,9 +497,7 @@ non-obvious traps are repeated here.)
   (numFrames > 0)`; `RAWSTAGE=1` alone was garbage and `NOBLIT` a silent no-op on
   AA → create-time errors.
 - **25 probe cleanup**: GBENCH's `tag_id & 1` slot index merged every graph into
-  slot 0 → four explicit slots; `MAXW` had two unlinked copies (host `MAXW_LDS` vs
-  the shader rule, so the LDS-fit check could drift) → `EEDI3_MAXW` is the single
-  source, default 4096.
+  slot 0 → four explicit slots.
 - **26 probe corruption**: PROBE 7/8/10's "fake store" cleared the per-row empty
   flag (`pbt_base` is a byte offset, `f2` a sum of bytes), changing the vcheck's
   branch mix → replaced by a read-only `rowXmin` sink. `-Wall -Wextra -Wshadow`'s
@@ -511,12 +510,11 @@ non-obvious traps are repeated here.)
 
 ### Rounds 27-30 — the parallel vcheck, the fused AA submit, and hardening
 
-- **27 — the vcheck is parallel by default; the serial row walk is gone.** Row r
+- **27 — the vcheck is parallel by default, no longer the serial row walk.** Row r
   takes `d2p` from the *un-vchecked* dst row r-1, so no vcheck write feeds another
   row: one workgroup per interp row, no vcopy. The drift is a blend-decision flip
-  that decays geometrically; **default level 6**, the lowest bit-exact on the
-  tested surface; `VPARA=0` restores the serial A/B control, 1..6 pin a level
-  (see Implementation).
+  that decays geometrically; **six steps**, the fewest that were bit-exact on the
+  tested surface; `VPARA=0` restores the serial A/B control (see Implementation).
 - **28 — EEDI3AA's two horizontal submissions fused into one.** Both read only the
   merged frame the first fence finished, so one CB/fence/wait suffices; both
   parities use `gather_columns_pair` and the shared mask bits are built once.
@@ -637,8 +635,6 @@ non-obvious traps are repeated here.)
 - **Vectorized `row_word` mask loads.** At most ~1% of `prep`; right only with
   `MASK_HALF` gated out.
 - **Vertical output staging**: +0.02% on an RTX 5060, the BLIT's stores are already coalesced.
-- **`VSFEEL_EEDI3_VPARA=1`** is +11% on an RTX 5060 but gives up the exact
-  Jacobi chain; the spec default 6 is the accuracy-and-speed choice.
 - **SGSIZE 64 / K=1.** +2% on EEDI3AA only, neutral on EEDI3: not worth a second
   row module and its device limits.
 - **Ablating the row kernel with `PROBE=2`/`5`/`4`/`6`**: 2 and 5 leave `dmap`
@@ -659,22 +655,19 @@ non-obvious traps are repeated here.)
 - **Multi-region `vkCmdCopyBuffer` for strided row copies** (~13 us *per region*
   in situ) and **`vout` in dev_buf + SDMA D2H**. **Lazy `cint`/`sclip` load in
   vcheck** is void: `cint_s` is both the `dirc == 0` result and the blend operand.
-- **`LDS ping-pong tlineSh`**: the verdict flipped twice (round 14 +3%, round 21
-  +11% the other way), both real — workload-dependent on row-mask density.
 - **`core.max_cache_size` in the benchmark harness**: lowering it collapses
   *every* plugin by re-running the decode/mask chain.
 
 ## Debug env vars
 
-- `VSFEEL_EEDI3_VCLDS` — `=1` forces the LDS vcheck back; needs `VPARA=0`.
 - `VSFEEL_EEDI3_GPUTRACE` — `=1` stamps each phase inside the submission's command
   buffer and reports the split. It waits each submission out, so it serializes the
   pipeline: a diagnostic, never a benchmark config. Formerly `_GPUTIME`.
 - `VSFEEL_EEDI3_SKIP` — comma-separated `mask,row,vcheck,tail` to leave a kernel
   out of the recording (EEDI3's tail is part of its vcheck). Changes the output by
   design; the GPU-cost ablation ladder.
-- `VSFEEL_EEDI3_VPARA` — vcheck form: 0 = serial row walk (A/B control), 1..6 =
-  parallel with that many Jacobi steps. Default 6 (bit-exact on the test surface).
+- `VSFEEL_EEDI3_VPARA=0` — the serial row walk of the vcheck, as an A/B control (see
+  the vcheck contract).
 - `VSFEEL_EEDI3_BATCH` — always this many frames per submission, 1..16 (default: up to what
   `limit/12` holds, following the load, which `VSFEEL_EEDI3_TRACE` prints).
 - `VSFEEL_EEDI3_SCRATCH_MB` — overrides that cap in MiB, which is how a sweep
@@ -691,9 +684,7 @@ non-obvious traps are repeated here.)
   wall time (serializes the pipeline; for GPU-time measurements at depth 1).
 - `VSFEEL_EEDI3_POISON` — EEDI3AA only: `<hex>[:<region>]` overlays a pattern on
   the scratch, or one named region, before the passes. Changes output by design.
-- `EEDI3_MAXW` — CMake cache var: LDS vcheck max width -> `-DMAXW` +
-  `-DEEDI3_MAXW_LDS` (default 4096).
 
 The other tuned numbers are checked, so there is nothing to sweep: `SGSIZE` 32
 and the 256-invocation helpers (blit, vcopy, assemble, hpfill, xpose, compose) are enforced at creation, `lsz_vcheck` is derived from the device, and
-`MAXW_LDS`/`MAX_PLANES` are build-time or format bounds.
+`MAX_PLANES` is a format bound.
