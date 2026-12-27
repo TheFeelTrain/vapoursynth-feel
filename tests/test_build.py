@@ -761,7 +761,7 @@ def test_benchmark_page_artcnn_rows(monkeypatch, tmp_path, page):
 
 
 def test_benchmark_page_artcnn_has_its_own_table(page):
-    """On the Performance page, the last table of a GPU, with a note. The README only links to it."""
+    """The last table of a GPU, with a note. In the README with a text above it, without u16."""
     texts = page.pages()
     _, *tabs = texts[page.DOCS / "performance.md"].split('\n=== "')
     for tab in tabs:
@@ -779,8 +779,12 @@ def test_benchmark_page_artcnn_has_its_own_table(page):
         measured = re.search(r"\[ArtCNN, .*\d / ", after) is not None
         assert ("vsfeel ran on the [matrix units]" in after) == measured
         assert ("New numbers follow soon." in after) != measured
-    assert "[ArtCNN" not in texts[page.README]
-    assert "ArtCNN is compared with" in texts[page.README]
+    before, _, after = texts[page.README].partition("#### ArtCNN\n\n")
+    assert "[ArtCNN, " not in before
+    assert "[Model](https://docs.thefeeltra.in/filters/model/)" in after
+    assert "(https://docs.thefeeltra.in/performance/)" in after
+    assert "\n| Filter | Reference | f16 | f32 |\n" in after
+    assert re.findall(r"\[ArtCNN, (\w+)\]", after) == ["R8F64", "R16F96", "C4F32", "C4F16"]
 
     # A network that wasn't measured on this GPU still has its row, without a reference.
     gpu = {"fps": {"ArtCNN, R8F64": {"reference": "migx v17.1", "f32": [2.0, 1.0]}}}

@@ -41,6 +41,13 @@ VRAM = DOCS / "vram.md"
 README_GPU = "rtx-5070-ti"
 DEFAULT_CPU = "Intel Core Ultra 9 285K"
 NOT_IN_README = ("Grainer, perlin", "Grainer, simplex", "Grainer, placebo")
+# What the README says about ArtCNN, above its table.
+ARTCNN_BLURB = (
+    "[ArtCNN](https://github.com/Artoriuz/ArtCNN) is a set of neural networks by Artoriuz that "
+    "double the size of anime, or repair chroma and JPEG damage. [Model](filters/model.md) runs "
+    "them on NVIDIA and AMD GPUs without a separate plugin such as vs-mlrt. The table compares it "
+    "with TensorRT, and the [Performance page](performance.md) has more GPUs and details."
+)
 RADEON = "The Radeon 8060S was measured only once, on a shared machine."
 VRAM_LIMIT = 5000  # MB, what VapourSynth takes of a GPU with 8 GB
 # Rows beside those of the Performance page.
@@ -496,17 +503,13 @@ def pages() -> dict[Path, str]:
     ]
     for row in NOT_IN_README:
         gpu["fps"].pop(row, None)
-    # GitHub's page is narrower: without f16, and a cell never wraps.
-    tables = names(gpu)
-    del tables["ArtCNN"]
-    for title, cells in tables.items():
-        text = table(title, cells, gpu, cpu_for(gpu), C.FORMATS)
+    # GitHub's page is narrower: two formats, and a cell never wraps. TensorRT doesn't take u16.
+    for title, cells in names(gpu).items():
+        artcnn = title == "ArtCNN"
+        text = table(title, cells, gpu, cpu_for(gpu), ("f16", "f32") if artcnn else C.FORMATS)
         text = re.sub(CELL, lambda m: m[0].replace(" ", "\N{NO-BREAK SPACE}"), text)
-        own.append(f"#### {title}\n\n{text}\n")
-    artcnn = (
-        "ArtCNN is compared with TensorRT and MIGraphX on the [Performance page](performance.md)."
-    )
-    own.append(f"{on_cpu}. {artcnn}\n")
+        own += [f"#### {title}\n", *[f"{ARTCNN_BLURB}\n"] * artcnn, f"{text}\n"]
+    own.append(f"{on_cpu}.\n")
     text = re.sub(r"\]\(([\w/]+)\.md", rf"]({DOCS_URL}\1/", "\n".join(own))
     cells = {row: x.split(" | ")[0] for table in names().values() for row, x in table.items()}
     cells["Grainer"] = cells["Grainer, gauss"].replace(", gauss", "", 1)

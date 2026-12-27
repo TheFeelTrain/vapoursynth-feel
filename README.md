@@ -68,7 +68,18 @@ Hover over a name for its settings. See the [Performance page](https://docs.thef
 | [feel_clamp](https://docs.thefeeltra.in/functions/feel_clamp/ "vsfeel.feel_clamp(denoised, clip, vectors, clamp=1)") | <span title="vsdenoise.mc_clamp(denoised, clip, mv, clamp=1)">mc_clamp</span> | `2169 / 268  (8.10x)` | `1886 / 146 (12.93x)` |
 | [feel_degrain](https://docs.thefeeltra.in/functions/feel_degrain/ "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | ` 396 / 70   (5.63x)` | ` 356 / 34  (10.61x)` |
 
-vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3. ArtCNN is compared with TensorRT and MIGraphX on the [Performance page](https://docs.thefeeltra.in/performance/).
+#### ArtCNN
+
+[ArtCNN](https://github.com/Artoriuz/ArtCNN) is a set of neural networks by Artoriuz that double the size of anime, or repair chroma and JPEG damage. [Model](https://docs.thefeeltra.in/filters/model/) runs them on NVIDIA and AMD GPUs without a separate plugin such as vs-mlrt. The table compares it with TensorRT, and the [Performance page](https://docs.thefeeltra.in/performance/) has more GPUs and details.
+
+| Filter | Reference | f16 | f32 |
+|---|---|---:|---:|
+| [ArtCNN, R8F64](https://docs.thefeeltra.in/filters/model/ "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R8F64&#x27;))") | <span title="vsscale.ArtCNN.R8F64(backend=vsscale.Backend.TRT_RTX(num_streams=3)).supersample(clip)">trt_rtx 1.8.2.18</span> | `---  ` | `---  ` |
+| [ArtCNN, R16F96](https://docs.thefeeltra.in/filters/model/ "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_R16F96&#x27;))") | --- | `---  ` | `---  ` |
+| [ArtCNN, C4F32](https://docs.thefeeltra.in/filters/model/ "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=2)).supersample(clip)">trt2 11.5.0.63</span> | `---  ` | `---  ` |
+| [ArtCNN, C4F16](https://docs.thefeeltra.in/filters/model/ "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | `---  ` | `---  ` |
+
+vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3.
 
 ## License
 
