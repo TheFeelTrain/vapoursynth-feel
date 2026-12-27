@@ -297,7 +297,7 @@ static const SingleShaderRow kWinoCmShaders[4] {
     { { artcnn_wino_cm_f64_fp16_spv, artcnn_wino_cm_f64_fp16_spv_size },
       { .x = 32, .y = 8, .z = 1, .shared_bytes = 22816 } },
     { { artcnn_wino_cm_f96_fp16_spv, artcnn_wino_cm_f96_fp16_spv_size },
-      { .x = 32, .y = 8, .z = 1, .shared_bytes = 41248 } },
+      { .x = 32, .y = 12, .z = 1, .shared_bytes = 46688 } },
 };
 
 static const SingleShaderRow kWinoCmAmdShaders[3] {
@@ -680,8 +680,10 @@ static void record_wino_layers(const ArtCnnData * d, VkCommandBuffer cmd,
             d->wino_coopmat_amd
                 ? (d->channels == 64 ? static_cast<uint32_t>((dst_h + 3) / 4)
                                      : static_cast<uint32_t>((dst_h + 7) / 8))
-                : (d->wino_t4 ? static_cast<uint32_t>((dst_h + 15) / 16)
-                              : static_cast<uint32_t>((dst_h + 7) / 8));
+                : (d->wino_coopmat && d->channels == 96
+                       ? static_cast<uint32_t>((dst_h + 11) / 12)
+                       : (d->wino_t4 ? static_cast<uint32_t>((dst_h + 15) / 16)
+                                     : static_cast<uint32_t>((dst_h + 7) / 8)));
         g.vk->vkCmdDispatch(cmd, gx_wino, gy_wino, 1);
         gpu_barrier(g, cmd);
     }
