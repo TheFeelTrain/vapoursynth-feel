@@ -979,6 +979,8 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
                     cmd, VK_PIPELINE_BIND_POINT_COMPUTE, d->fused_pipeline);
                 gpu_push_buffer_array(*d->gpu, cmd, d->pipeline_layout, 1,
                                       slices.data(), static_cast<uint32_t>(tw));
+                gpu_push_buffer_array(*d->gpu, cmd, d->pipeline_layout, 5,
+                                      slices.data(), static_cast<uint32_t>(tw));
                 gpu_push_buffers_at(*d->gpu, cmd, d->pipeline_layout, 2,
                                     &d->spatial.buffer, 1);
                 gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout,
@@ -986,7 +988,7 @@ static const VSFrame * dft_gpu_frame(DftData * d, int n,
                 gpu_push_buffers_at(*d->gpu, cmd, d->pipeline_layout, 4,
                                     &d->wt.buffer, 1);
                 // at most 12 KB; one block binds the whole buffer
-                gpu_push_uniform_blocks(*d->gpu, cmd, d->pipeline_layout, 5,
+                gpu_push_uniform_blocks(*d->gpu, cmd, d->pipeline_layout, 6,
                                         d->wt.buffer, VK_WHOLE_SIZE, 1);
                 gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &pc,
                                    sizeof(pc));
@@ -1686,12 +1688,13 @@ static void VS_CC DftCreate(const VSMap * in, VSMap * out,
     // from a pool.
     {
         // 0 the tables, 1 the source planes of the temporal window, 2 the block
-        // ring, 3 the output plane, 4 the tables again as vec2, 5 the window's
-        // factors as uniforms. Binding 1 is sized for tbsize 7: the one shared
-        // layout has to fit every radius variant.
-        const uint32_t counts[6] { 1, 7, 1, 1, 1, 1 };
+        // ring, 3 the output plane, 4 the tables again as vec2, 5 the source
+        // planes again as vec4s, 6 the window's factors as uniforms. Bindings 1
+        // and 5 are sized for tbsize 7: the one shared layout has to fit every
+        // radius variant.
+        const uint32_t counts[7] { 1, 7, 1, 1, 1, 7, 1 };
         const auto result =
-            gpu_push_set_layout(*d->gpu, counts, 6, /*uniform_from=*/5);
+            gpu_push_set_layout(*d->gpu, counts, 7, /*uniform_from=*/6);
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }

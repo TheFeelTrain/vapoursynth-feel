@@ -41,7 +41,9 @@ f32 1948.6 vs vszipcl 587.2. Temporal radius: tbsize 1/3/5/7 = 2566/1985/1329/
 Frame path (`dfttest.cpp`): `arInitial` requests `2*radius+1` frames; per frame
 one recording: per processed plane and stripe, barrier → `fused` → barrier →
 `col2im`, then declare reads/writes, submit. Depth is the core's exec ring. The slices are bound
-from the center one on (n, n+1, ..., n-1), see the phases below.
+from the center one on (n, n+1, ..., n-1), see the phases below. The source
+slices are bound twice, as scalars and as vec4s, on separate bindings because
+MoltenVK rejects two descriptor arrays on one binding.
 
 **One block ring per instance**, shared by all frames in flight: a barrier waits
 for the whole queue, so frames never overlapped on the GPU, and a ring per frame

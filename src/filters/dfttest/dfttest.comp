@@ -47,7 +47,8 @@
  *   2: spatial4      — block buffer between fused/col2im (a ring of patch rows)
  *   3: dst           — the output frame plane col2im writes
  *   4: wt2[]         — a vec2 view of binding 0
- *   5: Windows       — its first part, the window's factors, as uniforms
+ *   5: slices4[]     — the source planes again, as vec4s
+ *   6: Windows       — its first part, the window's factors, as uniforms
  */
 
 #if !defined(IO_U16) && !defined(IO_F32) && !defined(IO_F16)
@@ -122,7 +123,7 @@ const int PATCH_STRIPS = ((PATCH_X - 1) * BLOCK_STEP + 16 + 3) / 4;
 // block they cost no load: NVIDIA reads them as an operand, RADV once per wave.
 layout(std430, binding = 0) readonly buffer WtBuf { float wt[]; };
 layout(std430, binding = 4) readonly buffer Wt2Buf { vec2 wt2[]; };
-layout(std140, binding = 5) uniform Windows {
+layout(std140, binding = 6) uniform Windows {
     vec4 row_window[4];
     vec4 column_window[4];
     vec4 output_window[4];
@@ -137,7 +138,7 @@ layout(std430, binding = 3) writeonly buffer Dst4Buf { PIXEL4 dst4[]; };
 #if defined(ENTRY_FUSED)
 // The source planes of the temporal window, one sample or four at a time.
 layout(std430, binding = 1) readonly buffer SliceBuf { PIXEL data[]; } slices[TW];
-layout(std430, binding = 1) readonly buffer Slice4Buf { PIXEL4 data[]; } slices4[TW];
+layout(std430, binding = 5) readonly buffer Slice4Buf { PIXEL4 data[]; } slices4[TW];
 #endif
 
 layout(push_constant) uniform PushConstants {

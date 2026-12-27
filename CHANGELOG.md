@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- DFTTest no longer fails to create on macOS (MoltenVK)
+
 ## [v2.1.0] - 2026-12-27
 
 ### Added
