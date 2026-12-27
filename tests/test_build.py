@@ -773,7 +773,7 @@ def test_benchmark_page_artcnn_has_its_own_table(page):
             "C4F32",
             "C4F16",
         ]
-        assert "from RAM" in after
+        assert "from RAM" in after and page.ARTCNN_FP16 in after
         assert ("MIGraphX" in after) == ("on a Radeon" in tab)
         # Without any numbers, the note says so instead.
         measured = re.search(r"\[ArtCNN, .*\d / ", after) is not None

@@ -70,7 +70,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=12)).supersample(clip)">trt12 11.5.0.63</span> | <code> 706 / --- (0.00x)</code> | <code> 704 / 762 (0.92x)</code> | <code>545 / 361 (1.51x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=6)).supersample(clip)">trt6 11.5.0.63</span> | <code>1021 / --- (0.00x)</code> | <code>1016 / 828 (1.23x)</code> | <code>548 / 358 (1.53x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md).
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md).
 
 === "RTX 4090"
 
@@ -137,7 +137,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT_RTX(num_streams=3)).supersample(clip)">trt_rtx 1.8.2.18</span> | <code>370 / --- (0.00x)</code> | <code>370 / 447 (0.83x)</code> | <code>298 / 375 (0.79x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=12)).supersample(clip)">trt12 11.5.0.63</span> | <code>857 / --- (0.00x)</code> | <code>858 / 799 (1.07x)</code> | <code>481 / 351 (1.37x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md).
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md).
 
 === "RTX 5070 Ti"
 
@@ -204,7 +204,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>391 / --- (0.00x)</code> | <code>386 / 401 (0.96x)</code> | <code>377 / 278 (1.36x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=12)).supersample(clip)">trt12 11.5.0.63</span> | <code>745 / --- (0.00x)</code> | <code>740 / 753 (0.98x)</code> | <code>444 / 326 (1.36x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on machines with a Ryzen 5 9600X (`R8F64`, `C4F32`) and a Core Ultra 7 265 (`R16F96`, `C4F16`).
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on machines with a Ryzen 5 9600X (`R8F64`, `C4F32`) and a Core Ultra 7 265 (`R16F96`, `C4F16`).
 
 === "7900 XTX"
 
@@ -267,7 +267,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F32(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>---  </code> | <code>---  </code> | <code>---  </code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F16(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>---  </code> | <code>---  </code> | <code>---  </code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. MIGraphX takes f32 clips only. ArtCNN got faster since the last run. New numbers follow soon.
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. MIGraphX takes f32 clips only. ArtCNN got faster since the last run. New numbers follow soon.
 
 === "RTX 5070"
 
@@ -334,7 +334,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>297 / --- (0.00x)</code> | <code>295 / 297 (1.00x)</code> | <code>292 / 294 (1.00x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=8)).supersample(clip)">trt8 11.5.0.63</span> | <code>628 / --- (0.00x)</code> | <code>633 / 600 (1.06x)</code> | <code>558 / 595 (0.94x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on a machine with an EPYC 9354.
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on a machine with an EPYC 9354.
 
 === "RTX 4070"
 
@@ -401,7 +401,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT_RTX(num_streams=5)).supersample(clip)">trt_rtx5 1.8.2.18</span> | <code>208 / --- (0.00x)</code> | <code>210 / 194 (1.08x)</code> | <code>180 / 193 (0.93x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=6)).supersample(clip)">trt6 11.5.0.63</span> | <code>476 / --- (0.00x)</code> | <code>479 / 434 (1.10x)</code> | <code>284 / 196 (1.45x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on a machine with a Ryzen 5 5600X.
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on a machine with a Ryzen 5 5600X.
 
 === "RTX 2080 Ti"
 
@@ -468,7 +468,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=2)).supersample(clip)">trt2 11.5.0.63</span> | <code>---              </code> | <code>---              </code> | <code>---              </code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>---              </code> | <code>---              </code> | <code>---              </code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on a machine with a Xeon E5-2673 v4.
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on a machine with a Xeon E5-2673 v4.
 
 === "Radeon 8060S"
 
@@ -534,7 +534,7 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F32(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>107 / --- (0.00x)</code> | <code>106 / --- (0.00x)</code> | <code>103 / 62  (1.67x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="core.std.Interleave([vsscale.ArtCNN.C4F16(backend=vsscale.Backend.MIGX()).supersample(clip[i::2]) for i in range(2)])">migx v17.1</span> | <code>315 / --- (0.00x)</code> | <code>309 / --- (0.00x)</code> | <code>307 / 137 (2.23x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. MIGraphX takes f32 clips only. vsfeel ran on the [matrix units](filters/model.md). On Radeon cards, it uses them on Linux only. ArtCNN ran on a machine with a RYZEN AI MAX+ 395.
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. MIGraphX takes f32 clips only. vsfeel ran on the [matrix units](filters/model.md). On Radeon cards, it uses them on Linux only. ArtCNN ran on a machine with a RYZEN AI MAX+ 395.
 
 === "RTX 3060"
 
@@ -601,6 +601,6 @@ hide:
     | [ArtCNN, C4F32](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F32&#x27;))") | <span title="vsscale.ArtCNN.C4F32(backend=vsscale.Backend.TRT(num_streams=4)).supersample(clip)">trt4 11.5.0.63</span> | <code>110 / --- (0.00x)</code> | <code>111 / 98  (1.13x)</code> | <code> 98 / 98  (1.00x)</code> |
     | [ArtCNN, C4F16](filters/model.md "core.vsfeel.Model(clip, vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_C4F16&#x27;))") | <span title="vsscale.ArtCNN.C4F16(backend=vsscale.Backend.TRT(num_streams=6)).supersample(clip)">trt6 11.5.0.63</span> | <code>216 / --- (0.00x)</code> | <code>216 / 230 (0.94x)</code> | <code>173 / 232 (0.75x)</code> |
 
-    The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on a machine with a Xeon W-2133.
+    The columns show the input format. vsfeel and the references always compute in fp16. The references take their frames from RAM and return them there, so vsfeel does the same. TensorRT is fastest with f16 clips, so its setting was chosen with them. vsfeel ran on the [matrix units](filters/model.md). ArtCNN ran on a machine with a Xeon W-2133.
 
 Hover over a name for its settings. vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3 and `Grainer.PLACEBO`. The Radeon 8060S was measured only once, on a shared machine.
