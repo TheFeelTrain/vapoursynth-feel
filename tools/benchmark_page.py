@@ -130,6 +130,9 @@ PACKAGES = {  # else vapoursynth-<name>
 ARGS = {"bilateral": "fast=1"}  # the counterpart of vszip's, see _bilateral_build
 # Frames in flight, else 16: the number that the reference is fastest with.
 REQUESTS = {"median": 24, "removegrain": 24, "repair": 8}
+# ArtCNN's R networks run at 1 to 80 fps, too few frames for the usual 2 s, and TensorRT returns
+# them in bunches. The stall that forbids longer runs (see ADAPTIVE_SECONDS) doesn't show there.
+SLOW = B.RunSchedule(initial=(10.0,) * 3)
 # Arguments the calls pass that are the defaults anyway, so the hover text leaves them out.
 DEFAULTS = {
     "addnoise": "var=1.0, type=0",
@@ -257,10 +260,11 @@ def measure(name: str, wanted: list[str]) -> None:
             ns.requests = REQUESTS.get(fname, 16)
             setattr(ns, f"{fname}_args", args)
 
-            def run(arms: list[str], fname: str = fname) -> dict[str, float]:
+            def run(arms: list[str], row: str = row, fname: str = fname) -> dict[str, float]:
                 ns.plugins = arms
                 ns.no_download = fname != "artcnn"  # see its gpu_plugins
-                return B.bench_filter(fname, ns, schedule)
+                slow = row.startswith("ArtCNN, R")
+                return B.bench_filter(fname, ns, SLOW if slow else schedule)
 
             taken = ns.format not in NOT_TAKEN.get(fname, ())
             if fname == "artcnn":
