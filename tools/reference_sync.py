@@ -307,12 +307,9 @@ def select(names):
     picked = []
     for name in names:
         name = ALIASES.get(name.lower(), name)
-        matches = [
-            e
-            for e in CATALOGUE
-            if e.name == name
-            or e.name.lower() == name.lower()
-            or e.url.rstrip("/").split("/")[-1].removesuffix(".git") == name
+        # The directory first: zsmooth is the fork, though another entry's URL ends in it too.
+        matches = [e for e in CATALOGUE if e.name.lower() == name.lower()] or [
+            e for e in CATALOGUE if e.url.rstrip("/").split("/")[-1].removesuffix(".git") == name
         ]
         if not matches:
             print(

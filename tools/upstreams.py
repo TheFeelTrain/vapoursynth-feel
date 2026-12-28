@@ -110,9 +110,9 @@ def changes(name, folder):
         for file in port["files"]:
             if not git(path, "ls-tree", "--name-only", tip, "--", file):
                 found.append(f"`{file}` is no longer there, `files` has to name the new one")
-        log = git(
-            path, "log", "--format=%H %cs %s", f"{port['reviewed']}..{tip}", "--", *port["files"]
-        )
+        # --show-pulls: without it, a merge that brings back an older version is left out.
+        new = ["--show-pulls", f"{port['reviewed']}..{tip}", "--", *port["files"]]
+        log = git(path, "log", "--format=%H %cs %s", *new)
         for line in log.splitlines():
             commit, date, title = line.split(" ", 2)
             state = release(path, commit) or "not released yet"

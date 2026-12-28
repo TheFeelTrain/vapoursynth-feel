@@ -147,7 +147,7 @@ source = "reconstructed"
 reviewed = "3f1ba0c878610eef65214a8c53690daafcc4430c"
 
 [[port]]
-filters = ["AddNoise", "Grainer"]
+filters = ["AddNoise"]
 project = "libplacebo"
 files = ["src/shaders/sampling.c"]
 ported = "aaafef9d3f42daadb89511a04a83f6355443abae"
@@ -155,14 +155,14 @@ source = "recorded"
 reviewed = "aaafef9d3f42daadb89511a04a83f6355443abae"
 
 [[port]]
-filters = ["Deband"]
+filters = ["Deband", "Grainer"]
 project = "libplacebo"
 files = ["src/shaders/sampling.c", "src/shaders.c"]
 ported = "a7a18af88ff0a17c04840dcb3246047bb6b46df3"
 source = "recorded"
 reviewed = "aaafef9d3f42daadb89511a04a83f6355443abae"
 differences = [
-  { commit = "debb22e78b0279093bd9a5d405dbb840cac90abb", release = "v7.387.0", text = "libplacebo now makes random numbers from the 24 high bits and keeps them below 1. Deband here scales all 32 bits, so the numbers differ by less than one part in ten million and can round up to 1." },
+  { commit = "debb22e78b0279093bd9a5d405dbb840cac90abb", release = "v7.387.0", text = "libplacebo now makes random numbers from the 24 high bits and keeps them below 1. Deband and the `placebo` type of Grainer here scale all 32 bits, so the numbers differ by less than one part in ten million and can round up to 1." },
 ]
 
 [[port]]
@@ -533,7 +533,7 @@ files = ["vsrgtools/sharp.py"]
 ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
 release = "3.0.0"
 source = "recorded"
-reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
 
 [[port]]
 filters = ["BasedAA"]
@@ -542,16 +542,31 @@ files = ["vsaa/funcs.py"]
 ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
 release = "3.0.0"
 source = "recorded"
-reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
 
 [[port]]
-filters = ["ContraDehalo", "ContraSharp"]
+filters = ["ContraDehalo"]
 project = "vs-jetpack"
 files = ["vsrgtools/contra.py"]
 ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
 release = "3.0.0"
 source = "recorded"
-reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
+differences = [
+  { commit = "a6619dcf2ee507fe798a90de001a8b2e33f1b83c", text = "`contrasharpening_dehalo` no longer has `alpha`, and the default of `level` is 3.5. ContraDehalo multiplies `level` by `alpha`, and the defaults give 3.486." },
+]
+
+[[port]]
+filters = ["ContraSharp"]
+project = "vs-jetpack"
+files = ["vsrgtools/contra.py"]
+ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
+release = "3.0.0"
+source = "recorded"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
+differences = [
+  { commit = "284f73805c1decfa57293e110bcd50cf94f10397", text = "When the added and the allowed change are equally large in opposite directions, `contrasharpening` now takes the allowed one. ContraSharp here takes the added one." },
+]
 
 [[port]]
 filters = ["DebandDetailMask"]
@@ -560,7 +575,7 @@ files = ["vsdeband/mask.py", "vsmasktools/spat_funcs.py"]
 ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
 release = "3.0.0"
 source = "recorded"
-reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
 
 [[port]]
 filters = ["DeblockQED"]
@@ -569,7 +584,7 @@ files = ["vsdenoise/deblock.py"]
 ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
 release = "3.0.0"
 source = "recorded"
-reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
 differences = [
   { commit = "4becec082c1c1990ac4d476bd26df5b1defe8b82", text = "`deblock_qed` no longer multiplies the difference between the clip and the strongly deblocked clip by 1.01. DeblockQED still does." },
 ]
@@ -581,7 +596,7 @@ files = ["vsdehalo/alpha.py"]
 ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
 release = "3.0.0"
 source = "recorded"
-reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
 differences = [
   { commit = "3d9f8bf06c3e80741fd8caaa554b1f29da8620af", text = "`dehalo_alpha` no longer checks for interlaced clips. DehaloAlpha still returns an error for interlaced frames." },
 ]
@@ -593,7 +608,7 @@ files = ["vsdehalo/warp.py"]
 ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
 release = "3.0.0"
 source = "recorded"
-reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
 
 [[port]]
 filters = ["EEDI3AA"]
@@ -602,7 +617,7 @@ files = ["vsaa/deinterlacers.py"]
 ported = "953b5cefc7d0c2997bb9c6d1834b36b655a30243"
 release = "3.0.0"
 source = "reconstructed"
-reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
 
 [[port]]
 filters = ["feel_aa"]
@@ -611,7 +626,7 @@ files = ["vsaa/funcs.py", "vsaa/deinterlacers.py"]
 ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
 release = "3.0.0"
 source = "recorded"
-reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
 differences = [
   { commit = "2b1feb2fc9daeda649b83353839b2d5053ee5c2b", text = "`based_aa` rounds its working size to even numbers. `feel_aa` only rounds to whole numbers, so some sizes with a fractional `rfactor` come out odd." },
 ]
@@ -623,7 +638,7 @@ files = ["vsdenoise/funcs.py", "vsdenoise/mvtools/mvtools.py"]
 ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
 release = "3.0.0"
 source = "recorded"
-reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
 differences = [
   { commit = "3b8e82e873661f88d001d5dfe292c11d61f341d5", text = "`mc_clamp` takes `thscd1` and `thscd2` instead of `thscd`. `feel_clamp` keeps `thscd`." },
 ]
@@ -635,9 +650,9 @@ files = ["vsdenoise/funcs.py", "vsdenoise/mvtools/mvtools.py", "vsdenoise/mvtool
 ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
 release = "3.0.0"
 source = "recorded"
-reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
 differences = [
-  { commit = "3b8e82e873661f88d001d5dfe292c11d61f341d5", text = "`mc_degrain` takes `overlap` in pixels instead of `overlap_div`, and `thscd1` and `thscd2` instead of `thscd`. Its defaults are an overlap of 8 pixels at every block size and padding equal to the block size. `feel_degrain` keeps the old arguments, an overlap of half a block, and padding of 16. vs-jetpack presets put `pel` and `pad` in `super_args`, `chroma` in `analyze_args` and `recalculate_args`, and `thscd1` and `thscd2` at the top level. `feel_degrain` ignores them there. It reads `pel`, `pad`, and `chroma` at the top level, and `thscd1` and `thscd2` in `degrain_args`." },
+  { commit = "3b8e82e873661f88d001d5dfe292c11d61f341d5", text = "`mc_degrain` takes `overlap` in pixels instead of `overlap_div`, and `thscd1` and `thscd2` instead of `thscd`. Its defaults are an overlap of 8 pixels at every block size and padding equal to the block size. `feel_degrain` keeps the old arguments, an overlap of half a block, and padding of 16. vs-jetpack presets put `pel` and `pad` in `super_args` and `chroma` in `analyze_args` and `recalculate_args`. `feel_degrain` ignores them there and reads all three at the top level." },
 ]
 
 [[port]]
@@ -647,7 +662,7 @@ files = ["vsdehalo/mask.py", "vsdehalo/alpha.py"]
 ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
 release = "3.0.0"
 source = "recorded"
-reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
 differences = [
   { commit = "3d9f8bf06c3e80741fd8caaa554b1f29da8620af", text = "`fine_dehalo` no longer checks for interlaced clips. FineDehalo still returns an error for interlaced frames." },
 ]
@@ -659,7 +674,7 @@ files = ["vsdeband/noise.py"]
 ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
 release = "3.0.0"
 source = "recorded"
-reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
 
 [[port]]
 filters = ["HQDering"]
@@ -668,7 +683,10 @@ files = ["vsdehalo/denoise.py", "vsrgtools/contra.py"]
 ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
 release = "3.0.0"
 source = "recorded"
-reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
+differences = [
+  { commit = "a6619dcf2ee507fe798a90de001a8b2e33f1b83c", text = "`contrasharpening_dehalo` no longer multiplies the strength by 2.49, so `contra` of `hq_dering` sharpens less. HQDering here still multiplies `contra` by 2.49." },
+]
 
 [[port]]
 filters = ["prefilter_to_full_range"]
@@ -677,7 +695,7 @@ files = ["vsdenoise/prefilters.py"]
 ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
 release = "3.0.0"
 source = "recorded"
-reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
 differences = [
   { commit = "5e30962dd85ee341d8a8395fe4e5e94e36b3ef26", text = "vs-jetpack now limits chroma in float clips to the range -0.5 to 0.5. `prefilter_to_full_range` here leaves it unchanged." },
 ]
@@ -689,7 +707,7 @@ files = ["vsrgtools/rgtools.py"]
 ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
 release = "3.0.0"
 source = "recorded"
-reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
 
 [[port]]
 filters = ["Retinex"]
@@ -698,4 +716,4 @@ files = ["vsmasktools/spat_funcs.py"]
 ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
 release = "3.0.0"
 source = "recorded"
-reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
