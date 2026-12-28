@@ -838,6 +838,72 @@ def test_benchmark_page_names_the_cpu(monkeypatch, tmp_path, page):
     assert "on an RTX 5090 and an Intel Core Ultra 9 285K (" in others and "9950X" not in others
 
 
+@pytest.fixture
+def upstreams(monkeypatch):
+    monkeypatch.syspath_prepend(ROOT / "tools")
+    return _load_module("upstreams", ROOT / "tools" / "upstreams.py")
+
+
+def test_upstreams_has_every_filter(upstreams):
+    """A new filter needs an entry in upstreams.toml. After a change there, run
+    tools/upstreams.py."""
+    ports = upstreams.ports()
+    named = {name for port in ports for name in port["filters"]}
+    assert named | upstreams.NOT_PORTED == upstreams.documented().keys()
+    for port in ports:
+        assert port["project"] in upstreams.PROJECTS
+        assert port["files"] and port["source"] in ("recorded", "reconstructed", "guess")
+        commits = [port["ported"], port["reviewed"]]
+        commits += [x["commit"] for x in port.get("differences", [])]
+        assert all(re.fullmatch("[0-9a-f]{40}", x) for x in commits), port["filters"]
+    assert upstreams.PAGE.read_text(encoding="utf-8") == upstreams.page()
+
+
+def test_upstreams_finds_changes(monkeypatch, tmp_path, upstreams):
+    repo = tmp_path / "upstream"
+
+    def git(*args):
+        user = ["-c", "user.name=x", "-c", "user.email=x@x"]
+        out = subprocess.check_output(["git", "-C", repo, *user, *args], text=True)
+        return out.strip()
+
+    def commit(file, title):
+        (repo / file).write_text(title)
+        git("add", file)
+        git("commit", "-qm", title)
+        return git("rev-parse", "HEAD")
+
+    repo.mkdir()
+    git("init", "-qb", "main")
+    start = commit("a.py", "start")
+    known = commit("a.py", "known")
+    entry = MagicMock(url=str(repo), branch="main")
+    port = dict(filters=["A"], project="up", files=["a.py"], ported=start, reviewed=known)
+    port["differences"] = [{"commit": known, "text": "A is faster."}]
+    monkeypatch.setattr(upstreams, "PROJECTS", {"up": entry})
+    monkeypatch.setattr(upstreams, "ports", lambda: [port])
+
+    def changes(name):
+        (tmp_path / name).mkdir()
+        return upstreams.changes("up", tmp_path / name)
+
+    commit("b.py", "another file")
+    assert changes("nothing") == ""  # the known difference isn't released yet
+    git("tag", "v2")
+    new = commit("a.py", "new `thing` (#3)")
+    text = changes("both")
+    assert f"/commit/{known}) is in v2 now. A is faster." in text
+    assert f"/commit/{new}) " in text and "`new 'thing' (#3)` (not released yet)" in text
+    port["differences"][0]["keep"] = True
+    assert "A is faster." not in changes("kept")
+    git("mv", "a.py", "c.py")
+    git("commit", "-qm", "moved")
+    assert "`a.py` is no longer there" in changes("moved")
+    port["reviewed"] = "0" * 40
+    with pytest.raises(RuntimeError):
+        changes("unknown")
+
+
 def test_benchmark_chains_reports_a_failed_call(monkeypatch):
     chains = _load_module("benchmark_chains", BENCHMARK.with_name("benchmark_chains.py"))
     monkeypatch.setattr(sys, "argv", ["benchmark_chains.py", "--clip", str(BENCHMARK)])

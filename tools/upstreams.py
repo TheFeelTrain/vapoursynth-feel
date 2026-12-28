@@ -9,12 +9,13 @@ entry in the CATALOGUE of tools/reference_sync.py.
     uv run python tools/upstreams.py --changes vs-jetpack vszip
 
 `--changes` prints Markdown. It lists the commits after `reviewed` that touch a port's files, and
-the known differences that an upstream release has by now. It prints nothing if there are none.
+the known differences that an upstream release has by now, except those with `keep = true`. It
+prints nothing if there are none.
 Work through a commit like this:
 
   * no effect on the filter: move `reviewed` past it;
   * the filter should do the same, now or after the next release: add it to `differences`, and
-    move `reviewed`;
+    move `reviewed`. With `keep = true` if it stays different on purpose;
   * ported: move `ported` and `reviewed`, and remove it from `differences`.
 """
 
@@ -31,7 +32,7 @@ import reference_sync
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "upstreams.toml"
 PAGE = ROOT / "docs" / "upstreams.md"
-NOT_PORTED = set()  # filters without an upstream
+NOT_PORTED = {"Backend"}
 PROJECTS = {entry.name: entry for entry in reference_sync.CATALOGUE}
 
 
@@ -55,19 +56,21 @@ def page():
     rows, changes = [], []
     for port in ports():
         name = port["project"]
-        project = f"[{name}]({PROJECTS[name].url})"
+        url = PROJECTS[name].url
+        project = f"[{url.split('/')[-1]}]({url})"
         ported = commit_link(name, port["ported"]) + "*" * (port["source"] != "recorded")
         for x in port["filters"]:
             rows.append(f"| [{x}]({links[x]}) | {project} | {port.get('release', '')} | {ported} |")
         filters = ", ".join(f"[{x}]({links[x]})" for x in port["filters"])
         for change in port.get("differences", []):
             commit = commit_link(name, change["commit"])
-            changes.append(f"| {filters} | {project} {commit} | {change['text']} |")
+            cells = [filters, f"{project} {commit}", change.get("release", ""), change["text"]]
+            changes.append(f"| {' | '.join(cells)} |")
     tables = iter(
         "\n".join([head, "|" + "---|" * (head.count("|") - 1), *sorted(lines, key=str.lower)])
         for head, lines in (
             ("| Filter | Upstream | Release | Ported from |", rows),
-            ("| Filter | Upstream change | Difference |", changes),
+            ("| Filter | Upstream change | Release | Difference |", changes),
         )
     )
     text = PAGE.read_text(encoding="utf-8")
@@ -117,7 +120,7 @@ def changes(name, folder):
             title = title.replace("`", "'")
             found.append(f"{commit_link(name, commit)} {date} `{title}` ({state})")
         for change in port.get("differences", []):
-            if tag := release(path, change["commit"]):
+            if not change.get("keep") and (tag := release(path, change["commit"])):
                 found.append(
                     f"{commit_link(name, change['commit'])} is in {tag} now. {change['text']}"
                 )

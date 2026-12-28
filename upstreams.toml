@@ -9,7 +9,558 @@
 #   source       how `ported` is known: "recorded" when it was ported, "reconstructed" later from
 #                dates, upstream's history and the code, or "guess" if more than one commit fits
 #   reviewed     every upstream change up to this commit has been looked at
-#   differences  later upstream changes that the filter doesn't have
+#   differences  later upstream changes that the filter doesn't have. `release` is the first release
+#                with the change, if any. `keep = true` is for a filter that stays different on purpose
+
+[[port]]
+filters = ["Bilateral"]
+project = "vapoursynth-zipcl"
+files = ["src/bilateral.zig"]
+ported = "2c1b97742bf4f086f0bd31d26ba630e834c661ed"
+source = "recorded"
+reviewed = "e9701427b868a173d67db4ab80d42e8787cb6cc3"
+
+[[port]]
+filters = ["BM3D"]
+project = "vapoursynth-zipcl"
+files = ["src/bm3d_kernels.cl", "src/bm3d.zig"]
+ported = "2c1b97742bf4f086f0bd31d26ba630e834c661ed"
+source = "recorded"
+reviewed = "e9701427b868a173d67db4ab80d42e8787cb6cc3"
+
+[[port]]
+filters = ["DFTTest"]
+project = "vapoursynth-zipcl"
+files = ["src/dfttest.zig", "src/dfttest_kernels.cl"]
+ported = "2c1b97742bf4f086f0bd31d26ba630e834c661ed"
+source = "recorded"
+reviewed = "e9701427b868a173d67db4ab80d42e8787cb6cc3"
+
+[[port]]
+filters = ["GaussBlur"]
+project = "vapoursynth-zipcl"
+files = ["src/gaussglur.zig"]
+ported = "2c1b97742bf4f086f0bd31d26ba630e834c661ed"
+source = "recorded"
+reviewed = "e9701427b868a173d67db4ab80d42e8787cb6cc3"
+
+[[port]]
+filters = ["NLMeans"]
+project = "vapoursynth-zipcl"
+files = ["src/nlmeans.zig"]
+ported = "2c1b97742bf4f086f0bd31d26ba630e834c661ed"
+source = "recorded"
+reviewed = "e9701427b868a173d67db4ab80d42e8787cb6cc3"
+
+[[port]]
+filters = ["DFTTest"]
+project = "vapoursynth-zipcu"
+files = ["src/dfttest.zig", "src/dfttest.cu"]
+ported = "ca15eff265b81b8f851ca74fed09f1ef22ce7990"
+source = "reconstructed"
+reviewed = "ca15eff265b81b8f851ca74fed09f1ef22ce7990"
+
+[[port]]
+filters = ["GaussBlur"]
+project = "vapoursynth-zipcu"
+files = ["src/gaussblur.zig", "src/gaussblur.cu"]
+ported = "ca15eff265b81b8f851ca74fed09f1ef22ce7990"
+source = "reconstructed"
+reviewed = "ca15eff265b81b8f851ca74fed09f1ef22ce7990"
+
+[[port]]
+filters = ["NLMeans"]
+project = "vapoursynth-zipcu"
+files = ["src/nlmeans.zig", "src/nlmeans.cu"]
+ported = "ca15eff265b81b8f851ca74fed09f1ef22ce7990"
+source = "reconstructed"
+reviewed = "ca15eff265b81b8f851ca74fed09f1ef22ce7990"
+
+[[port]]
+filters = ["NNEDI3"]
+project = "vapoursynth-zipcu"
+files = ["src/nnedi3.zig", "src/nnedi3.cu"]
+ported = "ca15eff265b81b8f851ca74fed09f1ef22ce7990"
+source = "reconstructed"
+reviewed = "ca15eff265b81b8f851ca74fed09f1ef22ce7990"
+
+[[port]]
+filters = ["AWarpSharp", "ContraSharp", "EdgeCleaner", "FineSharp"]
+project = "vapoursynth-zip"
+files = ["src/filters/boxblur_comptime.zig", "src/filters/boxblur_runtime.zig"]
+ported = "5db9ab4ca86650e3fc448c0742ae2b49a1320c15"
+release = "25.0.0"
+source = "recorded"
+reviewed = "5db9ab4ca86650e3fc448c0742ae2b49a1320c15"
+
+[[port]]
+filters = ["Bilateral"]
+project = "vapoursynth-zip"
+files = ["src/filters/bilateral_direct.zig", "src/vapoursynth/bilateral_direct.zig"]
+ported = "71caa3508db84b66a6d3bfcf7ce8a51cb8f00d34"
+release = "25.0.0"
+source = "reconstructed"
+reviewed = "5db9ab4ca86650e3fc448c0742ae2b49a1320c15"
+
+[[port]]
+filters = ["EEDI3", "EEDI3AA"]
+project = "vapoursynth-zip"
+files = ["src/filters/eedi3.zig", "src/vapoursynth/eedi3.zig"]
+ported = "86db19a10e1f2284194c64e6d62c548504ec8044"
+release = "25.0.0"
+source = "reconstructed"
+reviewed = "5db9ab4ca86650e3fc448c0742ae2b49a1320c15"
+
+[[port]]
+filters = ["Grainer"]
+project = "vapoursynth-zip"
+files = ["src/filters/adaptive_grain_mask.zig"]
+ported = "5db9ab4ca86650e3fc448c0742ae2b49a1320c15"
+release = "25.0.0"
+source = "recorded"
+reviewed = "5db9ab4ca86650e3fc448c0742ae2b49a1320c15"
+
+[[port]]
+filters = ["HQDering"]
+project = "vapoursynth-zip"
+files = ["src/filters/limit_filter.zig"]
+ported = "5db9ab4ca86650e3fc448c0742ae2b49a1320c15"
+release = "25.0.0"
+source = "recorded"
+reviewed = "5db9ab4ca86650e3fc448c0742ae2b49a1320c15"
+
+[[port]]
+filters = ["WNNM"]
+project = "vapoursynth-zip"
+files = ["src/filters/wnnm.zig", "src/vapoursynth/wnnm.zig"]
+ported = "19c8e97eda41c9ad2e28d1012b4e635d541b8e33"
+release = "25.0.0"
+source = "reconstructed"
+reviewed = "5db9ab4ca86650e3fc448c0742ae2b49a1320c15"
+
+[[port]]
+filters = ["Bilateral"]
+project = "VapourSynth-BilateralGPU"
+files = ["source/bilateral.cpp", "source/kernel.cu"]
+ported = "4d0b51abb31f32de28f2db814be5ce703e462354"
+source = "reconstructed"
+reviewed = "3f1ba0c878610eef65214a8c53690daafcc4430c"
+
+[[port]]
+filters = ["AddNoise", "Grainer"]
+project = "libplacebo"
+files = ["src/shaders/sampling.c"]
+ported = "aaafef9d3f42daadb89511a04a83f6355443abae"
+source = "recorded"
+reviewed = "aaafef9d3f42daadb89511a04a83f6355443abae"
+
+[[port]]
+filters = ["Deband"]
+project = "libplacebo"
+files = ["src/shaders/sampling.c", "src/shaders.c"]
+ported = "a7a18af88ff0a17c04840dcb3246047bb6b46df3"
+source = "recorded"
+reviewed = "aaafef9d3f42daadb89511a04a83f6355443abae"
+differences = [
+  { commit = "debb22e78b0279093bd9a5d405dbb840cac90abb", release = "v7.387.0", text = "The random numbers are now made from the 24 high bits and stay below 1. Deband here scales all 32 bits, so its numbers differ by less than one part in ten million and can round up to 1." },
+]
+
+[[port]]
+filters = ["Deband"]
+project = "vs-placebo"
+files = ["src/deband.c"]
+ported = "3cfd23f257ecb62b0cbd81eaaca092e18ae8e579"
+release = "2.0.4"
+source = "recorded"
+reviewed = "56070f4860dccdd9ed93c0b06e90cb7ca04b8a9e"
+
+[[port]]
+filters = ["BM3D"]
+project = "VapourSynth-BM3D"
+files = [
+  "source/VBM3D_Base.cpp",
+  "source/VBM3D_Basic.cpp",
+  "source/VBM3D_Final.cpp",
+  "include/Block.h",
+  "include/BM3D_Base.h",
+]
+ported = "4364d336033eeb5998d3122eafbb91c503b7e5bd"
+source = "recorded"
+reviewed = "f85173a9db1716d1b1262cb48b25ae37281cbcec"
+differences = [
+  { commit = "f336f3e2835b845715f3e5cab6bf27440e52de21", release = "r12", text = "When a frame has no matching block, the search in the frames after it goes on from the last matches. BM3D here stops searching in that direction." },
+  { commit = "14354aa7b109f083147595622676c3a7c7c8d502", release = "r12", text = "A group that did not have to drop a block is now sorted by distance too. BM3D here keeps such a group in the order it was found, by frame and then by distance." },
+  { commit = "a0bd2149ac3d35bcbb5b61815cbbe55182e8b0be", release = "r12", text = "Blocks with the same distance are now ordered by frame number. BM3D here orders them by search order: the current frame, then the frames before it from near to far, then the frames after it." },
+]
+
+[[port]]
+filters = ["BM3D"]
+project = "VapourSynth-BM3DCUDA"
+files = ["source/kernel.cu"]
+ported = "f613b0a1d1dc2549e4ad74303f1029d03d36b5d7"
+source = "reconstructed"
+reviewed = "b28d362665a3eac755b84534650c85795414d50e"
+
+[[port]]
+filters = ["BM3D"]
+project = "VapourSynth-bm3dvk2"
+files = ["src/bm3dvk.cpp", "src/shaders.h"]
+ported = "a0765cf782d1749e7f882ec8342896577e4ab922"
+release = "4.0"
+source = "recorded"
+reviewed = "d13444731093cef713e2afe46cfae9ff6310b44f"
+differences = [
+  { commit = "7a5d3b5e99044a5910bd160f92c848aede81d45e", release = "r4", text = "bm3dvk2 filters subsampled chroma with groups matched on the luma plane, averaged down to the chroma size. BM3D here matches each subsampled chroma plane on its own, and chroma=True needs a 4:4:4 clip." },
+]
+
+[[port]]
+filters = ["DFTTest"]
+project = "VapourSynth-DFTTest"
+files = ["DFTTest/DFTTest.cpp"]
+ported = "bc5e0186a7f309556f20a8e9502f2238e39179b8"
+source = "reconstructed"
+reviewed = "bc5e0186a7f309556f20a8e9502f2238e39179b8"
+
+[[port]]
+filters = ["DFTTest"]
+project = "vs-dfttest2"
+files = ["hiprtc_source/dft_kernels.hpp", "hiprtc_source/kernel.hpp", "dfttest2.py"]
+ported = "033aaf2058485465ee0f50e7d5e0f6d1b466e766"
+source = "reconstructed"
+reviewed = "00e384f22f241fde6d9b5b77995b046c73d88afd"
+
+[[port]]
+filters = ["DCTFilter"]
+project = "VapourSynth-DCTFilter"
+files = ["src/dctfilter.cpp", "src/dctfilter_vulkan.cpp"]
+ported = "56f0a878c5de25e7c4d08bdddde994401ea70901"
+release = "4.0"
+source = "recorded"
+reviewed = "56f0a878c5de25e7c4d08bdddde994401ea70901"
+
+[[port]]
+filters = ["Deblock", "DeblockQED"]
+project = "VapourSynth-Deblock"
+files = ["src/deblock.cpp", "src/deblock.h", "src/deblock_vulkan.cpp"]
+ported = "1c55d97e51c48eda2c18fe163d3de33a21d0efeb"
+release = "10.0"
+source = "recorded"
+reviewed = "1c55d97e51c48eda2c18fe163d3de33a21d0efeb"
+
+[[port]]
+filters = ["AWarpSharp", "BasedAA", "DebandDetailMask", "EdgeCleaner", "FineDehalo", "HQDering"]
+project = "VapourSynth-EdgeMasks"
+files = ["src/edgemasks.cpp", "src/edgemasks_kernel.h", "src/edgemasks_vulkan.cpp"]
+ported = "cfcb8aed4d124b4753b2c93b8853fdc6890ba09e"
+release = "5.0"
+source = "recorded"
+reviewed = "cfcb8aed4d124b4753b2c93b8853fdc6890ba09e"
+
+[[port]]
+filters = ["AWarp", "AWarpSharp", "EdgeCleaner"]
+project = "VapourSynth-AWarp"
+files = ["AWarp/awarp.cpp"]
+ported = "86d1d4067b823f72511760499006df6c93015f44"
+release = "3.1"
+source = "recorded"
+reviewed = "86d1d4067b823f72511760499006df6c93015f44"
+
+[[port]]
+filters = ["EEDI3", "EEDI3AA"]
+project = "VapourSynth-EEDI3"
+files = ["EEDI3/EEDI3.cpp"]
+ported = "11bb8f7eca7769ff3417c9d0be574f73e4b03426"
+source = "reconstructed"
+reviewed = "11bb8f7eca7769ff3417c9d0be574f73e4b03426"
+
+[[port]]
+filters = ["EEDI3", "EEDI3AA"]
+project = "VapourSynth-eedi3vk2"
+files = [
+  "src/eedi3vk2.cpp",
+  "src/shaders/eedi3.comp",
+  "src/shaders/hpfill.comp",
+  "src/shaders/vcheck.comp",
+]
+ported = "218d7a1ccce4e9ab4571a73a47e317b78d704d16"
+release = "1.0"
+source = "recorded"
+reviewed = "0c9403584cad610f7db53451ba6c03a92345c4ad"
+
+[[port]]
+filters = ["NNEDI3"]
+project = "VapourSynth-nnedi3vk"
+files = ["src/nnedi3vk.cpp", "src/shaders/predict.comp", "src/shaders/prescreen.comp"]
+ported = "5281ded5f492ed06802c859f42d7e2bd6f8ce75a"
+release = "1.0"
+source = "reconstructed"
+reviewed = "5281ded5f492ed06802c859f42d7e2bd6f8ce75a"
+
+[[port]]
+filters = ["NNEDI3"]
+project = "vapoursynth-nnedi3"
+files = ["src/nnedi3.cpp", "src/nnedi3_weights.bin"]
+ported = "82993ff21cf569776fc1a7e5bb60235c00bbeea3"
+source = "reconstructed"
+reviewed = "82993ff21cf569776fc1a7e5bb60235c00bbeea3"
+
+[[port]]
+filters = ["NLMeans"]
+project = "KNLMeansCL"
+files = ["KNLMeansCL/NLMKernel.cpp", "KNLMeansCL/NLMVapoursynth.cpp"]
+ported = "ca424fa91d1e16ec011f7db9c3ba0d1e76ed7850"
+source = "reconstructed"
+reviewed = "ca424fa91d1e16ec011f7db9c3ba0d1e76ed7850"
+
+[[port]]
+filters = ["WNNM"]
+project = "VapourSynth-WNNM"
+files = ["source/wnnm.cpp"]
+ported = "52c764c4835feabef65902748a372ba3fe5cb5e3"
+source = "reconstructed"
+reviewed = "52c764c4835feabef65902748a372ba3fe5cb5e3"
+
+[[port]]
+filters = ["HQDering", "Hysteresis"]
+project = "vapoursynth-hysteresis"
+files = ["src/lib.rs"]
+ported = "3654f0e0271db961f83a3689415d02761da32e94"
+release = "1.3.0"
+source = "recorded"
+reviewed = "57f3895d1259c6797c51e66bfb252352074d4565"
+
+[[port]]
+filters = [
+  "ContraDehalo",
+  "ContraSharp",
+  "DebandDetailMask",
+  "EdgeCleaner",
+  "FineSharp",
+  "HQDering",
+]
+project = "zsmooth-upstream"
+files = ["src/repair.zig", "src/remove_grain.zig", "src/median.zig"]
+ported = "3a1406a0bf07bcdde0c99f726d641483a299eddb"
+release = "0.20.0"
+source = "recorded"
+reviewed = "3a1406a0bf07bcdde0c99f726d641483a299eddb"
+
+[[port]]
+filters = ["DeblockQED"]
+project = "zsmooth-upstream"
+files = ["src/dctfilter.zig"]
+ported = "3a1406a0bf07bcdde0c99f726d641483a299eddb"
+release = "0.20.0"
+source = "recorded"
+reviewed = "3a1406a0bf07bcdde0c99f726d641483a299eddb"
+
+[[port]]
+filters = ["Median"]
+project = "zsmooth-upstream"
+files = ["src/median.zig"]
+ported = "3a1406a0bf07bcdde0c99f726d641483a299eddb"
+release = "0.20.0"
+source = "reconstructed"
+reviewed = "3a1406a0bf07bcdde0c99f726d641483a299eddb"
+
+[[port]]
+filters = ["RemoveGrain"]
+project = "zsmooth-upstream"
+files = ["src/remove_grain.zig"]
+ported = "3a1406a0bf07bcdde0c99f726d641483a299eddb"
+release = "0.20.0"
+source = "reconstructed"
+reviewed = "3a1406a0bf07bcdde0c99f726d641483a299eddb"
+
+[[port]]
+filters = ["Repair"]
+project = "zsmooth-upstream"
+files = ["src/repair.zig"]
+ported = "187ae3011979b8064baf46034a2771b7f018a1c6"
+release = "0.20.0"
+source = "reconstructed"
+reviewed = "3a1406a0bf07bcdde0c99f726d641483a299eddb"
+
+[[port]]
+filters = ["Analyse", "AnalyseMany", "Recalculate"]
+project = "MVUtensils"
+files = [
+  "src/Analyse.cpp",
+  "src/Recalculate.cpp",
+  "src/MotionBlockPyramid.cpp",
+  "src/MotionBlockPyramid.h",
+  "src/SADFunctions.cpp",
+]
+ported = "d7e0c540331e0b9df0dd64905a0f6201ef6f838d"
+release = "11"
+source = "recorded"
+reviewed = "d7e0c540331e0b9df0dd64905a0f6201ef6f838d"
+
+[[port]]
+filters = ["Compensate"]
+project = "MVUtensils"
+files = ["src/Compensate.cpp", "src/Overlap.cpp", "src/Overlap.h"]
+ported = "d7e0c540331e0b9df0dd64905a0f6201ef6f838d"
+release = "11"
+source = "recorded"
+reviewed = "d7e0c540331e0b9df0dd64905a0f6201ef6f838d"
+
+[[port]]
+filters = ["Degrain"]
+project = "MVUtensils"
+files = ["src/Degrains.cpp", "src/Degrains.h", "src/Overlap.cpp", "src/Overlap.h"]
+ported = "d7e0c540331e0b9df0dd64905a0f6201ef6f838d"
+release = "11"
+source = "recorded"
+reviewed = "d7e0c540331e0b9df0dd64905a0f6201ef6f838d"
+
+[[port]]
+filters = ["OcclusionMask", "SADMask", "VectorLengthMask"]
+project = "MVUtensils"
+files = ["src/Mask.cpp", "src/MaskResize.cpp", "src/MaskResize.h"]
+ported = "d7e0c540331e0b9df0dd64905a0f6201ef6f838d"
+release = "11"
+source = "recorded"
+reviewed = "d7e0c540331e0b9df0dd64905a0f6201ef6f838d"
+
+[[port]]
+filters = ["SCDetection"]
+project = "MVUtensils"
+files = ["src/SCDetection.cpp"]
+ported = "d7e0c540331e0b9df0dd64905a0f6201ef6f838d"
+release = "11"
+source = "recorded"
+reviewed = "d7e0c540331e0b9df0dd64905a0f6201ef6f838d"
+
+[[port]]
+filters = ["Super"]
+project = "MVUtensils"
+files = ["src/Super.cpp", "src/SuperPyramid.cpp", "src/SuperPyramid.h"]
+ported = "d7e0c540331e0b9df0dd64905a0f6201ef6f838d"
+release = "11"
+source = "recorded"
+reviewed = "d7e0c540331e0b9df0dd64905a0f6201ef6f838d"
+
+[[port]]
+filters = ["AddNoise", "Grainer"]
+project = "vs-noise"
+files = [
+  "AddNoise/AddNoise.cpp",
+  "AddNoise/perlin.cpp",
+  "AddNoise/simplex.cpp",
+  "AddNoise/poisson.h",
+  "AddNoise/pcg.h",
+]
+ported = "0b6c0001e67d63f204b2093f7f82cb4286bb6f25"
+release = "1.3"
+source = "recorded"
+reviewed = "0b6c0001e67d63f204b2093f7f82cb4286bb6f25"
+
+[[port]]
+filters = ["ContraSharp", "FineSharp"]
+project = "akarin-vapoursynth-plugin"
+files = ["expr2/exprfilter.cpp"]
+ported = "c0fc08e52e4ac5d1d592e2fe243ba57d87c2a67e"
+release = "1.5.0"
+source = "recorded"
+reviewed = "c0fc08e52e4ac5d1d592e2fe243ba57d87c2a67e"
+
+[[port]]
+filters = ["BasedAA", "Grainer"]
+project = "zimg"
+files = [
+  "src/zimg/resize/filter.cpp",
+  "src/zimg/resize/resize.cpp",
+  "src/zimg/graph/graphbuilder.cpp",
+]
+ported = "1ad1895d5ff0bbe69c61243f9996aede713d1b5f"
+source = "reconstructed"
+reviewed = "61d7ab240bcb28a8f3161d36a7d27fb1a0576167"
+
+[[port]]
+filters = ["Box"]
+project = "zimg"
+files = ["src/zimg/resize/filter.cpp"]
+ported = "1ad1895d5ff0bbe69c61243f9996aede713d1b5f"
+source = "recorded"
+reviewed = "61d7ab240bcb28a8f3161d36a7d27fb1a0576167"
+
+[[port]]
+filters = ["DebandDetailMask", "DehaloAlpha", "FineDehalo", "Retinex"]
+project = "zimg"
+files = [
+  "src/zimg/resize/filter.cpp",
+  "src/zimg/resize/resize.cpp",
+  "src/zimg/graph/graphbuilder.cpp",
+]
+ported = "1ad1895d5ff0bbe69c61243f9996aede713d1b5f"
+source = "recorded"
+reviewed = "61d7ab240bcb28a8f3161d36a7d27fb1a0576167"
+
+[[port]]
+filters = ["Box"]
+project = "vapoursynth-resize2"
+files = ["resize.cpp"]
+ported = "2e8d4f6289457c1c9588a4d5a1f65bb7dfec320e"
+release = "0.5.1"
+source = "recorded"
+reviewed = "2e8d4f6289457c1c9588a4d5a1f65bb7dfec320e"
+
+[[port]]
+filters = ["Model"]
+project = "ArtCNN"
+files = ["ONNX"]
+ported = "f606e1f0ba7e6f0ab55049f33dac4d854819b00b"
+release = "1.6.2"
+source = "recorded"
+reviewed = "0837e5326e710f49e2ab0a8d995da0708047442e"
+differences = [
+  { commit = "4ce0df6397e5e1760b6bf2c9ef713b30426f4651", text = "The experimental networks with 128 channels, ArtCNN_R16F128 and its variants, are not supported." },
+]
+
+[[port]]
+filters = ["Model"]
+project = "ArtHIP"
+files = ["src"]
+ported = "e0187e266546eb41d3b4bf62ccbff0b0a5bfecd3"
+source = "recorded"
+reviewed = "e0187e266546eb41d3b4bf62ccbff0b0a5bfecd3"
+
+[[port]]
+filters = ["AWarpSharp", "FineSharp", "Unsharpen"]
+project = "vs-jetpack"
+files = ["vsrgtools/sharp.py"]
+ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
+release = "3.0.0"
+source = "recorded"
+reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+
+[[port]]
+filters = ["BasedAA"]
+project = "vs-jetpack"
+files = ["vsaa/funcs.py"]
+ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
+release = "3.0.0"
+source = "recorded"
+reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+
+[[port]]
+filters = ["ContraDehalo", "ContraSharp"]
+project = "vs-jetpack"
+files = ["vsrgtools/contra.py"]
+ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
+release = "3.0.0"
+source = "recorded"
+reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+
+[[port]]
+filters = ["DebandDetailMask"]
+project = "vs-jetpack"
+files = ["vsdeband/mask.py", "vsmasktools/spat_funcs.py"]
+ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
+release = "3.0.0"
+source = "recorded"
+reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
 
 [[port]]
 filters = ["DeblockQED"]
@@ -18,7 +569,133 @@ files = ["vsdenoise/deblock.py"]
 ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
 release = "3.0.0"
 source = "recorded"
-reviewed = "4c524ca19b69497c0ad20ac65c9e474eedde9bc9"
+reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
 differences = [
-  { commit = "4becec082c1c1990ac4d476bd26df5b1defe8b82", text = "`deblock_qed` no longer multiplies the strong difference by 1.01." },
+  { commit = "4becec082c1c1990ac4d476bd26df5b1defe8b82", text = "deblock_qed no longer multiplies the strong difference by 1.01. DeblockQED still does." },
 ]
+
+[[port]]
+filters = ["DehaloAlpha"]
+project = "vs-jetpack"
+files = ["vsdehalo/alpha.py"]
+ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
+release = "3.0.0"
+source = "recorded"
+reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+differences = [
+  { commit = "3d9f8bf06c3e80741fd8caaa554b1f29da8620af", text = "dehalo_alpha no longer checks for interlaced clips. DehaloAlpha still returns an error for interlaced frames." },
+]
+
+[[port]]
+filters = ["EdgeCleaner"]
+project = "vs-jetpack"
+files = ["vsdehalo/warp.py"]
+ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
+release = "3.0.0"
+source = "recorded"
+reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+
+[[port]]
+filters = ["EEDI3AA"]
+project = "vs-jetpack"
+files = ["vsaa/deinterlacers.py"]
+ported = "953b5cefc7d0c2997bb9c6d1834b36b655a30243"
+release = "3.0.0"
+source = "reconstructed"
+reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+
+[[port]]
+filters = ["feel_aa"]
+project = "vs-jetpack"
+files = ["vsaa/funcs.py", "vsaa/deinterlacers.py"]
+ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
+release = "3.0.0"
+source = "recorded"
+reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+differences = [
+  { commit = "2b1feb2fc9daeda649b83353839b2d5053ee5c2b", text = "based_aa rounds the size it works at to even numbers. feel_aa only rounds it to whole numbers, so some sizes with a fractional rfactor come out odd." },
+]
+
+[[port]]
+filters = ["feel_clamp"]
+project = "vs-jetpack"
+files = ["vsdenoise/funcs.py", "vsdenoise/mvtools/mvtools.py"]
+ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
+release = "3.0.0"
+source = "recorded"
+reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+differences = [
+  { commit = "3b8e82e873661f88d001d5dfe292c11d61f341d5", text = "mc_clamp takes thscd1 and thscd2 instead of thscd. feel_clamp keeps thscd." },
+]
+
+[[port]]
+filters = ["feel_degrain"]
+project = "vs-jetpack"
+files = ["vsdenoise/funcs.py", "vsdenoise/mvtools/mvtools.py", "vsdenoise/mvtools/presets.py"]
+ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
+release = "3.0.0"
+source = "recorded"
+reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+differences = [
+  { commit = "3b8e82e873661f88d001d5dfe292c11d61f341d5", text = "mc_degrain takes overlap in pixels instead of overlap_div, and takes thscd1 and thscd2 instead of thscd. feel_degrain keeps the old arguments. The default overlap of mc_degrain is 8 pixels at every block size. In feel_degrain it is half a block. The default padding of mc_degrain is the block size. In feel_degrain it is 16. Presets have pel and pad in super_args, chroma in analyze_args and recalculate_args, and thscd1 and thscd2 at the top level. feel_degrain ignores them there. It reads pel, pad, and chroma at the top level, and thscd1 and thscd2 in degrain_args." },
+]
+
+[[port]]
+filters = ["FineDehalo"]
+project = "vs-jetpack"
+files = ["vsdehalo/mask.py", "vsdehalo/alpha.py"]
+ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
+release = "3.0.0"
+source = "recorded"
+reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+differences = [
+  { commit = "3d9f8bf06c3e80741fd8caaa554b1f29da8620af", text = "fine_dehalo no longer checks for interlaced clips. FineDehalo still returns an error for interlaced frames." },
+]
+
+[[port]]
+filters = ["Grainer"]
+project = "vs-jetpack"
+files = ["vsdeband/noise.py"]
+ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
+release = "3.0.0"
+source = "recorded"
+reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+
+[[port]]
+filters = ["HQDering"]
+project = "vs-jetpack"
+files = ["vsdehalo/denoise.py", "vsrgtools/contra.py"]
+ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
+release = "3.0.0"
+source = "recorded"
+reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+
+[[port]]
+filters = ["prefilter_to_full_range"]
+project = "vs-jetpack"
+files = ["vsdenoise/prefilters.py"]
+ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
+release = "3.0.0"
+source = "recorded"
+reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+differences = [
+  { commit = "5e30962dd85ee341d8a8395fe4e5e94e36b3ef26", text = "The chroma of float clips is limited to -0.5 to 0.5. Here it stays as it is." },
+]
+
+[[port]]
+filters = ["Repair"]
+project = "vs-jetpack"
+files = ["vsrgtools/rgtools.py"]
+ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
+release = "3.0.0"
+source = "recorded"
+reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
+
+[[port]]
+filters = ["Retinex"]
+project = "vs-jetpack"
+files = ["vsmasktools/spat_funcs.py"]
+ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
+release = "3.0.0"
+source = "recorded"
+reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
