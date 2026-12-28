@@ -227,7 +227,9 @@ def _model(codes, seed, iterations, threshold, radius=16.0, grain=4.0):
         state[:] = v
         return [c.astype(f32) * f32(2**-32) for c in v]
 
-    value = codes.astype(f32) * (f32(1) / f32(65535))
+    # Without grain and from 8 rounds on the load is exact, else a reciprocal's.
+    exact = grain == 0 or iterations >= 8
+    value = codes / f32(65535) if exact else codes.astype(f32) * (f32(1) / f32(65535))
     res = value
     for i in range(1, iterations + 1):
         r = rand()
@@ -241,25 +243,22 @@ def _model(codes, seed, iterations, threshold, radius=16.0, grain=4.0):
         avg = (tap(dx, dy) + tap(-dx, dy) + tap(-dx, -dy) + tap(dx, -dy)) * f32(0.25)
         res = np.where(np.abs(res - avg) > f32(threshold) / f32(1000) / f32(i), res, avg)
     noise = np.minimum(np.abs(res), f32(grain) / f32(1000)) * (rand()[0] - f32(0.5))
-    return np.rint(np.clip(res + noise, 0, 1) * 65535.0)
+    return np.rint(np.clip(res + noise, 0, 1).astype(np.float64) * 65535)
 
 
-# (share of samples off at all, off by more than one code). Measured 0.11%, 0.18% from 8
-# rounds on, and 3.2% without grain, where NumPy decides ties otherwise; more than one code
-# in 0.0007%, 0.074% from 8 rounds on. The same on RTX 20 and 30 and on a Radeon.
+# Measured at most 0.0023%, and 0.011% from 8 rounds on, where a tap that a sine moves to
+# the next pixel feeds back. About the same on an RTX 3090 and a Radeon 8060S.
 @pytest.mark.parametrize("kwargs", [k for k, _ in U16_CASES], ids=str)
 def test_u16_matches_the_model(clip_gray16, kwargs):
     """The reference's rounding is the driver's, the filter's is not: its output has to be
     the same on every GPU."""
     node = _run(clip_gray16, **kwargs)
     full = {"iterations": 1, "threshold": 3.0, "radius": 16.0, "grain": 4.0} | kwargs
-    diff = []
+    off = []
     for n in FRAMES:
         codes = _plane(clip_gray16.get_frame(n), 0, dtype=np.uint16)
-        diff.append(np.abs(_px(node, n=n) - _model(codes, n, **full)))
-    diff = np.stack(diff)
-    assert np.mean(diff > 0) <= (3e-3 if full["grain"] > 0 else 5e-2), np.mean(diff > 0)
-    assert np.mean(diff > 1) <= (1.5e-3 if full["iterations"] >= 8 else 3e-5), np.mean(diff > 1)
+        off.append(np.mean(_px(node, n=n) != _model(codes, n, **full)))
+    assert np.mean(off) <= (4e-4 if full["iterations"] >= 8 else 1e-4), off
 
 
 @pytest.mark.parametrize("iterations", [1, 2, 4])

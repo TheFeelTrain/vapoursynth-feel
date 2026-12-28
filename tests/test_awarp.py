@@ -33,8 +33,9 @@ from vsrgtools import awarpsharp
 FLOAT_ROUNDING = 1e-6
 FLOAT_FLIPS = 2e-5  # of the samples of a plane
 # As for EdgeCleaner. A plane of 240x98 has 1.1 such samples on average on every GPU, but now
-# and then 5, which are 2.1e-4. So this bounds the mean over the planes and frames compared.
+# and then 5, which are 2.1e-4. So a small plane may have up to SHARP_FEW.
 SHARP_FLIPS = 2e-4
+SHARP_FEW = 6
 
 CASES = [
     *((fmt, {}, None) for fmt in ("GRAY8", "GRAY10", "GRAY16", "GRAYS", "RGB48")),
@@ -71,18 +72,17 @@ def warp(clip, mask, **kwargs):
     return vs.core.vsfeel.AWarp(clip, mask, **kwargs)
 
 
-def assert_close(actual, expected, tmp_path, label, flips=FLOAT_FLIPS, frames=(0, 11), of=max):
+def assert_close(actual, expected, tmp_path, label, flips=FLOAT_FLIPS, frames=(0, 11), few=0):
     assert actual.gpu_resident and actual.format.id == expected.format.id
-    off = []
     for n in frames:
         a, b = pixels(actual, n), pixels(expected, n)
         if actual.format.sample_type == vs.INTEGER:
             assert_same(a, b, tmp_path, f"{label}, frame {n}")
             continue
-        for x, y in zip(a, b, strict=True):
+        for p, (x, y) in enumerate(zip(a, b, strict=True)):
             assert not np.isnan(x).any()
-            off.append(np.count_nonzero(np.abs(x - y) > FLOAT_ROUNDING) / x.size)
-    assert not off or of(off) <= flips, f"{label}, by frame and plane: {off}"
+            off = np.count_nonzero(np.abs(x - y) > FLOAT_ROUNDING)
+            assert off <= max(flips * x.size, few), f"{label}, frame {n}, plane {p}: {off}"
 
 
 def assert_matches(clip, mask, tmp_path, **kwargs):
@@ -94,7 +94,7 @@ def assert_sharp_matches(clip, tmp_path, frames=(0, 11), **kwargs):
     """The original has False for no blur, and an error for 0."""
     given = kwargs | ({"blur": False} if kwargs.get("blur") == 0 else {})
     actual, expected = vs.core.vsfeel.AWarpSharp(clip, **kwargs), awarpsharp(clip, **given)
-    assert_close(actual, expected, tmp_path, kwargs, SHARP_FLIPS, frames, np.mean)
+    assert_close(actual, expected, tmp_path, kwargs, SHARP_FLIPS, frames, SHARP_FEW)
 
 
 def noise_clip(fmt, size, seed=1):
