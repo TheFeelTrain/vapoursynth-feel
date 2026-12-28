@@ -162,7 +162,7 @@ ported = "a7a18af88ff0a17c04840dcb3246047bb6b46df3"
 source = "recorded"
 reviewed = "aaafef9d3f42daadb89511a04a83f6355443abae"
 differences = [
-  { commit = "debb22e78b0279093bd9a5d405dbb840cac90abb", release = "v7.387.0", text = "The random numbers are now made from the 24 high bits and stay below 1. Deband here scales all 32 bits, so its numbers differ by less than one part in ten million and can round up to 1." },
+  { commit = "debb22e78b0279093bd9a5d405dbb840cac90abb", release = "v7.387.0", text = "libplacebo now makes random numbers from the 24 high bits and keeps them below 1. Deband here scales all 32 bits, so the numbers differ by less than one part in ten million and can round up to 1." },
 ]
 
 [[port]]
@@ -188,9 +188,9 @@ ported = "4364d336033eeb5998d3122eafbb91c503b7e5bd"
 source = "recorded"
 reviewed = "f85173a9db1716d1b1262cb48b25ae37281cbcec"
 differences = [
-  { commit = "f336f3e2835b845715f3e5cab6bf27440e52de21", release = "r12", text = "When a frame has no matching block, the search in the frames after it goes on from the last matches. BM3D here stops searching in that direction." },
-  { commit = "14354aa7b109f083147595622676c3a7c7c8d502", release = "r12", text = "A group that did not have to drop a block is now sorted by distance too. BM3D here keeps such a group in the order it was found, by frame and then by distance." },
-  { commit = "a0bd2149ac3d35bcbb5b61815cbbe55182e8b0be", release = "r12", text = "Blocks with the same distance are now ordered by frame number. BM3D here orders them by search order: the current frame, then the frames before it from near to far, then the frames after it." },
+  { commit = "f336f3e2835b845715f3e5cab6bf27440e52de21", release = "r12", text = "When a frame has no matching block, VapourSynth-BM3D goes on to the next frame in that direction and searches around the last matches. BM3D here stops searching in that direction." },
+  { commit = "14354aa7b109f083147595622676c3a7c7c8d502", release = "r12", text = "VapourSynth-BM3D now sorts a group by distance even when it did not drop a block. BM3D here keeps the group in the order it was found, by frame and then by distance." },
+  { commit = "a0bd2149ac3d35bcbb5b61815cbbe55182e8b0be", release = "r12", text = "VapourSynth-BM3D now orders blocks with the same distance by frame number. BM3D here uses search order: the current frame, then the frames before it from near to far, then the frames after it." },
 ]
 
 [[port]]
@@ -210,7 +210,7 @@ release = "4.0"
 source = "recorded"
 reviewed = "d13444731093cef713e2afe46cfae9ff6310b44f"
 differences = [
-  { commit = "7a5d3b5e99044a5910bd160f92c848aede81d45e", release = "r4", text = "bm3dvk2 filters subsampled chroma with groups matched on the luma plane, averaged down to the chroma size. BM3D here matches each subsampled chroma plane on its own, and chroma=True needs a 4:4:4 clip." },
+  { commit = "7a5d3b5e99044a5910bd160f92c848aede81d45e", release = "r4", text = "bm3dvk2 averages luma down to the size of subsampled chroma, matches blocks on that, and filters the chroma with these groups. BM3D here matches each subsampled chroma plane separately, and `chroma=1` needs a 4:4:4 clip." },
 ]
 
 [[port]]
@@ -515,7 +515,7 @@ release = "1.6.2"
 source = "recorded"
 reviewed = "0837e5326e710f49e2ab0a8d995da0708047442e"
 differences = [
-  { commit = "4ce0df6397e5e1760b6bf2c9ef713b30426f4651", text = "The experimental networks with 128 channels, ArtCNN_R16F128 and its variants, are not supported." },
+  { commit = "4ce0df6397e5e1760b6bf2c9ef713b30426f4651", text = "ArtCNN added experimental networks with 128 channels, `ArtCNN_R16F128` and its variants. Model does not support them." },
 ]
 
 [[port]]
@@ -571,7 +571,7 @@ release = "3.0.0"
 source = "recorded"
 reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
 differences = [
-  { commit = "4becec082c1c1990ac4d476bd26df5b1defe8b82", text = "deblock_qed no longer multiplies the strong difference by 1.01. DeblockQED still does." },
+  { commit = "4becec082c1c1990ac4d476bd26df5b1defe8b82", text = "`deblock_qed` no longer multiplies the difference between the clip and the strongly deblocked clip by 1.01. DeblockQED still does." },
 ]
 
 [[port]]
@@ -583,7 +583,7 @@ release = "3.0.0"
 source = "recorded"
 reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
 differences = [
-  { commit = "3d9f8bf06c3e80741fd8caaa554b1f29da8620af", text = "dehalo_alpha no longer checks for interlaced clips. DehaloAlpha still returns an error for interlaced frames." },
+  { commit = "3d9f8bf06c3e80741fd8caaa554b1f29da8620af", text = "`dehalo_alpha` no longer checks for interlaced clips. DehaloAlpha still returns an error for interlaced frames." },
 ]
 
 [[port]]
@@ -613,7 +613,7 @@ release = "3.0.0"
 source = "recorded"
 reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
 differences = [
-  { commit = "2b1feb2fc9daeda649b83353839b2d5053ee5c2b", text = "based_aa rounds the size it works at to even numbers. feel_aa only rounds it to whole numbers, so some sizes with a fractional rfactor come out odd." },
+  { commit = "2b1feb2fc9daeda649b83353839b2d5053ee5c2b", text = "`based_aa` rounds its working size to even numbers. `feel_aa` only rounds to whole numbers, so some sizes with a fractional `rfactor` come out odd." },
 ]
 
 [[port]]
@@ -625,7 +625,7 @@ release = "3.0.0"
 source = "recorded"
 reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
 differences = [
-  { commit = "3b8e82e873661f88d001d5dfe292c11d61f341d5", text = "mc_clamp takes thscd1 and thscd2 instead of thscd. feel_clamp keeps thscd." },
+  { commit = "3b8e82e873661f88d001d5dfe292c11d61f341d5", text = "`mc_clamp` takes `thscd1` and `thscd2` instead of `thscd`. `feel_clamp` keeps `thscd`." },
 ]
 
 [[port]]
@@ -637,7 +637,7 @@ release = "3.0.0"
 source = "recorded"
 reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
 differences = [
-  { commit = "3b8e82e873661f88d001d5dfe292c11d61f341d5", text = "mc_degrain takes overlap in pixels instead of overlap_div, and takes thscd1 and thscd2 instead of thscd. feel_degrain keeps the old arguments. The default overlap of mc_degrain is 8 pixels at every block size. In feel_degrain it is half a block. The default padding of mc_degrain is the block size. In feel_degrain it is 16. Presets have pel and pad in super_args, chroma in analyze_args and recalculate_args, and thscd1 and thscd2 at the top level. feel_degrain ignores them there. It reads pel, pad, and chroma at the top level, and thscd1 and thscd2 in degrain_args." },
+  { commit = "3b8e82e873661f88d001d5dfe292c11d61f341d5", text = "`mc_degrain` takes `overlap` in pixels instead of `overlap_div`, and `thscd1` and `thscd2` instead of `thscd`. Its defaults are an overlap of 8 pixels at every block size and padding equal to the block size. `feel_degrain` keeps the old arguments, an overlap of half a block, and padding of 16. vs-jetpack presets put `pel` and `pad` in `super_args`, `chroma` in `analyze_args` and `recalculate_args`, and `thscd1` and `thscd2` at the top level. `feel_degrain` ignores them there. It reads `pel`, `pad`, and `chroma` at the top level, and `thscd1` and `thscd2` in `degrain_args`." },
 ]
 
 [[port]]
@@ -649,7 +649,7 @@ release = "3.0.0"
 source = "recorded"
 reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
 differences = [
-  { commit = "3d9f8bf06c3e80741fd8caaa554b1f29da8620af", text = "fine_dehalo no longer checks for interlaced clips. FineDehalo still returns an error for interlaced frames." },
+  { commit = "3d9f8bf06c3e80741fd8caaa554b1f29da8620af", text = "`fine_dehalo` no longer checks for interlaced clips. FineDehalo still returns an error for interlaced frames." },
 ]
 
 [[port]]
@@ -679,7 +679,7 @@ release = "3.0.0"
 source = "recorded"
 reviewed = "622c2f3af795911d0ea55f4853f3b285f61c9916"
 differences = [
-  { commit = "5e30962dd85ee341d8a8395fe4e5e94e36b3ef26", text = "The chroma of float clips is limited to -0.5 to 0.5. Here it stays as it is." },
+  { commit = "5e30962dd85ee341d8a8395fe4e5e94e36b3ef26", text = "vs-jetpack now limits chroma in float clips to the range -0.5 to 0.5. `prefilter_to_full_range` here leaves it unchanged." },
 ]
 
 [[port]]
