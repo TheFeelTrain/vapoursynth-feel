@@ -9,6 +9,7 @@ nav = [
     { "Home" = "index.md" },
     { "Performance" = "performance.md" },
     { "VRAM usage" = "vram.md" },
+    { "Upstream versions" = "upstreams.md" },
     { "Backend (vs-jetpack)" = "functions/backend.md" },
     { "Denoising" = [
         { "BM3D" = "filters/bm3d.md" },

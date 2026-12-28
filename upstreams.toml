@@ -1,0 +1,24 @@
+# Which upstream version every filter was ported from. tools/upstreams.py makes docs/upstreams.md
+# from it, and looks for changes in the upstreams. One [[port]] per project and set of files:
+#
+#   filters      as in docs/index.md
+#   project      as in the CATALOGUE of tools/reference_sync.py
+#   files        the upstream files with the ported code
+#   ported       the upstream commit the filter follows
+#   release      the release the filter's output is compared with, if there is one
+#   source       how `ported` is known: "recorded" when it was ported, "reconstructed" later from
+#                dates, upstream's history and the code, or "guess" if more than one commit fits
+#   reviewed     every upstream change up to this commit has been looked at
+#   differences  later upstream changes that the filter doesn't have
+
+[[port]]
+filters = ["DeblockQED"]
+project = "vs-jetpack"
+files = ["vsdenoise/deblock.py"]
+ported = "de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6"
+release = "3.0.0"
+source = "recorded"
+reviewed = "4c524ca19b69497c0ad20ac65c9e474eedde9bc9"
+differences = [
+  { commit = "4becec082c1c1990ac4d476bd26df5b1defe8b82", text = "`deblock_qed` no longer multiplies the strong difference by 1.01." },
+]
