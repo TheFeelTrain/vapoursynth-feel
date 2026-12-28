@@ -20,7 +20,6 @@ Work through a commit like this:
 
 import argparse
 import re
-import subprocess
 import sys
 import tempfile
 import tomllib
@@ -32,6 +31,7 @@ import reference_sync
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "upstreams.toml"
 PAGE = ROOT / "docs" / "upstreams.md"
+NOT_PORTED = set()  # filters without an upstream
 PROJECTS = {entry.name: entry for entry in reference_sync.CATALOGUE}
 
 
