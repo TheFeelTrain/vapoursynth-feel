@@ -553,7 +553,7 @@ release = "3.0.0"
 source = "recorded"
 reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
 differences = [
-  { commit = "a6619dcf2ee507fe798a90de001a8b2e33f1b83c", text = "`contrasharpening_dehalo` no longer has `alpha`, and the default of `level` is 3.5. ContraDehalo multiplies `level` by `alpha`, and the defaults give 3.486." },
+  { commit = "a6619dcf2ee507fe798a90de001a8b2e33f1b83c", text = "`contrasharpening_dehalo` no longer has `alpha`, and `level` defaults to 3.5. ContraDehalo still multiplies `level` by `alpha`, and the defaults give 3.486." },
 ]
 
 [[port]]
@@ -565,7 +565,7 @@ release = "3.0.0"
 source = "recorded"
 reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
 differences = [
-  { commit = "284f73805c1decfa57293e110bcd50cf94f10397", text = "When the added and the allowed change are equally large in opposite directions, `contrasharpening` now takes the allowed one. ContraSharp here takes the added one." },
+  { commit = "284f73805c1decfa57293e110bcd50cf94f10397", text = "When the sharpening change and the limit have the same size with opposite signs, `contrasharpening` now uses the limit. ContraSharp still uses the sharpening change." },
 ]
 
 [[port]]
@@ -685,7 +685,7 @@ release = "3.0.0"
 source = "recorded"
 reviewed = "f8596716c90eb40ccae2312b6a69bc1e7d8783ae"
 differences = [
-  { commit = "a6619dcf2ee507fe798a90de001a8b2e33f1b83c", text = "`contrasharpening_dehalo` no longer multiplies the strength by 2.49, so `contra` of `hq_dering` sharpens less. HQDering here still multiplies `contra` by 2.49." },
+  { commit = "a6619dcf2ee507fe798a90de001a8b2e33f1b83c", text = "`contrasharpening_dehalo` no longer multiplies the strength by 2.49, so the `contra` of `hq_dering` sharpens less. HQDering still multiplies `contra` by 2.49." },
 ]
 
 [[port]]
