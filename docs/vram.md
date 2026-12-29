@@ -1,6 +1,6 @@
-# VRAM usage
+# VRAM Usage
 
-A GPU with 8 GB is enough for every filter here, at 2160p as well. The table shows the most VRAM a script needs with only this filter in it: 4:2:0 clips with 16 bits, 16 frames at once, and the limit VapourSynth sets itself on a GPU with 8 GB. Measured on an RTX 5070 Ti Laptop. A Radeon 8060S takes about the same, except for EEDI3 with up to 3.8 GB at 2160p. Hover over a name for its settings.
+A GPU with 8 GB is enough for every filter even at 2160p. The table shows the most VRAM a script needs with only this filter in it: 4:2:0 clips with 16 bits, 16 frames at once (a 16 thread CPU), and the limit VapourSynth sets itself on a GPU with 8 GB. Measured on an RTX 5070 Ti Laptop. For AMD, a Radeon 8060S uses roughly the same. Hover over a name for its settings.
 
 | Filter | 1080p | 2160p | Filter | 1080p | 2160p |
 |---|---:|---:|---|---:|---:|
@@ -21,7 +21,7 @@ A GPU with 8 GB is enough for every filter here, at 2160p as well. The table sho
 | [EEDI3](filters/eedi3.md "core.vsfeel.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | 1.4 GB | 2.8 GB | [Unsharpen](filters/unsharpen.md "core.vsfeel.Unsharpen(clip)") | 0.4 GB | 1.0 GB |
 | [EEDI3AA](filters/eedi3aa.md "core.vsfeel.EEDI3AA(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | 2.2 GB | 3.3 GB | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | 0.6 GB | 1.5 GB |
 
-A script that does nothing but upload and download takes 0.1 GB at 1080p and 0.5 GB at 2160p.
+Note that a script that does nothing but upload and download while running no vsfeel filters takes about 0.1 GB at 1080p and 0.5 GB at 2160p.
 
 ## Multiple filters
 

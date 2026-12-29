@@ -1,6 +1,10 @@
-# Upstream versions
+# Upstream Versions
 
-This table lists only the upstream projects and versions a filter is meant to match in output or behavior, apart from the differences below. All projects that code comes from are in [THIRD-PARTY-LICENSES](https://github.com/TheFeelTrain/vapoursynth-feel/blob/main/THIRD-PARTY-LICENSES).
+Everything in vsfeel is built to be a drop-in Vulkan/GPU counterpart to existing VapourSynth filters and functions.
+
+The table below shows which upstream project and version each filter is modeled after. If you run into any unexpected behaviors or outputs, double check [Known differences](upstreams.md#known-differences) first.
+
+All projects that code comes from are in [THIRD-PARTY-LICENSES](https://github.com/TheFeelTrain/vapoursynth-feel/blob/main/THIRD-PARTY-LICENSES).
 
 | Filter | Matches |
 |---|---|
@@ -55,7 +59,7 @@ This table lists only the upstream projects and versions a filter is meant to ma
 
 ## Known differences
 
-These upstream changes are not in the filter here. "Release" is the first upstream release with the change, and an empty cell means the change is unreleased.
+These upstream changes are not currently in vsfeel. The "Release" column is the first upstream release with each change. The cell is empty if a change is only in the upstream git repo and not a stable release.
 
 | Filter | Upstream change | Release | Difference |
 |---|---|---|---|

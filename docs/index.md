@@ -28,9 +28,9 @@ See [Backend](functions/backend.md) for how to use these filters inside of vs-je
 
 ## Formats
 
-Unless a page states otherwise, every filter accepts 16-bit integer, 16-bit float, and 32-bit float clips and rejects other bit depths. Convert other clips first, for example 8-bit 4:2:0:
+Unless a page states otherwise, every filter accepts 16-bit integer, 16-bit float, and 32-bit float clips while rejecting other bit depths. Convert other clips first, for example 8-bit 4:2:0:
 
-```python
+```python title="Vanillia VapourSynth"
 # 16-bit integer
 clip = core.resize.Point(clip, format=vs.YUV420P16)
 
@@ -38,8 +38,7 @@ clip = core.resize.Point(clip, format=vs.YUV420P16)
 clip = core.resize.Point(clip, format=vs.YUV420PS)
 ```
 
-```python
-# With vs-jetpack installed
+```python title="vs-jetpack"
 from vstools import depth
 
 # 16-bit integer
