@@ -7,7 +7,7 @@ A GPU with 8 GB is enough for every filter here, at 2160p as well. The table sho
 | [AddNoise](filters/addnoise.md "core.vsfeel.AddNoise(clip)") | 0.5 GB | 0.9 GB | [EEDI3H](filters/eedi3.md "core.vsfeel.EEDI3H(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | 1.8 GB | 2.9 GB |
 | [AWarpSharp](filters/awarpsharp.md "core.vsfeel.AWarpSharp(clip)") | 0.4 GB | 1.1 GB | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | 3.2 GB | 6.0 GB |
 | [BasedAA](filters/basedaa.md "core.vsfeel.BasedAA(clip)") | 3.1 GB | 5.3 GB | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | 1.5 GB | 4.5 GB |
-| [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=1)") | 0.2 GB | 0.9 GB | [FineDehalo](filters/finedehalo.md "core.vsfeel.FineDehalo(clip)") | 0.5 GB | 1.5 GB |
+| [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=True)") | 0.2 GB | 0.9 GB | [FineDehalo](filters/finedehalo.md "core.vsfeel.FineDehalo(clip)") | 0.5 GB | 1.5 GB |
 | [BM3D](filters/bm3d.md "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | 0.9 GB | 2.2 GB | [FineSharp](filters/finesharp.md "core.vsfeel.FineSharp(clip)") | 0.4 GB | 1.0 GB |
 | [ContraSharp](filters/contrasharp.md "core.vsfeel.ContraSharp(denoised, clip, fine=True)") | 0.5 GB | 1.2 GB | [GaussBlur](filters/gaussblur.md "core.vsfeel.GaussBlur(clip, sigma=3.0)") | 0.4 GB | 1.0 GB |
 | [DCTFilter](filters/dctfilter.md "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | 0.2 GB | 0.9 GB | [Grainer](filters/grainer.md "core.vsfeel.Grainer(clip, 2, type=&quot;gauss&quot;)") | 0.4 GB | 1.0 GB |

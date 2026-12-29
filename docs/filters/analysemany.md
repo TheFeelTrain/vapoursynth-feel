@@ -13,20 +13,20 @@ core.vsfeel.AnalyseMany(
     int searchparam=2,
     int pelsearch=2,
     int mvlambda=1000,
-    int chroma=1,
+    bool chroma=True,
     int delta=1,
     int lsad=400,
     int plevel=1,
-    int globalmv=1,
+    bool globalmv=True,
     int pnew=25,
     int pzero=pnew,
     int pglobal=0,
     int[] overlap,
     int badsad=10000,
     int badrange=24,
-    int meander=1,
-    int trymany=0,
-    int satd=0,
+    bool meander=True,
+    bool trymany=False,
+    bool satd=False,
     int refine=0,
     int thsad=200,
     int radius=1]
@@ -44,7 +44,7 @@ core.vsfeel.AnalyseMany(
 - ### `mvlambda`
     (int, default: 1000): Keeps neighboring motion vectors pointing in similar directions. Raising it gives smoother motion in flat or noisy areas, but can miss small moving objects.
 - ### `chroma`
-    (int, default: 1): Set to `0` to track motion using luma (brightness) only and ignore chroma (color).
+    (bool, default: `True`): Set to `False` to track motion using luma (brightness) only and ignore chroma (color).
 - ### `delta`
     (int, default: 1, range: >= 1): Step in frames between searched neighbors. For example, `radius=2, delta=2` searches 2 and 4 frames before and after.
 - ### `badsad`
@@ -52,7 +52,7 @@ core.vsfeel.AnalyseMany(
 - ### `badrange`
     (int, default: 24, range: 0..64): Search distance in pixels used when `badsad` triggers a wider search.
 - ### `satd`
-    (int, default: 0): Set to `1` to score block matches with SATD (a transform-based check) instead of plain pixel differences (SAD). Runs slower.
+    (bool, default: `False`): Set to `True` to score block matches with SATD (a transform-based check) instead of plain pixel differences (SAD). Runs slower.
 - ### `refine`
     (int, default: 0): How many times to split blocks in half for finer motion tracking. The last split must not go below 8x8. Needs an `overlap` of half.
 - ### `thsad`
@@ -64,9 +64,9 @@ core.vsfeel.AnalyseMany(
 - ### `pelsearch`
     (int, default: 2, range: 1..16): How far `search` goes. With `search=1`, at most `4`.
 - ### `levels`, `searchparam`, `lsad`, `plevel`, `globalmv`, `pnew`, `pzero`, `pglobal`, `meander`
-    (int, defaults: 0, 2, 400, 1, 1, 25, `pnew`, 0, 1): Fine-tuning parameters matching MVUtensils.
+    (int / bool, defaults: 0, 2, 400, 1, `True`, 25, `pnew`, 0, `True`): Fine-tuning parameters matching MVUtensils.
 - ### `trymany`
-    (int, default: 0): Accepts only its default value.
+    (bool, default: `False`): Accepts only its default value.
 
 See also [Differences from MVUtensils](super.md#differences-from-mvutensils).
 

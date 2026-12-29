@@ -982,7 +982,7 @@ def _bilateral_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dic
     if getattr(ns, "bilateral_block_y", 0):
         vsfeel_args += f", block_y={ns.bilateral_block_y}"
     if getattr(ns, "bilateral_fast", 0):
-        vsfeel_args += ", fast=1"
+        vsfeel_args += ", fast=True"
     return {
         "vsfeel": f"core.vsfeel.Bilateral({clip}, {vsfeel_args})",
         "vszip": f"core.vszip.BilateralDirect({clip}, {args})",

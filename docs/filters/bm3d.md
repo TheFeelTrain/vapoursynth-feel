@@ -15,7 +15,7 @@ core.vsfeel.BM3D(
     int[] ps_num=2,
     int[] ps_range=4,
     float th_mse,
-    int chroma=0,
+    bool chroma=False,
     int extractor_exp=0,
     int matrix=2]
 )
@@ -42,7 +42,7 @@ Parameters with `[]` take one value for all planes or one per plane.
 - ### `th_mse`
     (float, default: `400 + 80 * sigma`, range: >= 0): How different two blocks can be and still count as a match, on an 8-bit scale. Uses one value for all planes. The default follows the first `sigma` and is `200 + 10 * sigma` with `ref`. Lower it to match only closely similar blocks, or set `0` to disable matching.
 - ### `chroma`
-    (int, default: 0): Set to `1` to match blocks on luma (brightness) and reuse those matches for chroma (color). All planes then share the largest `radius` and luma's other settings, except for `sigma`. Works on YUV444 clips only.
+    (bool, default: `False`): Set to `True` to match blocks on luma (brightness) and reuse those matches for chroma (color). All planes then share the largest `radius` and luma's other settings, except for `sigma`. Works on YUV444 clips only.
 - ### `extractor_exp`
     (int, default: 0, range: 0..127): Controls whether repeated runs give identical pixels. With `0`, pixels can differ slightly between runs. Use `8` for bit-identical output, or `10` with `block_step=1`.
 - ### `matrix`

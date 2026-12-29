@@ -8,14 +8,14 @@ Rebuilds missing lines using [edge-directed interpolation](https://en.wikipedia.
 core.vsfeel.EEDI3(
     clip clip,
     int field[,
-    int dh=0,
+    bool dh=False,
     int[] planes,
     float alpha=0.2,
     float beta=0.25,
     float gamma=20.0,
     int nrad=2,
     int mdis=20,
-    int hp=0,
+    bool hp=False,
     int vcheck=2,
     float vthresh0=32.0,
     float vthresh1=64.0,
@@ -37,12 +37,12 @@ core.vsfeel.EEDI3(
     | `2` | Double rate: two frames per input frame, first as `0`, then as `1` |
     | `3` | Double rate: two frames per input frame, first as `1`, then as `0` |
 
-    With `dh=1`, all source lines are kept (on odd lines for `0`, even lines for `1`), and `2` and `3` are not allowed. The `_FieldBased` frame property always overrides `field`: `_FieldBased=1` forces `0`/`2`, and `_FieldBased=2` forces `1`/`3`.
+    With `dh=True`, all source lines are kept (on odd lines for `0`, even lines for `1`), and `2` and `3` are not allowed. The `_FieldBased` frame property always overrides `field`: `_FieldBased=1` forces `0`/`2`, and `_FieldBased=2` forces `1`/`3`.
 
 - ### `dh`
-    (int, default: 0): Set to `1` (or `True`) to double the height (or width for `EEDI3H`), keeping every source line and filling the gaps between them. This shifts the output by half a pixel, which [`vsfeel.EEDI3`](../functions/backend.md#vsfeeleedi3) corrects.
+    (bool, default: `False`): Set to `True` to double the height (or width for `EEDI3H`), keeping every source line and filling the gaps between them. This shifts the output by half a pixel, which [`vsfeel.EEDI3`](../functions/backend.md#vsfeeleedi3) corrects.
 - ### `planes`
-    (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV). With `dh=1`, all planes must be processed. Otherwise, each processed plane needs an even height (width for `EEDI3H`).
+    (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV). With `dh=True`, all planes must be processed. Otherwise, each processed plane needs an even height (width for `EEDI3H`).
 - ### `alpha`
     (float, default: 0.2, range: 0..1): How strongly matching neighborhoods connect edges. Higher values connect more edges. `alpha + beta` must be at most `1`.
 - ### `beta`
@@ -54,7 +54,7 @@ core.vsfeel.EEDI3(
 - ### `mdis`
     (int, default: 20, range: 1..40): Maximum distance in pixels to connect an edge. Higher values catch shallower angles, but risk wrong connections and run slower (about 2.4x as slow at `40`).
 - ### `hp`
-    (int, default: 0): Set to `1` to also search half-pixel offsets. Usually sharper, but almost 3x as slow.
+    (bool, default: `False`): Set to `True` to also search half-pixel offsets. Usually sharper, but almost 3x as slow.
 - ### `vcheck`
     (int, default: 2, range: 0..3): How strictly to check rebuilt pixels for errors and blend bad ones toward `sclip` (or vertical cubic interpolation). `0` turns the check off.
 - ### `vthresh0`, `vthresh1`, `vthresh2`

@@ -11,7 +11,7 @@ core.vsfeel.DeblockQED(
     int[] alpha=[1, 1],
     int[] beta=[2, 2],
     int chroma_mode=0,
-    int interlaced=0,
+    bool interlaced=False,
     int[] planes]
 )
 ```
@@ -34,7 +34,7 @@ core.vsfeel.DeblockQED(
     - `2`: Plain deblocking using interior settings.
 
 - ### `interlaced`
-    (int, default: 0): Set to `1` for interlaced video that is already separated into fields.
+    (bool, default: `False`): Set to `True` for interlaced video that is already separated into fields.
 - ### `planes`
     (int[], default: all): Which planes to process (`0` is luma, `1` is U, and `2` is V in YUV).
 

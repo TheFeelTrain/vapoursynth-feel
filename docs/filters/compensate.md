@@ -13,14 +13,14 @@ core.vsfeel.Compensate(
     float time=100.0,
     int thscd1=400,
     float thscd2=51.0,
-    int interleave=1]
+    bool interleave=True]
 )
 ```
 
 ## Output
 
 - **With vectors from [AnalyseMany](analysemany.md):** `2 * radius + 1` frames for every frame of `clip`, in order of time. The middle one is the frame itself, and the others are its neighbors, moved to match it. Run a temporal denoiser on this clip, then keep the middle frames with `std.SelectEvery`.
-- **With vectors from AnalyseMany and `interleave=0`:** a list with a clip for each neighbor, without `clip` itself: the next frame, the previous one, the second next, the second previous, and so on. Each clip has the length and frame rate of `clip`.
+- **With vectors from AnalyseMany and `interleave=False`:** a list with a clip for each neighbor, without `clip` itself: the next frame, the previous one, the second next, the second previous, and so on. Each clip has the length and frame rate of `clip`.
 - **With vectors from [Analyse](analyse.md):** one frame for every frame of `clip`, moved to match it. Which neighbor it comes from was chosen with `delta` in Analyse.
 
 Where there is no neighbor, or a scene cut lies in between, the output is the frame of `clip` itself.
@@ -28,7 +28,7 @@ Where there is no neighbor, or a scene cut lies in between, the output is the fr
 ## Parameters
 
 - ### `super`
-    (clip): Prepared clip from [Super](super.md), made from `clip` with the settings the vectors were made with. `onelevel=1` is enough.
+    (clip): Prepared clip from [Super](super.md), made from `clip` with the settings the vectors were made with. `onelevel=True` is enough.
 - ### `vectors`
     (clip): Motion vectors from [AnalyseMany](analysemany.md), [Analyse](analyse.md), or [Recalculate](recalculate.md).
 - ### `thsad`
@@ -38,7 +38,7 @@ Where there is no neighbor, or a scene cut lies in between, the output is the fr
 - ### `thscd1`, `thscd2`
     (int / float, defaults: 400, 51.0, ranges: 0..16320, 0..100): Scene-change detection limits. `thscd1` is the difference (same scale as `thsad`) that marks a block as changed, and `thscd2` is the percentage of changed blocks that triggers a scene change.
 - ### `interleave`
-    (int, default: 1): Set to `0` to get the neighbors as separate clips. Clips you don't use are not computed. No effect with vectors from Analyse, which give one clip either way.
+    (bool, default: `True`): Set to `False` to get the neighbors as separate clips. Clips you don't use are not computed. No effect with vectors from Analyse, which give one clip either way.
 
 Accepts gray and YUV clips with 8 to 16-bit integers, half, or 32-bit float. See also [Differences from MVUtensils](super.md#differences-from-mvutensils).
 
@@ -57,6 +57,6 @@ With another `radius`, use `tbsize=2 * radius + 1`, `cycle=2 * radius + 1`, and 
 
 ```python
 # Median of each frame and its two neighbors, which removes spots that last one frame
-following, previous = core.vsfeel.Compensate(clip, prepared, vectors, interleave=0)
+following, previous = core.vsfeel.Compensate(clip, prepared, vectors, interleave=False)
 cleaned = core.std.Expr([clip, following, previous], "x y min x y max z min max")
 ```

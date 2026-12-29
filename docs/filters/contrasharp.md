@@ -12,7 +12,7 @@ core.vsfeel.ContraSharp(
     clip sharp,
     int[] mode=3,
     int[] planes=0,
-    int fine=0]
+    bool fine=False]
 )
 ```
 
@@ -25,13 +25,13 @@ core.vsfeel.ContraSharp(
 - ### `radius`
     (int, default: 1): Neighborhood size in pixels. Only `1` is supported.
 - ### `sharp`
-    (clip, optional): Pre-sharpened version of `flt`. By default, a built-in mild sharpening is used. Cannot be combined with `fine=1`.
+    (clip, optional): Pre-sharpened version of `flt`. By default, a built-in mild sharpening is used. Cannot be combined with `fine=True`.
 - ### `mode`
     (int[], default: 3, range: 0..24 or 26..28): Clamping mode from [Repair](repair.md). Takes one value for all planes or one per plane.
 - ### `planes`
     (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only). In vs-jetpack, `planes=None` processes all planes. Here, it is the same as leaving `planes` out, so pass `planes=[0, 1, 2]`.
 - ### `fine`
-    (int, default: 0): Set to `1` to sharpen `flt` with [FineSharp](finesharp.md) internally, which is faster than a separate call. Cannot be combined with `sharp`.
+    (bool, default: `False`): Set to `True` to sharpen `flt` with [FineSharp](finesharp.md) internally, which is faster than a separate call. Cannot be combined with `sharp`.
 
 Also accepts 8- to 15-bit integer clips. All input clips must match in format, dimensions, and frame count.
 

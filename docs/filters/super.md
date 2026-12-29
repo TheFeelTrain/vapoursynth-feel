@@ -13,7 +13,7 @@ core.vsfeel.Super(
     int pel=2,
     int sharp=2,
     int rfilter=1,
-    int onelevel=0]
+    bool onelevel=False]
 )
 ```
 
@@ -32,7 +32,7 @@ core.vsfeel.Super(
 - ### `rfilter`
     (int, default: 1): Filter for the downscaled levels: `0` averages 2x2 pixels, `1` also counts the pixels next to them, and `2` reaches one pixel further.
 - ### `onelevel`
-    (int, default: 0): Set to `1` to skip building coarse downscaled levels (enough when feeding [Recalculate](recalculate.md)).
+    (bool, default: `False`): Set to `True` to skip building coarse downscaled levels (enough when feeding [Recalculate](recalculate.md)).
 
 Accepts gray and YUV clips with 8 to 16-bit integers, half, or 32-bit float.
 
@@ -50,10 +50,10 @@ For all motion filters together:
 
 - Blocks must be square, from 8 to 128 pixels.
 - `refine` in Analyse and AnalyseMany needs an overlap of half. With others, call [Recalculate](recalculate.md) for each step.
-- Only `pel` 1 and 2, `search` 1 to 3, and `trymany=0` are supported.
+- Only `pel` 1 and 2, `search` 1 to 3, and `trymany=False` are supported.
 - `pelsearch` and `searchparam` go up to 16, and `badrange` from 0 to 64. A negative `badrange` (MVUtensils' exhaustive search) is not supported.
 - With `search=1`, `pelsearch` goes up to 4 only (in Recalculate, `searchparam`), because larger ranges would take seconds per frame in noisy video.
 - `pelclip` and `prefix` do not exist. Degrain needs its [`super`](degrain.md) clip only for some settings, and `center` replaces `centersuper`.
-- [Compensate](compensate.md) takes the vectors of several directions at once and then returns a group of frames for every frame, or with `interleave=0` a clip for each direction.
+- [Compensate](compensate.md) takes the vectors of several directions at once and then returns a group of frames for every frame, or with `interleave=False` a clip for each direction.
 - [SADMask, VectorLengthMask, and OcclusionMask](motionmasks.md) also accept multi-direction vectors from AnalyseMany and return one mask clip per direction. With those vectors, [SCDetection](scdetection.md) checks the nearest frame on each side.
 - All MVUtensils filters are included except the Flow filters (`Flow`, `FlowInter`, `FlowFPS`, and `FlowBlur`) and the Depan filters, with `Degrain1`, `Degrain2`, and so on combined into [Degrain](degrain.md) with `radius`. Motion vectors are not interchangeable between the two plugins.

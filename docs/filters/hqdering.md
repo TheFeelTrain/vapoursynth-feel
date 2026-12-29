@@ -13,7 +13,7 @@ core.vsfeel.HQDering(
     int msmooth=1,
     int minp=1,
     float mthr=60,
-    int incedge=0,
+    bool incedge=False,
     float contra=1.4,
     int[] drrep=24,
     clip ref,
@@ -41,7 +41,7 @@ core.vsfeel.HQDering(
 - ### `mthr`
     (float, default: 60): Edge threshold for line detection, on an 8-bit scale. Lower values catch fainter lines, but too low mistakes strong ringing for a line and leaves it.
 - ### `incedge`
-    (int, default: 0): Set to `1` to smooth the lines themselves along with the area beside them.
+    (bool, default: `False`): Set to `True` to smooth the lines themselves along with the area beside them.
 - ### `contra`
     (float, default: 1.4): Strength of sharpening applied to `smooth` to recover lost crispness. `0` turns it off.
 - ### `drrep`

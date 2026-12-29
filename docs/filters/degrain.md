@@ -40,7 +40,7 @@ core.vsfeel.Degrain(
 - ### `center`
     (clip, optional): Clip to denoise while pulling neighboring frames from `clip`.
 - ### `super`
-    (clip, optional): Clip from [Super](super.md), made from `clip` with the settings the vectors were made with. `onelevel=1` is enough. Only needed for blocks of 4, an overlap other than half, and with `pel=2` also for `sharp` `0` or `1` and a small `pad`. If it is missing, the error message shows the call that makes it.
+    (clip, optional): Clip from [Super](super.md), made from `clip` with the settings the vectors were made with. `onelevel=True` is enough. Only needed for blocks of 4, an overlap other than half, and with `pel=2` also for `sharp` `0` or `1` and a small `pad`. If it is missing, the error message shows the call that makes it.
 
 Accepts gray and YUV clips. See also [Differences from MVUtensils](super.md#differences-from-mvutensils).
 

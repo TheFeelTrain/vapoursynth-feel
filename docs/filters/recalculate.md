@@ -9,16 +9,16 @@ core.vsfeel.Recalculate(
     clip super,
     clip vectors[,
     int thsad=200,
-    int smooth=1,
+    bool smooth=True,
     int[] blksize,
     int search=2,
     int searchparam=2,
     int mvlambda=1000,
-    int chroma=1,
+    bool chroma=True,
     int pnew=25,
     int[] overlap,
-    int meander=1,
-    int satd=0]
+    bool meander=True,
+    bool satd=False]
 )
 ```
 
@@ -31,7 +31,7 @@ core.vsfeel.Recalculate(
 - ### `thsad`
     (int, default: 200): Re-searches any new smaller block whose match error is above this limit instead of reusing its existing vector.
 - ### `smooth`
-    (int, default: 1): Set to `1` to start from blended neighboring vectors, or `0` to copy the nearest block's vector.
+    (bool, default: `True`): Set to `True` to start from blended neighboring vectors, or `False` to copy the nearest block's vector.
 - ### `blksize`
     (int[], default: from `Super`): New square block size (`8`, `16`, `32`, `64`, or `128`).
 - ### `overlap`
@@ -39,13 +39,13 @@ core.vsfeel.Recalculate(
 - ### `mvlambda`
     (int, default: 1000): Keeps neighboring vectors pointing in similar directions.
 - ### `chroma`
-    (int, default: 1): Set to `0` to search luma (brightness) only and ignore chroma (color).
+    (bool, default: `True`): Set to `False` to search luma (brightness) only and ignore chroma (color).
 - ### `satd`
-    (int, default: 0): Set to `1` to score block matches with SATD (a transform-based check) instead of plain pixel differences (SAD). Runs slower.
+    (bool, default: `False`): Set to `True` to score block matches with SATD (a transform-based check) instead of plain pixel differences (SAD). Runs slower.
 - ### `search`, `searchparam`
     (int, defaults: 2, 2): How to search and how far, like `search` and `pelsearch` in [AnalyseMany](analysemany.md).
 - ### `pnew`, `meander`
-    (int, defaults: 25, 1): Fine-tuning parameters matching MVUtensils.
+    (int / bool, defaults: 25, `True`): Fine-tuning parameters matching MVUtensils.
 
 See also [Differences from MVUtensils](super.md#differences-from-mvutensils).
 

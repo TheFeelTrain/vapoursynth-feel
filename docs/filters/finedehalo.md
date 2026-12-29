@@ -19,12 +19,12 @@ core.vsfeel.FineDehalo(
     float[] thma=128,
     float[] thlimi=50,
     float[] thlima=100,
-    int[] exclude=1,
+    bool[] exclude=True,
     int pre_ss=1,
     int[] planes=0,
     clip edgemask,
     clip dehaloed,
-    int show_mask=0]
+    bool show_mask=False]
 )
 ```
 
@@ -47,7 +47,7 @@ Parameters with `[]` (except `planes`) take one value for all planes or one per 
 - ### `thlimi`, `thlima`
     (float[], defaults: 50, 100, range: 0..255 on integer clips): Lower and upper thresholds for the mask that excludes closely packed lines. Integer clips clamp values above 255 to the peak, and float clips use them as given.
 - ### `exclude`
-    (int[], default: 1): Set to `1` to skip areas with closely packed lines, such as text.
+    (bool[], default: `True`): Set to `True` to skip areas with closely packed lines, such as text.
 - ### `pre_ss`
     (int, default: 1, values: 1, 2, or 4): Upscale with [NNEDI3](nnedi3.md) before dehaloing for cleaner results. `2` is about 3.6x as slow, and `4` is much slower. Cannot be used with `edgemask` or `dehaloed`.
 - ### `planes`
@@ -57,7 +57,7 @@ Parameters with `[]` (except `planes`) take one value for all planes or one per 
 - ### `dehaloed`
     (clip, optional): Custom dehaloed clip to apply inside the halo band instead of running DehaloAlpha. Same format rules as `edgemask`.
 - ### `show_mask`
-    (int, default: 0): Set to `1` to output the halo mask instead of the filtered clip, useful when tuning `rx` and `thmi`/`thma`.
+    (bool, default: `False`): Set to `True` to output the halo mask instead of the filtered clip, useful when tuning `rx` and `thmi`/`thma`.
 
 Accepts gray and YUV clips.
 

@@ -19,7 +19,7 @@ core.vsfeel.DFTTest(
     int twin=7,
     float sbeta=2.5,
     float tbeta=2.5,
-    int zmean=1,
+    bool zmean=True,
     float f0beta=1.0,
     int ssystem=0,
     float[] slocation,
@@ -60,7 +60,7 @@ core.vsfeel.DFTTest(
 - ### `sbeta`, `tbeta`
     (float, defaults: 2.5, 2.5): Shape parameter for Kaiser-Bessel windows (`swin=4` or `twin=4` only).
 - ### `zmean`
-    (int, default: 1): Set to `1` to subtract each block's average brightness before filtering.
+    (bool, default: `True`): Set to `True` to subtract each block's average brightness before filtering.
 - ### `f0beta`
     (float, default: 1.0, range: > 0): Curve exponent for `ftype=0`. `1.0` is standard, and `0.5` takes a square root.
 - ### `ssystem`

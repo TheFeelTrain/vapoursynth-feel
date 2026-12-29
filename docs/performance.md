@@ -14,7 +14,7 @@ hide:
     | Filter | Reference | u16 | f16 | f32 |
     |---|---|---:|---:|---:|
     | [AddNoise](filters/addnoise.md "core.vsfeel.AddNoise(clip)") | <span title="core.noise.Add(clip)">noise 1.3*</span> | <code>58258 / 5681  (10.26x)</code> | <code>57858 / ---     (0.00x)</code> | <code>51430 / 3644  (14.11x)</code> |
-    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code>12787 / 8755   (1.46x)</code> | <code>12621 / 8680    (1.45x)</code> | <code>12738 / 8434   (1.51x)</code> |
+    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=True)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code>12787 / 8755   (1.46x)</code> | <code>12621 / 8680    (1.45x)</code> | <code>12738 / 8434   (1.51x)</code> |
     | [BM3D](filters/bm3d.md "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | <code> 3667 / ---    (0.00x)</code> | <code> 3787 / ---     (0.00x)</code> | <code> 3548 / 2888   (1.23x)</code> |
     | [DCTFilter](filters/dctfilter.md "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | <span title="core.dctf.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])">dctf 4.0</span> | <code>65359 / 61159  (1.07x)</code> | <code>65344 / 63089   (1.04x)</code> | <code>47544 / 49692  (0.96x)</code> |
     | [Deband](filters/deband.md "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | <span title="core.vszip.DebandPlacebo(clip, iterations=4, grain=0.0)">vszip 25.0</span> | <code>26212 / 16495  (1.59x)</code> | <code>26393 / 16069   (1.64x)</code> | <code>19937 / 8571   (2.33x)</code> |
@@ -81,7 +81,7 @@ hide:
     | Filter | Reference | u16 | f16 | f32 |
     |---|---|---:|---:|---:|
     | [AddNoise](filters/addnoise.md "core.vsfeel.AddNoise(clip)") | <span title="core.noise.Add(clip)">noise 1.3*</span> | <code>55512 / 8772   (6.33x)</code> | <code>54270 / ---     (0.00x)</code> | <code>41675 / 4309   (9.67x)</code> |
-    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code>11877 / 7004   (1.70x)</code> | <code>11953 / 6954    (1.72x)</code> | <code>11638 / 6810   (1.71x)</code> |
+    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=True)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code>11877 / 7004   (1.70x)</code> | <code>11953 / 6954    (1.72x)</code> | <code>11638 / 6810   (1.71x)</code> |
     | [BM3D](filters/bm3d.md "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | <code> 2757 / ---    (0.00x)</code> | <code> 2770 / ---     (0.00x)</code> | <code> 2706 / 2499   (1.08x)</code> |
     | [DCTFilter](filters/dctfilter.md "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | <span title="core.dctf.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])">dctf 4.0</span> | <code>41254 / 41253  (1.00x)</code> | <code>41474 / 40259   (1.03x)</code> | <code>39760 / 39828  (1.00x)</code> |
     | [Deband](filters/deband.md "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | <span title="core.vszip.DebandPlacebo(clip, iterations=4, grain=0.0)">vszip 25.0</span> | <code>22484 / 13192  (1.70x)</code> | <code>22514 / 13383   (1.68x)</code> | <code>17440 / 7250   (2.41x)</code> |
@@ -148,7 +148,7 @@ hide:
     | Filter | Reference | u16 | f16 | f32 |
     |---|---|---:|---:|---:|
     | [AddNoise](filters/addnoise.md "core.vsfeel.AddNoise(clip)") | <span title="core.noise.Add(clip)">noise 1.3*</span> | <code>58679 / 8772   (6.69x)</code> | <code>57682 / ---     (0.00x)</code> | <code>37544 / 4309   (8.71x)</code> |
-    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 6630 / 4590   (1.44x)</code> | <code> 6618 / 4549    (1.45x)</code> | <code> 6646 / 4576   (1.45x)</code> |
+    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=True)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 6630 / 4590   (1.44x)</code> | <code> 6618 / 4549    (1.45x)</code> | <code> 6646 / 4576   (1.45x)</code> |
     | [BM3D](filters/bm3d.md "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | <code> 1453 / ---    (0.00x)</code> | <code> 1462 / ---     (0.00x)</code> | <code> 1425 / 1389   (1.03x)</code> |
     | [DCTFilter](filters/dctfilter.md "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | <span title="core.dctf.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])">dctf 4.0</span> | <code>57622 / 54386  (1.06x)</code> | <code>58240 / 58466   (1.00x)</code> | <code>42351 / 34855  (1.22x)</code> |
     | [Deband](filters/deband.md "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | <span title="core.vszip.DebandPlacebo(clip, iterations=4, grain=0.0)">vszip 25.0</span> | <code>13184 / 11209  (1.18x)</code> | <code>11368 / 11053   (1.03x)</code> | <code> 8137 / 5876   (1.38x)</code> |
@@ -215,7 +215,7 @@ hide:
     | Filter | Reference | u16 | f16 | f32 |
     |---|---|---:|---:|---:|
     | [AddNoise](filters/addnoise.md "core.vsfeel.AddNoise(clip)") | <span title="core.noise.Add(clip)">noise 1.3*</span> | <code>47582 / 5681   (8.38x)</code> | <code>47389 / ---     (0.00x)</code> | <code>36354 / 3644   (9.98x)</code> |
-    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 6648 / 3960   (1.68x)</code> | <code> 6766 / 3958    (1.71x)</code> | <code> 6715 / 3927   (1.71x)</code> |
+    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=True)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 6648 / 3960   (1.68x)</code> | <code> 6766 / 3958    (1.71x)</code> | <code> 6715 / 3927   (1.71x)</code> |
     | [BM3D](filters/bm3d.md "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | <code> 1862 / ---    (0.00x)</code> | <code> 1902 / ---     (0.00x)</code> | <code> 1844 / 1469   (1.25x)</code> |
     | [DCTFilter](filters/dctfilter.md "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | <span title="core.dctf.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])">dctf 4.0</span> | <code>54411 / 50728  (1.07x)</code> | <code>54460 / 52731   (1.03x)</code> | <code>37504 / 38455  (0.98x)</code> |
     | [Deband](filters/deband.md "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | <span title="core.vszip.DebandPlacebo(clip, iterations=4, grain=0.0)">vszip 25.0</span> | <code>14018 / 9406   (1.49x)</code> | <code>13963 / 9756    (1.43x)</code> | <code>12482 / 4492   (2.78x)</code> |
@@ -282,7 +282,7 @@ hide:
     | Filter | Reference | u16 | f16 | f32 |
     |---|---|---:|---:|---:|
     | [AddNoise](filters/addnoise.md "core.vsfeel.AddNoise(clip)") | <span title="core.noise.Add(clip)">noise 1.3*</span> | <code>37648 / 5681   (6.63x)</code> | <code>37673 / ---     (0.00x)</code> | <code>28417 / 3644   (7.80x)</code> |
-    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 4409 / 2730   (1.62x)</code> | <code> 4579 / 2708    (1.69x)</code> | <code> 4500 / 2662   (1.69x)</code> |
+    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=True)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 4409 / 2730   (1.62x)</code> | <code> 4579 / 2708    (1.69x)</code> | <code> 4500 / 2662   (1.69x)</code> |
     | [BM3D](filters/bm3d.md "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | <code> 1294 / ---    (0.00x)</code> | <code> 1339 / ---     (0.00x)</code> | <code> 1284 / 1094   (1.17x)</code> |
     | [DCTFilter](filters/dctfilter.md "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | <span title="core.dctf.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])">dctf 4.0</span> | <code>40243 / 38665  (1.04x)</code> | <code>41786 / 39386   (1.06x)</code> | <code>27124 / 28059  (0.97x)</code> |
     | [Deband](filters/deband.md "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | <span title="core.vszip.DebandPlacebo(clip, iterations=4, grain=0.0)">vszip 25.0</span> | <code>10017 / 8924   (1.12x)</code> | <code> 9939 / 8654    (1.15x)</code> | <code> 9031 / 4123   (2.19x)</code> |
@@ -349,7 +349,7 @@ hide:
     | Filter | Reference | u16 | f16 | f32 |
     |---|---|---:|---:|---:|
     | [AddNoise](filters/addnoise.md "core.vsfeel.AddNoise(clip)") | <span title="core.noise.Add(clip)">noise 1.3*</span> | <code>28979 / 5681   (5.10x)</code> | <code>29118 / ---     (0.00x)</code> | <code>21019 / 3644   (5.77x)</code> |
-    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 4545 / 2606   (1.74x)</code> | <code> 4574 / 2590    (1.77x)</code> | <code> 4550 / 2570   (1.77x)</code> |
+    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=True)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 4545 / 2606   (1.74x)</code> | <code> 4574 / 2590    (1.77x)</code> | <code> 4550 / 2570   (1.77x)</code> |
     | [BM3D](filters/bm3d.md "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | <code> 1137 / ---    (0.00x)</code> | <code> 1150 / ---     (0.00x)</code> | <code> 1128 / 973    (1.16x)</code> |
     | [DCTFilter](filters/dctfilter.md "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | <span title="core.dctf.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])">dctf 4.0</span> | <code>35177 / 32769  (1.07x)</code> | <code>31370 / 29989   (1.05x)</code> | <code>21746 / 20053  (1.08x)</code> |
     | [Deband](filters/deband.md "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | <span title="core.vszip.DebandPlacebo(clip, iterations=4, grain=0.0)">vszip 25.0</span> | <code> 9337 / 6866   (1.36x)</code> | <code> 9282 / 6976    (1.33x)</code> | <code> 8020 / 3507   (2.29x)</code> |
@@ -416,7 +416,7 @@ hide:
     | Filter | Reference | u16 | f16 | f32 |
     |---|---|---:|---:|---:|
     | [AddNoise](filters/addnoise.md "core.vsfeel.AddNoise(clip)") | <span title="core.noise.Add(clip)">noise 1.3*</span> | <code>30257 / 5681   (5.33x)</code> | <code>24069 / ---     (0.00x)</code> | <code>18274 / 3644   (5.01x)</code> |
-    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 4000 / 1740   (2.30x)</code> | <code> 3882 / 1699    (2.29x)</code> | <code> 3872 / 1678   (2.31x)</code> |
+    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=True)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 4000 / 1740   (2.30x)</code> | <code> 3882 / 1699    (2.29x)</code> | <code> 3872 / 1678   (2.31x)</code> |
     | [BM3D](filters/bm3d.md "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | <code>  615 / ---    (0.00x)</code> | <code>  633 / ---     (0.00x)</code> | <code>  615 / 388    (1.58x)</code> |
     | [DCTFilter](filters/dctfilter.md "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | <span title="core.dctf.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])">dctf 4.0</span> | <code>43503 / 43970  (0.99x)</code> | <code>39526 / 39781   (0.99x)</code> | <code>24440 / 24734  (0.99x)</code> |
     | [Deband](filters/deband.md "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | <span title="core.vszip.DebandPlacebo(clip, iterations=4, grain=0.0)">vszip 25.0</span> | <code> 4192 / 3315   (1.26x)</code> | <code> 4184 / 3268    (1.28x)</code> | <code> 3818 / 2773   (1.38x)</code> |
@@ -483,7 +483,7 @@ hide:
     | Filter | Reference | u16 | f16 | f32 |
     |---|---|---:|---:|---:|
     | [AddNoise](filters/addnoise.md "core.vsfeel.AddNoise(clip)") | <span title="core.noise.Add(clip)">noise 1.3*</span> | <code>17438 / 5681  (3.07x)</code> | <code>17491 / ---     (0.00x)</code> | <code>10114 / 3644   (2.78x)</code> |
-    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 2381 / 1475  (1.61x)</code> | <code> 2175 / 1396    (1.56x)</code> | <code> 2426 / 1581   (1.53x)</code> |
+    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=True)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 2381 / 1475  (1.61x)</code> | <code> 2175 / 1396    (1.56x)</code> | <code> 2426 / 1581   (1.53x)</code> |
     | [BM3D](filters/bm3d.md "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | <code>  606 / ---   (0.00x)</code> | <code>  645 / ---     (0.00x)</code> | <code>  623 / 550    (1.13x)</code> |
     | [DCTFilter](filters/dctfilter.md "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | <span title="core.dctf.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])">dctf 4.0</span> | <code>23674 / 20207 (1.17x)</code> | <code>22742 / 17937   (1.27x)</code> | <code>12636 / 10590  (1.19x)</code> |
     | [Deband](filters/deband.md "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | <span title="core.vszip.DebandPlacebo(clip, iterations=4, grain=0.0)">vszip 25.0</span> | <code> 6165 / 4544  (1.36x)</code> | <code> 5617 / 4061    (1.38x)</code> | <code> 3800 / 1935   (1.96x)</code> |
@@ -549,7 +549,7 @@ hide:
     | Filter | Reference | u16 | f16 | f32 |
     |---|---|---:|---:|---:|
     | [AddNoise](filters/addnoise.md "core.vsfeel.AddNoise(clip)") | <span title="core.noise.Add(clip)">noise 1.3*</span> | <code>19651 / 5681  (3.46x)</code> | <code>15242 / ---     (0.00x)</code> | <code>11329 / 3644 (3.11x)</code> |
-    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 1772 / 1090  (1.63x)</code> | <code> 1811 / 1077    (1.68x)</code> | <code> 1773 / 1069 (1.66x)</code> |
+    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=True)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 1772 / 1090  (1.63x)</code> | <code> 1811 / 1077    (1.68x)</code> | <code> 1773 / 1069 (1.66x)</code> |
     | [BM3D](filters/bm3d.md "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | <code>  461 / ---   (0.00x)</code> | <code>  495 / ---     (0.00x)</code> | <code>  453 / 394  (1.15x)</code> |
     | [DCTFilter](filters/dctfilter.md "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | <span title="core.dctf.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])">dctf 4.0</span> | <code>13920 / 13701 (1.02x)</code> | <code>13754 / 13402   (1.03x)</code> | <code> 9468 / 7565 (1.25x)</code> |
     | [Deband](filters/deband.md "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | <span title="core.vszip.DebandPlacebo(clip, iterations=4, grain=0.0)">vszip 25.0</span> | <code> 3085 / 2981  (1.03x)</code> | <code> 3065 / 2939    (1.04x)</code> | <code> 3120 / 2213 (1.41x)</code> |
