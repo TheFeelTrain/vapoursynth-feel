@@ -505,6 +505,7 @@ hide:
     |---|---|---:|---:|
     | [AWarpSharp](filters/awarpsharp.md "core.vsfeel.AWarpSharp(clip)") | <span title="vsrgtools.awarpsharp(clip)">awarpsharp</span> | <code> 7412 / 728    (10.18x)</code> | <code> 5272 / 410 (12.86x)</code> |
     | [BasedAA](filters/basedaa.md "core.vsfeel.BasedAA(clip)") | <span title="vsaa.based_aa(clip, supersampler=NNEDI3(gpu=True))">based_aa</span> | <code>  248 / 36      (6.91x)</code> | <code>  158 / 24   (6.49x)</code> |
+    | [ContraDehalo](filters/contradehalo.md "core.vsfeel.ContraDehalo(denoised, clip)") | <span title="vsrgtools.contrasharpening_dehalo(denoised, clip)">contrasharpening_dehalo</span> | <code>14553 / 937    (15.53x)</code> | <code> 7968 / 442 (18.04x)</code> |
     | [ContraSharp](filters/contrasharp.md "core.vsfeel.ContraSharp(denoised, clip, fine=True)") | <span title="vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)">contrasharpening</span> | <code>12346 / 249    (49.62x)</code> | <code> 8337 / 123 (68.00x)</code> |
     | [DebandDetailMask](filters/debanddetailmask.md "core.vsfeel.DebandDetailMask(clip)") | <span title="vsdeband.deband_detail_mask(clip)">deband_detail_mask</span> | <code> 5350 / 178    (30.02x)</code> | <code> 4089 / 86  (47.50x)</code> |
     | [DeblockQED](filters/deblockqed.md "core.vsfeel.DeblockQED(clip)") | <span title="vsdenoise.deblock_qed(clip)">deblock_qed</span> | <code>13309 / 444    (30.00x)</code> | <code> 8060 / 213 (37.91x)</code> |

@@ -29,4 +29,5 @@
  "EEDI3H": [1.8, 2.9],
  "AddNoise": [0.5, 0.9],
  "RemoveGrain": [0.2, 0.8],
- "Median": [0.2, 0.8]}
+ "Median": [0.2, 0.8],
+ "ContraDehalo": [0.4, 1.0]}
