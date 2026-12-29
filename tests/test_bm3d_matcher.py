@@ -88,6 +88,16 @@ def make_clip(kind, seed=11, nframes=NFRAMES):
         # Many distances are equal, but not all: which of them seeds the next frame
         # decides what is found there. Few blocks show it, the cases below do.
         return (rng.integers(0, 2, (nframes, H, W)) * 0.1 + 0.4).astype(np.float32)
+    if kind == "ties":
+        # Sixteenths, whose distances are exact: many are equal within a frame and across
+        # frames, and only the order of equals decides between those.
+        return (rng.integers(0, 2, (nframes, H, W)) * 0.125 + 0.4375).astype(np.float32)
+    if kind == "flash":
+        # "motion" with frames that match nothing, one behind frame 2 and two ahead of
+        # frame 3. Past them the pattern has moved on, so it counts where the search goes on.
+        out = make_clip("motion", seed, nframes)
+        out[[1, 4, 5]] = rng.random((3, H, W), dtype=np.float32)
+        return out
     if kind == "grad":
         # Stronger noise and a faster drift than "motion": the block distances
         # spread over the threshold, so group sizes of one, two, three and
@@ -251,14 +261,39 @@ CASES = [
     ("wide18r0", "wide", 3, 16, 8, {"radius": 0, "bm_range": 16}),
     ("levels14", "levels", 3, 16, 8, {"ps_range": 5}),
     ("levels18", "levels", 3, 8, 8, {"ps_range": 8, "bm_range": 16}),
+    # A frame without a match lies between two that have some, or before the first:
+    # the search goes on around the last matches it had.
+    ("flash", "flash", 2, 8, 8, {"th_mse": 150.0}),
+    ("flashr3", "flash", 3, 8, 8, {"th_mse": 600.0, "radius": 3}),
+    ("flashps1", "flash", 3, 16, 16, {"th_mse": 300.0, "radius": 3, "ps_num": 1}),
+    ("flashps8", "flash", 3, 8, 8, {"th_mse": 300.0, "radius": 3, "ps_num": 8}),
+    ("flash14", "flash", 3, 8, 8, {"th_mse": 300.0, "radius": 3, "ps_range": 5}),
+    ("flash18", "flash", 3, 8, 8, {"th_mse": 300.0, "radius": 3, "ps_range": 8, "bm_range": 16}),
+    ("flashlast", "flash", 6, 16, 16, {"th_mse": 600.0, "radius": 3}),
+    # Groups that aren't full, of six blocks: they too are in order of distance.
+    ("part", "flash", 3, 8, 8, {"th_mse": 150.0}),
+    ("partties", "ties", 3, 8, 16, {"th_mse": 480.0}),
+    # Equal distances in several frames, more of them than a group holds.
+    ("ties", "ties", 3, 8, 8, {}),
+    ("ties2", "ties", 2, 16, 16, {"radius": 3}),
+    ("tiesr0", "ties", 3, 8, 8, {"radius": 0}),
+    ("tiesr1", "ties", 3, 8, 8, {"radius": 1}),
+    ("tiesps1", "ties", 3, 16, 8, {"ps_num": 1}),
+    ("tiesps8", "ties", 3, 8, 8, {"ps_num": 8}),
+    ("ties14", "ties", 3, 8, 8, {"ps_range": 5}),
+    ("ties18", "ties", 3, 8, 8, {"ps_range": 8, "bm_range": 16}),
+    # All three at once.
+    ("tiesflash", "ties", 2, 8, 8, {"th_mse": 480.0}),
 ]
+KINDS = list(dict.fromkeys(case[1] for case in CASES))
 
 
-@pytest.fixture(scope="session")
-def traces(tmp_path_factory):
-    """Every case's trace, from one subprocess per clip."""
+@pytest.fixture(scope="session", params=["0", "1"], ids=["fused", "split"])
+def traces(request, tmp_path_factory):
+    """Every case's trace, from one subprocess per clip and kernel. The split runs
+    either way where the fused kernel can't search: many seeds, wide windows."""
     out = {}
-    for kind in ("noise", "motion", "grad", "flat", "levels", "wide"):
+    for kind in KINDS:
         jobs = [
             dict(id=cid, frame=frame, x=x, y=y, kwargs=base_kwargs(**extra))
             for (cid, ckind, frame, x, y, extra) in CASES
@@ -266,10 +301,8 @@ def traces(tmp_path_factory):
         ]
         path = tmp_path_factory.mktemp(kind) / "clip.npy"
         np.save(path, make_clip(kind))
-        # These are about the split's own rules, and AMD runs another kernel.
-        split = kind in ("flat", "levels", "wide")
-        knobs = {"VSFEEL_BM3D_SPLIT_KERNEL": "1"} if split else {}
-        out.update(zip([j["id"] for j in jobs], _run_batch(path, jobs, **knobs)))
+        got = _run_batch(path, jobs, VSFEEL_BM3D_SPLIT_KERNEL=request.param)
+        out.update(zip([j["id"] for j in jobs], got))
     return out
 
 
@@ -324,7 +357,7 @@ def test_bm3d_group_shrinks_below_eight(traces):
     sizes = [traces[cid]["n"] for cid in shrink]
     assert len(set(sizes)) >= 4, sizes
     assert min(sizes) == 1 and max(sizes) == 8, sizes
-    # An eight-member group that never overflowed keeps concatenation order.
+    # Eight blocks are a full group, but none was dropped.
     assert traces["grad8"]["overflow"] == 0
     assert traces["gradover"]["overflow"] == 1
     for cid in shrink:

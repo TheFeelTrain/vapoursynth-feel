@@ -24,7 +24,7 @@
  * provided by the lane id, so the 2D transform transposes between the 8 lanes of
  * a group.
  *
- * Block matching follows mawen's CPU matcher
+ * Block matching follows release 12 of mawen's CPU matcher
  * (https://github.com/HomeOfVapourSynthEvolution/VapourSynth-BM3D, Copyright (c)
  * 2015-2016 mawen1250, MIT licence):
  * the reference block is reserved at group index 0, the current frame is
@@ -32,11 +32,11 @@
  * searched over the *union* of the clipped predictive windows around the
  * surviving seeds -- each origin exactly once, which is what the CPU's
  * GenSearchPos/std::unique produces. A frame keeps its best eight qualifying
- * candidates (the prediction seeds are only its first ps_num), the two temporal
- * directions each restart from the current frame's seeds, and the group keeps
- * concatenation order until it overflows past eight, at which point the seven
- * best of the tail are kept. The group can be shorter than eight, so the
- * collaborative transform along the group axis has length N = group size.
+ * candidates (the prediction seeds are only its first ps_num), a frame without any
+ * leaves the seeds as they are, the two temporal directions each restart from the
+ * current frame's seeds, and the group is the block and the seven best of all frames,
+ * nearest first. Equal distances go by frame, y and x. The group can be shorter than
+ * eight, so the collaborative transform along the group axis has length N = group size.
  *
  * -DSPLIT_FILTER builds the estimate alone, on the groups bm3d_match.comp left
  * in a buffer; without it the kernel searches as well (AMD on RADV, where the
@@ -666,8 +666,9 @@ uint block8_energy;
 float to8_mul, to8_add;
 float scale_step, slack;
 
-// Candidates are ordered by (error, key). The key is frame order, y and x in one
-// number, which is the order the CPU keeps equal errors in.
+// Candidates are ordered by (error, key). The key is the frame's place in the window,
+// y and x in one number, so equal errors go by time and not in the order of the search,
+// as in the CPU plugin since release 12.
 float tail_err[TAIL];              // the block's best seven so far, over all frames
 int tail_key[TAIL];
 float best_err[2];                 // this frame's best, the next frame's seeds
@@ -1101,7 +1102,7 @@ void search_blocks() {
     [[dont_unroll]] for (int step = 0; step <= 2 * RADIUS; ++step) {
         const int z = step <= RADIUS ? KRADIUS - step : step;
         const int range = step == 0 ? BM_RANGE : PS_RANGE;
-        const int frame_key = step * TEMPORAL_STRIDE;
+        const int frame_key = z * TEMPORAL_STRIDE;
         const int frame = src_search(z, 0);
         // Whether another frame starts from this one's best.
         const bool seeding = step > 0 && step != RADIUS && step != 2 * RADIUS;
@@ -1221,9 +1222,10 @@ void search_blocks() {
             [[unroll]] for (int i = 0; i < 16; ++i) {
                 most += int(list[i] <= last);
             }
-            // Zero is the least there is, and equal errors come in the order of their
-            // keys. Until a group is full, everything counts, and a trace wants the
-            // full count of every frame.
+            // Zero is the least there is, and a frame's equal errors come in the order of
+            // their keys. So of seven zeros only those of later frames can still give way,
+            // and without one the search ends. Until a group is full, everything counts,
+            // and a trace wants the full count of every frame.
             int want = 0;
             float bound = 0.0f;
             bool settled = false;
@@ -1234,7 +1236,12 @@ void search_blocks() {
                 if (seeding) {
                     bound = max(bound, PS_NUM == 1 ? best_err[0] : best_err[1]);
                 }
-                settled = bound == 0.0f && TRACE == 0;
+                const bool zeros = tail_err[TAIL - 1] == 0.0f && TRACE == 0;
+                int later = 0;
+                [[unroll]] for (int k = 0; k < 7; ++k) {
+                    later += int(tail_key[k] >= frame_key + TEMPORAL_STRIDE);
+                }
+                settled = zeros && bound == 0.0f && later == 0;
                 const int held = step == 0 || TRACE != 0 ? found : total + found;
                 short_of = held < (step == 0 ? TAIL : 8);
                 const uint limit = reach(min(bound, TH_SSE));
@@ -1243,10 +1250,12 @@ void search_blocks() {
                     want += int(list[i] <= limit);
                 }
                 // Without a bound yet, the first few give one.
-                const int least = step == 0 ? TAIL : seeding ? PS_NUM : 1;
+                int least = step == 0 ? TAIL : seeding ? PS_NUM : 1;
+                least = zeros ? max(least, later) : least;
                 if (bound == FLT_MAX_ && done < least) {
                     want = least;
                 }
+                want = zeros && bound == 0.0f ? min(want, done + later) : want;
                 want = short_of ? max(want, done + 1) : want;
                 n = keeper && !settled ? max(min(want, most), done) : done;
                 share_out(b, keeper, n - done);
@@ -1392,7 +1401,8 @@ void search_blocks() {
             // The block's own seed comes first here.
             start1 = PS_NUM > 1 ? seed_of(0, frame_key) : NO_SEED;
             seed1 = start1;
-        } else {
+        } else if (best_err[0] < FLT_MAX_) {
+            // Past a frame without a match the search goes on around the last ones.
             seed0 = seed_of(0, frame_key);
             seed1 = PS_NUM > 1 ? seed_of(1, frame_key) : NO_SEED;
         }
@@ -1423,22 +1433,11 @@ void search_blocks() {
             trace[8] = uint(KRADIUS);
             trace[9] = 0u;
         }
-        int order[TAIL];
         [[unroll]] for (int k = 0; k < 7; ++k) {
-            order[k] = tail_key[k] / TEMPORAL_STRIDE;
-        }
-        [[unroll]] for (int k = 0; k < 7; ++k) {
-            // The CPU only sorts a group that has to drop something: until then it
-            // is in the order it was found, by frame and then by error.
-            int place = 0;
-            [[unroll]] for (int i = 0; i < 7; ++i) {
-                const bool before = order[i] < order[k] || (order[i] == order[k] && i < k);
-                place += i < members - 1 && before ? 1 : 0;
-            }
-            place = 1 + (total <= TAIL ? place : k);
             if (k < members - 1) {
-                const int p = tail_key[k] - order[k] * TEMPORAL_STRIDE;
-                const int z = order[k] <= RADIUS ? KRADIUS - order[k] : order[k];
+                const int place = 1 + k;
+                const int z = tail_key[k] / TEMPORAL_STRIDE;
+                const int p = tail_key[k] - z * TEMPORAL_STRIDE;
                 s_list[at + 2 * place] = pack_seed(p % STRIDE, p / STRIDE);
                 s_list[at + 2 * place + 1] = uint(z);
                 if (traced) {
