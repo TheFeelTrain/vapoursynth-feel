@@ -10,7 +10,7 @@ entry in the CATALOGUE of tools/reference_sync.py.
 
 `--changes` prints Markdown. It lists the commits after `reviewed` that touch a port's files, and
 the known differences that an upstream release has by now, except those with `keep = true`. It
-prints nothing if there are none.
+prints nothing if there are none. A workflow runs it every week and keeps the result in an issue.
 Work through a commit like this:
 
   * no effect on the filter: move `reviewed` past it;
