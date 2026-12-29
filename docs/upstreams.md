@@ -1,118 +1,61 @@
 # Upstream versions
 
-Most filters are ported from one or more other projects. "Release" is the upstream release the filter matches, and an empty cell means the ported code lies between two releases or the project has none. "Ported from" is the upstream commit the filter follows, and a * marks commits worked out later from dates, the upstream's history, and the code.
+This table lists only the upstream projects and versions a filter is meant to match in output or behavior, apart from the differences below. All projects that code comes from are in [THIRD-PARTY-LICENSES](https://github.com/TheFeelTrain/vapoursynth-feel/blob/main/THIRD-PARTY-LICENSES).
 
-| Filter | Upstream | Release | Ported from |
-|---|---|---|---|
-| [AddNoise](filters/addnoise.md) | [libplacebo](https://github.com/haasn/libplacebo) |  | [`aaafef9`](https://github.com/haasn/libplacebo/commit/aaafef9d3f42daadb89511a04a83f6355443abae) |
-| [AddNoise](filters/addnoise.md) | [vs-noise](https://github.com/wwww-wwww/vs-noise) | 1.3 | [`0b6c000`](https://github.com/wwww-wwww/vs-noise/commit/0b6c0001e67d63f204b2093f7f82cb4286bb6f25) |
-| [Analyse](filters/analyse.md) | [mvutensils](https://github.com/myrsloik/mvutensils) | 11 | [`d7e0c54`](https://github.com/myrsloik/mvutensils/commit/d7e0c540331e0b9df0dd64905a0f6201ef6f838d) |
-| [AnalyseMany](filters/analysemany.md) | [mvutensils](https://github.com/myrsloik/mvutensils) | 11 | [`d7e0c54`](https://github.com/myrsloik/mvutensils/commit/d7e0c540331e0b9df0dd64905a0f6201ef6f838d) |
-| [AWarp](filters/awarp.md) | [VapourSynth-AWarp](https://github.com/HolyWu/VapourSynth-AWarp) | 3.1 | [`86d1d40`](https://github.com/HolyWu/VapourSynth-AWarp/commit/86d1d4067b823f72511760499006df6c93015f44) |
-| [AWarpSharp](filters/awarpsharp.md) | [VapourSynth-AWarp](https://github.com/HolyWu/VapourSynth-AWarp) | 3.1 | [`86d1d40`](https://github.com/HolyWu/VapourSynth-AWarp/commit/86d1d4067b823f72511760499006df6c93015f44) |
-| [AWarpSharp](filters/awarpsharp.md) | [VapourSynth-EdgeMasks](https://github.com/HolyWu/VapourSynth-EdgeMasks) | 5.0 | [`cfcb8ae`](https://github.com/HolyWu/VapourSynth-EdgeMasks/commit/cfcb8aed4d124b4753b2c93b8853fdc6890ba09e) |
-| [AWarpSharp](filters/awarpsharp.md) | [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) | 25.0.0 | [`5db9ab4`](https://github.com/dnjulek/vapoursynth-zip/commit/5db9ab4ca86650e3fc448c0742ae2b49a1320c15) |
-| [AWarpSharp](filters/awarpsharp.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [BasedAA](filters/basedaa.md) | [VapourSynth-EdgeMasks](https://github.com/HolyWu/VapourSynth-EdgeMasks) | 5.0 | [`cfcb8ae`](https://github.com/HolyWu/VapourSynth-EdgeMasks/commit/cfcb8aed4d124b4753b2c93b8853fdc6890ba09e) |
-| [BasedAA](filters/basedaa.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [BasedAA](filters/basedaa.md) | [zimg](https://github.com/sekrit-twc/zimg) |  | [`1ad1895`](https://github.com/sekrit-twc/zimg/commit/1ad1895d5ff0bbe69c61243f9996aede713d1b5f)* |
-| [Bilateral](filters/bilateral.md) | [VapourSynth-BilateralGPU](https://github.com/WolframRhodium/VapourSynth-BilateralGPU) | r14 | [`4d0b51a`](https://github.com/WolframRhodium/VapourSynth-BilateralGPU/commit/4d0b51abb31f32de28f2db814be5ce703e462354) |
-| [Bilateral](filters/bilateral.md) | [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) | 25.0.0 | [`71caa35`](https://github.com/dnjulek/vapoursynth-zip/commit/71caa3508db84b66a6d3bfcf7ce8a51cb8f00d34)* |
-| [Bilateral](filters/bilateral.md) | [vapoursynth-zipcl](https://github.com/dnjulek/vapoursynth-zipcl) | 1.2.0 | [`6c64f91`](https://github.com/dnjulek/vapoursynth-zipcl/commit/6c64f91055eb1925cfe203de7286b69c04cea75f) |
-| [BM3D](filters/bm3d.md) | [VapourSynth-BM3D](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-BM3D) | 12.0 | [`f85173a`](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-BM3D/commit/f85173a9db1716d1b1262cb48b25ae37281cbcec) |
-| [BM3D](filters/bm3d.md) | [VapourSynth-BM3DCUDA](https://github.com/WolframRhodium/VapourSynth-BM3DCUDA) | R2.16 | [`f613b0a`](https://github.com/WolframRhodium/VapourSynth-BM3DCUDA/commit/f613b0a1d1dc2549e4ad74303f1029d03d36b5d7)* |
-| [BM3D](filters/bm3d.md) | [VapourSynth-bm3dvk2](https://github.com/HolyWu/VapourSynth-bm3dvk2) | 4.0 | [`a0765cf`](https://github.com/HolyWu/VapourSynth-bm3dvk2/commit/a0765cf782d1749e7f882ec8342896577e4ab922) |
-| [BM3D](filters/bm3d.md) | [vapoursynth-zipcl](https://github.com/dnjulek/vapoursynth-zipcl) |  | [`2c1b977`](https://github.com/dnjulek/vapoursynth-zipcl/commit/2c1b97742bf4f086f0bd31d26ba630e834c661ed) |
-| [Box](filters/box.md) | [vapoursynth-resize2](https://github.com/Jaded-Encoding-Thaumaturgy/vapoursynth-resize2) | 0.5.1 | [`2e8d4f6`](https://github.com/Jaded-Encoding-Thaumaturgy/vapoursynth-resize2/commit/2e8d4f6289457c1c9588a4d5a1f65bb7dfec320e) |
-| [Box](filters/box.md) | [zimg](https://github.com/sekrit-twc/zimg) |  | [`1ad1895`](https://github.com/sekrit-twc/zimg/commit/1ad1895d5ff0bbe69c61243f9996aede713d1b5f) |
-| [Compensate](filters/compensate.md) | [mvutensils](https://github.com/myrsloik/mvutensils) | 11 | [`d7e0c54`](https://github.com/myrsloik/mvutensils/commit/d7e0c540331e0b9df0dd64905a0f6201ef6f838d) |
-| [ContraDehalo](filters/contradehalo.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [ContraDehalo](filters/contradehalo.md) | [zsmooth](https://github.com/adworacz/zsmooth) | 0.20.0 | [`3a1406a`](https://github.com/adworacz/zsmooth/commit/3a1406a0bf07bcdde0c99f726d641483a299eddb) |
-| [ContraSharp](filters/contrasharp.md) | [akarin-vapoursynth-plugin](https://github.com/Jaded-Encoding-Thaumaturgy/akarin-vapoursynth-plugin) | 1.5.0 | [`c0fc08e`](https://github.com/Jaded-Encoding-Thaumaturgy/akarin-vapoursynth-plugin/commit/c0fc08e52e4ac5d1d592e2fe243ba57d87c2a67e) |
-| [ContraSharp](filters/contrasharp.md) | [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) | 25.0.0 | [`5db9ab4`](https://github.com/dnjulek/vapoursynth-zip/commit/5db9ab4ca86650e3fc448c0742ae2b49a1320c15) |
-| [ContraSharp](filters/contrasharp.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [ContraSharp](filters/contrasharp.md) | [zsmooth](https://github.com/adworacz/zsmooth) | 0.20.0 | [`3a1406a`](https://github.com/adworacz/zsmooth/commit/3a1406a0bf07bcdde0c99f726d641483a299eddb) |
-| [DCTFilter](filters/dctfilter.md) | [VapourSynth-DCTFilter](https://github.com/HolyWu/VapourSynth-DCTFilter) | 4.0 | [`56f0a87`](https://github.com/HolyWu/VapourSynth-DCTFilter/commit/56f0a878c5de25e7c4d08bdddde994401ea70901) |
-| [Deband](filters/deband.md) | [libplacebo](https://github.com/haasn/libplacebo) |  | [`a7a18af`](https://github.com/haasn/libplacebo/commit/a7a18af88ff0a17c04840dcb3246047bb6b46df3) |
-| [Deband](filters/deband.md) | [vs-placebo](https://github.com/Lypheo/vs-placebo) | 2.0.4 | [`3cfd23f`](https://github.com/Lypheo/vs-placebo/commit/3cfd23f257ecb62b0cbd81eaaca092e18ae8e579) |
-| [DebandDetailMask](filters/debanddetailmask.md) | [VapourSynth-EdgeMasks](https://github.com/HolyWu/VapourSynth-EdgeMasks) | 5.0 | [`cfcb8ae`](https://github.com/HolyWu/VapourSynth-EdgeMasks/commit/cfcb8aed4d124b4753b2c93b8853fdc6890ba09e) |
-| [DebandDetailMask](filters/debanddetailmask.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [DebandDetailMask](filters/debanddetailmask.md) | [zimg](https://github.com/sekrit-twc/zimg) |  | [`1ad1895`](https://github.com/sekrit-twc/zimg/commit/1ad1895d5ff0bbe69c61243f9996aede713d1b5f) |
-| [DebandDetailMask](filters/debanddetailmask.md) | [zsmooth](https://github.com/adworacz/zsmooth) | 0.20.0 | [`3a1406a`](https://github.com/adworacz/zsmooth/commit/3a1406a0bf07bcdde0c99f726d641483a299eddb) |
-| [Deblock](filters/deblock.md) | [VapourSynth-Deblock](https://github.com/HolyWu/VapourSynth-Deblock) | 10.0 | [`1c55d97`](https://github.com/HolyWu/VapourSynth-Deblock/commit/1c55d97e51c48eda2c18fe163d3de33a21d0efeb) |
-| [DeblockQED](filters/deblockqed.md) | [VapourSynth-Deblock](https://github.com/HolyWu/VapourSynth-Deblock) | 10.0 | [`1c55d97`](https://github.com/HolyWu/VapourSynth-Deblock/commit/1c55d97e51c48eda2c18fe163d3de33a21d0efeb) |
-| [DeblockQED](filters/deblockqed.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [DeblockQED](filters/deblockqed.md) | [zsmooth](https://github.com/adworacz/zsmooth) | 0.20.0 | [`3a1406a`](https://github.com/adworacz/zsmooth/commit/3a1406a0bf07bcdde0c99f726d641483a299eddb) |
-| [Degrain](filters/degrain.md) | [mvutensils](https://github.com/myrsloik/mvutensils) | 11 | [`d7e0c54`](https://github.com/myrsloik/mvutensils/commit/d7e0c540331e0b9df0dd64905a0f6201ef6f838d) |
-| [DehaloAlpha](filters/dehaloalpha.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [DehaloAlpha](filters/dehaloalpha.md) | [zimg](https://github.com/sekrit-twc/zimg) |  | [`1ad1895`](https://github.com/sekrit-twc/zimg/commit/1ad1895d5ff0bbe69c61243f9996aede713d1b5f) |
-| [DFTTest](filters/dfttest.md) | [VapourSynth-DFTTest](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-DFTTest) |  | [`bc5e018`](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-DFTTest/commit/bc5e0186a7f309556f20a8e9502f2238e39179b8)* |
-| [DFTTest](filters/dfttest.md) | [vapoursynth-zipcl](https://github.com/dnjulek/vapoursynth-zipcl) |  | [`2c1b977`](https://github.com/dnjulek/vapoursynth-zipcl/commit/2c1b97742bf4f086f0bd31d26ba630e834c661ed) |
-| [DFTTest](filters/dfttest.md) | [vapoursynth-zipcu](https://github.com/dnjulek/vapoursynth-zipcu) | 1.2.0 | [`ca15eff`](https://github.com/dnjulek/vapoursynth-zipcu/commit/ca15eff265b81b8f851ca74fed09f1ef22ce7990)* |
-| [DFTTest](filters/dfttest.md) | [vs-dfttest2](https://github.com/AmusementClub/vs-dfttest2) | v11 | [`033aaf2`](https://github.com/AmusementClub/vs-dfttest2/commit/033aaf2058485465ee0f50e7d5e0f6d1b466e766)* |
-| [EdgeCleaner](filters/edgecleaner.md) | [VapourSynth-AWarp](https://github.com/HolyWu/VapourSynth-AWarp) | 3.1 | [`86d1d40`](https://github.com/HolyWu/VapourSynth-AWarp/commit/86d1d4067b823f72511760499006df6c93015f44) |
-| [EdgeCleaner](filters/edgecleaner.md) | [VapourSynth-EdgeMasks](https://github.com/HolyWu/VapourSynth-EdgeMasks) | 5.0 | [`cfcb8ae`](https://github.com/HolyWu/VapourSynth-EdgeMasks/commit/cfcb8aed4d124b4753b2c93b8853fdc6890ba09e) |
-| [EdgeCleaner](filters/edgecleaner.md) | [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) | 25.0.0 | [`5db9ab4`](https://github.com/dnjulek/vapoursynth-zip/commit/5db9ab4ca86650e3fc448c0742ae2b49a1320c15) |
-| [EdgeCleaner](filters/edgecleaner.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [EdgeCleaner](filters/edgecleaner.md) | [zsmooth](https://github.com/adworacz/zsmooth) | 0.20.0 | [`3a1406a`](https://github.com/adworacz/zsmooth/commit/3a1406a0bf07bcdde0c99f726d641483a299eddb) |
-| [EEDI3](filters/eedi3.md) | [VapourSynth-EEDI3](https://github.com/HolyWu/VapourSynth-EEDI3) | 10.0 | [`11bb8f7`](https://github.com/HolyWu/VapourSynth-EEDI3/commit/11bb8f7eca7769ff3417c9d0be574f73e4b03426)* |
-| [EEDI3](filters/eedi3.md) | [VapourSynth-eedi3vk2](https://github.com/HolyWu/VapourSynth-eedi3vk2) | 1.0 | [`218d7a1`](https://github.com/HolyWu/VapourSynth-eedi3vk2/commit/218d7a1ccce4e9ab4571a73a47e317b78d704d16) |
-| [EEDI3](filters/eedi3.md) | [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) | 25.0.0 | [`86db19a`](https://github.com/dnjulek/vapoursynth-zip/commit/86db19a10e1f2284194c64e6d62c548504ec8044)* |
-| [EEDI3AA](filters/eedi3aa.md) | [VapourSynth-EEDI3](https://github.com/HolyWu/VapourSynth-EEDI3) | 10.0 | [`11bb8f7`](https://github.com/HolyWu/VapourSynth-EEDI3/commit/11bb8f7eca7769ff3417c9d0be574f73e4b03426)* |
-| [EEDI3AA](filters/eedi3aa.md) | [VapourSynth-eedi3vk2](https://github.com/HolyWu/VapourSynth-eedi3vk2) | 1.0 | [`218d7a1`](https://github.com/HolyWu/VapourSynth-eedi3vk2/commit/218d7a1ccce4e9ab4571a73a47e317b78d704d16) |
-| [EEDI3AA](filters/eedi3aa.md) | [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) | 25.0.0 | [`86db19a`](https://github.com/dnjulek/vapoursynth-zip/commit/86db19a10e1f2284194c64e6d62c548504ec8044)* |
-| [EEDI3AA](filters/eedi3aa.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`953b5ce`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/953b5cefc7d0c2997bb9c6d1834b36b655a30243)* |
-| [feel_aa](functions/feel_aa.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [feel_clamp](functions/feel_clamp.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [feel_degrain](functions/feel_degrain.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [FineDehalo](filters/finedehalo.md) | [VapourSynth-EdgeMasks](https://github.com/HolyWu/VapourSynth-EdgeMasks) | 5.0 | [`cfcb8ae`](https://github.com/HolyWu/VapourSynth-EdgeMasks/commit/cfcb8aed4d124b4753b2c93b8853fdc6890ba09e) |
-| [FineDehalo](filters/finedehalo.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [FineDehalo](filters/finedehalo.md) | [zimg](https://github.com/sekrit-twc/zimg) |  | [`1ad1895`](https://github.com/sekrit-twc/zimg/commit/1ad1895d5ff0bbe69c61243f9996aede713d1b5f) |
-| [FineSharp](filters/finesharp.md) | [akarin-vapoursynth-plugin](https://github.com/Jaded-Encoding-Thaumaturgy/akarin-vapoursynth-plugin) | 1.5.0 | [`c0fc08e`](https://github.com/Jaded-Encoding-Thaumaturgy/akarin-vapoursynth-plugin/commit/c0fc08e52e4ac5d1d592e2fe243ba57d87c2a67e) |
-| [FineSharp](filters/finesharp.md) | [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) | 25.0.0 | [`5db9ab4`](https://github.com/dnjulek/vapoursynth-zip/commit/5db9ab4ca86650e3fc448c0742ae2b49a1320c15) |
-| [FineSharp](filters/finesharp.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [FineSharp](filters/finesharp.md) | [zsmooth](https://github.com/adworacz/zsmooth) | 0.20.0 | [`3a1406a`](https://github.com/adworacz/zsmooth/commit/3a1406a0bf07bcdde0c99f726d641483a299eddb) |
-| [GaussBlur](filters/gaussblur.md) | [vapoursynth-zipcl](https://github.com/dnjulek/vapoursynth-zipcl) | 1.2.0 | [`2c1b977`](https://github.com/dnjulek/vapoursynth-zipcl/commit/2c1b97742bf4f086f0bd31d26ba630e834c661ed) |
-| [GaussBlur](filters/gaussblur.md) | [vapoursynth-zipcu](https://github.com/dnjulek/vapoursynth-zipcu) | 1.2.0 | [`ca15eff`](https://github.com/dnjulek/vapoursynth-zipcu/commit/ca15eff265b81b8f851ca74fed09f1ef22ce7990)* |
-| [Grainer](filters/grainer.md) | [libplacebo](https://github.com/haasn/libplacebo) |  | [`a7a18af`](https://github.com/haasn/libplacebo/commit/a7a18af88ff0a17c04840dcb3246047bb6b46df3) |
-| [Grainer](filters/grainer.md) | [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) | 25.0.0 | [`5db9ab4`](https://github.com/dnjulek/vapoursynth-zip/commit/5db9ab4ca86650e3fc448c0742ae2b49a1320c15) |
-| [Grainer](filters/grainer.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [Grainer](filters/grainer.md) | [vs-noise](https://github.com/wwww-wwww/vs-noise) | 1.3 | [`0b6c000`](https://github.com/wwww-wwww/vs-noise/commit/0b6c0001e67d63f204b2093f7f82cb4286bb6f25) |
-| [Grainer](filters/grainer.md) | [zimg](https://github.com/sekrit-twc/zimg) |  | [`1ad1895`](https://github.com/sekrit-twc/zimg/commit/1ad1895d5ff0bbe69c61243f9996aede713d1b5f)* |
-| [HQDering](filters/hqdering.md) | [VapourSynth-EdgeMasks](https://github.com/HolyWu/VapourSynth-EdgeMasks) | 5.0 | [`cfcb8ae`](https://github.com/HolyWu/VapourSynth-EdgeMasks/commit/cfcb8aed4d124b4753b2c93b8853fdc6890ba09e) |
-| [HQDering](filters/hqdering.md) | [vapoursynth-hysteresis](https://github.com/sgt0/vapoursynth-hysteresis) | 1.3.0 | [`3654f0e`](https://github.com/sgt0/vapoursynth-hysteresis/commit/3654f0e0271db961f83a3689415d02761da32e94) |
-| [HQDering](filters/hqdering.md) | [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) | 25.0.0 | [`5db9ab4`](https://github.com/dnjulek/vapoursynth-zip/commit/5db9ab4ca86650e3fc448c0742ae2b49a1320c15) |
-| [HQDering](filters/hqdering.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [HQDering](filters/hqdering.md) | [zsmooth](https://github.com/adworacz/zsmooth) | 0.20.0 | [`3a1406a`](https://github.com/adworacz/zsmooth/commit/3a1406a0bf07bcdde0c99f726d641483a299eddb) |
-| [Hysteresis](filters/hysteresis.md) | [vapoursynth-hysteresis](https://github.com/sgt0/vapoursynth-hysteresis) | 1.3.0 | [`3654f0e`](https://github.com/sgt0/vapoursynth-hysteresis/commit/3654f0e0271db961f83a3689415d02761da32e94) |
-| [Median](filters/median.md) | [zsmooth](https://github.com/adworacz/zsmooth) | 0.20.0 | [`3a1406a`](https://github.com/adworacz/zsmooth/commit/3a1406a0bf07bcdde0c99f726d641483a299eddb)* |
-| [Model](filters/model.md) | [ArtCNN](https://github.com/Artoriuz/ArtCNN) | 1.6.2 | [`f606e1f`](https://github.com/Artoriuz/ArtCNN/commit/f606e1f0ba7e6f0ab55049f33dac4d854819b00b) |
-| [Model](filters/model.md) | [ArtHIP](https://github.com/TheFeelTrain/ArtHIP) |  | [`e0187e2`](https://github.com/TheFeelTrain/ArtHIP/commit/e0187e266546eb41d3b4bf62ccbff0b0a5bfecd3) |
-| [NLMeans](filters/nlmeans.md) | [KNLMeansCL](https://github.com/Khanattila/KNLMeansCL) |  | [`ca424fa`](https://github.com/Khanattila/KNLMeansCL/commit/ca424fa91d1e16ec011f7db9c3ba0d1e76ed7850)* |
-| [NLMeans](filters/nlmeans.md) | [vapoursynth-zipcl](https://github.com/dnjulek/vapoursynth-zipcl) | 1.2.0 | [`6c64f91`](https://github.com/dnjulek/vapoursynth-zipcl/commit/6c64f91055eb1925cfe203de7286b69c04cea75f) |
-| [NLMeans](filters/nlmeans.md) | [vapoursynth-zipcu](https://github.com/dnjulek/vapoursynth-zipcu) | 1.2.0 | [`ca15eff`](https://github.com/dnjulek/vapoursynth-zipcu/commit/ca15eff265b81b8f851ca74fed09f1ef22ce7990)* |
-| [NNEDI3](filters/nnedi3.md) | [vapoursynth-nnedi3](https://github.com/dubhater/vapoursynth-nnedi3) | v12 | [`82993ff`](https://github.com/dubhater/vapoursynth-nnedi3/commit/82993ff21cf569776fc1a7e5bb60235c00bbeea3)* |
-| [NNEDI3](filters/nnedi3.md) | [VapourSynth-nnedi3vk](https://github.com/HolyWu/VapourSynth-nnedi3vk) | 1.0 | [`5281ded`](https://github.com/HolyWu/VapourSynth-nnedi3vk/commit/5281ded5f492ed06802c859f42d7e2bd6f8ce75a)* |
-| [NNEDI3](filters/nnedi3.md) | [vapoursynth-zipcu](https://github.com/dnjulek/vapoursynth-zipcu) | 1.2.0 | [`ca15eff`](https://github.com/dnjulek/vapoursynth-zipcu/commit/ca15eff265b81b8f851ca74fed09f1ef22ce7990)* |
-| [OcclusionMask](filters/motionmasks.md) | [mvutensils](https://github.com/myrsloik/mvutensils) | 11 | [`d7e0c54`](https://github.com/myrsloik/mvutensils/commit/d7e0c540331e0b9df0dd64905a0f6201ef6f838d) |
-| [prefilter_to_full_range](functions/prefilter_to_full_range.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [Recalculate](filters/recalculate.md) | [mvutensils](https://github.com/myrsloik/mvutensils) | 11 | [`d7e0c54`](https://github.com/myrsloik/mvutensils/commit/d7e0c540331e0b9df0dd64905a0f6201ef6f838d) |
-| [RemoveGrain](filters/removegrain.md) | [zsmooth](https://github.com/adworacz/zsmooth) | 0.20.0 | [`3a1406a`](https://github.com/adworacz/zsmooth/commit/3a1406a0bf07bcdde0c99f726d641483a299eddb)* |
-| [Repair](filters/repair.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [Repair](filters/repair.md) | [zsmooth](https://github.com/adworacz/zsmooth) | 0.20.0 | [`187ae30`](https://github.com/adworacz/zsmooth/commit/187ae3011979b8064baf46034a2771b7f018a1c6)* |
-| [Retinex](filters/retinex.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [Retinex](filters/retinex.md) | [zimg](https://github.com/sekrit-twc/zimg) |  | [`1ad1895`](https://github.com/sekrit-twc/zimg/commit/1ad1895d5ff0bbe69c61243f9996aede713d1b5f) |
-| [SADMask](filters/motionmasks.md) | [mvutensils](https://github.com/myrsloik/mvutensils) | 11 | [`d7e0c54`](https://github.com/myrsloik/mvutensils/commit/d7e0c540331e0b9df0dd64905a0f6201ef6f838d) |
-| [SCDetection](filters/scdetection.md) | [mvutensils](https://github.com/myrsloik/mvutensils) | 11 | [`d7e0c54`](https://github.com/myrsloik/mvutensils/commit/d7e0c540331e0b9df0dd64905a0f6201ef6f838d) |
-| [Super](filters/super.md) | [mvutensils](https://github.com/myrsloik/mvutensils) | 11 | [`d7e0c54`](https://github.com/myrsloik/mvutensils/commit/d7e0c540331e0b9df0dd64905a0f6201ef6f838d) |
-| [Unsharpen](filters/unsharpen.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) | 3.0.0 | [`de0ba4a`](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack/commit/de0ba4a1ab2c1aa1bdf8024e62d551402e2a2cf6) |
-| [VectorLengthMask](filters/motionmasks.md) | [mvutensils](https://github.com/myrsloik/mvutensils) | 11 | [`d7e0c54`](https://github.com/myrsloik/mvutensils/commit/d7e0c540331e0b9df0dd64905a0f6201ef6f838d) |
-| [WNNM](filters/wnnm.md) | [VapourSynth-WNNM](https://github.com/WolframRhodium/VapourSynth-WNNM) |  | [`52c764c`](https://github.com/WolframRhodium/VapourSynth-WNNM/commit/52c764c4835feabef65902748a372ba3fe5cb5e3)* |
-| [WNNM](filters/wnnm.md) | [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) | 25.0.0 | [`19c8e97`](https://github.com/dnjulek/vapoursynth-zip/commit/19c8e97eda41c9ad2e28d1012b4e635d541b8e33)* |
+| Filter | Matches |
+|---|---|
+| [AddNoise](filters/addnoise.md) | [vs-noise](https://github.com/wwww-wwww/vs-noise) 1.3 |
+| [Analyse](filters/analyse.md) | [mvutensils](https://github.com/myrsloik/mvutensils) 11 |
+| [AnalyseMany](filters/analysemany.md) | [mvutensils](https://github.com/myrsloik/mvutensils) 11 |
+| [AWarp](filters/awarp.md) | [VapourSynth-AWarp](https://github.com/HolyWu/VapourSynth-AWarp) 3.1 |
+| [AWarpSharp](filters/awarpsharp.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [BasedAA](filters/basedaa.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [Bilateral](filters/bilateral.md) | [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) 25.0.0 |
+| [BM3D](filters/bm3d.md) | [VapourSynth-BM3D](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-BM3D) 12.0, [VapourSynth-bm3dvk2](https://github.com/HolyWu/VapourSynth-bm3dvk2) 4.0 |
+| [Box](filters/box.md) | [vapoursynth-resize2](https://github.com/Jaded-Encoding-Thaumaturgy/vapoursynth-resize2) 0.5.1 |
+| [Compensate](filters/compensate.md) | [mvutensils](https://github.com/myrsloik/mvutensils) 11 |
+| [ContraDehalo](filters/contradehalo.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [ContraSharp](filters/contrasharp.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [DCTFilter](filters/dctfilter.md) | [VapourSynth-DCTFilter](https://github.com/HolyWu/VapourSynth-DCTFilter) 4.0 |
+| [Deband](filters/deband.md) | [libplacebo](https://github.com/haasn/libplacebo) 7.387.0, [vs-placebo](https://github.com/Lypheo/vs-placebo) 2.0.4 |
+| [DebandDetailMask](filters/debanddetailmask.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [Deblock](filters/deblock.md) | [VapourSynth-Deblock](https://github.com/HolyWu/VapourSynth-Deblock) 10.0 |
+| [DeblockQED](filters/deblockqed.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [Degrain](filters/degrain.md) | [mvutensils](https://github.com/myrsloik/mvutensils) 11 |
+| [DehaloAlpha](filters/dehaloalpha.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [DFTTest](filters/dfttest.md) | [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) 25.0.0 |
+| [EdgeCleaner](filters/edgecleaner.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [EEDI3](filters/eedi3.md) | [VapourSynth-eedi3vk2](https://github.com/HolyWu/VapourSynth-eedi3vk2) 1.0 |
+| [EEDI3AA](filters/eedi3aa.md) | [VapourSynth-eedi3vk2](https://github.com/HolyWu/VapourSynth-eedi3vk2) 1.0, [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [feel_aa](functions/feel_aa.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [feel_clamp](functions/feel_clamp.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [feel_degrain](functions/feel_degrain.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [FineDehalo](filters/finedehalo.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [FineSharp](filters/finesharp.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [GaussBlur](filters/gaussblur.md) | [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) 25.0.0 |
+| [Grainer](filters/grainer.md) | [libplacebo](https://github.com/haasn/libplacebo) 7.387.0, [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [HQDering](filters/hqdering.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [Hysteresis](filters/hysteresis.md) | [vapoursynth-hysteresis](https://github.com/sgt0/vapoursynth-hysteresis) 1.3.0 |
+| [Median](filters/median.md) | [zsmooth](https://github.com/adworacz/zsmooth) 0.20.0 |
+| [Model](filters/model.md) | [ArtCNN](https://github.com/Artoriuz/ArtCNN) 1.6.2 |
+| [NLMeans](filters/nlmeans.md) | [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) 25.0.0 |
+| [NNEDI3](filters/nnedi3.md) | [VapourSynth-nnedi3vk](https://github.com/HolyWu/VapourSynth-nnedi3vk) 1.0 |
+| [OcclusionMask](filters/motionmasks.md) | [mvutensils](https://github.com/myrsloik/mvutensils) 11 |
+| [prefilter_to_full_range](functions/prefilter_to_full_range.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [Recalculate](filters/recalculate.md) | [mvutensils](https://github.com/myrsloik/mvutensils) 11 |
+| [RemoveGrain](filters/removegrain.md) | [zsmooth](https://github.com/adworacz/zsmooth) 0.20.0 |
+| [Repair](filters/repair.md) | [zsmooth](https://github.com/adworacz/zsmooth) 0.20.0, [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [Retinex](filters/retinex.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [SADMask](filters/motionmasks.md) | [mvutensils](https://github.com/myrsloik/mvutensils) 11 |
+| [SCDetection](filters/scdetection.md) | [mvutensils](https://github.com/myrsloik/mvutensils) 11 |
+| [Super](filters/super.md) | [mvutensils](https://github.com/myrsloik/mvutensils) 11 |
+| [Unsharpen](filters/unsharpen.md) | [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) 3.0.0 |
+| [VectorLengthMask](filters/motionmasks.md) | [mvutensils](https://github.com/myrsloik/mvutensils) 11 |
+| [WNNM](filters/wnnm.md) | [vapoursynth-zip](https://github.com/dnjulek/vapoursynth-zip) 25.0.0 |
 
-## Upstream changes since the port
+## Known differences
 
-These upstream changes came after the port, and the filter here does not have them. "Release" is the first upstream release with the change, and an empty cell means the change is unreleased.
+These upstream changes are not in the filter here. "Release" is the first upstream release with the change, and an empty cell means the change is unreleased.
 
 | Filter | Upstream change | Release | Difference |
 |---|---|---|---|

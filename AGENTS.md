@@ -32,9 +32,9 @@ implementations (e.g. `vapoursynth-zipcl`, `vapoursynth-zipcu`,
   `vapoursynth-nssfactory`, not twenty repos). Refresh with
   `tools/reference_sync.py --status`; never hand-edit a checkout inside
   `reference/` to "update" it.
-- `upstreams.toml` says which upstream commit every filter follows, and which
-  later upstream changes it doesn't have. A new filter needs an entry there, and
-  a port of an upstream change moves its commit. `tools/upstreams.py` then writes
+- `upstreams.toml` says which upstream version every filter matches, and which
+  upstream changes it doesn't have. A new filter needs an entry there, and a
+  port of an upstream change moves its version. `tools/upstreams.py` then writes
   `docs/upstreams.md` (a test compares them), and with `--changes` it lists what
   is new in the upstreams.
 - The references are the source of truth for **numerical correctness**: a

@@ -852,9 +852,8 @@ def test_upstreams_has_every_filter(upstreams):
     assert named | upstreams.NOT_PORTED == upstreams.documented().keys()
     for port in ports:
         assert port["project"] in upstreams.PROJECTS
-        assert port["files"] and port["source"] in ("recorded", "reconstructed", "guess")
-        commits = [port["ported"], port["reviewed"]]
-        commits += [x["commit"] for x in port.get("differences", [])]
+        assert port["files"] and port["version"]
+        commits = [port["reviewed"], *(x["commit"] for x in port.get("differences", []))]
         assert all(re.fullmatch("[0-9a-f]{40}", x) for x in commits), port["filters"]
     assert upstreams.PAGE.read_text(encoding="utf-8") == upstreams.page()
 
@@ -875,10 +874,10 @@ def test_upstreams_finds_changes(monkeypatch, tmp_path, upstreams):
 
     repo.mkdir()
     git("init", "-qb", "main")
-    start = commit("a.py", "start")
+    commit("a.py", "start")
     known = commit("a.py", "known")
     entry = MagicMock(url=str(repo), branch="main")
-    port = dict(filters=["A"], project="up", files=["a.py"], ported=start, reviewed=known)
+    port = dict(filters=["A"], project="up", files=["a.py"], reviewed=known)
     port["differences"] = [{"commit": known, "text": "A is faster."}]
     monkeypatch.setattr(upstreams, "PROJECTS", {"up": entry})
     monkeypatch.setattr(upstreams, "ports", lambda: [port])

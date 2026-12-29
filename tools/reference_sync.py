@@ -72,12 +72,6 @@ CATALOGUE = (
         "vszip: CPU references, DebandPlacebo, EEDI3",
     ),
     Entry(
-        "VapourSynth-BilateralGPU",
-        "https://github.com/WolframRhodium/VapourSynth-BilateralGPU",
-        "master",
-        "BilateralGPU: the CUDA Bilateral",
-    ),
-    Entry(
         "libplacebo",
         "https://github.com/haasn/libplacebo",
         "master",
@@ -147,7 +141,7 @@ CATALOGUE = (
         "VapourSynth-AWarp",
         "https://github.com/HolyWu/VapourSynth-AWarp",
         "main",
-        "AWarp: the warp of AWarp, AWarpSharp and EdgeCleaner",
+        "AWarp: the warp filter",
     ),
     Entry(
         "VapourSynth-EEDI3",
@@ -168,34 +162,16 @@ CATALOGUE = (
         "nnedi3vk: the Vulkan NNEDI3 reference",
     ),
     Entry(
-        "vapoursynth-nnedi3",
-        "https://github.com/dubhater/vapoursynth-nnedi3",
-        "master",
-        "nnedi3: the original CPU reference, with the weights",
-    ),
-    Entry(
         "vapoursynth-knlmeansvk",
         "https://github.com/myrsloik/vapoursynth-knlmeansvk",
         "master",
         "knlmeansvk: the Vulkan KNLMeans reference",
     ),
     Entry(
-        "KNLMeansCL",
-        "https://github.com/Khanattila/KNLMeansCL",
-        "master",
-        "KNLMeansCL: the original NLMeans on the GPU",
-    ),
-    Entry(
         "vapoursynth-nssfactory",
         "https://github.com/AmusementClub/vapoursynth-nssfactory",
         "master",
         "nssfactory: WNNM and related denoiser references",
-    ),
-    Entry(
-        "VapourSynth-WNNM",
-        "https://github.com/WolframRhodium/VapourSynth-WNNM",
-        "master",
-        "WNNM: the CPU reference",
     ),
     Entry(
         "vapoursynth-hysteresis",
@@ -213,7 +189,7 @@ CATALOGUE = (
         "zsmooth-upstream",
         "https://github.com/adworacz/zsmooth",
         "master",
-        "zsmooth without the fork's changes: Repair, RemoveGrain, Median, DCTFilter",
+        "zsmooth without the fork's changes: Median, RemoveGrain, Repair",
     ),
     Entry(
         "MVUtensils",
@@ -225,19 +201,7 @@ CATALOGUE = (
         "vs-noise",
         "https://github.com/wwww-wwww/vs-noise",
         "master",
-        "vs-noise: AddNoise and Grainer",
-    ),
-    Entry(
-        "akarin-vapoursynth-plugin",
-        "https://github.com/Jaded-Encoding-Thaumaturgy/akarin-vapoursynth-plugin",
-        "master",
-        "akarin: the power function of its Expr, for FineSharp and ContraSharp",
-    ),
-    Entry(
-        "zimg",
-        "https://github.com/sekrit-twc/zimg",
-        "master",
-        "zimg: the resizers inside of filters",
+        "vs-noise: AddNoise",
     ),
     Entry(
         "vapoursynth-resize2",
@@ -250,12 +214,6 @@ CATALOGUE = (
         "https://github.com/Artoriuz/ArtCNN",
         "main",
         "ArtCNN: the networks that Model runs",
-    ),
-    Entry(
-        "ArtHIP",
-        "https://github.com/TheFeelTrain/ArtHIP",
-        "main",
-        "ArtHIP: the Winograd convolution of Model",
     ),
     Entry(
         "lvsfunc",

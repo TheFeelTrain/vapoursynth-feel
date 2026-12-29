@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Track which upstream version every filter was ported from, and what changed there since.
+"""Track which upstream version every filter matches, and what changed there since.
 
 upstreams.toml has the facts, its header explains the fields. Projects are named after their
 entry in the CATALOGUE of tools/reference_sync.py.
@@ -16,7 +16,7 @@ Work through a commit like this:
   * no effect on the filter: move `reviewed` past it;
   * the filter should do the same, now or after the next release: add it to `differences`, and
     move `reviewed`. With `keep = true` if it stays different on purpose;
-  * ported: move `ported` and `reviewed`, and remove it from `differences`.
+  * ported: move `version` and `reviewed`, and remove it from `differences`.
 """
 
 import argparse
@@ -53,23 +53,23 @@ def commit_link(project, commit):
 def page():
     """docs/upstreams.md: the text around the two tables is written by hand."""
     links = documented()
-    rows, changes = [], []
+    matches, changes = {}, []
     for port in ports():
         name = port["project"]
         url = PROJECTS[name].url
         project = f"[{url.split('/')[-1]}]({url})"
-        ported = commit_link(name, port["ported"]) + "*" * (port["source"] != "recorded")
         for x in port["filters"]:
-            rows.append(f"| [{x}]({links[x]}) | {project} | {port.get('release', '')} | {ported} |")
+            matches.setdefault(f"[{x}]({links[x]})", []).append(f"{project} {port['version']}")
         filters = ", ".join(f"[{x}]({links[x]})" for x in port["filters"])
         for change in port.get("differences", []):
             commit = commit_link(name, change["commit"])
             cells = [filters, f"{project} {commit}", change.get("release", ""), change["text"]]
             changes.append(f"| {' | '.join(cells)} |")
+    rows = [f"| {x} | {', '.join(versions)} |" for x, versions in matches.items()]
     tables = iter(
         "\n".join([head, "|" + "---|" * (head.count("|") - 1), *sorted(lines, key=str.lower)])
         for head, lines in (
-            ("| Filter | Upstream | Release | Ported from |", rows),
+            ("| Filter | Matches |", rows),
             ("| Filter | Upstream change | Release | Difference |", changes),
         )
     )
