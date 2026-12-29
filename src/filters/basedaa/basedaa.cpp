@@ -82,6 +82,7 @@ struct BasedData {
     GpuPipelines pipelines;
     int bytes {};
     bool show_mask {};
+    int scale { 2 }; // 2 with the NNEDI3 upscale, 1 for supersampler=False
     uint32_t edge {};
     BasedSearchPush search {}; // the values that are the same in every pass
     std::array<VkDeviceSize, 5> scratch {}; // bytes of a frame's buffers
@@ -134,15 +135,15 @@ struct BasedJob {
 struct BasedSizes {
     int32_t big, words_v, words_h, steps_v, steps_h;
 
-    explicit BasedSizes(const VSVideoInfo & vi) {
-        const int32_t w = 2 * vi.width, h = 2 * vi.height;
+    explicit BasedSizes(const VSVideoInfo & vi, int scale) {
+        const int32_t w = scale * vi.width, h = scale * vi.height;
         const int32_t row = (w + 31) / 32, column = (h + 31) / 32;
         big = w * h;
         words_v = h * row;
         words_h = w * column;
         // a field's: a word per 8 columns and pair of directions
-        steps_v = 4 * row * (kReach + 1) * vi.height;
-        steps_h = 4 * column * (kReach + 1) * vi.width;
+        steps_v = 4 * row * (kReach + 1) * (h / 2);
+        steps_h = 4 * column * (kReach + 1) * (w / 2);
     }
 
     std::array<VkDeviceSize, 5> bytes(int element, int value,
@@ -217,7 +218,8 @@ static const VSFrame * VS_CC BasedGetFrame(int n, int activationReason,
         return fail("could not acquire a recording context: "s + errbuf);
     }
     const int w = d->vi.width, h = d->vi.height;
-    const BasedSizes sizes(d->vi);
+    const int scale_w = d->scale * w, scale_h = d->scale * h;
+    const BasedSizes sizes(d->vi, d->scale);
     for (int k = first; k <= last; ++k) {
         BasedJob & job = jobs[k - first];
         for (size_t i = 0; i < nodes.size(); ++i) {
@@ -276,6 +278,9 @@ static const VSFrame * VS_CC BasedGetFrame(int n, int activationReason,
             (d->mask &&
              !plane(job.inputs[2], job.planes[2], push.mask_stride))) {
             return fail("a frame is not GPU resident");
+        }
+        if (!d->big) {
+            push.raw_stride = push.src_stride;
         }
         push.turned_base = sizes.big;
         push.out_base = 2 * sizes.big;
@@ -339,8 +344,8 @@ static const VSFrame * VS_CC BasedGetFrame(int n, int activationReason,
     const auto fields = [&](const BasedJob & job, int pass, bool turned,
                             uint32_t per_group) {
         const BasedPush & base = job.push;
-        const int width = turned ? 2 * h : 2 * w;
-        const int rows = turned ? w : h;
+        const int width = turned ? scale_h : scale_w;
+        const int rows = (turned ? scale_w : scale_h) / 2;
         const std::array<VkBuffer, kBuffers> bound {
             job.pictures.buffer, job.values.buffer,   job.steps.buffer,
             job.dirs.buffer,     job.words.buffer,    job.pictures.buffer,
@@ -364,10 +369,10 @@ static const VSFrame * VS_CC BasedGetFrame(int n, int activationReason,
             p.src_stride = width;
             p.sclip_base = base.big_base;
             p.sclip_stride = turned ? 1 : width;
-            p.sclip_step = turned ? 2 * w : 1;
+            p.sclip_step = turned ? scale_w : 1;
             p.out_base = turned ? base.out_base : base.turned_base;
             p.dst_stride = turned ? width : 1;
-            p.column_step = turned ? 1 : 2 * h;
+            p.column_step = turned ? 1 : scale_h;
             run(pass, bound, p, 1, (rows + per_group - 1) / per_group);
         }
     };
@@ -392,8 +397,10 @@ static const VSFrame * VS_CC BasedGetFrame(int n, int activationReason,
         }
         gpu_barrier(*d->gpu, cmd);
         for (const BasedJob & job : jobs) {
-            run(kShift, own(job, job.planes[1], job.pictures.buffer), job.push,
-                groups(2 * w, 32), groups(2 * h, 32));
+            run(kShift,
+                own(job, d->big ? job.planes[1] : job.planes[0],
+                    job.pictures.buffer),
+                job.push, groups(scale_w, 32), groups(scale_h, 32));
         }
         gpu_barrier(*d->gpu, cmd, true);
         for (const bool turned : { false, true }) {
@@ -559,6 +566,11 @@ static void VS_CC BasedCreate(const VSMap * in, VSMap * out,
     }
     d->show_mask = get_int("show_mask", 0) != 0 && !d->mask;
     const int postfilter = get_int("postfilter", 1) != 0;
+    d->scale = get_int("supersampler", 1) != 0 ? 2 : 1;
+    if (!d->show_mask && d->scale == 1 && ((w & 1) || (h & 1))) {
+        return set_error("\"clip\" width and height must be even when "
+                         "\"supersampler\" is false.");
+    }
 
     const double alpha = get_float("alpha", 0.125);
     const double beta = get_float("beta", 0.25);
@@ -602,7 +614,7 @@ static void VS_CC BasedCreate(const VSMap * in, VSMap * out,
     }
 
     // NNEDI3 doubles the height, then the width of the turned picture.
-    if (!d->show_mask) {
+    if (!d->show_mask && d->scale == 2) {
         const auto call = [&](const char * plugin, const char * function,
                               const std::function<void(VSMap *)> & fill) {
             VSMap * args = vsapi->createMap();
@@ -650,7 +662,7 @@ static void VS_CC BasedCreate(const VSMap * in, VSMap * out,
         if (!message.empty()) {
             return set_error(message);
         }
-    } else {
+    } else if (d->show_mask) {
         d->vi.format = gray;
     }
 
@@ -677,7 +689,7 @@ static void VS_CC BasedCreate(const VSMap * in, VSMap * out,
         }
         // The shift has the most groups across, the check one for each line.
         const auto & limits = d->gpu->limits.maxComputeWorkGroupCount;
-        const uint32_t columns = groups(2 * w, 32);
+        const uint32_t columns = groups(d->scale * w, 32);
         const uint32_t lines = static_cast<uint32_t>(std::max(w, h));
         if (columns > limits[0] || lines > limits[1]) {
             return set_error("needs a " + std::to_string(columns) + "x" +
@@ -718,6 +730,9 @@ static void VS_CC BasedCreate(const VSMap * in, VSMap * out,
                                    .shared_bytes = 4 * (36 * 32 + 1) };
     constexpr GpuWorkgroup search { .x = 128,
                                     .shared_bytes = 4 * (54 * 54 + 512) };
+    constexpr GpuWorkgroup search1 { .x = 128,
+                                     .shared_bytes = 4 * (2 * 32 * 4) };
+    constexpr GpuWorkgroup shift1 { .x = 128 };
     constexpr GpuWorkgroup row { .x = kLanes, .shared_bytes = 4 * 973 };
     constexpr GpuWorkgroup vcheck { .x = kLanes };
     // Both clips in one tile. This is a specialization constant as well.
@@ -725,29 +740,38 @@ static void VS_CC BasedCreate(const VSMap * in, VSMap * out,
     const GpuWorkgroup last { .x = kTile,
                               .y = kTile,
                               .shared_bytes = 4 * (floats + 1) };
-    const std::array<BasedKernel, 18> kernels { {
+    const std::array<BasedKernel, 27> kernels { {
         { basedaa_u16_edge_spv, basedaa_u16_edge_spv_size, edge },
         { basedaa_u16_shift_spv, basedaa_u16_shift_spv_size, shift },
         { basedaa_u16_search_spv, basedaa_u16_search_spv_size, search },
         { basedaa_u16_row_spv, basedaa_u16_row_spv_size, row },
         { basedaa_u16_vcheck_spv, basedaa_u16_vcheck_spv_size, vcheck },
         { basedaa_u16_last_spv, basedaa_u16_last_spv_size, last },
+        { basedaa_u16_shift1_spv, basedaa_u16_shift1_spv_size, shift1 },
+        { basedaa_u16_search1_spv, basedaa_u16_search1_spv_size, search1 },
+        { basedaa_u16_last1_spv, basedaa_u16_last1_spv_size, last },
         { basedaa_f16_edge_spv, basedaa_f16_edge_spv_size, edge },
         { basedaa_f16_shift_spv, basedaa_f16_shift_spv_size, shift },
         { basedaa_f16_search_spv, basedaa_f16_search_spv_size, search },
         { basedaa_f16_row_spv, basedaa_f16_row_spv_size, row },
         { basedaa_f16_vcheck_spv, basedaa_f16_vcheck_spv_size, vcheck },
         { basedaa_f16_last_spv, basedaa_f16_last_spv_size, last },
+        { basedaa_f16_shift1_spv, basedaa_f16_shift1_spv_size, shift1 },
+        { basedaa_f16_search1_spv, basedaa_f16_search1_spv_size, search1 },
+        { basedaa_f16_last1_spv, basedaa_f16_last1_spv_size, last },
         { basedaa_f32_edge_spv, basedaa_f32_edge_spv_size, edge },
         { basedaa_f32_shift_spv, basedaa_f32_shift_spv_size, shift },
         { basedaa_f32_search_spv, basedaa_f32_search_spv_size, search },
         { basedaa_f32_row_spv, basedaa_f32_row_spv_size, row },
         { basedaa_f32_vcheck_spv, basedaa_f32_vcheck_spv_size, vcheck },
         { basedaa_f32_last_spv, basedaa_f32_last_spv_size, last },
+        { basedaa_f32_shift1_spv, basedaa_f32_shift1_spv_size, shift1 },
+        { basedaa_f32_search1_spv, basedaa_f32_search1_spv_size, search1 },
+        { basedaa_f32_last1_spv, basedaa_f32_last1_spv_size, last },
     } };
     const BasedKernel * kernel = kernels.data() + (whole        ? 0
-                                                   : bits == 16 ? 6
-                                                                : 12);
+                                                   : bits == 16 ? 9
+                                                                : 18);
     const auto add = [&](int pass, int which, const BasedSpec & spec,
                          uint32_t subgroup = 0) {
         d->pipelines.add(
@@ -763,13 +787,13 @@ static void VS_CC BasedCreate(const VSMap * in, VSMap * out,
         add(kEdge, 0, size);
     }
     if (!d->show_mask) {
-        add(kShift, 1, size);
-        add(kSearch, 2, size);
+        add(kShift, d->scale == 2 ? 1 : 6, size);
+        add(kSearch, d->scale == 2 ? 2 : 7, size);
         for (const bool turned : { false, true }) {
             // The ids of eedi3.comp: WIDTH, NRAD, MDIS, HAS_MCLIP, HAS_SCLIP,
             // VCHECK_MODE and the lanes of both kernels.
             BasedSpec spec;
-            spec.add(0, turned ? 2 * h : 2 * w)
+            spec.add(0, turned ? d->scale * h : d->scale * w)
                 .add(1, kNrad)
                 .add(2, kReach)
                 .add(3, 1)
@@ -801,7 +825,7 @@ static void VS_CC BasedCreate(const VSMap * in, VSMap * out,
             .add(15, 36)
             .add(16, 36)
             .add(20, postfilter);
-        add(kLast, 5, end);
+        add(kLast, d->scale == 2 ? 5 : 8, end);
     }
     if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
         return set_error(e);
@@ -813,9 +837,9 @@ static void VS_CC BasedCreate(const VSMap * in, VSMap * out,
     d->batches.size = 1;
     d->batches.last_frame = d->vi.numFrames - 1;
     if (!d->show_mask) {
-        d->scratch = BasedSizes(d->vi).bytes(
-            d->bytes, whole ? 2 : 4,
-            d->mask ? 0 : static_cast<VkDeviceSize>(w) * h);
+        d->scratch = BasedSizes(d->vi, d->scale)
+                         .bytes(d->bytes, whole ? 2 : 4,
+                                d->mask ? 0 : static_cast<VkDeviceSize>(w) * h);
         VkDeviceSize all = 0;
         for (const VkDeviceSize bytes : d->scratch) {
             all += bytes;
@@ -878,6 +902,7 @@ void vsfeel_register_basedaa(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "gamma:float:opt;"
                              "vthresh:float[]:opt;"
                              "postfilter:int:opt;"
-                             "show_mask:int:opt;",
+                             "show_mask:int:opt;"
+                             "supersampler:int:opt;",
                              "clip:vnode:gpu;", BasedCreate, nullptr, plugin);
 }

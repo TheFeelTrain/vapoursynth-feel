@@ -18,6 +18,8 @@ test clip. Next to it, `vsfeel.feel_aa` stays for other upscalers.
 `src/filters/basedaa/basedaa.comp` has the passes in its header. The filter calls `NNEDI3`
 at creation, twice with a transpose between, and reads its picture turned.
 
+- **`supersampler=False`** is the same passes at the input size: no NNEDI3, no half-pixel
+  shift, the mask is the mclip directly, and the last pass does not average down.
 - **Only pixels with a direction are stored.** EEDI3 gets the 2x picture as `sclip`, which a
   pixel without a direction falls back to. There the averages of both pictures are the same
   and cancel out, and the source remains exactly. So EEDI3's kernels run in a form

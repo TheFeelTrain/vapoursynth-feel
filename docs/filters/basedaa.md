@@ -2,9 +2,9 @@
 
 Vulkan version of `based_aa` from [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) by Jaded Encoding Thaumaturgy, using [NNEDI3](nnedi3.md) as the upscaler.
 
-Smooths [aliasing](https://en.wikipedia.org/wiki/Jaggies) (jagged, stair-stepped lines) on edges while leaving the rest of the frame untouched. It doubles the frame size, antialiases the edges with [EEDI3](eedi3.md), and scales back down.
+Smooths [aliasing](https://en.wikipedia.org/wiki/Jaggies) (jagged, stair-stepped lines) on edges while leaving the rest of the frame untouched. By default it doubles the frame size, antialiases the edges with [EEDI3](eedi3.md), and scales back down. With `supersampler=False` it skips the upscale and antialiases at the input size, as in `based_aa` and `feel_aa`.
 
-BasedAA is a single filter that always upscales with NNEDI3, needs no vs-jetpack, and is faster than [`vsfeel.feel_aa`](../functions/feel_aa.md). That Python function chains several filters so you can swap steps, such as upscaling with ArtCNN (`based_aa`'s default). Use it as well for `based_aa`'s `rfactor`, `pscale`, `downscaler`, `prefilter`, and `antialiaser`, for another function as `postfilter`, and for EEDI3's `nrad`, `mdis`, `hp`, and `vcheck`.
+BasedAA is a single filter that upscales with NNEDI3 by default, needs no vs-jetpack, and is faster than [`vsfeel.feel_aa`](../functions/feel_aa.md). That Python function chains several filters so you can swap steps, such as upscaling with ArtCNN (`based_aa`'s default). Use it as well for `based_aa`'s `rfactor`, `pscale`, `downscaler`, `prefilter`, and `antialiaser`, for another function as `postfilter`, and for EEDI3's `nrad`, `mdis`, `hp`, and `vcheck`.
 
 ```python
 core.vsfeel.BasedAA(
@@ -16,7 +16,8 @@ core.vsfeel.BasedAA(
     float gamma=40,
     float[] vthresh=[12, 24, 4],
     int postfilter=1,
-    int show_mask=0]
+    int show_mask=0,
+    int supersampler=1]
 )
 ```
 
@@ -34,6 +35,8 @@ core.vsfeel.BasedAA(
     (int, default: 1): Limits the output with a bilateral filter to avoid over-smoothing. Set to `0` to keep the full EEDI3 effect.
 - ### `show_mask`
     (int, default: 0): Set to `1` to show the built-in edge mask instead of the filtered clip, useful when tuning `mask_thr`. Ignored when `mask` is given.
+- ### `supersampler`
+    (int, default: 1): Set to `0` (or `False`) to skip the NNEDI3 upscale and antialias at the input size, matching `based_aa` and `feel_aa` with `supersampler=False`. The clip's width and height must then be even. Set to `1` (the default) to upscale by 2x first.
 
 Accepts gray and YUV clips and processes luma (brightness) only. Separate interlaced clips into fields before calling this filter.
 
@@ -44,6 +47,9 @@ Accepts gray and YUV clips and processes luma (brightness) only. Separate interl
 mask = core.vsfeel.BasedAA(clip, mask_thr=80, show_mask=True)
 
 aa = core.vsfeel.BasedAA(clip, mask_thr=80)
+
+# Antialias at the input size instead of upscaling
+aa = core.vsfeel.BasedAA(clip, supersampler=False)
 ```
 
 ## Instead of vs-jetpack's based_aa
@@ -52,6 +58,8 @@ aa = core.vsfeel.BasedAA(clip, mask_thr=80)
 from vsaa import NNEDI3, based_aa
 
 aa = based_aa(clip, supersampler=NNEDI3(gpu=True))
+aa = based_aa(clip, mask=False)
+aa = based_aa(clip, supersampler=False)
 ```
 
 ```python title="vsfeel"
@@ -60,6 +68,8 @@ aa = core.vsfeel.BasedAA(clip)
 # based_aa's mask=False, here for a 16-bit clip
 white = core.std.BlankClip(clip, format=vs.GRAY16, color=65535, keep=True)
 aa = core.vsfeel.BasedAA(clip, mask=white)
+
+aa = core.vsfeel.BasedAA(clip, supersampler=False)
 ```
 
 On two test clips, fewer than 1 in 10,000 pixels differed by more than one 8-bit step, and none by more than five.

@@ -4,6 +4,10 @@
 
 layout(constant_id = 20) const int POSTFILTER = 1;
 
+#ifndef SUPERSAMPLE
+#define SUPERSAMPLE 1
+#endif
+
 layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
 layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_TYPE dst[]; };
 layout(std430, binding = 2) restrict readonly buffer PictureBuf { IO_TYPE pictures[]; };
@@ -30,6 +34,9 @@ float mask_at(ivec2 p) {
 #endif
 }
 
+float average(float a, float b) { return stored((a + b) * 0.5f); }
+
+#if SUPERSAMPLE
 // The words of both 2x columns of a pixel.
 uvec2 turned_words(ivec2 p) {
     const int n = (2 * HEIGHT + 31) / 32, at = pc.found_h + p.x * n + (p.y >> 4);
@@ -43,8 +50,6 @@ bool changed(ivec2 p) {
     const uvec2 h = turned_words(p);
     return (((v >> (2 * p.x & 31)) | ((h.x | h.y) >> (2 * p.y & 31))) & 3u) != 0u;
 }
-
-float average(float a, float b) { return stored((a + b) * 0.5f); }
 
 // What EEDI3 made of the pixel, without the error that enlarging and averaging makes.
 float smoothed(ivec2 p) {
@@ -70,6 +75,33 @@ float smoothed(ivec2 p) {
     precise const float v = (here - y) + x;
     return stored(v);
 }
+#else
+bool vertical_changed(ivec2 p) {
+    const int n = (WIDTH + 31) / 32;
+    const int at = pc.found_v + ((p.y & 1) * (HEIGHT / 2) + (p.y >> 1)) * n + (p.x >> 5);
+    return ((words[at] >> (p.x & 31)) & 1u) != 0u;
+}
+
+bool horizontal_changed(ivec2 p) {
+    const int n = (HEIGHT + 31) / 32;
+    const int at = pc.found_h + ((p.x & 1) * (WIDTH / 2) + (p.x >> 1)) * n + (p.y >> 5);
+    return ((words[at] >> (p.y & 31)) & 1u) != 0u;
+}
+
+bool changed(ivec2 p) { return vertical_changed(p) || horizontal_changed(p); }
+
+// What EEDI3 made of the pixel; there is no enlarged picture to average down.
+float smoothed(ivec2 p) {
+    const float here = source_at(p);
+    if (!changed(p)) {
+        return here;
+    }
+    if (horizontal_changed(p)) {
+        return TO_FLOAT(pictures[pc.out_base + p.x * HEIGHT + p.y]);
+    }
+    return average(TO_FLOAT(pictures[pc.turned_base + p.x * HEIGHT + p.y]), here);
+}
+#endif
 
 float src_at(int i) { return smoothed(ivec2(i % WIDTH, i / WIDTH)); }
 float ref_at(int i) { return source_at(ivec2(i % WIDTH, i / WIDTH)); }

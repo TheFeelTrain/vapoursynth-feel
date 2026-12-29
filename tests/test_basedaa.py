@@ -48,20 +48,21 @@ def limit(aa, enlarged, luma):
     return MeanMode.MEDIAN(aa, enlarged, cpu_node(blurred))
 
 
-def reference(clip, postfilter=1, **kwargs):
+def reference(clip, postfilter=1, supersampler=True, **kwargs):
     search = {"alpha": 0.125, "beta": 0.25, "gamma": 40.0, "vthresh": (12.0, 24.0, 4.0)}
     search |= {name: kwargs.pop(name) for name in list(kwargs) if name in search}
     return based_aa(
         clip,
-        supersampler=CpuNNEDI3(scaler=Catrom),
+        supersampler=CpuNNEDI3(scaler=Catrom) if supersampler else False,
         antialiaser=CpuEEDI3(**search),
         postfilter=limit if postfilter else False,
         **kwargs,
     )
 
 
-def assert_matches(clip, frames=(3,), changes=True, **kwargs):
-    got, want = core.vsfeel.BasedAA(clip, **kwargs), reference(clip, **kwargs)
+def assert_matches(clip, frames=(3,), changes=True, supersampler=True, **kwargs):
+    got = core.vsfeel.BasedAA(clip, **({} if supersampler else {"supersampler": False}), **kwargs)
+    want = reference(clip, supersampler=supersampler, **kwargs)
     for n in frames:
         (source,), (a,), (b,) = (pixels(node, n) for node in (clip, got, want))
         assert not changes or not np.array_equal(b, source), "the reference changes nothing"
@@ -76,6 +77,11 @@ def assert_matches(clip, frames=(3,), changes=True, **kwargs):
 @pytest.mark.parametrize("fmt", FORMATS)
 def test_matches_reference(fmt):
     assert_matches(make_clip(fmt), frames=(0, 23))
+
+
+@pytest.mark.parametrize("fmt", FORMATS)
+def test_supersampler_false_matches_reference(fmt):
+    assert_matches(make_clip(fmt), frames=(0, 23), supersampler=False)
 
 
 @pytest.mark.parametrize("fmt", FORMATS)
@@ -115,6 +121,11 @@ def test_arguments_match_reference(kwargs):
     assert_matches(make_clip("GRAY16", size=(320, 180)), **kwargs)
 
 
+@pytest.mark.parametrize("kwargs", ARGS, ids=str)
+def test_supersampler_false_arguments_match_reference(kwargs):
+    assert_matches(make_clip("GRAY16", size=(320, 180)), supersampler=False, **kwargs)
+
+
 @pytest.mark.parametrize("fmt", FORMATS)
 def test_raised_from_8_bits(fmt):
     """Many costs and gradients are then equal, where a driver may not rearrange."""
@@ -129,6 +140,18 @@ def test_raised_from_8_bits(fmt):
 )
 def test_sizes_match_reference(size):
     assert_matches(make_clip("GRAY16", size=size), changes=min(size) > 40)
+
+
+@pytest.mark.parametrize("size", [(16, 16), (30, 32), (56, 22), (64, 66), (250, 100)])
+def test_supersampler_false_sizes_match_reference(size):
+    assert_matches(make_clip("GRAY16", size=size), supersampler=False, changes=min(size) > 40)
+
+
+@pytest.mark.parametrize("size", [(63, 64), (64, 63)])
+def test_supersampler_false_needs_even_size(size):
+    clip = core.std.BlankClip(None, *size, vs.GRAY16, length=2)
+    with pytest.raises(vs.Error, match="width and height must be even"):
+        core.vsfeel.BasedAA(clip, supersampler=False)
 
 
 @pytest.mark.parametrize("fmt", FORMATS)
@@ -253,32 +276,38 @@ def test_without_a_mask_the_source_remains(fmt):
         assert np.array_equal(got, want)
 
 
-def test_request_order():
+@pytest.mark.parametrize("supersampler", [True, False])
+def test_request_order(supersampler):
     """Frames of a run are computed together, any other alone, always with one result."""
     clip = make_clip("GRAY16")
-    alone = [pixels(core.vsfeel.BasedAA(clip), n)[0] for n in range(clip.num_frames)]
+    opts = {} if supersampler else {"supersampler": False}
+    alone = [pixels(core.vsfeel.BasedAA(clip, **opts), n)[0] for n in range(clip.num_frames)]
     assert not any(np.array_equal(a, b) for a, b in zip(alone, alone[1:], strict=False))
     run = [*range(clip.num_frames)]
     for order in (run, run[::-1], [0, 20, 3, 3, 21, 1, 12, 23, 0, 11], run[::2] + run[1::2]):
-        node = cpu_node(core.vsfeel.BasedAA(clip))
+        node = cpu_node(core.vsfeel.BasedAA(clip, **opts))
         for n, future in [(n, node.get_frame_async(n)) for n in order]:
             with future.result(timeout=120) as f:
                 assert np.array_equal(np.asarray(f[0]), alone[n]), n
 
 
 @pytest.mark.parametrize("fmt", ["YUV420P16", "YUV444PS", "YUV420PH"])
-def test_chroma_is_the_source(fmt):
+@pytest.mark.parametrize("supersampler", [True, False])
+def test_chroma_is_the_source(fmt, supersampler):
     clip = make_clip(fmt)
-    got, source = pixels(core.vsfeel.BasedAA(clip), 3), pixels(clip, 3)
+    opts = {} if supersampler else {"supersampler": False}
+    got, source = pixels(core.vsfeel.BasedAA(clip, **opts), 3), pixels(clip, 3)
     assert not np.array_equal(got[0], source[0])
     assert all(np.array_equal(a, b) for a, b in zip(got[1:], source[1:], strict=True))
 
 
-def test_stays_on_the_gpu():
+@pytest.mark.parametrize("supersampler", [True, False])
+def test_stays_on_the_gpu(supersampler):
     clip = make_clip("YUV420P16")
-    out, inserted = transfers(lambda: core.vsfeel.BasedAA(core.std.GPUUpload(clip)))
+    opts = {} if supersampler else {"supersampler": False}
+    out, inserted = transfers(lambda: core.vsfeel.BasedAA(core.std.GPUUpload(clip), **opts))
     assert out.gpu_resident and not inserted, inserted
-    assert_preserves_frame_props(core.vsfeel.BasedAA, clip)
+    assert_preserves_frame_props(lambda c: core.vsfeel.BasedAA(c, **opts), clip)
 
 
 @pytest.mark.parametrize(
@@ -308,7 +337,9 @@ def test_rejects(fmt, kwargs, message):
         core.vsfeel.BasedAA(clip, **kwargs)
 
 
-def test_interlaced_frames_are_rejected():
+@pytest.mark.parametrize("supersampler", [True, False])
+def test_interlaced_frames_are_rejected(supersampler):
     clip = core.std.SetFieldBased(make_clip("GRAY16", size=(64, 64)), 2)
+    opts = {} if supersampler else {"supersampler": False}
     with pytest.raises(vs.Error, match="separate the fields"):
-        core.vsfeel.BasedAA(clip).get_frame(0)
+        core.vsfeel.BasedAA(clip, **opts).get_frame(0)

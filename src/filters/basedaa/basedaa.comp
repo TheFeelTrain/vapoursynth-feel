@@ -49,6 +49,10 @@
 layout(constant_id = 0) const int WIDTH = 1920;    // of the clip
 layout(constant_id = 1) const int HEIGHT = 1080;
 
+#ifndef SUPERSAMPLE
+#define SUPERSAMPLE 1
+#endif
+
 layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
 layout(std430, binding = 1) restrict writeonly buffer DstBuf { IO_TYPE dst[]; };
 layout(std430, binding = 2) restrict buffer WordBuf { uint words[]; };
@@ -64,10 +68,14 @@ float stored(float v) { return quantize(vec4(v)).x; }
 const int LANES = 128;
 layout(local_size_x = LANES) in;
 
+// 2 with the NNEDI3 upscale, 1 when supersampler is false.
+#define SCALE (SUPERSAMPLE + 1)
 // Not as vectors: the validation layer rejects one that is made of specialization
 // constants.
-#define BIG_WIDTH (2 * WIDTH)
-#define BIG_HEIGHT (2 * HEIGHT)
+#define BIG_WIDTH (SCALE * WIDTH)
+#define BIG_HEIGHT (SCALE * HEIGHT)
+#define FIELD_ROWS_H (SCALE * HEIGHT / 2)
+#define FIELD_ROWS_W (SCALE * WIDTH / 2)
 
 #define lane int(gl_LocalInvocationIndex)
 
@@ -177,6 +185,7 @@ void main() {
 // 32x32 pixels of the 2x picture.
 const int TILE = 32;
 
+#if SUPERSAMPLE
 shared VALUE columns[(TILE + 4) * TILE];   // shifted down, turned like NNEDI3's picture
 shared uint wanted;
 
@@ -209,11 +218,11 @@ bool is_near(ivec2 tile) {
     for (int i = lane; i < 5 * (TILE + 2 * BESIDE); i += LANES) {
         const ivec2 line = tile - BESIDE + i / 5, word = first + i % 5;
         if (word.x >= 0 && word.x < row_words) {
-            const int at = ((line.y & 1) * HEIGHT + (line.y >> 1)) * row_words + word.x;
+            const int at = ((line.y & 1) * FIELD_ROWS_H + (line.y >> 1)) * row_words + word.x;
             any_ |= words[pc.search_v + at];
         }
         if (word.y >= 0 && word.y < column_words) {
-            const int at = ((line.x & 1) * WIDTH + (line.x >> 1)) * column_words + word.y;
+            const int at = ((line.x & 1) * FIELD_ROWS_W + (line.x >> 1)) * column_words + word.y;
             any_ |= words[pc.search_h + at];
         }
     }
@@ -232,8 +241,10 @@ VALUE shifted(int x, int y) {
     const int at = x * TILE + y;
     return between(columns[at], columns[at + TILE], columns[at + 2 * TILE], columns[at + 3 * TILE]);
 }
+#endif
 
 void main() {
+#if SUPERSAMPLE
     const ivec2 tile = ivec2(gl_WorkGroupID.xy) * TILE;
     if (!is_near(tile)) {
         return;
@@ -261,6 +272,18 @@ void main() {
             dst[pc.turned_base + p.x * BIG_HEIGHT + p.y] = IO_TYPE(shifted(at.x, at.y));
         }
     }
+#else
+    // No upscale: copy the source upright and turned, with no half-pixel shift.
+    const ivec2 tile = ivec2(gl_WorkGroupID.xy) * TILE;
+    for (int i = lane; i < TILE * TILE; i += LANES) {
+        const ivec2 at = ivec2(i % TILE, i / TILE), p = tile + at;
+        if (p.x < BIG_WIDTH && p.y < BIG_HEIGHT) {
+            const VALUE v = LOAD(src[p.y * pc.raw_stride + p.x]);
+            dst[pc.big_base + p.y * BIG_WIDTH + p.x] = IO_TYPE(v);
+            dst[pc.turned_base + p.x * BIG_HEIGHT + p.y] = IO_TYPE(v);
+        }
+    }
+#endif
 }
 
 #else // ENTRY_SEARCH
@@ -268,6 +291,7 @@ void main() {
 // 32x32 pixels, 64x64 at the double size. EEDI3 searches 20 columns there beyond the
 // mask, which are 10 pixels, and the enlarged mask reaches one further.
 const int TILE = 32;
+#if SUPERSAMPLE
 const int BESIDE = 11;
 const int SIDE = TILE + 2 * BESIDE;
 
@@ -275,6 +299,12 @@ shared VALUE samples[SIDE * SIDE];
 // The mask at the double size as bits, for 64 lines from one word before the tile on.
 shared uint across[2 * TILE * 4];
 shared uint along[2 * TILE * 4];
+#else
+// At the input size one word is one tile row or column, with the 20-pixel halo on
+// either side in the neighbouring words.
+shared uint across[TILE * 4];
+shared uint along[TILE * 4];
+#endif
 
 // zimg's bilinear resizer at the double size, `share` in sixteenths. Across comes first.
 VALUE mixed(VALUE near, VALUE far, int share) {
@@ -312,6 +342,7 @@ uint cut(uint word, int first, int size) {
 
 void main() {
     const ivec2 tile = ivec2(gl_WorkGroupID.xy) * TILE;
+#if SUPERSAMPLE
     for (int i = lane; i < SIDE * SIDE; i += LANES) {
         const int x = clamp(tile.x - BESIDE + i % SIDE, 0, WIDTH - 1);
         const int y = clamp(tile.y - BESIDE + i / SIDE, 0, HEIGHT - 1);
@@ -352,20 +383,63 @@ void main() {
         const int line = i >> 1, k = i & 1;
         const ivec2 first = 2 * tile + 32 * k, at = 2 * tile + line;
         if (at.y < BIG_HEIGHT && first.x < BIG_WIDTH) {
-            const int word = ((at.y & 1) * HEIGHT + (at.y >> 1)) * row_words + (first.x >> 5);
+            const int word = ((at.y & 1) * FIELD_ROWS_H + (at.y >> 1)) * row_words + (first.x >> 5);
             words[pc.search_v + word] =
                 cut(spread(across[line * 4 + k], across[line * 4 + k + 1], across[line * 4 + k + 2]),
                     first.x, BIG_WIDTH);
             words[pc.found_v + word] = 0u;
         }
         if (at.x < BIG_WIDTH && first.y < BIG_HEIGHT) {
-            const int word = ((at.x & 1) * WIDTH + (at.x >> 1)) * column_words + (first.y >> 5);
+            const int word = ((at.x & 1) * FIELD_ROWS_W + (at.x >> 1)) * column_words + (first.y >> 5);
             words[pc.search_h + word] =
                 cut(spread(along[line * 4 + k], along[line * 4 + k + 1], along[line * 4 + k + 2]),
                     first.y, BIG_HEIGHT);
             words[pc.found_h + word] = 0u;
         }
     }
+#else
+    for (int i = lane; i < TILE * 4; i += LANES) {
+        across[i] = 0u;
+        along[i] = 0u;
+    }
+    barrier();
+    // The mask at its own size, dilated along rows (vertical) and columns (horizontal).
+    for (int i = lane; i < TILE * (TILE + 40); i += LANES) {
+        const int ry = i / (TILE + 40), rx = i % (TILE + 40) - 20;
+        const int x = tile.x + rx, y = tile.y + ry;
+        if (x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT &&
+            is_on(LOAD(src[pc.mask_base + y * pc.mask_stride + x]))) {
+            const int from = rx + 32;
+            atomicOr(across[ry * 4 + (from >> 5)], 1u << (from & 31));
+        }
+    }
+    for (int i = lane; i < (TILE + 40) * TILE; i += LANES) {
+        const int ry = i / TILE - 20, rx = i % TILE;
+        const int x = tile.x + rx, y = tile.y + ry;
+        if (x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT &&
+            is_on(LOAD(src[pc.mask_base + y * pc.mask_stride + x]))) {
+            const int from = ry + 32;
+            atomicOr(along[rx * 4 + (from >> 5)], 1u << (from & 31));
+        }
+    }
+    barrier();
+    const int row_words = (WIDTH + 31) / 32, column_words = (HEIGHT + 31) / 32;
+    for (int o = lane; o < TILE; o += LANES) {
+        const int x = tile.x + o, y = tile.y + o;
+        if (y < HEIGHT) {
+            const int word = ((y & 1) * (HEIGHT / 2) + (y >> 1)) * row_words + (tile.x >> 5);
+            words[pc.search_v + word] =
+                cut(spread(across[o * 4], across[o * 4 + 1], across[o * 4 + 2]), tile.x, WIDTH);
+            words[pc.found_v + word] = 0u;
+        }
+        if (x < WIDTH) {
+            const int word = ((x & 1) * (WIDTH / 2) + (x >> 1)) * column_words + (tile.y >> 5);
+            words[pc.search_h + word] =
+                cut(spread(along[o * 4], along[o * 4 + 1], along[o * 4 + 2]), tile.y, HEIGHT);
+            words[pc.found_h + word] = 0u;
+        }
+    }
+#endif
 }
 
 #endif
