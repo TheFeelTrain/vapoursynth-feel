@@ -30,9 +30,6 @@ using namespace std::string_literals;
 // Model — runs ArtCNN's networks (https://github.com/Artoriuz/ArtCNN) from ONNX
 // files like a vs-mlrt backend, on the core's Vulkan device (vnode:gpu in,
 // ffGPUOutput out, shrinking-halo horizontal strip tiling).
-//
-// Winograd F(2x2, 3x3) tensor layout and register-blocking insights from
-// ArtHIP (https://github.com/TheFeelTrain/ArtHIP, MIT).
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------

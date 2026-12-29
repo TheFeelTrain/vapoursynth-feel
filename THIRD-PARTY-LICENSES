@@ -76,10 +76,6 @@ PCG: https://github.com/imneme/pcg-c (under the MIT License or the Apache Licens
 Copyright (c) 2014-2017 Melissa O'Neill and PCG Project contributors
 In: AddNoise, Grainer, by way of vs-noise
 
-ArtHIP: https://github.com/TheFeelTrain/ArtHIP
-Copyright (c) 2026 TheFeelTrain
-In: Model (Winograd F(2x2, 3x3) layout and tiling reference)
-
 Each of them is under these terms:
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

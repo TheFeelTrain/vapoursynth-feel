@@ -1,0 +1,59 @@
+name: Upstreams
+
+# Once a week: has a project changed that a filter here is ported from? The result is
+# kept in one issue with the label `upstreams`. It is edited only if the result changes,
+# and closed when there is nothing left to do.
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  changes:
+    # Not in forks.
+    if: github.repository == 'TheFeelTrain/vapoursynth-feel'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v7
+
+    # Only the standard library and git.
+    - name: Look for changes
+      run: python3 tools/upstreams.py --changes > changes.md
+
+    - name: Keep the issue up to date
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        gh label create upstreams --force --color ededed \
+          --description "Changes in the projects that filters are ported from"
+        # The newest one, open or closed. A closed one stays closed until something changes.
+        gh issue list --label upstreams --state all --search sort:created-desc --limit 1 \
+          --json number,state,body > issue.json
+        number=$(jq -r '.[0].number // empty' issue.json)
+        state=$(jq -r '.[0].state // empty' issue.json)
+        if [[ ! -s changes.md ]]; then
+          if [[ $state == OPEN ]]; then
+            gh issue close "$number" --comment "Nothing left to do."
+          fi
+          exit
+        fi
+        {
+          echo "These upstream changes may concern a filter here. The top of \`tools/upstreams.py\` says how to work through them."
+          echo
+          cat changes.md
+        } > body.md
+        if [[ -z $number ]]; then
+          gh issue create --title "Upstream changes" --label upstreams --body-file body.md
+        elif [[ $(jq -r '.[0].body' issue.json) != "$(cat body.md)" ]]; then
+          # Reopened first: if that fails, the next run still sees a difference.
+          if [[ $state == CLOSED ]]; then
+            gh issue reopen "$number"
+          fi
+          gh issue edit "$number" --body-file body.md
+        fi
