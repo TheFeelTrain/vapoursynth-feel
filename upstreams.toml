@@ -5,7 +5,7 @@
 #   project      as in the CATALOGUE of tools/reference_sync.py
 #   files        the upstream files with the ported code
 #   ported       the upstream commit the filter follows
-#   release      the release the filter's output is compared with, if there is one
+#   release      the release the filter matches, if there is one
 #   source       how `ported` is known: "recorded" when it was ported, "reconstructed" later from
 #                dates, upstream's history and the code, or "guess" if more than one commit fits
 #   reviewed     every upstream change up to this commit has been looked at
@@ -16,7 +16,8 @@
 filters = ["Bilateral"]
 project = "vapoursynth-zipcl"
 files = ["src/bilateral.zig"]
-ported = "2c1b97742bf4f086f0bd31d26ba630e834c661ed"
+ported = "6c64f91055eb1925cfe203de7286b69c04cea75f"
+release = "1.2.0"
 source = "recorded"
 reviewed = "e9701427b868a173d67db4ab80d42e8787cb6cc3"
 
@@ -41,6 +42,7 @@ filters = ["GaussBlur"]
 project = "vapoursynth-zipcl"
 files = ["src/gaussglur.zig"]
 ported = "2c1b97742bf4f086f0bd31d26ba630e834c661ed"
+release = "1.2.0"
 source = "recorded"
 reviewed = "e9701427b868a173d67db4ab80d42e8787cb6cc3"
 
@@ -48,7 +50,8 @@ reviewed = "e9701427b868a173d67db4ab80d42e8787cb6cc3"
 filters = ["NLMeans"]
 project = "vapoursynth-zipcl"
 files = ["src/nlmeans.zig"]
-ported = "2c1b97742bf4f086f0bd31d26ba630e834c661ed"
+ported = "6c64f91055eb1925cfe203de7286b69c04cea75f"
+release = "1.2.0"
 source = "recorded"
 reviewed = "e9701427b868a173d67db4ab80d42e8787cb6cc3"
 
@@ -57,6 +60,7 @@ filters = ["DFTTest"]
 project = "vapoursynth-zipcu"
 files = ["src/dfttest.zig", "src/dfttest.cu"]
 ported = "ca15eff265b81b8f851ca74fed09f1ef22ce7990"
+release = "1.2.0"
 source = "reconstructed"
 reviewed = "ca15eff265b81b8f851ca74fed09f1ef22ce7990"
 
@@ -65,6 +69,7 @@ filters = ["GaussBlur"]
 project = "vapoursynth-zipcu"
 files = ["src/gaussblur.zig", "src/gaussblur.cu"]
 ported = "ca15eff265b81b8f851ca74fed09f1ef22ce7990"
+release = "1.2.0"
 source = "reconstructed"
 reviewed = "ca15eff265b81b8f851ca74fed09f1ef22ce7990"
 
@@ -73,6 +78,7 @@ filters = ["NLMeans"]
 project = "vapoursynth-zipcu"
 files = ["src/nlmeans.zig", "src/nlmeans.cu"]
 ported = "ca15eff265b81b8f851ca74fed09f1ef22ce7990"
+release = "1.2.0"
 source = "reconstructed"
 reviewed = "ca15eff265b81b8f851ca74fed09f1ef22ce7990"
 
@@ -81,6 +87,7 @@ filters = ["NNEDI3"]
 project = "vapoursynth-zipcu"
 files = ["src/nnedi3.zig", "src/nnedi3.cu"]
 ported = "ca15eff265b81b8f851ca74fed09f1ef22ce7990"
+release = "1.2.0"
 source = "reconstructed"
 reviewed = "ca15eff265b81b8f851ca74fed09f1ef22ce7990"
 
@@ -143,7 +150,8 @@ filters = ["Bilateral"]
 project = "VapourSynth-BilateralGPU"
 files = ["source/bilateral.cpp", "source/kernel.cu"]
 ported = "4d0b51abb31f32de28f2db814be5ce703e462354"
-source = "reconstructed"
+release = "r14"
+source = "recorded"
 reviewed = "3f1ba0c878610eef65214a8c53690daafcc4430c"
 
 [[port]]
@@ -185,6 +193,7 @@ files = [
   "include/BM3D_Base.h",
 ]
 ported = "4364d336033eeb5998d3122eafbb91c503b7e5bd"
+release = "11.0"
 source = "recorded"
 reviewed = "f85173a9db1716d1b1262cb48b25ae37281cbcec"
 differences = [
@@ -198,6 +207,7 @@ filters = ["BM3D"]
 project = "VapourSynth-BM3DCUDA"
 files = ["source/kernel.cu"]
 ported = "f613b0a1d1dc2549e4ad74303f1029d03d36b5d7"
+release = "R2.16"
 source = "reconstructed"
 reviewed = "b28d362665a3eac755b84534650c85795414d50e"
 
@@ -226,6 +236,7 @@ filters = ["DFTTest"]
 project = "vs-dfttest2"
 files = ["hiprtc_source/dft_kernels.hpp", "hiprtc_source/kernel.hpp", "dfttest2.py"]
 ported = "033aaf2058485465ee0f50e7d5e0f6d1b466e766"
+release = "v11"
 source = "reconstructed"
 reviewed = "00e384f22f241fde6d9b5b77995b046c73d88afd"
 
@@ -270,6 +281,7 @@ filters = ["EEDI3", "EEDI3AA"]
 project = "VapourSynth-EEDI3"
 files = ["EEDI3/EEDI3.cpp"]
 ported = "11bb8f7eca7769ff3417c9d0be574f73e4b03426"
+release = "10.0"
 source = "reconstructed"
 reviewed = "11bb8f7eca7769ff3417c9d0be574f73e4b03426"
 
@@ -301,6 +313,7 @@ filters = ["NNEDI3"]
 project = "vapoursynth-nnedi3"
 files = ["src/nnedi3.cpp", "src/nnedi3_weights.bin"]
 ported = "82993ff21cf569776fc1a7e5bb60235c00bbeea3"
+release = "v12"
 source = "reconstructed"
 reviewed = "82993ff21cf569776fc1a7e5bb60235c00bbeea3"
 
