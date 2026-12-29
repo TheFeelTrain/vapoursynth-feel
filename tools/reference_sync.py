@@ -72,6 +72,12 @@ CATALOGUE = (
         "vszip: CPU references, DebandPlacebo, EEDI3",
     ),
     Entry(
+        "VapourSynth-BilateralGPU",
+        "https://github.com/WolframRhodium/VapourSynth-BilateralGPU",
+        "master",
+        "BilateralGPU: the CUDA Bilateral",
+    ),
+    Entry(
         "libplacebo",
         "https://github.com/haasn/libplacebo",
         "master",
@@ -138,6 +144,12 @@ CATALOGUE = (
         "EdgeMasks: edge-mask references",
     ),
     Entry(
+        "VapourSynth-AWarp",
+        "https://github.com/HolyWu/VapourSynth-AWarp",
+        "main",
+        "AWarp: the warp of AWarp, AWarpSharp and EdgeCleaner",
+    ),
+    Entry(
         "VapourSynth-EEDI3",
         "https://github.com/HolyWu/VapourSynth-EEDI3",
         "master",
@@ -156,16 +168,34 @@ CATALOGUE = (
         "nnedi3vk: the Vulkan NNEDI3 reference",
     ),
     Entry(
+        "vapoursynth-nnedi3",
+        "https://github.com/dubhater/vapoursynth-nnedi3",
+        "master",
+        "nnedi3: the original CPU reference, with the weights",
+    ),
+    Entry(
         "vapoursynth-knlmeansvk",
         "https://github.com/myrsloik/vapoursynth-knlmeansvk",
         "master",
         "knlmeansvk: the Vulkan KNLMeans reference",
     ),
     Entry(
+        "KNLMeansCL",
+        "https://github.com/Khanattila/KNLMeansCL",
+        "master",
+        "KNLMeansCL: the original NLMeans on the GPU",
+    ),
+    Entry(
         "vapoursynth-nssfactory",
         "https://github.com/AmusementClub/vapoursynth-nssfactory",
         "master",
         "nssfactory: WNNM and related denoiser references",
+    ),
+    Entry(
+        "VapourSynth-WNNM",
+        "https://github.com/WolframRhodium/VapourSynth-WNNM",
+        "master",
+        "WNNM: the CPU reference",
     ),
     Entry(
         "vapoursynth-hysteresis",
@@ -178,6 +208,54 @@ CATALOGUE = (
         "https://github.com/TheFeelTrain/zsmooth",
         "zoom",
         "zsmooth (fork): Repair and the CPU filter family vsfeel ports",
+    ),
+    Entry(
+        "zsmooth-upstream",
+        "https://github.com/adworacz/zsmooth",
+        "master",
+        "zsmooth without the fork's changes: Repair, RemoveGrain, Median, DCTFilter",
+    ),
+    Entry(
+        "MVUtensils",
+        "https://github.com/myrsloik/mvutensils",
+        "master",
+        "MVUtensils: the motion filters",
+    ),
+    Entry(
+        "vs-noise",
+        "https://github.com/wwww-wwww/vs-noise",
+        "master",
+        "vs-noise: AddNoise and Grainer",
+    ),
+    Entry(
+        "akarin-vapoursynth-plugin",
+        "https://github.com/Jaded-Encoding-Thaumaturgy/akarin-vapoursynth-plugin",
+        "master",
+        "akarin: the power function of its Expr, for FineSharp and ContraSharp",
+    ),
+    Entry(
+        "zimg",
+        "https://github.com/sekrit-twc/zimg",
+        "master",
+        "zimg: the resizers inside of filters",
+    ),
+    Entry(
+        "vapoursynth-resize2",
+        "https://github.com/Jaded-Encoding-Thaumaturgy/vapoursynth-resize2",
+        "master",
+        "resize2: the CPU reference of Box",
+    ),
+    Entry(
+        "ArtCNN",
+        "https://github.com/Artoriuz/ArtCNN",
+        "main",
+        "ArtCNN: the networks that Model runs",
+    ),
+    Entry(
+        "ArtHIP",
+        "https://github.com/TheFeelTrain/ArtHIP",
+        "main",
+        "ArtHIP: the Winograd convolution of Model",
     ),
     Entry(
         "lvsfunc",
@@ -229,12 +307,9 @@ def select(names):
     picked = []
     for name in names:
         name = ALIASES.get(name.lower(), name)
-        matches = [
-            e
-            for e in CATALOGUE
-            if e.name == name
-            or e.name.lower() == name.lower()
-            or e.url.rstrip("/").split("/")[-1].removesuffix(".git") == name
+        # The directory first: zsmooth is the fork, though another entry's URL ends in it too.
+        matches = [e for e in CATALOGUE if e.name.lower() == name.lower()] or [
+            e for e in CATALOGUE if e.url.rstrip("/").split("/")[-1].removesuffix(".git") == name
         ]
         if not matches:
             print(

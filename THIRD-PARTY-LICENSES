@@ -42,7 +42,7 @@ In: AWarp, AWarpSharp, EdgeCleaner
 
 VapourSynth-EdgeMasks: https://github.com/HolyWu/VapourSynth-EdgeMasks
 Copyright (c) 2025 HolyWu
-In: AWarpSharp, BasedAA, EdgeCleaner, HQDering
+In: AWarpSharp, BasedAA, DebandDetailMask, EdgeCleaner, FineDehalo, HQDering
 
 VapourSynth-DCTFilter: https://github.com/HolyWu/VapourSynth-DCTFilter
 Copyright (c) 2017 HolyWu
