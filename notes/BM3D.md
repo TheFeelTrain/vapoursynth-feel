@@ -1,21 +1,19 @@
 # BM3D — notes
 
-**shipped.** Vulkan port of mawen's CPU V-BM3D (`reference/VapourSynth-BM3D`); output
-differs from any CUDA-matcher build in tie order only. Oracle is `bm3dvk2`
-(HolyWu's Vulkan port of the same code).
+**shipped.** Vulkan port of mawen's CPU V-BM3D (`reference/VapourSynth-BM3D`), matching
+as its release 12 does. Oracle is `bm3dvk2` (HolyWu's Vulkan port of the same code).
 
-- **Agreement with the CPU source is exact except its tie order.** Reference-only
-  groups (`th_mse=0`) agree to 2.4e-7 (1080p, r=0). Over 32400 reference blocks
-  (frame 28885, r=0, bm_range 9, step 8) both matchers take the same candidate
-  multiset with zero ranking differences; 2088 blocks differ only in which
-  equally-distant candidate `partial_sort` kept. The SSD follows the CPU's
-  accumulation order but not its rounding (each multiply-add is one `fma`), so
-  ~1/3 of candidates differ by 1 ulp; that is deliberate, see `precise` below.
-  Both matchers spell the `fma` out. Written as `g + d * d`, an RTX 3060 rounded 4 of
-  42 distances differently from Blackwell, which swapped near-ties: up to 93 codes, on
-  Turing and Ada too. RADV still rounds the first row its own way (Historical).
+- **The matcher follows the CPU source to the order of equals**: by frame, then y, then x
+  (Historical). What is left is rounding: 1.0-4.1% of the samples of 1080p frames differ in
+  the basic estimate, at most 0.007% in the final one. The CPU orders by the 8-bit MSE as a
+  float, the shader by the sum. That has the CPU's order but one `fma` per multiply-add, so
+  ~1/3 of candidates differ by 1 ulp, on purpose (Do not retry). Both matchers spell the
+  `fma` out. Written as `g + d * d`, an RTX 3060 rounded 4 of 42 distances differently from
+  Blackwell, which swapped near-ties: up to 93 codes, on Turing and Ada too. RADV still
+  rounds the first row its own way (Historical).
 - The matcher is graded coordinate-for-coordinate against a scalar CPU model
-  (`tests/bm3d_oracle.py` + `VSFEEL_BM3D_MATCHTRACE`), 26 configs.
+  (`tests/bm3d_oracle.py` + `VSFEEL_BM3D_MATCHTRACE`), on both kernels wherever the fused
+  one supports the settings.
 - Every plane of a color clip is denoised: one entry per plane, or one joint
   4:4:4 entry under `chroma=True` whose groups come from luma. A plane below its
   sigma threshold is a bit-exact source copy; all planes below it and the filter
@@ -90,8 +88,9 @@ here are in the code; this section records only what a reader cannot infer.
   belongs to the first window that has it. What decides is a direct SSD against the same
   fixed reference patch (shifted-column reuse is invalid and changes ranks); bounds only
   spare it where it can't count. A frame keeps its best eight qualifying candidates in
-  `(error, y, x)` order; only its first `ps_num` seed the next frame, and both
-  temporal directions restart from the current frame's seeds.
+  `(error, y, x)` order; only its first `ps_num` seed the next frame, a frame without
+  any leaves the seeds as they are, and both temporal directions restart from the
+  current frame's seeds.
 - **The fused kernel ranks at 8 bits and decides exactly.** A tile is 5x5 origins of
   one block. Its samples are scaled to the block's own range, with some room around it,
   and rounded to 8 bits: a distance is then two energies less twice a dot product, four
@@ -112,17 +111,20 @@ here are in the code; this section records only what a reader cannot infer.
 - **The split's matcher picks the same groups, bit for bit.** Two lanes own a block and a
   step compares it with 10, 14 or 18 origins side by side (`bm3d_match_tile`), so a sample
   is loaded once for up to eight of them, as aligned vec4s shifted into place. One key,
-  frame order x plane + y x stride + x, is the tie order and the position; it fits an int
+  place in the window x plane + y x stride + x, is the tie order and the position; it fits an int
   because the ring's sample count does. One list of seven runs over all frames, and only a
   frame's best `ps_num` are kept beside it. The block's lanes search the first window of a
   neighbour frame; the odd row and what the later windows add go into a pool the whole
   workgroup works off, because that part differs from block to block. The distances travel
   back to the block's own lanes through shared memory. Every lane sums the same counts and
   so takes the same rounds, and every barrier is unconditional.
-- **The group keeps concatenation order until it overflows past eight**, then keeps
-  the reference plus the best seven of the tail. Each frame's list is consumed
-  best-first and an overflowing group's tail is sorted, so the loop stops at the
-  first entry that cannot beat the tail's worst.
+- **The group is the block and the best seven of all frames, nearest first**, full or
+  not. Equal distances go by time, t-2 before t-1 before t+1, and not in the order of the
+  search. So seven zeros end the fused kernel's search only once none is of a later frame:
+  the frames behind the block come after it in the search and before it in the list. Until
+  then, once the seeds for the next frame are settled, it measures no more than there are
+  later ones. A trace doesn't take that exit; the still content of
+  `test_bm3d_split_kernel_matches_fused` does.
 - **Filtering follows the CPU**: strict `|c| > thr` with no exempt coefficient,
   weight one when every coefficient was thresholded away, Wiener
   `ref^2/(ref^2 + sigma^2)` with its `den > 0` fallback, and
@@ -200,10 +202,8 @@ here are in the code; this section records only what a reader cannot infer.
   for the fused kernel) is copied.
 - **`extractor_exp` rounding must stay under `precise`** (`bm3d.comp`): `(x + E) - E`
   pre-rounding per addend. RADV folds the pair to `x` when E is a known spec
-  constant, so the `precise` qualifier is load-bearing; the 1-ulp SSD divergence
-  from the CPU is the deliberate price (~8 ALU ops/row to buy back ~10% of the tie
-  floor). A future walk over the SSD must pin its rounding rather than match the
-  shipped arms.
+  constant, so the `precise` qualifier is load-bearing. A future walk over the SSD
+  must pin its rounding rather than match the shipped arms.
 - **Degenerate paths.** `sigma < FLT_EPSILON` copies a plane through; with no plane
   above it the filter is not built. Validation runs before that shortcut:
   `extractor_exp` in [0, 127], `th_mse` finite and non-negative (saturated to
@@ -246,7 +246,10 @@ Current-frame mechanisms only; superseded numbers live (at most) in Historical.
   the origins apart, nearly all blocks need the extra pass, and r=0 takes 1.10 of the old
   kernel's time, r=2 0.89. Room of 1/255 around a block's range makes that 1.24 and 1.05,
   1/1023 costs real footage 2-3%. Flat frames take 1.05 and 0.69; there it matters that
-  equal distances stay in raster order, so the first zeros end the search.
+  equal distances stay in raster order, so the first zeros end a frame's search.
+- **What release 12's matching costs**: nothing at r=0 and r=1, 1-2% of the fps at r=2, 5-6% at
+  r=4 on an RTX 5090. With motion 3% on an RTX 3090 and 6% on a Radeon 8060S, all of it the search
+  past an unmatched frame; flat frames 2% and 5%, to find each earlier frame's seven zeros.
 - **The matcher's longest warp decides on a large chip.** One takes 36 / 82 / 117 us at r=0
   / 1 / 2 (RTX 5070); a frame has 2040, which is 12 per SM on an RTX 5090.
 - **Filter beside matcher, not behind it**, r=1 / 2, final r=1 / 2: RTX 5090 1.10 / 1.09 /
@@ -500,6 +503,12 @@ fixes are visible in `src/` and pinned by tests.
   estimation kernel's unused destination binding was null, invalid without
   `nullDescriptor`; it now binds a processed plane's output (comment in
   `bm3d.cpp`).
+- **2026-12-28 — the matching of the CPU plugin's release 12.** Three rules differ from the
+  releases before it: a frame without a match no longer ends the search in its direction,
+  a group that isn't full is sorted by distance too, and equals go by frame, y and x, where
+  `std::partial_sort` had left them in the order of its heap. That order was the whole
+  residual before. Within one frame both kernels already went by y and x, so radius 0
+  keeps its groups.
 
 ## Open work
 
@@ -531,11 +540,6 @@ fixes are visible in `src/` and pinned by tests.
 - **Output staging on the aggregation** (`VSFEEL_BM3D_OSTAGE=1`, default off).
   241.7 staged vs 244.6 direct fps on an RTX 5060 (1080p f32, ABBA n=12); the
   control moved +2.8% the other way. Coalesced stores do not need a copy.
-- **Emulating libstdc++'s `partial_sort` tie order.** Survivors are heap positions,
-  not a positional rule; exactness needs the whole candidate sequence replayed
-  through a 7-element heap (serial pass on a search-bound kernel, tied to one STL).
-  Priced: a stable-sort build lands 4.4x closer to the CPU there (mean
-  5.15e-5 → 1.18e-5) — that is the whole residual either way.
 - **Interleaving the estimate stack's `num`/`den` arrays.** Moot now that numerator
   and per-block denominator share one frame accumulator.
 - `#pragma unroll`: glslc ignores it in GLSL and ACO already unrolls fixed-trip
@@ -543,6 +547,12 @@ fixes are visible in `src/` and pinned by tests.
   (see Historical).
 - A different SSD accumulation order (a running window sum, say): it decides which
   blocks match.
+- **Rounding the distances as the CPU does.** A rounding after each product instead of an
+  `fma`, and the 8-bit MSE as the key, bring the basic estimate from 1.0-4.1% of the samples
+  off release 12 to at most 0.06% (whole 1080p frames of the public clip), and the final one
+  from at most 0.007% to none. It costs 8-10% of the fps at the defaults and 13-16% at
+  `ps_range` 5 to 8 on an RTX 3090, 4070 Ti and 5070 Ti. The MSE as key alone changes next to
+  nothing.
 - An uncapped queue: uncapped is best or tied.
 - **Curing the 18-column matcher's spill.** On Blackwell it gets 128 registers and 112-128
   private bytes a lane; an RTX 3060 and 2080 Ti give it 167 and none. Loading 16 of a row's

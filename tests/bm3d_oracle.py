@@ -1,7 +1,7 @@
 """Scalar model of mawen's V-BM3D block matcher.
 
-This is the independent oracle for BM3D's matcher: it follows the pinned CPU
-source (https://github.com/HomeOfVapourSynthEvolution/VapourSynth-BM3D,
+This is the independent oracle for BM3D's matcher: it follows release 12 of the CPU
+plugin (https://github.com/HomeOfVapourSynthEvolution/VapourSynth-BM3D,
 Copyright (c) 2015-2016 mawen1250, MIT License: ``VBM3D_Base.cpp``'s
 ``BlockMatching`` and ``Block.h``'s ``BlockMatchingMulti`` / ``GenSearchPos``) at
 search steps 1, which is the sampling BM3D fixes. It is written from the
@@ -72,9 +72,17 @@ def union_positions(seeds, radius, w, h):
     return sorted(pos)
 
 
+def distance_key(d):
+    """What the CPU orders matches by: the 8-bit MSE, rounded to a float again.
+
+    That makes equals of a few sums one step apart. The shader compares the sums.
+    """
+    return np.float32(float(d) / (64.0 / (255.0 * 255.0)))
+
+
 def rank(entries):
-    """Stable sort by error of a (y, x)-ordered scan."""
-    return sorted(entries, key=lambda e: (e[0], e[1], e[2]))
+    """``KeyThenValueLess`` for one frame's (distance, y, x): equals go by y, then x."""
+    return sorted(entries, key=lambda e: (distance_key(e[0]), e[1], e[2]))
 
 
 def search_frame(cur, plane, seeds, ps_range, w, h, th_sse):
@@ -125,9 +133,11 @@ def match_group(anchor, x, y, frames, radius, bm_range, ps_num, ps_range, th_mse
             for d, yy, xx in matches:
                 combined.append((f, xx, yy, d))
             info["frames"].append((f, matches))
-            seeds = [(xx, yy) for (_, yy, xx) in matches[: min(ps_num, len(matches))]]
+            # Past a frame without a match the search goes on around the last ones.
+            if matches:
+                seeds = [(xx, yy) for (_, yy, xx) in matches[:ps_num]]
 
-    if len(combined) <= MAX_GROUP:
-        return combined, info
-    best = sorted(range(1, len(combined)), key=lambda i: (combined[i][3], i))
-    return [combined[0]] + [combined[i] for i in best[: MAX_GROUP - 1]], info
+    # The block itself, then the best of all frames. Equals go by the frame's number,
+    # then y and x (``Pos3``), whether or not the group has to drop any.
+    tail = sorted(combined[1:], key=lambda m: (distance_key(m[3]), m[0], m[2], m[1]))
+    return combined[:1] + tail[: MAX_GROUP - 1], info

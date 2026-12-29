@@ -40,8 +40,8 @@ CROP_FROM = 640
 #   bilateral  f16 630/638 (gray, with guide, yuv420): one half step (4.88e-4)
 #                                     -> F16_STEP, the same f16 bound as
 #                                     tests/test_bilateral.py
-#   bm3d       f32, radius=1, bm3dvk2 oracle: block-match tie order;
-#                                     7e-3 bound
+#   bm3d       f32, radius=1, bm3dvk2 oracle: distances that round
+#                                     differently, 1.25e-3 -> 1.6e-3
 #   eedi3      u16: bit-exact vs eedi3vk2 (shared surface); f32 ~1 ulp
 #   eedi3h     u16/f32: 0.0 vs the same-plugin transpose oracle
 #   eedi3aa    u16: 0.0; f32: a few ulp of the fused chain (~6e-8 measured)
@@ -54,7 +54,7 @@ CROP_FROM = 640
 TOL_F32_ULP = 1e-6
 TOL_U16_LSB = 1.0
 TOL_F16 = F16_STEP
-TOL_BM3D = 7e-3
+TOL_BM3D = 1.6e-3
 TOL_EEDI3_U16 = 0.0
 TOL_EEDI3_F32 = 1e-6
 TOL_ORACLE_EXACT = 0.0

@@ -93,15 +93,17 @@ shared float pool_err[THREADS * TILE];
 // PS_NUM inside. glslc leaves a loop alone when an `if` in it holds another
 // loop, or when it breaks.
 //
-// Candidates are ordered by (error, key). The key is frame order, y and x in one
-// number, which is the order the CPU keeps equal errors in; it fits an int
-// because the ring's sample count does.
+// Candidates are ordered by (error, key). The key is the frame's place in the window,
+// y and x in one number, so equal errors go by time and not in the order of the search,
+// as in the CPU plugin since release 12. It fits an int because the ring's sample count
+// does.
 float tail_err[TAIL];             // the best seven so far, over all frames
 int tail_key[TAIL];
 float best_err[MAX_SEEDS];        // this frame's best, the next frame's seeds
 int best_key[MAX_SEEDS];
 int seeds[MAX_SEEDS];             // x | y << 16, or -1
-float bound;                      // no lane needs anything worse than this
+float bound;                      // no lane needs anything worse than this,
+int bound_key;                    // of equals nothing with a larger key
 int found;                        // qualifying candidates of this frame
 bool merged;                      // the first tiles span the second window too
 int frame_key;
@@ -242,15 +244,23 @@ float pick(const float err[TILE], int c) {
     return v[0];
 }
 
+// Whether this lane's seventh comes before the last one either lane had when the frame
+// began.
+bool own_bounds() {
+    const float e = tail_err[TAIL - 1];
+    return e < bound || (e == bound && tail_key[TAIL - 1] < bound_key);
+}
+
 // The bits of the largest error with which a tile's origins still enter one of the
 // lists, if `first` is the key of its first one. At an equal error the smaller key
 // wins, so a tile behind the last of either list has to be better: one step less,
 // and errors order like their bits. In a flat area all are equal and would go through
 // the lists, one by one. Negative if nothing with this or a larger key can enter.
 int entry(int first) {
-    const float worst = min(tail_err[TAIL - 1], bound);
+    const bool own = own_bounds();
+    const float worst = own ? tail_err[TAIL - 1] : bound;
     float limit = worst;
-    int last = tail_key[TAIL - 1];
+    int last = own ? tail_key[TAIL - 1] : bound_key;
     [[unroll]] for (int k = 0; k < MAX_SEEDS; ++k) {
         limit = RADIUS > 0 && k == PS_NUM - 1 ? max(worst, best_err[k]) : limit;
         last = RADIUS > 0 && k == PS_NUM - 1 ? max(last, best_key[k]) : last;
@@ -348,8 +358,13 @@ void share_frame() {
         keep_best(k < PS_NUM, err[k], key[k]);
     }
     found += subgroupShuffleXor(found, 1u);
-    bound = min(bound, tail_err[TAIL - 1]);
-    bound = min(bound, subgroupShuffleXor(bound, 1u));
+    const bool own = own_bounds();
+    bound = own ? tail_err[TAIL - 1] : bound;
+    bound_key = own ? tail_key[TAIL - 1] : bound_key;
+    const float e = subgroupShuffleXor(bound, 1u);
+    const int i = subgroupShuffleXor(bound_key, 1u);
+    bound_key = e < bound ? i : e == bound ? min(bound_key, i) : bound_key;
+    bound = min(bound, e);
 }
 
 // One of the frame's best as a seed, or -1.
@@ -378,8 +393,9 @@ void main() {
         best_key[k] = INT_MAX_;
     }
     bound = FLT_MAX_;
+    bound_key = INT_MAX_;
     found = 0;
-    frame_key = 0;
+    frame_key = RADIUS * PLANE;
 
     // The centre frame, from the block's own row down and then the rows above:
     // near origins match best, and an early good list turns the others away.
@@ -396,7 +412,8 @@ void main() {
             const int x = max(min(from, STRIDE - TILE - 7), 0);
             const int y = w.y + (r >= rows ? r - rows : r);
             const uint self = y == o.y ? span(o.x - x, o.x - x) : 0u;
-            const int most = entry(y * STRIDE + x);
+            const int first = frame_key + y * STRIDE + x;
+            const int most = entry(first);
             if (most < 0 && found > TAIL) {
                 // Only the rows above still have smaller keys.
                 it = (it < below ? below + ((below + lane) & 1) : rows * cols) - LANES;
@@ -404,7 +421,7 @@ void main() {
             }
             float err[TILE];
             distances(ref, centre + y * STRIDE + x, err);
-            offer(err, span(from - x, w.z - x) & ~self, y * STRIDE + x, most);
+            offer(err, span(from - x, w.z - x) & ~self, first, most);
         }
     }
     share_frame();
@@ -427,7 +444,7 @@ void main() {
         const int off = step <= RADIUS ? -step : step - RADIUS;
         const int f = pc.nmod + off;
         const bool real = searching && f >= 0 && f < pc.nframes;
-        frame_key = step * PLANE;
+        frame_key = (RADIUS + off) * PLANE;
         frame_at = slot_base(RADIUS + off) * SLOT_STRIDE;
         found = 0;
         [[unroll]] for (int k = 0; k < MAX_SEEDS; ++k) {
@@ -514,8 +531,11 @@ void main() {
         }
 
         share_frame();
+        // Past a frame without a match the search goes on around the last ones.
+        const bool matched = best_err[0] < FLT_MAX_;
         [[unroll]] for (int k = 0; k < MAX_SEEDS; ++k) {
-            seeds[k] = k < PS_NUM ? seed_of(best_err[k], best_key[k]) : -1;
+            const int s = k < PS_NUM ? seed_of(best_err[k], best_key[k]) : -1;
+            seeds[k] = matched ? s : seeds[k];
         }
         found = min(found, 8);
         total += found;
@@ -558,32 +578,19 @@ void main() {
         trace[8] = uint(RADIUS);
         trace[9] = 0u;
     }
-    int order[TAIL];
     [[unroll]] for (int k = 0; k < TAIL; ++k) {
-        order[k] = tail_key[k] / PLANE;
-    }
-    [[unroll]] for (int k = 0; k < TAIL; ++k) {
-        // The CPU only sorts a group that has to drop something: until then it is
-        // in the order it was found, by frame and then by error.
-        int place = 0;
-        [[unroll]] for (int i = 0; i < TAIL; ++i) {
-            const bool before = order[i] < order[k] ||
-                                (order[i] == order[k] && i < k);
-            place += i < n - 1 && before ? 1 : 0;
-        }
-        place = total <= TAIL ? place : k;
         if (k < n - 1) {
-            const int p = tail_key[k] - order[k] * PLANE;
+            const int z = tail_key[k] / PLANE;
+            const int p = tail_key[k] - z * PLANE;
             const int x = p % STRIDE;
             const int y = p / STRIDE;
-            const int z = order[k] <= RADIUS ? RADIUS - order[k] : order[k];
-            match_words[at + 2 + 2 * place] = uint(pack_xy(x, y));
-            match_words[at + 3 + 2 * place] = uint(z);
+            match_words[at + 2 + 2 * k] = uint(pack_xy(x, y));
+            match_words[at + 3 + 2 * k] = uint(z);
             if (traced) {
-                trace[10 + 4 * place] = uint(x);
-                trace[11 + 4 * place] = uint(y);
-                trace[12 + 4 * place] = uint(z);
-                trace[13 + 4 * place] = floatBitsToUint(tail_err[k]);
+                trace[10 + 4 * k] = uint(x);
+                trace[11 + 4 * k] = uint(y);
+                trace[12 + 4 * k] = uint(z);
+                trace[13 + 4 * k] = floatBitsToUint(tail_err[k]);
             }
         }
     }

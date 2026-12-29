@@ -10,6 +10,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - BasedAA accepts `supersampler=False` to antialias at the input size without upscaling, matching `based_aa` and `feel_aa` with `supersampler=False`
 
+### Changed
+
+- BM3D matches blocks as release 12 of the CPU plugin does, so its output changes slightly
+  - The search goes on past a frame without any match
+  - Blocks at an equal distance go by their time and position, also in a group that isn't full
+
 ## [v2.1.1] - 2026-12-28
 
 ### Fixed
