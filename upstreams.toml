@@ -192,15 +192,10 @@ files = [
   "include/Block.h",
   "include/BM3D_Base.h",
 ]
-ported = "4364d336033eeb5998d3122eafbb91c503b7e5bd"
-release = "11.0"
+ported = "f85173a9db1716d1b1262cb48b25ae37281cbcec"
+release = "12.0"
 source = "recorded"
 reviewed = "f85173a9db1716d1b1262cb48b25ae37281cbcec"
-differences = [
-  { commit = "f336f3e2835b845715f3e5cab6bf27440e52de21", release = "r12", text = "When a frame has no matching block, VapourSynth-BM3D goes on to the next frame in that direction and searches around the last matches. BM3D here stops searching in that direction." },
-  { commit = "14354aa7b109f083147595622676c3a7c7c8d502", release = "r12", text = "VapourSynth-BM3D now sorts a group by distance even when it did not drop a block. BM3D here keeps the group in the order it was found, by frame and then by distance." },
-  { commit = "a0bd2149ac3d35bcbb5b61815cbbe55182e8b0be", release = "r12", text = "VapourSynth-BM3D now orders blocks with the same distance by frame number. BM3D here uses search order: the current frame, then the frames before it from near to far, then the frames after it." },
-]
 
 [[port]]
 filters = ["BM3D"]
