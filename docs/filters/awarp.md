@@ -10,7 +10,7 @@ core.vsfeel.AWarp(
     clip mask[,
     int[] depth_h=3,
     int[] depth_v=depth_h,
-    int mask_first_plane,
+    bool mask_first_plane,
     int[] planes]
 )
 ```
@@ -22,7 +22,7 @@ core.vsfeel.AWarp(
 - ### `depth_h`, `depth_v`
     (int[], defaults: 3, `depth_h`, range: -128..127): Horizontal and vertical warp strength. Higher positive values pull lines thinner, and negative values blur. Accepts one value per plane, or one value for luma (brightness) with subsampled chroma (color) halved in each subsampled direction.
 - ### `mask_first_plane`
-    (int, default: 1 for YUV): Set to `1` to use the mask's luma plane for all planes. Ignored on 4:4:4 clips, where each plane uses the matching plane of `mask`.
+    (bool, default: `True` for YUV): Set to `True` to use the mask's luma plane for all planes. Ignored on 4:4:4 clips, where each plane uses the matching plane of `mask`.
 - ### `planes`
     (int[], default: all): Which planes to process (`0` is luma, `1` is U, and `2` is V in YUV).
 

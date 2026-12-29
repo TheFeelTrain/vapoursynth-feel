@@ -9,7 +9,7 @@ core.vsfeel.Grainer(
     clip clip,
     float[] strength[,
     string type="gauss",
-    int static=0,
+    bool static=False,
     float[] size=2,
     int seed=-1,
     float[] scale=1,
@@ -17,12 +17,12 @@ core.vsfeel.Grainer(
     float[] temporal=[0, 0],
     float[] protect_edges=1,
     float protect_edges_blend=0,
-    int protect_neutral_chroma,
+    bool protect_neutral_chroma,
     float protect_neutral_chroma_blend,
     float luma_scaling,
     int[] planes,
-    int neutral_out=0,
-    int norm_brightness=0,
+    bool neutral_out=False,
+    bool norm_brightness=False,
     float hcorr=0,
     float vcorr=0,
     int every=1]
@@ -45,7 +45,7 @@ core.vsfeel.Grainer(
     | `placebo` | libplacebo's uniform grain |
 
 - ### `static`
-    (int, default: 0): Set to `1` to freeze the same grain pattern on every frame.
+    (bool, default: `False`): Set to `True` to freeze the same grain pattern on every frame.
 - ### `size`
     (float[], default: 2): Pattern size as one value or `[width, height]` for `perlin`, `simplex`, and `fbm_simplex`.
 - ### `seed`
@@ -63,15 +63,15 @@ core.vsfeel.Grainer(
 - ### `protect_edges`, `protect_edges_blend`
     (float[] / float, defaults: 1, 0): Keeps grain from pushing near-black or near-white pixels out of range (`0` turns it off, or pass custom `[low, high]` limits per plane). Two flags work as in vs-jetpack, so `[1, 0]` is `(True, False)`, with `1` for the usual limit of that side and `0` for the darkest or brightest value the format has. Next to a real low limit, the high one can be such a flag too, but next to a real high limit, a low `0` or `1` is an ordinary limit. `protect_edges_blend` fades grain out smoothly near those limits, in the clip's native scale (in 16-bit integer, `256` equals one 8-bit step).
 - ### `protect_neutral_chroma`, `protect_neutral_chroma_blend`
-    (int / float, defaults: on for YUV, 2 on an 8-bit scale): Keeps color grain off neutral gray areas. `protect_neutral_chroma_blend` is the fade range around gray, in the clip's native scale.
+    (bool / float, defaults: `True` for YUV, 2 on an 8-bit scale): Keeps color grain off neutral gray areas. `protect_neutral_chroma_blend` is the fade range around gray, in the clip's native scale.
 - ### `luma_scaling`
     (float, default: 0): Reduces grain in bright areas (higher removes more from highlights) or in dark areas when negative. `0` turns it off.
 - ### `planes`
     (int[], default: all): Which planes to process (`0` is luma, `1` is U, and `2` is V in YUV).
 - ### `neutral_out`
-    (int, default: 0): Set to `1` to output only the grain on neutral gray (around `0` in float clips) instead of adding it to `clip`.
+    (bool, default: `False`): Set to `True` to output only the grain on neutral gray (around `0` in float clips) instead of adding it to `clip`.
 - ### `norm_brightness`
-    (int, default: 0): Set to `1` to keep each frame's average brightness unchanged.
+    (bool, default: `False`): Set to `True` to keep each frame's average brightness unchanged.
 - ### `hcorr`, `vcorr`
     (float, defaults: 0, 0, range: 0..1): Streaks grain horizontally or vertically (`gauss` only).
 - ### `every`
@@ -116,7 +116,7 @@ To change the grain with a custom function before it is added, as `post_process`
 ```python
 # Instead of post_process: filter the grain before adding it
 clip = core.std.GPUUpload(clip)  # MergeDiff needs both clips in the same place
-grain = core.vsfeel.Grainer(clip, [3, 1], neutral_out=1, protect_neutral_chroma=0)
+grain = core.vsfeel.Grainer(clip, [3, 1], neutral_out=True, protect_neutral_chroma=False)
 grain = core.std.BoxBlur(grain, hradius=1, vradius=1)
 grained = core.std.MergeDiff(clip, grain)
 ```

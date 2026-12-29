@@ -25,7 +25,7 @@ Hover over a name for its settings. vs-jetpack and references marked * run on th
 | Filter | Reference | u16 | f32 |
 |---|---|---:|---:|
 | [AddNoise](https://docs.thefeeltra.in/filters/addnoise/ "core.vsfeel.AddNoise(clip)") | <span title="core.noise.Add(clip)">noise 1.3*</span> | `47582 / 5681   (8.38x)` | `36354 / 3644   (9.98x)` |
-| [Bilateral](https://docs.thefeeltra.in/filters/bilateral/ "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | ` 6648 / 3960   (1.68x)` | ` 6715 / 3927   (1.71x)` |
+| [Bilateral](https://docs.thefeeltra.in/filters/bilateral/ "core.vsfeel.Bilateral(clip, fast=True)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | ` 6648 / 3960   (1.68x)` | ` 6715 / 3927   (1.71x)` |
 | [BM3D](https://docs.thefeeltra.in/filters/bm3d/ "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | ` 1862 / ---    (0.00x)` | ` 1844 / 1469   (1.25x)` |
 | [DCTFilter](https://docs.thefeeltra.in/filters/dctfilter/ "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | <span title="core.dctf.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])">dctf 4.0</span> | `54411 / 50728  (1.07x)` | `37504 / 38455  (0.98x)` |
 | [Deband](https://docs.thefeeltra.in/filters/deband/ "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | <span title="core.vszip.DebandPlacebo(clip, iterations=4, grain=0.0)">vszip 25.0</span> | `14018 / 9406   (1.49x)` | `12482 / 4492   (2.78x)` |

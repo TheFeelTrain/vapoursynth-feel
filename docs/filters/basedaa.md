@@ -15,9 +15,9 @@ core.vsfeel.BasedAA(
     float beta=0.25,
     float gamma=40,
     float[] vthresh=[12, 24, 4],
-    int postfilter=1,
-    int show_mask=0,
-    int supersampler=1]
+    bool postfilter=True,
+    bool show_mask=False,
+    bool supersampler=True]
 )
 ```
 
@@ -32,11 +32,11 @@ core.vsfeel.BasedAA(
 - ### `vthresh`
     (float[], default: `[12, 24, 4]`): Sets `vthresh0`, `vthresh1`, and `vthresh2` in [EEDI3](eedi3.md).
 - ### `postfilter`
-    (int, default: 1): Limits the output with a bilateral filter to avoid over-smoothing. Set to `0` to keep the full EEDI3 effect.
+    (bool, default: `True`): Limits the output with a bilateral filter to avoid over-smoothing. Set to `False` to keep the full EEDI3 effect.
 - ### `show_mask`
-    (int, default: 0): Set to `1` to show the built-in edge mask instead of the filtered clip, useful when tuning `mask_thr`. Ignored when `mask` is given.
+    (bool, default: `False`): Set to `True` to show the built-in edge mask instead of the filtered clip, useful when tuning `mask_thr`. Ignored when `mask` is given.
 - ### `supersampler`
-    (int, default: 1): Set to `0` (or `False`) to skip the NNEDI3 upscale and antialias at the input size, matching `based_aa` and `feel_aa` with `supersampler=False`. The clip's width and height must then be even. Set to `1` (the default) to upscale by 2x first.
+    (bool, default: `True`): Set to `False` to skip the NNEDI3 upscale and antialias at the input size, matching `based_aa` and `feel_aa` with `supersampler=False`. The clip's width and height must then be even. Set to `True` (the default) to upscale by 2x first.
 
 Accepts gray and YUV clips and processes luma (brightness) only. Separate interlaced clips into fields before calling this filter.
 

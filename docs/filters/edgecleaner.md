@@ -9,8 +9,8 @@ core.vsfeel.EdgeCleaner(
     clip clip[,
     int strength=5,
     int rmode=17,
-    int hot=0,
-    int smode=0,
+    bool hot=False,
+    bool smode=False,
     clip edgemask,
     int[] planes=0]
 )
@@ -19,15 +19,15 @@ core.vsfeel.EdgeCleaner(
 ## Parameters
 
 - ### `strength`
-    (int, default: 5, range: -128..127): How strongly pixels are warped toward lines. Higher values clean more ringing, but also thin lines. Capped at `123` when `smode=1`.
+    (int, default: 5, range: -128..127): How strongly pixels are warped toward lines. Higher values clean more ringing, but also thin lines. Capped at `123` when `smode=True`.
 - ### `rmode`
     (int, default: 17, range: 0..24 or 26..28): [Repair](repair.md) clamping mode that limits how far the output can stray from the source.
 - ### `hot`
-    (int, default: 0): Set to `1` for an extra limiting pass where edges get too strong.
+    (bool, default: `False`): Set to `True` for an extra limiting pass where edges get too strong.
 - ### `smode`
-    (int, default: 0): Set to `1` to warp harder (adds `4` to `strength` internally), then restore fine detail.
+    (bool, default: `False`): Set to `True` to warp harder (adds `4` to `strength` internally), then restore fine detail.
 - ### `edgemask`
-    (clip, optional): Custom mask (a clip marking edges to protect). By default, built with Prewitt. Values above `32` (on an 8-bit scale) count as edges, and the filter then blurs the mask slightly, so threshold out weak edges first. Must match `clip` in format, dimensions, and frame count. The second mask of `smode=1`, for fine detail, is always built with Prewitt, whereas `edge_cleaner` uses your detector for both.
+    (clip, optional): Custom mask (a clip marking edges to protect). By default, built with Prewitt. Values above `32` (on an 8-bit scale) count as edges, and the filter then blurs the mask slightly, so threshold out weak edges first. Must match `clip` in format, dimensions, and frame count. The second mask of `smode=True`, for fine detail, is always built with Prewitt, whereas `edge_cleaner` uses your detector for both.
 - ### `planes`
     (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only). In vs-jetpack, `planes=None` processes all planes. Here, it is the same as leaving `planes` out, so pass `planes=[0, 1, 2]`.
 
@@ -37,7 +37,7 @@ Also accepts 8- to 15-bit integer clips.
 
 ```python
 # Stronger cleanup, with fine detail restored
-cleaned = core.vsfeel.EdgeCleaner(clip, strength=10, smode=1)
+cleaned = core.vsfeel.EdgeCleaner(clip, strength=10, smode=True)
 ```
 
 ## Instead of vs-jetpack's edge_cleaner

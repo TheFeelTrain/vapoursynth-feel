@@ -16,7 +16,7 @@ core.vsfeel.AddNoise(
     float ysize=2.0,
     float scale,
     int seed=-1,
-    int constant=0,
+    bool constant=False,
     int every=1,
     int opt=0]
 )
@@ -44,7 +44,7 @@ core.vsfeel.AddNoise(
 - ### `seed`
     (int, default: -1): Starting number for the random pattern. Change it to get a different pattern. The default gives the same noise on every run, too.
 - ### `constant`
-    (int, default: 0): Set to `1` to freeze the same noise on every frame. Not for `type=4`.
+    (bool, default: `False`): Set to `True` to freeze the same noise on every frame. Not for `type=4`.
 - ### `every`
     (int, default: 1, range: >= 1): Changes the noise every `N` frames instead of every frame.
 - ### `scale`, `opt`
@@ -74,4 +74,4 @@ noisy = core.vsfeel.AddNoise(clip, var=5, uvar=2, type=2, seed=1)
 
 - Types `0` to `3` match the original output exactly in integer clips and apart from rounding in float clips.
 - `type=4` adds noise with the same strength and distribution, though individual grains fall in different positions. It follows `every`, which vs-noise ignores for this type, and it works on float clips.
-- vs-noise reads out-of-bounds memory in two cases, so output differs there: 1 in 256 rows of blobs with `type=1`, and the green and blue planes of RGB clips with `type` `1`, `2`, and `3` unless `constant=1`.
+- vs-noise reads out-of-bounds memory in two cases, so output differs there: 1 in 256 rows of blobs with `type=1`, and the green and blue planes of RGB clips with `type` `1`, `2`, and `3` unless `constant=True`.

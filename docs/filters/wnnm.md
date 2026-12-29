@@ -17,8 +17,8 @@ core.vsfeel.WNNM(
     int[] radius=0,
     int ps_num=2,
     int ps_range=4,
-    int residual=0,
-    int adaptive_aggregation=1,
+    bool residual=False,
+    bool adaptive_aggregation=True,
     clip rclip]
 )
 ```
@@ -44,9 +44,9 @@ core.vsfeel.WNNM(
 - ### `ps_range`
     (int, default: 4, range: 0..4096): Search distance in pixels around each starting location in neighboring frames when `radius` is above `0`.
 - ### `residual`
-    (int, default: 0): Set to `1` to subtract each group's average before filtering, instead of always keeping its largest component (singular value).
+    (bool, default: `False`): Set to `True` to subtract each group's average before filtering, instead of always keeping its largest component (singular value).
 - ### `adaptive_aggregation`
-    (int, default: 1): Set to `1` to give simpler groups (with fewer kept singular values) higher weight when combining overlapping blocks.
+    (bool, default: `True`): Set to `True` to give simpler groups (with fewer kept singular values) higher weight when combining overlapping blocks.
 - ### `rclip`
     (clip, optional): Guide clip used to find matching blocks while still denoising `clip`. Must match `clip` in format, dimensions, and frame count.
 
