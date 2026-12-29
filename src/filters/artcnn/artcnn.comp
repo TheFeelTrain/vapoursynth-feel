@@ -16,9 +16,7 @@
 
 /*
  * ArtCNN — anime super-resolution CNNs (2x doublers and 1x models for chroma or
- * whole pictures). Based on ArtCNN (https://github.com/Artoriuz/ArtCNN, MIT) with
- * Winograd F(2x2, 3x3) layout insights from ArtHIP
- * (https://github.com/TheFeelTrain/ArtHIP, MIT).
+ * whole pictures). Based on ArtCNN (https://github.com/Artoriuz/ArtCNN, MIT).
  *
  *   ENTRY_FIRST        — 1 -> F 3x3 zero-padded luma convolution into packed
  *                        fp16 (8 channels per group).
