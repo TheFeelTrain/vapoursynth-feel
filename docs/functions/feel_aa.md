@@ -55,37 +55,23 @@ vsscale onnx download ArtCNN
 vsscale onnx download ArtCNN --global
 ```
 
-## Examples
-
-```python
-import vsfeel
-from vskernels import Lanczos
-
-aa = vsfeel.feel_aa(clip, supersampler=Lanczos)
-```
-
-```python
-import vsfeel
-from vstools import depth
-
-# Using the default ArtCNN supersampler
-aa = vsfeel.feel_aa(depth(clip, 32))
-```
-
 ## Instead of vs-jetpack's based_aa
 
 ```python title="vs-jetpack"
 from vsaa import based_aa
-from vskernels import Point
 
-aa = based_aa(clip, supersampler=Point)
+aa = based_aa(clip)
+
+# With no upscaling
+aa = based_aa(clip, supersampler=False)
 ```
 
 ```python title="vsfeel"
 import vsfeel
-from vskernels import Point
+from vsscale import ArtCNN
 
-aa = vsfeel.feel_aa(clip, supersampler=Point)
+aa = vsfeel.feel_aa(clip, supersampler=ArtCNN(backend=vsfeel.Backend))
+
+# With no upscaling
+aa = vsfeel.feel_aa(clip, supersampler=False)
 ```
-
-On a test clip, about 1 in 1,000 pixels differed by more than one 8-bit step, and none by more than seven.

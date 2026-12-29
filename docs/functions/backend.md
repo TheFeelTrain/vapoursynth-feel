@@ -1,6 +1,6 @@
 # Backend (vs-jetpack)
 
-Lets [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) functions run their filters on the GPU through vapoursynth-feel. Pass `backend=vsfeel.Backend` directly:
+You can pass `backend=vsfeel.Backend` to [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) functions to run their filters on the GPU through vsfeel. 
 
 ```python
 import vsfeel
@@ -11,16 +11,12 @@ from vstools import depth
 src = core.std.GPUUpload(depth(clip, 32))
 ref = vsfeel.feel_degrain(src, tr=2, blksize=64, refine=3)
 
-normal = bm3d.Profile.NORMAL
-denoised = bm3d(
-    src, 0.7, tr=2, ref=ref, planes=0, profile=normal, backend=vsfeel.Backend
-)
-denoised = nl_means(
-    denoised, 0.2, tr=2, ref=ref, planes=[1, 2], backend=vsfeel.Backend
-)
+# BM3D on luma and NLMeans on chroma
+denoised = bm3d(src, 0.7, tr=2, ref=ref, planes=0, profile=bm3d.Profile.NORMAL, backend=vsfeel.Backend)
+denoised = nl_means(denoised, 0.2, tr=2, ref=ref, planes=[1, 2], backend=vsfeel.Backend)
 ```
 
-`DFTTest`, `bilateral`, `gauss_blur`, and `ArtCNN` (see [Model](../filters/model.md)) take `backend=vsfeel.Backend` too:
+`DFTTest`, `bilateral`, `gauss_blur`, and `ArtCNN` (see [Model](../filters/model.md)) also accept `backend=vsfeel.Backend`:
 
 ```python
 import vsfeel
@@ -29,12 +25,15 @@ from vsrgtools import bilateral, gauss_blur
 from vsscale import ArtCNN
 
 denoised = DFTTest(clip, backend=vsfeel.Backend).denoise(8, tr=1)
+
 blurred = bilateral(clip, sigmaS=3.0, sigmaR=0.02, backend=vsfeel.Backend)
+
 blurred = gauss_blur(clip, 1.5, backend=vsfeel.Backend)
+
 doubled = ArtCNN(backend=vsfeel.Backend).supersample(clip)
 ```
 
-Use `vsfeel.Backend` as a context manager to run the `bilateral` and `gauss_blur` calls inside other vs-jetpack functions on the GPU:
+Additionally, `vsfeel.Backend` can be used as a context manager. An example is the `bilateral` and `gauss_blur` calls found inside of the `detail_mask_neo` function:
 
 ```python
 import vsfeel
@@ -45,13 +44,13 @@ with vsfeel.Backend():
 ```
 
 <!-- The extra download is a workaround: remove this paragraph with _cpu_in_cpu_out in vsfeel/backend.py. -->
-If the clip is in CPU memory, the result comes back to CPU memory too, because vs-jetpack cannot merge CPU and GPU clips yet. This adds one download for each `bilateral` or `gauss_blur` call. Calling either directly with `backend=vsfeel.Backend` returns a GPU clip.
+If the input clip is in CPU memory, the output will return to CPU memory because vs-jetpack cannot merge CPU and GPU clips yet. This adds one download for each `bilateral` or `gauss_blur` call. Calling either directly with `backend=vsfeel.Backend` returns a GPU clip like normal.
 
-When vapoursynth-feel already has the filter, use it instead. [BasedAA](../filters/basedaa.md) is faster than `based_aa` with this backend.
+When vsfeel already has a filter, it is recommended to use it instead. [BasedAA](../filters/basedaa.md) is faster than `based_aa` with the backend.
 
 ## Scalers and antialiasers
 
-vs-jetpack has NNEDI3 and EEDI3 as Python classes in `vsaa`. `vsfeel.NNEDI3` and `vsfeel.EEDI3` have the same methods, but run [NNEDI3](../filters/nnedi3.md) and [EEDI3](../filters/eedi3.md) from vapoursynth-feel. Pass one, with the settings you want by name, wherever a vs-jetpack function takes a scaler or an antialiaser, or call its methods yourself.
+vs-jetpack has NNEDI3 and EEDI3 as Python classes in `vsaa`. `vsfeel.NNEDI3` and `vsfeel.EEDI3` have the same methods, but run [NNEDI3](../filters/nnedi3.md) and [EEDI3](../filters/eedi3.md) from vsfeel. You can use the vsfeel versions wherever a vs-jetpack function takes a scaler or an antialiaser, or call its methods yourself.
 
 ### vsfeel.NNEDI3
 
@@ -120,10 +119,14 @@ vsfeel.EEDI3(
 ```python
 import vsfeel
 from vskernels import Point
+from vsscale import ArtCNN
 
-# Antialias the whole frame
+# Antialias the whole frame without based_aa's additional masking and processing
 aa = vsfeel.EEDI3().antialias(clip)
 
-# As the antialiaser in feel_aa, with a wider search
-aa = vsfeel.feel_aa(clip, supersampler=Point, antialiaser=vsfeel.EEDI3(mdis=30))
+# As the antialiaser in feel_aa with a wider search
+aa = vsfeel.feel_aa(clip, antialiaser=vsfeel.EEDI3(mdis=30))
+
+# It is recommended to also run ArtCNN with the vsfeel backend
+aa = vsfeel.feel_aa(clip, supersampler=ArtCNN(backend=vsfeel.Backend), antialiaser=vsfeel.EEDI3(mdis=30))
 ```

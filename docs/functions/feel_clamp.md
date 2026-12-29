@@ -65,4 +65,4 @@ denoised, vectors = vsfeel.feel_degrain(clip, tr=2, export_globals=True)
 clamped = vsfeel.feel_clamp(filtered, clip, vectors, clamp=1)
 ```
 
-Integer clips match the original output exactly. Float clips can differ in a few blocks because their vectors can.
+Integer clips match the original output exactly. Float clips can differ slightly.

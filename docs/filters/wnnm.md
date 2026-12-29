@@ -57,9 +57,10 @@ Compared with vszip: vszip takes only 32-bit float clips, uses one `radius` for 
 ```python
 import vsfeel
 
-# Luma with BM3D and chroma with WNNM, both guided by feel_degrain
 clip = core.std.GPUUpload(clip)  # upload once for the whole chain
 ref = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
-denoised = core.vsfeel.BM3D(clip, ref=ref, sigma=[0.7, 0, 0], radius=2)
-denoised = core.vsfeel.WNNM(denoised, sigma=[0, 0.8, 0.8], radius=2, rclip=ref)
+
+# Luma with BM3D and chroma with WNNM, both guided by feel_degrain
+denoised = core.vsfeel.BM3D(clip, ref=ref, sigma=[0.7, 0], radius=2)
+denoised = core.vsfeel.WNNM(denoised, sigma=[0, 1.5], radius=2, rclip=ref)
 ```

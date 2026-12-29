@@ -64,7 +64,7 @@ core.vsfeel.EEDI3(
 - ### `mclip`
     (clip, optional): Grayscale mask (a clip marking which pixels to process) where black pixels fall back to cubic interpolation and run faster. Must be gray and match the dimensions and frame count of `clip` (any bit depth).
 
-Compared with vszip: vszip has no `planes` parameter, and about 1 in 100 pixels differs.
+Compared with vszip: vszip has no `planes` parameter.
 
 ## Examples
 
