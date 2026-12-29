@@ -18,6 +18,8 @@ test clip. Next to it, `vsfeel.feel_aa` stays for other upscalers.
 `src/filters/basedaa/basedaa.comp` has the passes in its header. The filter calls `NNEDI3`
 at creation, twice with a transpose between, and reads its picture turned.
 
+- **`supersampler=False`** is the same passes at the input size: no NNEDI3, no half-pixel
+  shift, the mask is the mclip directly, and the last pass does not average down.
 - **Only pixels with a direction are stored.** EEDI3 gets the 2x picture as `sclip`, which a
   pixel without a direction falls back to. There the averages of both pictures are the same
   and cancel out, and the source remains exactly. So EEDI3's kernels run in a form
@@ -51,6 +53,7 @@ What the reference does and the kernels copy:
 
 `feel_aa` takes its Prewitt mask from here. Its other detectors from `core.std` differ up to 3 pixels
 from the border: `core.std` repeats the outermost row, vsmasktools' plugin mirrors around it.
+In half floats a Sobel mask can differ on Turing, as VapourSynth's Sobel rounds down there.
 
 Known differences to `based_aa` with vs-jetpack's plugins (nnedi3vk or znedi3, vszip's EEDI3,
 the exact Bilateral), 3 frames in 16 bit and f32: 79% to 92% of the masked pixels are equal, 99.1%

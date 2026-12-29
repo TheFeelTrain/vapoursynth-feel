@@ -19,6 +19,12 @@ are measured rather than assumed:
   reciprocal, whose error the grain hides. The grain-only row (grain on, no
   rounds) shows it: 0.0059% of samples, every difference one code.
 
+NVIDIA rounds a UNORM16 render target its own way: 3% of the reference's samples are one
+code off there, 6% without grain, where many results are ties. A tap also flips 4 to 10
+times as often. So on NVIDIA one code is allowed against the reference, for a limited
+share of the samples. ``test_u16_matches_the_model`` holds the filter's own output to the
+same numbers on every GPU.
+
 The half store is pinned device-independently as well: the f16 path widens
 exactly and runs the same f32 arithmetic as the f32 path, so its output must
 equal the f32 path's output rounded toward zero once, saturating at half's
@@ -93,7 +99,7 @@ F16_CASES = [
     ({"iterations": 3, "threshold": 20.0, "radius": 32.0, "grain": 8.0}, 5e-4),
 ]
 F32_CASES = [
-    ({}, 2e-5),
+    ({}, 2e-5),  # 1e-4 on NVIDIA, see _compare
     ({"iterations": 2, "threshold": 10.0, "radius": 16.0, "grain": 4.0}, 1.5e-4),
     ({"iterations": 3, "threshold": 20.0, "radius": 32.0, "grain": 8.0}, 2.5e-4),
 ]
@@ -133,6 +139,10 @@ def _px(node, p=0, n=0, dtype=np.uint16):
     return _plane(node.get_frame(n), p, dtype=dtype)
 
 
+def _on_nvidia():
+    return vs.core.vulkan_device_info["name"].startswith("NVIDIA")
+
+
 def _ref_planes(clip):
     """placebo's plane argument is a bit mask, vsfeel's a list."""
     return (1 << clip.format.num_planes) - 1
@@ -148,7 +158,12 @@ def _compare(
     counts processed planes, so the two sides must agree on the count to make
     the grain line up). ``crop`` is applied to both sides by the comparison
     script; ``width`` asserts the crop really happened.
+
+    On NVIDIA the bound is for differences of more than one code, and up to 5% of the
+    samples may be one code off (measured 3.1%), 9% without grain (5.9%). The defaults
+    in f32, with 3 flipped taps elsewhere, have 30 there.
     """
+    u16 = kind.endswith("16") or kind.endswith("48")
     spec = reference_spec(
         "placebo",
         "Deband",
@@ -162,6 +177,12 @@ def _compare(
     payload = reference_compare(spec)
     if width is not None:
         assert payload["width"] == width, payload
+    if _on_nvidia() and u16:
+        off = 0.05 if kwargs.get("grain", 4.0) > 0 else 0.09
+        assert payload["ndiff_frac"] <= off, f"{kwargs}: {payload}"
+        payload = reference_compare(spec | {"diff_tol": 1.0})
+    elif _on_nvidia() and kind == "grays":
+        bound = max(bound, 1e-4)
     assert payload["ndiff_frac"] <= bound, f"{kwargs}: {payload}"
 
 
@@ -206,7 +227,9 @@ def _model(codes, seed, iterations, threshold, radius=16.0, grain=4.0):
         state[:] = v
         return [c.astype(f32) * f32(2**-32) for c in v]
 
-    value = codes.astype(f32) * (f32(1) / f32(65535))
+    # Without grain and from 8 rounds on the load is exact, else a reciprocal's.
+    exact = grain == 0 or iterations >= 8
+    value = codes / f32(65535) if exact else codes.astype(f32) * (f32(1) / f32(65535))
     res = value
     for i in range(1, iterations + 1):
         r = rand()
@@ -220,7 +243,22 @@ def _model(codes, seed, iterations, threshold, radius=16.0, grain=4.0):
         avg = (tap(dx, dy) + tap(-dx, dy) + tap(-dx, -dy) + tap(dx, -dy)) * f32(0.25)
         res = np.where(np.abs(res - avg) > f32(threshold) / f32(1000) / f32(i), res, avg)
     noise = np.minimum(np.abs(res), f32(grain) / f32(1000)) * (rand()[0] - f32(0.5))
-    return np.rint(np.clip(res + noise, 0, 1) * 65535.0)
+    return np.rint(np.clip(res + noise, 0, 1).astype(np.float64) * 65535)
+
+
+# Measured at most 0.0023%, and 0.011% from 8 rounds on, where a tap that a sine moves to
+# the next pixel feeds back. About the same on an RTX 3090 and a Radeon 8060S.
+@pytest.mark.parametrize("kwargs", [k for k, _ in U16_CASES], ids=str)
+def test_u16_matches_the_model(clip_gray16, kwargs):
+    """The reference's rounding is the driver's, the filter's is not: its output has to be
+    the same on every GPU."""
+    node = _run(clip_gray16, **kwargs)
+    full = {"iterations": 1, "threshold": 3.0, "radius": 16.0, "grain": 4.0} | kwargs
+    off = []
+    for n in FRAMES:
+        codes = _plane(clip_gray16.get_frame(n), 0, dtype=np.uint16)
+        off.append(np.mean(_px(node, n=n) != _model(codes, n, **full)))
+    assert np.mean(off) <= (4e-4 if full["iterations"] >= 8 else 1e-4), off
 
 
 @pytest.mark.parametrize("iterations", [1, 2, 4])

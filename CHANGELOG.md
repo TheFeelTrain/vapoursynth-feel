@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- BasedAA accepts `supersampler=False` to antialias at the input size without upscaling, matching `based_aa` and `feel_aa` with `supersampler=False`
+
+## [v2.1.1] - 2026-12-28
+
 ### Fixed
 
 - DFTTest no longer fails to create on macOS (MoltenVK)
@@ -348,6 +354,7 @@ The plugin now uses the core's GPU device, queues, and transfers instead of mana
 - First release: Bilateral, BM3D, GaussBlur, DFTTest, NLMeans, EEDI3, EEDI3H, EEDI3AA, and NNEDI3
 - A benchmark harness, vs-jetpack backend integration, and Windows and Linux wheels
 
+[v2.1.1]: https://github.com/TheFeelTrain/vapoursynth-feel/compare/v2.1.0...v2.1.1
 [v2.1.0]: https://github.com/TheFeelTrain/vapoursynth-feel/compare/v2.0.0...v2.1.0
 [v2.0.0]: https://github.com/TheFeelTrain/vapoursynth-feel/compare/v1.5.1...v2.0.0
 [v1.5.1]: https://github.com/TheFeelTrain/vapoursynth-feel/compare/v1.5.0...v1.5.1
