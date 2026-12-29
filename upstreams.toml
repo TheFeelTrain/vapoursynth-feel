@@ -13,14 +13,29 @@
 [[port]]
 filters = ["Bilateral"]
 project = "vapoursynth-zip"
-files = ["src/filters/bilateral_direct.zig", "src/vapoursynth/bilateral_direct.zig"]
+files = [
+  "src/filters/bilateral_direct.zig",
+  "src/vapoursynth/bilateral_direct.zig",
+  "src/vk/filters/bilateral.zig",
+  "src/vk/shared/bilateral.zig",
+  "src/vk/kernels/bilateral_impl.zig",
+]
 version = "25.0.0"
 reviewed = "5db9ab4ca86650e3fc448c0742ae2b49a1320c15"
 
 [[port]]
 filters = ["DFTTest"]
 project = "vapoursynth-zip"
-files = ["src/filters/dfttest.zig", "src/vapoursynth/dfttest.zig"]
+files = [
+  "src/filters/dfttest.zig",
+  "src/filters/dfttest_tables.zig",
+  "src/vapoursynth/dfttest.zig",
+  "src/vk/filters/dfttest.zig",
+  "src/vk/shared/dfttest.zig",
+  "src/vk/kernels/dfttest_codelets.zig",
+  "src/vk/kernels/dfttest_col2im.zig",
+  "src/vk/kernels/dfttest_fused_impl.zig",
+]
 version = "25.0.0"
 reviewed = "5db9ab4ca86650e3fc448c0742ae2b49a1320c15"
 
@@ -29,6 +44,7 @@ filters = ["GaussBlur"]
 project = "vapoursynth-zip"
 files = [
   "src/vapoursynth/gaussblur.zig",
+  "src/vk/filters/gaussblur.zig",
   "src/vk/shared/gaussblur.zig",
   "src/vk/kernels/gaussblur.zig",
 ]
@@ -38,7 +54,15 @@ reviewed = "5db9ab4ca86650e3fc448c0742ae2b49a1320c15"
 [[port]]
 filters = ["NLMeans"]
 project = "vapoursynth-zip"
-files = ["src/filters/nlmeans.zig", "src/vapoursynth/nlmeans.zig"]
+files = [
+  "src/filters/nlmeans.zig",
+  "src/vapoursynth/nlmeans.zig",
+  "src/vk/filters/nlmeans.zig",
+  "src/vk/shared/nlmeans.zig",
+  "src/vk/kernels/nlmeans_common.zig",
+  "src/vk/kernels/nlmeans_fused_impl.zig",
+  "src/vk/kernels/nlmeans_split.zig",
+]
 version = "25.0.0"
 reviewed = "5db9ab4ca86650e3fc448c0742ae2b49a1320c15"
 
