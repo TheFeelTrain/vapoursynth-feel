@@ -16,6 +16,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - The search goes on past a frame without any match
   - Blocks at an equal distance go by their time and position, also in a group that isn't full
 
+### Fixed
+
+- Recalculate no longer ends vectors slightly early at the bottom and right edges when reusing a super clip made for larger blocks
+
 ## [v2.1.1] - 2026-12-28
 
 ### Fixed

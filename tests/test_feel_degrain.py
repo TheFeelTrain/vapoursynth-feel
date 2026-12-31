@@ -111,6 +111,18 @@ def test_matches_reference(fmt, size, kwargs, tmp_path):
     assert changed, "the reference did nothing"
 
 
+def test_separate_steps_reach_as_far_as_their_own_super(tmp_path):
+    """Blocks of 64 grow this frame further than those of 32 do, and a pan leads past its edge."""
+    whole = make_clip("YUV420P16")
+    frames = [whole.std.CropAbs(336, 208, 160 - 16 * n, 140 - 16 * n)[n] for n in range(8)]
+    clip = core.std.SetFrameProps(core.std.Splice(frames), _Range=0)
+    preset = {key: {"searchparam": 3} for key in SEARCHES}
+    kwargs = {**BAD, "tr": 2, "blksize": 64, "refine": 1, "thsad_recalc": 0, "preset": preset}
+    actual, expected = feel_degrain(clip, **kwargs), mc_degrain(clip, **kwargs)
+    for n in range(8):
+        assert_same(pixels(actual, n), pixels(expected, n), tmp_path, f"frame {n}")
+
+
 @pytest.mark.parametrize("kwargs", [{}, MAIN], ids=["default", "main"])
 def test_float_is_close(kwargs, tmp_path):
     """The last bit depends on the reference's CPU, and with it a few blocks' vectors."""

@@ -81,12 +81,25 @@ def test_recalculate(fmt, blk, new, args):
     supers = {b: mvu.Super(clip, blksize=b, overlap=b // 2, pel=pel) for b in (blk, new)}
     old = mvu.AnalyseMany(supers[blk], radius=2, mvlambda=100)
     args |= {"blksize": new, "overlap": new // 2}
-    expected = mvu.Recalculate(supers[new], old, **args)
-    actual = vs.core.vsfeel.Recalculate(
-        mv.super_from_mvu(supers[max(blk, new)]), mv.vectors_from_mvu(old), **args
-    )
+    sup = supers[max(blk, new)]
+    expected = mvu.Recalculate(sup, old, **args)
+    actual = vs.core.vsfeel.Recalculate(mv.super_from_mvu(sup), mv.vectors_from_mvu(old), **args)
     rounding = (2e-6, 1e-3) if fmt == "YUV420PS" else ()
     assert_same_vectors(actual, expected, *rounding)
+
+
+# The super's blocks grow such a picture further than the new ones do, and vectors may lead
+# as far as the super goes.
+@pytest.mark.parametrize("width,height", [(336, 204), (332, 208), (330, 202), (336, 206)])
+@pytest.mark.parametrize("pel", [1, 2])
+def test_recalculate_with_the_first_super(width, height, pel):
+    mvu = reference_or_skip("mvu")
+    clip = moving_clip("YUV420P10", width, height)
+    sup = mvu.Super(clip, blksize=16, overlap=8, pel=pel)
+    old = mvu.AnalyseMany(sup, radius=2)
+    args = {"blksize": 8, "overlap": 4}
+    actual = vs.core.vsfeel.Recalculate(mv.super_from_mvu(sup), mv.vectors_from_mvu(old), **args)
+    assert_same_vectors(actual, mvu.Recalculate(sup, old, **args))
 
 
 # Every other block then begins at an odd sample, in the second half of a word.
@@ -477,3 +490,37 @@ def test_a_grid_larger_than_the_super_is_refused():
     for search in (vsfeel.Analyse, vsfeel.AnalyseMany):
         with pytest.raises(vs.Error, match="does not hold all"):
             search(sup, **large)
+
+
+@pytest.mark.parametrize("size", [(336, 208), (640, 360), (334, 206), (338, 212)])
+@pytest.mark.parametrize("blk,new,overlap", [(16, 8, 2), (32, 8, 2), (16, 16, 2)])
+def test_recalculate_refuses_the_grids_mvutensils_does(size, blk, new, overlap):
+    """Quarter overlaps can take the new grid past the super's; at 338x212 it ends with it."""
+    mvu, vsfeel = reference_or_skip("mvu"), vs.core.vsfeel
+    clip = vs.core.std.BlankClip(None, *size, vs.YUV420P10, 4)
+    sup = mvu.Super(clip, blksize=blk, overlap=blk // 2, pel=1)
+    old = mvu.AnalyseMany(sup, radius=1)
+    args = {"blksize": new, "overlap": overlap}
+    ours = mv.super_from_mvu(sup), mv.vectors_from_mvu(old)
+    if size == (338, 212):
+        mvu.Recalculate(sup, old, **args)[0].get_frame(0)
+        vsfeel.Recalculate(*ours, **args)
+        return
+    with pytest.raises(vs.Error, match="has no multiple"):
+        mvu.Recalculate(sup, old, **args)[0].get_frame(0)
+    with pytest.raises(vs.Error, match="does not hold all"):
+        vsfeel.Recalculate(*ours, **args)
+
+
+def test_recalculate_refuses_a_grid_one_past_the_super():
+    """Odd overlaps can end one pixel past the super; MVUtensils refuses it."""
+    mvu, vsfeel = reference_or_skip("mvu"), vs.core.vsfeel
+    clip = vs.core.std.BlankClip(None, 632, 352, vs.GRAY16, 4)
+    sup = mvu.Super(clip, blksize=16, overlap=8, pel=1)
+    old = mvu.AnalyseMany(sup, radius=1)
+    args = {"blksize": 8, "overlap": 3}
+    ours = mv.super_from_mvu(sup), mv.vectors_from_mvu(old)
+    with pytest.raises(vs.Error, match="has no multiple"):
+        mvu.Recalculate(sup, old, **args)[0].get_frame(0)
+    with pytest.raises(vs.Error, match="does not hold all"):
+        vsfeel.Recalculate(*ours, **args)

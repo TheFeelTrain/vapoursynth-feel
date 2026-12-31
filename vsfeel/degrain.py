@@ -212,17 +212,17 @@ def feel_degrain(
 
         analyze, again = pick("analyze", ANALYZE), pick("recalculate", RECALCULATE)
 
-        def make_super() -> vs.VideoNode:
+        def make_super(onelevel: bool = False) -> vs.VideoNode:
             return core.vsfeel.Super(
                 search,
                 pad=[fallback(p, 16) for p in normalize_seq(preset.get("pad"), 2)],
                 pel=fallback(preset.get("pel"), 2),
+                onelevel=onelevel,
                 **grid(),
                 **pick("super", SUPER),
             )
 
         sup = make_super()
-        # With half overlaps one super clip serves every block size.
         halves = divs == [2, 2]
         built_in = (
             halves
@@ -244,7 +244,8 @@ def feel_degrain(
 
         for _ in range(0 if built_in else refine):
             blocks = [b // 2 for b in blocks]
-            sup = sup if halves else make_super()
+            # As mc_degrain: vectors may lead as far as each step's own super goes.
+            sup = make_super(onelevel=True)
             vectors = core.vsfeel.Recalculate(
                 sup, vectors, thsad=thsad_recalc, chroma=chroma, **grid(), **again
             )

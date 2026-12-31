@@ -590,7 +590,18 @@ static std::string plan_recalculate(SearchData * d, const Grid & old,
     if (!last) {
         place_vectors(d, step.grid, to.directions);
     }
-    GridInfo info = grid_info(d, 0, to.grid_w, to.grid_h, step.grid, old);
+    // MVUtensils' Recalculate reaches as far as its super, whose blocks may
+    // have grown the picture further than the new ones. Analyse's "refine"
+    // uses each step's grid, as mc_degrain gives each step its own super.
+    const bool own = d->name == "Recalculate"s;
+    const MvSuperGeometry & s = d->super_geometry;
+    // MVUtensils refuses it too, even where the padding would hold the last
+    // blocks.
+    if (to.grid_w > s.grid_w || to.grid_h > s.grid_h) {
+        return kSuperTooSmall;
+    }
+    GridInfo info = grid_info(d, 0, own ? s.grid_w : to.grid_w,
+                              own ? s.grid_h : to.grid_h, step.grid, old);
     if (auto e = reach_error(d, 0, info, step.grid); !e.empty()) {
         return e;
     }
