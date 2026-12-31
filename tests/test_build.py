@@ -654,7 +654,7 @@ def test_benchmark_page_measures_vram(monkeypatch, tmp_path, page):
     halves = [re.findall(r"\[([^]]+)\]\(", x) for x in text.splitlines() if x.startswith("| [")]
     left, right = ([x[i] for x in halves if i < len(x)] for i in (0, 1))
     assert left + right == sorted(after, key=str.lower) and len(left) - len(right) in (0, 1)
-    by_hand = page.VRAM.read_text().partition("\n\nA script that does")
+    by_hand = page.VRAM.read_text().partition("\n\nNote that a script that does")
     assert by_hand[1] and text.endswith("".join(by_hand[1:]))
 
 
