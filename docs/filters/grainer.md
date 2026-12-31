@@ -34,7 +34,7 @@ core.vsfeel.Grainer(
 - ### `strength`
     (float[], range: >= 0): How strong the grain is, as one value for all planes or `[luma, chroma]` (brightness and color). Scales differ by type: with `gauss`, `4` looks twice as strong as `1`, while higher `poisson` values add less grain.
 - ### `type`
-    (string, default: `"gauss"`): Look of the grain:
+    (string / int, default: `"gauss"`): Look of the grain. Integers `0` to `4` are shorthand for `gauss`, `perlin`, `simplex`, `fbm_simplex`, and `poisson`, as in vs-noise and AddNoise:
 
     | `type` | Look |
     |---|---|

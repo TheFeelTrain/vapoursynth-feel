@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -830,15 +831,24 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
     int type = kGauss;
     if (vsapi->mapNumElements(in, "type") > 0) {
         const std::string name = vsapi->mapGetData(in, "type", 0, nullptr);
-        const auto * const at = std::ranges::find(kTypeNames, name);
-        type = static_cast<int>(at - kTypeNames.begin());
-        if (type == kTypes) {
-            std::string names;
-            for (const char * known : kTypeNames) {
-                names += (names.empty() ? "" : ", ") + "\""s + known + "\"";
+        const auto parsed =
+            std::from_chars(name.data(), name.data() + name.size(), type);
+        if (parsed.ec == std::errc {} &&
+            parsed.ptr == name.data() + name.size()) {
+            if (type < kGauss || type > kPoisson) {
+                return set_error("\"type\" must be 0, 1, 2, 3, or 4.");
             }
-            return set_error("there is no type \"" + name + "\". Take one of " +
-                             names + ".");
+        } else {
+            const auto * const at = std::ranges::find(kTypeNames, name);
+            type = static_cast<int>(at - kTypeNames.begin());
+            if (type == kTypes) {
+                std::string names;
+                for (const char * known : kTypeNames) {
+                    names += (names.empty() ? "" : ", ") + "\""s + known + "\"";
+                }
+                return set_error("there is no type \"" + name +
+                                 "\". Take one of " + names + ".");
+            }
         }
     }
     uint32_t selected = 0;

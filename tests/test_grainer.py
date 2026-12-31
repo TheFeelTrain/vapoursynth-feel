@@ -104,6 +104,15 @@ def test_types_match_reference(kind, fmt):
     assert_matches(make_clip(fmt), kind)
 
 
+def test_type_ints_alias_names():
+    """The ints of vs-noise and AddNoise reach the same grain types."""
+    clip = make_clip("YUV420P16")
+    for number, kind in enumerate([*EXACT, "poisson"]):
+        got = pixels(core.vsfeel.Grainer(clip, 4, type=number), 0)
+        want = pixels(core.vsfeel.Grainer(clip, 4, type=kind), 0)
+        assert all(np.array_equal(a, b) for a, b in zip(got, want, strict=True))
+
+
 @pytest.mark.parametrize("kind", EXACT)
 def test_seeds_repeat_after_256_frames(kind):
     """Also a seed beyond 32 bits, which vs-noise cuts off, and short clips."""
@@ -568,6 +577,7 @@ def test_stays_on_the_gpu():
             {"type": "gaus"},
             'no type "gaus".*"gauss", "perlin", "simplex", "fbm_simplex"',
         ),
+        (vs.GRAY16, {"type": 5}, '"type" must be 0'),
         (vs.GRAY32, {}, "8 to 16-bit"),
         (vs.GRAY16, {"strength": -1}, '"strength" must be from 0'),
         (vs.YUV420P16, {"strength": [3, 2, 1]}, "both chroma planes need the same"),

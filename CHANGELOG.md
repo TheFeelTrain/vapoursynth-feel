@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - BasedAA accepts `supersampler=False` to antialias at the input size without upscaling, matching `based_aa` and `feel_aa` with `supersampler=False`
+- Grainer accepts the integers 0 to 4 for `type` as shorthand for `gauss`, `perlin`, `simplex`, `fbm_simplex`, and `poisson`, matching vs-noise and AddNoise
 
 ### Changed
 
