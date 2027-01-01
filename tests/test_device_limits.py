@@ -54,6 +54,8 @@ clip_large = core.resize.Bicubic(clip, width=1920, height=1080,
                                  format=vs.GRAYS)
 clip16 = core.fmtc.bitdepth(core.std.ShufflePlanes(src, 0, vs.GRAY),
                             bits=16, fulls=True, fulld=True)
+clip10 = core.resize.Bicubic(core.std.Trim(src, first=0, length=8),
+                             format=vs.YUV420P10)
 
 
 def build(name, params):
@@ -121,6 +123,18 @@ def build(name, params):
         return core.vsfeel.Grainer(clip, 4)
     if name == "basedaa":
         return core.vsfeel.BasedAA(clip)
+    if name == "analyse_many":
+        return core.vsfeel.AnalyseMany(
+            core.vsfeel.Super(clip10.std.GPUUpload(), blksize=16, overlap=8),
+            radius=2)
+    if name == "recalculate":
+        sup = core.vsfeel.Super(clip10.std.GPUUpload(), blksize=32, overlap=16)
+        return core.vsfeel.Recalculate(
+            sup, core.vsfeel.AnalyseMany(sup, radius=2), blksize=16, overlap=8)
+    if name == "analyse_many_refine":
+        return core.vsfeel.AnalyseMany(
+            core.vsfeel.Super(clip10.std.GPUUpload(), blksize=64, overlap=32),
+            radius=2, refine=3, blksize=64, overlap=32)
     raise SystemExit("unknown filter %r" % name)
 
 
@@ -587,6 +601,43 @@ def test_dispatch_grid_overflow_is_reported():
         assert "workgroups" in err and "1x1" in err, res[case["label"]]
 
 
+def test_motion_search_dispatch_counts_match_the_paths_it_runs():
+    """The check must count the lists Analyse and Recalculate really dispatch.
+
+    Analyse works its lists off one head for every direction, 8 blocks a group;
+    Recalculate's refine steps have a list per direction. The old count divided
+    by Layout.blocks() instead, so it refused 640x360 radius 2 at 1500 groups
+    even though no dispatch needs more than 1,738, and for blocks of 8 it
+    counted half the groups a list can need. At 1500 groups and at 4,500 KiB
+    the AnalyseMany batch also has to shrink, and the pixels must not change.
+    """
+    cases = [
+        {"label": "analyse_many", "filter": "analyse_many"},
+        {"label": "recalculate", "filter": "recalculate"},
+        {"label": "analyse_many_refine", "filter": "analyse_many_refine"},
+    ]
+    default = _run_limits(cases)
+    for case in cases:
+        assert default[case["label"]].get("finite") is True, default[case["label"]]
+    for env in (
+        {"VSFEEL_LIMIT_GRID_X": "1500"},
+        {"VSFEEL_LIMIT_STORAGE_RANGE": str(4500 << 10)},
+    ):
+        limited = _run_limits(cases, env)
+        for case in cases:
+            label = case["label"]
+            assert limited[label].get("finite") is True, limited[label]
+            assert limited[label]["sha1"] == default[label]["sha1"], label
+    # Four directions cannot fit even one at a time here: shrinking must stop
+    # at one and report the real limit rather than loop or pass.
+    too_low = _run_limits(
+        [{"label": "analyse_many", "filter": "analyse_many"}],
+        {"VSFEEL_LIMIT_GRID_X": "400"},
+    )
+    err = too_low["analyse_many"].get("error", "")
+    assert "more than this device can dispatch" in err, too_low["analyse_many"]
+
+
 def test_storage_buffer_range_limit_is_reported():
     """Every binding is VK_WHOLE_SIZE, so maxStorageBufferRange caps the buffer.
 
@@ -709,6 +760,28 @@ def build(case):
         core.vsfeel.GaussBlur(clip, **kwargs)
     elif name == "nlmeans":
         core.vsfeel.NLMeans(clip, **kwargs)
+    elif name == "motion":
+        up = clip.std.GPUUpload()
+        call = case["call"]
+        if call == "analyse_many":
+            core.vsfeel.AnalyseMany(
+                core.vsfeel.Super(up, blksize=16, overlap=8),
+                radius=case.get("radius", 4))
+        elif call == "analyse_many_refine":
+            core.vsfeel.AnalyseMany(
+                core.vsfeel.Super(up, blksize=64, overlap=32),
+                radius=2, refine=3, blksize=64, overlap=32)
+        elif call == "recalculate":
+            sup = core.vsfeel.Super(up, blksize=32, overlap=16)
+            core.vsfeel.Recalculate(
+                sup, core.vsfeel.AnalyseMany(sup, radius=2),
+                blksize=16, overlap=8)
+        elif call == "analyse":
+            core.vsfeel.Analyse(
+                core.vsfeel.Super(up, blksize=16, overlap=8),
+                blksize=8, overlap=4)
+        else:
+            raise SystemExit("unknown motion call %r" % call)
     else:
         raise SystemExit("unknown filter %r" % name)
 
@@ -823,6 +896,61 @@ def test_nlmeans_plane_range_error_names_the_uv_plane():
     )
     err = res["uv"].get("error", "")
     assert "plane 1" in err and "200000" in err, res["uv"]
+
+
+def test_motion_search_creates_4k_under_llvmpipe_limits():
+    """4K runs on a device limited to 65,535 groups per axis.
+
+    The check counted more groups than any dispatch used, so AnalyseMany,
+    Recalculate and AnalyseMany's refine steps were refused at 3840x1600 and
+    3840x2160. Where a batch really did not fit, by its shared list's groups or
+    by a scratch buffer over maxStorageBufferRange, fewer directions at once
+    must let it create.
+    """
+
+    def case(label, call, w, h, **extra):
+        return {
+            "label": label,
+            "filter": "motion",
+            "call": call,
+            "w": w,
+            "h": h,
+            "format": "YUV420P10",
+            **extra,
+        }
+
+    sizes = ((1920, 1080), (3840, 1600), (3840, 2160))
+    cases = []
+    for w, h in sizes:
+        cases += [
+            case(f"analyse_many {w}x{h}", "analyse_many", w, h),
+            case(f"recalculate {w}x{h}", "recalculate", w, h),
+            case(f"analyse_many_refine {w}x{h}", "analyse_many_refine", w, h),
+        ]
+    # Six directions in one batch need 71,491 groups for the shared list.
+    cases.append(case("analyse_many radius3 3840x1600", "analyse_many", 3840, 1600, radius=3))
+
+    group = _scratch_range(cases, {"VSFEEL_LIMIT_GRID_X": "65535"})
+    for item in cases:
+        result = group[item["label"]]
+        assert result.get("result") == "created", (item["label"], result)
+    llvmpipe = _scratch_range(
+        cases,
+        {
+            "VSFEEL_LIMIT_GRID_X": "65535",
+            "VSFEEL_LIMIT_STORAGE_RANGE": str(128 << 20),
+        },
+    )
+    for item in cases:
+        result = llvmpipe[item["label"]]
+        assert result.get("result") == "created", (item["label"], result)
+
+    # Blocks of 8 at 4096x2160 need 68,925 groups for one direction's shared
+    # list. The old count divided by 16 and let creation through.
+    big = case("analyse blksize8 4096x2160", "analyse", 4096, 2160)
+    res = _scratch_range([big], {"VSFEEL_LIMIT_GRID_X": "65535"})
+    err = res[big["label"]].get("error", "")
+    assert "more than this device can dispatch" in err, res[big["label"]]
 
 
 def test_wnnm_estimate_grid_overflow_is_reported():

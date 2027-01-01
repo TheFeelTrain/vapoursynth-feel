@@ -565,21 +565,6 @@ static void place_vectors(SearchData * d, Grid & grid, int directions) {
         VkDeviceSize { 8 } * grid.pitch * grid.nby * directions;
 }
 
-// Lists are worked off in one row of groups, checks have a row of groups per
-// row of blocks. No other dispatch is larger.
-static std::string dispatch_error(const SearchData * d, const Grid & grid,
-                                  int directions) {
-    const int64_t blocks = int64_t { grid.nbx } * grid.nby * directions;
-    const auto & most = d->gpu->limits.maxComputeWorkGroupCount;
-    if (blocks / Layout(grid.blk).blocks() + 1 > most[0] ||
-        static_cast<uint32_t>(grid.nby) > most[1]) {
-        return std::to_string(blocks) +
-               " blocks per frame are more than this device can dispatch; use "
-               "a larger \"blksize\".";
-    }
-    return {};
-}
-
 static std::string plan_recalculate(SearchData * d, const Grid & old,
                                     const MvVectorGeometry & to, bool last,
                                     const SearchArgs & args) {
@@ -622,9 +607,6 @@ static std::string plan_recalculate(SearchData * d, const Grid & old,
     const Layout layout = Layout::tall(to.blk_x, 4); // a thread per direction
     const int per_group = layout.blocks();
     const int64_t blocks = int64_t { to.nbx } * to.nby * to.directions;
-    if (auto e = dispatch_error(d, step.grid, to.directions); !e.empty()) {
-        return e;
-    }
     step.groups_x = (to.nbx + per_group - 1) / per_group;
     step.groups_y = to.nby;
     d->scratch_bytes[kLists] =
@@ -652,6 +634,92 @@ static std::array<int, 2> cells(const Grid & g) {
     const bool half = g.step_x * 2 == g.blk && g.step_y * 2 == g.blk;
     return half ? std::array { g.nbx + 1, g.nby + 1 }
                 : std::array { 2 * g.nbx, 2 * g.nby };
+}
+
+// Whether one batch's dispatches and buffers fit the device. An Analyse batch
+// works its lists off one head for all directions; a Recalculate step has a
+// list per direction. A batch that fails can go in fewer directions; the caller
+// retries.
+static std::string batch_error(const SearchData * d) {
+    const auto & most = d->gpu->limits.maxComputeWorkGroupCount;
+    const int directions = d->batch;
+    const auto groups_fit = [&](int64_t blocks, uint64_t x, uint64_t y,
+                                uint64_t z) -> std::string {
+        if (x <= most[0] && y <= most[1] && z <= most[2]) {
+            return {};
+        }
+        return std::to_string(blocks) +
+               " blocks per frame are more than this device can dispatch; use "
+               "a larger \"blksize\".";
+    };
+    for (const LevelPlan & plan : d->levels) {
+        const Grid & grid = plan.grid;
+        const int64_t blocks = int64_t { grid.nbx } * grid.nby * directions;
+        if (auto e = groups_fit(blocks, plan.predict_groups, 1, 1);
+            !e.empty()) {
+            return e;
+        }
+        if (auto e = groups_fit(blocks, plan.search_groups, 1, 1); !e.empty()) {
+            return e;
+        }
+        if (plan.small) {
+            const int in_group = grid.blk > 64 ? 1 : grid.blk > 8 ? 4 : 16;
+            const auto [wide, high] = cells(grid);
+            if (auto e = groups_fit(blocks, (wide - 1) / in_group + 1, high,
+                                    directions);
+                !e.empty()) {
+                return e;
+            }
+        }
+        const int per_group =
+            plan.small ? kFewBlocks : Layout(grid.blk).blocks();
+        if (auto e =
+                groups_fit(blocks, (blocks + per_group - 1) / per_group, 1, 1);
+            !e.empty()) {
+            return e;
+        }
+        if (plan.row_rounds > 0) {
+            if (auto e =
+                    groups_fit(blocks, int64_t { grid.nby } * directions, 1, 1);
+                !e.empty()) {
+                return e;
+            }
+        }
+        if (auto e = groups_fit(blocks, directions, 1, 1); !e.empty()) {
+            return e;
+        }
+    }
+    for (const RecalcPlan & plan : d->refine) {
+        const Grid & grid = plan.grid;
+        const int64_t blocks = int64_t { grid.nbx } * grid.nby * directions;
+        if (auto e = groups_fit(blocks, plan.groups_x, plan.groups_y,
+                                (directions + 3) / 4);
+            !e.empty()) {
+            return e;
+        }
+        const int per_group = Layout::tall(grid.blk).blocks();
+        const int64_t list_blocks = int64_t { grid.nbx } * grid.nby;
+        if (auto e = groups_fit(
+                blocks, (list_blocks + per_group - 1) / per_group, 1, 1);
+            !e.empty()) {
+            return e;
+        }
+    }
+    if (d->heads.size() > kHeads) {
+        return "too many levels.";
+    }
+    for (int i = 0; i < kScratchCount; ++i) {
+        VkDeviceSize bytes = d->scratch_bytes[i];
+        if (i == kLists) {
+            bytes += kHeads * sizeof(ListHead);
+        }
+        if (auto e =
+                vsfeel_frame_scratch_error(bytes, *d->gpu, "a scratch buffer");
+            !e.empty()) {
+            return e;
+        }
+    }
+    return {};
 }
 
 // Rounds over lists where no rows follow. A change travels along the scan and down, one
@@ -734,9 +802,6 @@ static std::string plan_levels(SearchData * d, const MvVectorGeometry & to,
     }
     const int64_t blocks = int64_t { to.nbx } * to.nby * directions;
     const Layout layout(to.blk_x);
-    if (auto e = dispatch_error(d, grid_of(to), directions); !e.empty()) {
-        return e;
-    }
     d->list_blocks = static_cast<int>(blocks);
     // Two lists, then ENTRY_ROWS' table of rows.
     d->scratch_bytes[kLists] = 4 * 2 * blocks;
@@ -1694,13 +1759,8 @@ static void VS_CC SearchCreate(const VSMap * in, VSMap * out, void * userData,
                          (recalculate ? "searchparam" : "pelsearch") +
                          "\" must be at most 4.");
     }
-    if (recalculate) {
-        if (auto e = plan_recalculate(d.get(), grid_of(d->in.geometry),
-                                      of_batch(0), true, args);
-            !e.empty()) {
-            return set_error(e);
-        }
-    } else {
+    int levels = 0;
+    if (!recalculate) {
         const MvVectorGeometry finest = of_batch(0);
         if (finest.grid_w > s.grid_w || finest.grid_h > s.grid_h) {
             return set_error(kSuperTooSmall);
@@ -1712,28 +1772,62 @@ static void VS_CC SearchCreate(const VSMap * in, VSMap * out, void * userData,
         }
         // Not positive: all that hold a block but that many, or what the super has.
         const int wanted = number("levels", 0);
-        const int levels =
-            wanted > 0 ? wanted : std::min(most + wanted, s.levels);
+        levels = wanted > 0 ? wanted : std::min(most + wanted, s.levels);
         if (levels < 1 || levels > std::min(most, s.levels)) {
             return set_error("\"levels\" must leave 1 to " +
                              std::to_string(std::min(most, s.levels)) +
                              " levels for this frame, block size and super.");
         }
-        if (auto e = plan_levels(d.get(), finest, levels, refine == 0, args);
-            !e.empty()) {
-            return set_error(e);
-        }
-        Grid old = d->levels[0].grid;
-        args.pelsearch = 2;
-        args.search = kHexagons;
-        for (int i = 1; i <= refine; ++i) {
-            if (auto e = plan_recalculate(d.get(), old, of_batch(i),
-                                          i == refine, args);
+    }
+    const auto clear_plan = [&] {
+        d->pipelines = GpuPipelines {};
+        d->levels.clear();
+        d->refine.clear();
+        d->infos.clear();
+        d->heads.clear();
+        d->kernels = LevelKernels {};
+        d->scratch_bytes.fill(0);
+        d->most_cost = 0;
+        d->list_blocks = 0;
+    };
+    const SearchArgs base_args = args;
+    for (;;) {
+        clear_plan();
+        args = base_args;
+        if (recalculate) {
+            if (auto e = plan_recalculate(d.get(), grid_of(d->in.geometry),
+                                          of_batch(0), true, args);
                 !e.empty()) {
                 return set_error(e);
             }
-            old = d->refine.back().grid;
+        } else {
+            if (auto e = plan_levels(d.get(), of_batch(0), levels, refine == 0,
+                                     args);
+                !e.empty()) {
+                return set_error(e);
+            }
+            Grid old = d->levels[0].grid;
+            args.pelsearch = 2;
+            args.search = kHexagons;
+            for (int i = 1; i <= refine; ++i) {
+                if (auto e = plan_recalculate(d.get(), old, of_batch(i),
+                                              i == refine, args);
+                    !e.empty()) {
+                    return set_error(e);
+                }
+                old = d->refine.back().grid;
+            }
         }
+        std::string e = batch_error(d.get());
+        if (e.empty()) {
+            break;
+        }
+        if (d->batch == 1) {
+            return set_error(e);
+        }
+        const int next = d->batch - 1;
+        d->batches = (directions + next - 1) / next;
+        d->batch = (directions + d->batches - 1) / d->batches;
     }
     if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
         return set_error(e);

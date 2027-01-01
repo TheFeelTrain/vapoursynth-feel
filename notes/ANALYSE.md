@@ -45,6 +45,10 @@ frames.
   and in submissions of its own: 21 at a time at 1080p, 5 at 2160p. That bounds every pass, and
   the scratch buffers hold one batch only. A batch has its own `GridInfo`s and table of frames;
   no kernel knows of it.
+- **A batch shrinks to the device.** After planning, every dispatch the batch makes and every
+  scratch buffer is checked against the device's limits; one that does not fit is planned again
+  with fewer directions. Analyse's search lists take one head for all directions, Recalculate's
+  refine lists one per direction; only a single direction that cannot fit is an error.
 - **Rounds are indirect dispatches** over a list that the round before wrote. An empty one
   costs 2 to 3 us.
 - **Rules that depend on the scan have closed forms** in `motion.glsl`: the global vector,
