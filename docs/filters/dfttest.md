@@ -85,4 +85,25 @@ strength = [0.0, 0.0, 0.25, 4.0, 0.5, 8.0, 0.75, 16.0, 1.0, 32.0]
 denoised = core.vsfeel.DFTTest(clip, slocation=strength, ssystem=1)
 ```
 
-In vs-jetpack, `DFTTest` uses this filter with [`backend=vsfeel.Backend`](../functions/backend.md). It filters each frame alone unless you pass `tr`.
+## Instead of vs-jetpack's DFTTest
+
+In vs-jetpack 3.0.0, `DFTTest` uses this filter with [`backend=vsfeel.Backend`](../functions/backend.md).  In later vs-jetpack versions, the `backend` parameter will be removed and the filter must be called directly. Its `sloc` pairs become the flat `slocation` list, and it filters each frame alone unless you pass `tr`, so set `tbsize=1` to match.
+
+```python title="vs-jetpack"
+import vsfeel
+from vsdenoise import DFTTest
+
+denoised = DFTTest(
+    sloc=[(0.0, 4.0), (0.3, 8.0), (0.35, 24.0), (1.0, 48.0)],
+    backend=vsfeel.Backend,
+).denoise(clip, planes=0)
+```
+
+```python title="vsfeel"
+denoised = core.vsfeel.DFTTest(
+    clip,
+    slocation=[0.0, 4.0, 0.3, 8.0, 0.35, 24.0, 1.0, 48.0],
+    tbsize=1,
+    planes=0,
+)
+```
