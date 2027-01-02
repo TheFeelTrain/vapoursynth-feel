@@ -66,7 +66,7 @@ core.vsfeel.DFTTest(
 - ### `ssystem`
     (int, default: 0, values: 0 or 1): How frequency-dependent strengths are combined. `0` multiplies the horizontal, vertical, and temporal lookups, and `1` uses one radial lookup from `slocation` (or `sst`).
 - ### `slocation`, `ssx`, `ssy`, `sst`
-    (float[], optional): Frequency-dependent strengths, used instead of `sigma`, as `[freq, sigma, ...]` pairs from `0.0` (large, coarse shapes) to `1.0` (finest detail and grain), with both endpoints required. `slocation` applies to all directions and overrides the per-axis `ssx` (horizontal), `ssy` (vertical), and `sst` (temporal) lists.
+    (float[], optional): Frequency-dependent strengths, used instead of `sigma`, as `[freq, sigma, ...]` pairs from `0.0` (large, coarse shapes) to `1.0` (finest detail and grain), with both endpoints required. `slocation` applies to all directions and overrides the per-axis `ssx` (horizontal), `ssy` (vertical), and `sst` (temporal) lists. With `ssystem=1`, `slocation` strengths are used as written, while `sst` strengths are cube-rooted (square-rooted when `tbsize=1`) before use: a listed strength of `8` acts as `2` at `tbsize=3` from `sst` but as `8` from `slocation`, matching vszip.
 - ### `planes`
     (int[], default: all): Which planes to process (`0` is luma, the brightness plane; `1` and `2` are chroma, the color planes, in YUV).
 

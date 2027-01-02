@@ -1155,6 +1155,7 @@ void measure_open(Turn t, int step, Search s, uint open, uint pattern, ivec2 mid
         sync();
         const uint n = min(wishes >> 16, granted);
         if (n == 0u) {
+            sync();
             break;
         }
         spent += (n * uint(PARTS) + uint(GROUP) - 1u) / uint(GROUP);
@@ -2060,7 +2061,7 @@ void main() {
                 atomicMax(list.head[pc.finish].groups_x, uint(pc.directions));
             }
         }
-        sync();
+        sync_buffers();
         if (other) {
             if (atomicOr(changed, 3u) < 2u) {
                 atomicAdd(list.item[VERSION(row)], 1u);

@@ -766,7 +766,7 @@ def build(case):
         if call == "analyse_many":
             core.vsfeel.AnalyseMany(
                 core.vsfeel.Super(up, blksize=16, overlap=8),
-                radius=case.get("radius", 4))
+                radius=case.get("radius", 4), refine=case.get("refine", 0))
         elif call == "analyse_many_refine":
             core.vsfeel.AnalyseMany(
                 core.vsfeel.Super(up, blksize=64, overlap=32),
@@ -951,6 +951,30 @@ def test_motion_search_creates_4k_under_llvmpipe_limits():
     res = _scratch_range([big], {"VSFEEL_LIMIT_GRID_X": "65535"})
     err = res[big["label"]].get("error", "")
     assert "more than this device can dispatch" in err, res[big["label"]]
+
+
+def test_vector_frame_over_the_storage_range_is_a_creation_error():
+    """The whole vector frame is one binding, not just a batch's scratch.
+
+    At 4K, AnalyseMany with radius=25 and refine=1 produces a 1920x26950 Gray32
+    vector plane (197.4 MiB) over a 128 MiB range, even though batching keeps the
+    per-batch scratch inside the limit. Creation must refuse it up front, as
+    SuperCreate already does for the super frame.
+    """
+    case = {
+        "label": "radius25_refine",
+        "filter": "motion",
+        "call": "analyse_many",
+        "w": 3840,
+        "h": 2160,
+        "format": "YUV420P10",
+        "radius": 25,
+        "refine": 1,
+    }
+    res = _scratch_range([case], {"VSFEEL_LIMIT_STORAGE_RANGE": str(128 << 20)})
+    err = res[case["label"]].get("error", "")
+    assert "vector frame" in err and "maxStorageBufferRange" in err, res[case["label"]]
+    assert str(128 << 20) in err, res[case["label"]]
 
 
 def test_wnnm_estimate_grid_overflow_is_reported():

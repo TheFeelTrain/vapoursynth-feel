@@ -799,11 +799,26 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out, void * userData,
         return set_error(e);
     }
     int records = 0;
-    if (auto e = vsfeel_probe_strides(
-            vsapi, core, vsapi->getVideoInfo(d->vectors)->format,
-            vsapi->getVideoInfo(d->vectors)->width, 8, &records);
+    const VSVideoInfo * vectors_vi = vsapi->getVideoInfo(d->vectors);
+    if (auto e = vsfeel_probe_strides(vsapi, core, vectors_vi->format,
+                                      vectors_vi->width, 8, &records);
         !e.empty()) {
         return set_error(e);
+    }
+    {
+        int vector_stride[3] {};
+        if (auto e = vsfeel_probe_strides(
+                vsapi, core, vectors_vi->format, vectors_vi->width,
+                vectors_vi->format.bytesPerSample, vector_stride);
+            !e.empty()) {
+            return set_error(e);
+        }
+        if (auto e = vsfeel_plane_range_error(
+                vector_stride[0], vectors_vi->height,
+                vectors_vi->format.bytesPerSample, *d->gpu, "the vector frame");
+            !e.empty()) {
+            return set_error(e);
+        }
     }
 
     const int sets = scaled[0] == scaled[1] ? 1 : 2;

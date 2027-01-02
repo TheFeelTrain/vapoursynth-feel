@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Recalculate no longer ends vectors slightly early at the bottom and right edges when reusing a super clip made for larger blocks
 - AnalyseMany, Recalculate, and `feel_degrain` no longer refuse large motion searches on devices with lower resource limits
+- Analyse, AnalyseMany, Recalculate, Degrain, and Compensate refuse a vector frame larger than the device can bind, with an error naming the frame
 
 ## [v2.1.1] - 2026-12-28
 

@@ -293,7 +293,7 @@ void main() {
     s.reference = frame[1 + id / (g.nbx * g.nby)];
     s.place = place(b, s.lane);
     bounds(b, s.lo, s.hi);
-    const uvec2 start = vectors[record];
+    const uvec2 start = live ? vectors[record] : uvec2(0u);
     Best best = Best(unpack_vector(start.x), start.y, start.y);
     s.predictor = best.v;
     s.lambda = b.y == 0 ? 0u : uint(g.lambda);

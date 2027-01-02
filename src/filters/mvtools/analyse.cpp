@@ -1597,6 +1597,19 @@ static std::string vectors_error(const VSVideoInfo & vi,
     return {};
 }
 
+static std::string vector_range_error(const VSAPI * vsapi, VSCore * core,
+                                      const VSVideoFormat & format, int width,
+                                      int height, const GPUDevice & gpu) {
+    int stride[3] {};
+    if (auto e = vsfeel_probe_strides(vsapi, core, format, width,
+                                      format.bytesPerSample, stride);
+        !e.empty()) {
+        return e;
+    }
+    return vsfeel_plane_range_error(stride[0], height, format.bytesPerSample,
+                                    gpu, "the vector frame");
+}
+
 // Analyse and AnalyseMany search from nothing, Recalculate starts from the
 // vectors of another grid.
 static void VS_CC SearchCreate(const VSMap * in, VSMap * out, void * userData,
@@ -1720,6 +1733,25 @@ static void VS_CC SearchCreate(const VSMap * in, VSMap * out, void * userData,
         return set_error(std::get<std::string>(device));
     }
     d->gpu = std::get<std::shared_ptr<GPUDevice>>(device);
+
+    {
+        VSVideoFormat vector_format {};
+        vsapi->getVideoFormatByID(&vector_format, pfGray32, core);
+        if (auto e = vector_range_error(
+                vsapi, core, vector_format, mv_vector_frame_w(d->out.geometry),
+                mv_vector_frame_h(d->out.geometry), *d->gpu);
+            !e.empty()) {
+            return set_error(e);
+        }
+        if (recalculate) {
+            if (auto e = vector_range_error(vsapi, core, vectors_vi->format,
+                                            vectors_vi->width,
+                                            vectors_vi->height, *d->gpu);
+                !e.empty()) {
+                return set_error(e);
+            }
+        }
+    }
 
     {
         // The buffers, then the grid's uniform block.

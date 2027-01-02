@@ -762,7 +762,10 @@ struct CacheClaim {
 };
 
 struct CacheLedgerEntry {
+    // The grant, which may be reserved ahead of the bytes it stands for.
     VkDeviceSize held {};
+    // The bytes this entry contributes to the slot's used total.
+    VkDeviceSize accounted {};
     VkDeviceSize capacity {};
 };
 
@@ -774,7 +777,11 @@ struct CacheLedgerSlot {
     std::map<uint64_t, CacheLedgerEntry> entries;
     uint64_t next_id { 1 };
     VkDeviceSize capacity {};
+    // Cache bytes the core's allocation already reflects, used to estimate its
+    // non-cache use.
     VkDeviceSize used {};
+    // Sum of all held grants, including increases not yet recorded as used.
+    VkDeviceSize reserved {};
 };
 
 inline std::mutex & cache_ledger_mutex() {
@@ -916,10 +923,12 @@ inline CacheClaim vsfeel_cache_claim(const GPUDevice & dev, VSCore * core,
     const VkDeviceSize room_total =
         std::min(slot.capacity, vsfeel_cache_room(mem, slot.used));
     const VkDeviceSize avail =
-        room_total > slot.used ? room_total - slot.used : 0;
+        room_total > slot.reserved ? room_total - slot.reserved : 0;
     claim.granted = std::min(want, avail);
     own->second.held = claim.granted;
+    own->second.accounted = claim.granted;
     slot.used += claim.granted;
+    slot.reserved += claim.granted;
     return claim;
 }
 
@@ -957,18 +966,21 @@ inline VkDeviceSize vsfeel_cache_poll(CacheClaim & claim, const GPUDevice & dev,
     own.capacity = base;
     slot.capacity = cache_ledger_capacity(slot);
     const VkDeviceSize others =
-        slot.used >= own.held ? slot.used - own.held : 0;
+        slot.reserved >= own.held ? slot.reserved - own.held : 0;
     const VkDeviceSize room_total =
         std::min(slot.capacity, vsfeel_cache_room(mem, slot.used));
     VkDeviceSize next = room_total > others ? room_total - others : 0;
     next = std::min(next, claim.want);
     // A material drop is applied here, so the ledger sees the space at once.
-    // A regrowth only raises the grant: the caller reports the bytes it
-    // actually restores with vsfeel_cache_resize, which keeps a whole-frame
-    // rounding from being counted twice.
+    // A regrowth reserves the grant here, before the caller reports the bytes
+    // it actually restores with vsfeel_cache_resize; another instance polling
+    // in between already sees the reservation. Resize stays the final
+    // accounting, which keeps a whole-frame rounding from being counted twice.
     if (next < own.held) {
         if (next + next / 8 < own.held) {
-            slot.used = slot.used - own.held + next;
+            slot.used = slot.used - own.accounted + next;
+            slot.reserved = slot.reserved - own.held + next;
+            own.accounted = next;
             own.held = next;
             claim.granted = next;
             claim.grow_at = now + kCacheGrowCooldown;
@@ -977,6 +989,8 @@ inline VkDeviceSize vsfeel_cache_poll(CacheClaim & claim, const GPUDevice & dev,
                now >= claim.grow_at) {
         // Drift is ignored, and the cooldown keeps the next frame from undoing
         // a retirement just applied.
+        slot.reserved = slot.reserved - own.held + next;
+        own.held = next;
         claim.granted = next;
         claim.grow_at = now + kCacheGrowCooldown;
     }
@@ -1004,7 +1018,9 @@ inline VkDeviceSize vsfeel_cache_resize(CacheClaim & claim,
         return actual;
     }
     CacheLedgerEntry & own = own_it->second;
-    slot.used = slot.used - own.held + actual;
+    slot.used = slot.used - own.accounted + actual;
+    slot.reserved = slot.reserved - own.held + actual;
+    own.accounted = actual;
     own.held = actual;
     claim.granted = actual;
     return actual;
@@ -1035,9 +1051,12 @@ inline void vsfeel_cache_release(CacheClaim & claim) {
         CacheLedgerSlot & slot = it->second;
         const auto own_it = slot.entries.find(claim.id);
         if (own_it != slot.entries.end()) {
-            slot.used = slot.used >= own_it->second.held
-                            ? slot.used - own_it->second.held
+            slot.used = slot.used >= own_it->second.accounted
+                            ? slot.used - own_it->second.accounted
                             : 0;
+            slot.reserved = slot.reserved >= own_it->second.held
+                                ? slot.reserved - own_it->second.held
+                                : 0;
             slot.entries.erase(own_it);
         }
         // Nothing holds this claim's capacity any more: the capacity is the

@@ -545,6 +545,28 @@ static void store_pending_blob(const cache_path & path,
 // read into RAM in full before the driver rejects it.
 constexpr size_t kMaxPipelineCacheBytes = size_t { 512 } << 20;
 
+// The file_size() check and the open are separate steps, so another process
+// can replace the file between them; the stream is what the read must be
+// sized from.
+static bool cache_stream_size(FILE * file, uint64_t & size) {
+#if defined(_WIN32)
+    if (::_fseeki64(file, 0, SEEK_END) != 0) {
+        return false;
+    }
+    const auto at = ::_ftelli64(file);
+#else
+    if (::fseeko(file, 0, SEEK_END) != 0) {
+        return false;
+    }
+    const auto at = ::ftello(file);
+#endif
+    if (at < 0 || std::fseek(file, 0, SEEK_SET) != 0) {
+        return false;
+    }
+    size = static_cast<uint64_t>(at);
+    return true;
+}
+
 static void load_pipeline_cache(const GPUDevice & dev, GpuPipelineCache & cache,
                                 const std::string & family) {
     if (dev.pipeline_cache_dir.empty()) {
@@ -582,10 +604,16 @@ static void load_pipeline_cache(const GPUDevice & dev, GpuPipelineCache & cache,
                     std::error_code remove_ec;
                     std::filesystem::remove(cache.path, remove_ec);
                 } else if (FILE * f = cache_fopen(cache.path, "rb")) {
-                    cache.blob.resize(static_cast<size_t>(on_disk));
-                    if (std::fread(cache.blob.data(), 1, cache.blob.size(),
-                                   f) != cache.blob.size()) {
-                        cache.blob.clear();
+                    // Another process may have replaced the file since
+                    // file_size(); size the read from the opened stream.
+                    uint64_t opened = 0;
+                    if (cache_stream_size(f, opened) && opened > 0 &&
+                        opened <= kMaxPipelineCacheBytes) {
+                        cache.blob.resize(static_cast<size_t>(opened));
+                        if (std::fread(cache.blob.data(), 1, cache.blob.size(),
+                                       f) != cache.blob.size()) {
+                            cache.blob.clear();
+                        }
                     }
                     std::fclose(f);
                 }
